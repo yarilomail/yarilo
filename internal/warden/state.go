@@ -726,8 +726,7 @@ func (b *redisBackend) SessionList() []*SessionInfo {
 	defer cancel()
 	out := []*SessionInfo{}
 	iter := b.rdb.Scan(ctx, 0, b.keyPrefix+"sess:*", scanCount).Iterator()
-	for iter.Next(ctx) {
-		key := iter.Val()
+	for key := range iter.Vals(ctx) {
 		h, err := b.rdb.HGetAll(ctx, key).Result()
 		if err != nil || len(h) == 0 {
 			continue // raced with an expiry/DEL
@@ -771,8 +770,8 @@ func (b *redisBackend) Maintain(time.Time) {
 
 	// The cnt: counters from before #2457 have no TTL and nothing reads them.
 	oit := b.rdb.Scan(ctx, 0, b.keyPrefix+"cnt:*", scanCount).Iterator()
-	for oit.Next(ctx) {
-		if err := b.rdb.Del(ctx, oit.Val()).Err(); err != nil {
+	for key := range oit.Vals(ctx) {
+		if err := b.rdb.Del(ctx, key).Err(); err != nil {
 			redisErrors.WithLabelValues("reconcile").Inc()
 		}
 	}
@@ -786,8 +785,7 @@ func (b *redisBackend) Maintain(time.Time) {
 // reconcile decrements each counter under prefix by its leak against live.
 func (b *redisBackend) reconcile(ctx context.Context, prefix string, live map[string]int) {
 	it := b.rdb.Scan(ctx, 0, b.keyPrefix+prefix+"*", scanCount).Iterator()
-	for it.Next(ctx) {
-		key := it.Val()
+	for key := range it.Vals(ctx) {
 		cur, err := b.rdb.Get(ctx, key).Int()
 		if err != nil {
 			continue
@@ -860,8 +858,8 @@ func (b *redisBackend) Subscribe(ctx context.Context, channel string) (<-chan st
 func (b *redisBackend) liveTally(ctx context.Context) (perIP, perUser map[string]int) {
 	live, users := map[string]int{}, map[string]int{}
 	sit := b.rdb.Scan(ctx, 0, b.keyPrefix+"sess:*", scanCount).Iterator()
-	for sit.Next(ctx) {
-		h, err := b.rdb.HMGet(ctx, sit.Val(), "user", "ip", "service").Result()
+	for key := range sit.Vals(ctx) {
+		h, err := b.rdb.HMGet(ctx, key, "user", "ip", "service").Result()
 		if err != nil || len(h) != 3 {
 			continue
 		}
@@ -885,8 +883,7 @@ func (b *redisBackend) Dump() (*StateDump, error) {
 	seen := map[string]bool{}
 	counters := []CounterStat{}
 	cit := b.rdb.Scan(ctx, 0, b.keyPrefix+cntPrefix+"*", scanCount).Iterator()
-	for cit.Next(ctx) {
-		key := cit.Val()
+	for key := range cit.Vals(ctx) {
 		id := strings.TrimPrefix(key, b.keyPrefix+cntPrefix)
 		cur, err := b.rdb.Get(ctx, key).Int()
 		if err != nil {
@@ -907,8 +904,7 @@ func (b *redisBackend) Dump() (*StateDump, error) {
 
 	penalties := []PenaltyStat{}
 	pit := b.rdb.Scan(ctx, 0, b.keyPrefix+"penalty:*", scanCount).Iterator()
-	for pit.Next(ctx) {
-		key := pit.Val()
+	for key := range pit.Vals(ctx) {
 		ip := strings.TrimPrefix(key, b.keyPrefix+"penalty:")
 		cnt, err := b.rdb.Get(ctx, key).Int()
 		if err != nil {
