@@ -3,7 +3,7 @@
 # (hack/sandbox/mailtrap.yaml): a message is signed only with its own From
 # domain's key.
 #
-#   1. tester@ext.test → u2 (vacation) → reply to ext.test: one DKIM-Signature
+#   1. tester-<run>@ext.test → u2 (vacation) → reply to ext.test: one DKIM-Signature
 #      of d00001.test, valid against the stand's DNS, and no ARC set: a reply
 #      the stand wrote itself is not sealed (arc-milter#20).
 #   2. → u3 (redirect to u51@d00002.test): delivered over LMTP, never through
@@ -59,7 +59,10 @@ sql "DELETE FROM alias WHERE address='$ALIAS'; INSERT INTO alias (address, goto,
 
 before=$(kept)
 since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-st -mailtrap-send="$MX" -mailtrap-from=tester@ext.test -mailtrap-to=u2@d00001.test -mailtrap-subject="dkim-three vacation $TAG"
+# A sender of its own each run: vacation answers one sender once per :days,
+# so a second run with the same sender gets no reply at all.
+VACATION_FROM="tester-$TAG@ext.test"
+st -mailtrap-send="$MX" -mailtrap-from="$VACATION_FROM" -mailtrap-to=u2@d00001.test -mailtrap-subject="dkim-three vacation $TAG"
 st -mailtrap-send="$MX" -mailtrap-from=tester@d00003.test -mailtrap-to=u3@d00001.test -mailtrap-subject="dkim-three redirect internal $TAG"
 st -mailtrap-send="$MX" -mailtrap-from=tester@ext.test -mailtrap-to=u4@d00001.test -mailtrap-subject="dkim-three redirect external $TAG"
 st -mailtrap-send="$MX" -mailtrap-from=tester@ext.test -mailtrap-to="$ALIAS" -mailtrap-subject="dkim-three alias $TAG"
@@ -78,7 +81,7 @@ report() {
   st -mailtrap-verify="/var/mailtrap/$1" | tee "$OUT/$1.report"
 }
 
-reply=$(echo "$new" | grep -e '-tester@ext.test.eml$' | tail -1 || true)
+reply=$(echo "$new" | grep -e "-$VACATION_FROM.eml\$" | tail -1 || true)
 if [ -z "$reply" ]; then
   verdict FAIL "vacation" "no reply reached the trap"
 else
