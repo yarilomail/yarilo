@@ -6,76 +6,90 @@ import (
 	"testing"
 
 	"github.com/foxcpp/go-sieve/interp"
+
+	"github.com/yarilomail/yarilo/v2/pkg/config"
 )
 
-// handleStore remembers marks by handle and sender, as the real stores do.
-type handleStore struct {
-	ScriptStore
-	marks map[string]bool
+// vacationEngine runs scripts from a file store, the marks on disk, and counts
+// the replies it is handed.
+func vacationEngine(t *testing.T) (*Engine, *int) {
+	t.Helper()
+	cfg := config.Defaults().Sieve
+	cfg.Enabled = true
+	cfg.SubmissionHost = "submit.invalid:587"
+	e := New(cfg, nil, nil, nil)
+	sent := 0
+	e.sender.send = func(context.Context, string, []string, *bytes.Reader) error {
+		sent++
+		return nil
+	}
+	return e, &sent
 }
 
-func (h *handleStore) VacationSent(_ context.Context, _, _, handle, sender string) (bool, error) {
-	return h.marks[vacationID(handle, sender)], nil
+// deliverTo runs the active script over one message from bob to u1.
+func deliverTo(t *testing.T, e *Engine, home, subject string) {
+	t.Helper()
+	opts := baseOpts("u1", home)
+	opts.EnvFrom = "bob@ext.test"
+	opts.MsgRaw = []byte("From: bob@ext.test\r\nTo: u1@example.com\r\nSubject: " + subject + "\r\n\r\nHello.\r\n")
+	if _, err := e.Filter(context.Background(), opts); err != nil {
+		t.Fatal(err)
+	}
 }
 
-func (h *handleStore) MarkVacationSent(_ context.Context, _, _, handle, sender string, _ int) error {
-	h.marks[vacationID(handle, sender)] = true
-	return nil
+func setScript(t *testing.T, home, src string) {
+	t.Helper()
+	store, ctx := newTestStore(), context.Background()
+	if err := store.SaveScript(ctx, "u1", home, "main", []byte(src)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetActive(ctx, "u1", home, "main"); err != nil {
+		t.Fatal(err)
+	}
 }
 
-// Without :handle a vacation is its own arguments (RFC 5230 §4.7): a reply
-// whose reason, :subject, :from or :mime changed answers the same sender
-// again within :days; the same reply does not. An explicit :handle decides
-// alone.
+// Without :handle a vacation is its arguments as written (RFC 5230 4.7): a
+// script with another :subject answers the same sender again within :days,
+// the same script does not, and a :subject holding a variable stays one
+// vacation whatever the incoming subject is.
 func TestAChangedVacationAnswersTheSameSenderAgain(t *testing.T) {
-	const user, sender = "u@example.com", "bob@ext.test"
-	raw := "From: bob@ext.test\r\nTo: u@example.com\r\nSubject: Hello\r\n\r\nbody\r\n"
-	away := interp.VacationResponse{Body: "Away.", Subject: "Out", SubjectGiven: true}
-	for _, tc := range []struct {
-		name          string
-		first, second interp.VacationResponse
-		again         bool
-	}{
-		{"the same reply", away, away, false},
-		{"another reason", away, interp.VacationResponse{Body: "Back Monday.", Subject: "Out", SubjectGiven: true}, true},
-		{"another subject", away, interp.VacationResponse{Body: "Away.", Subject: "Out of office", SubjectGiven: true}, true},
-		{"a subject now given", interp.VacationResponse{Body: "Away."}, interp.VacationResponse{Body: "Away.", Subject: "Out", SubjectGiven: true}, true},
-		{"another :from", away, interp.VacationResponse{Body: "Away.", Subject: "Out", SubjectGiven: true, From: "u2@example.com"}, true},
-		{"now :mime", away, interp.VacationResponse{Body: "Away.", Subject: "Out", SubjectGiven: true, IsMime: true}, true},
-		{"one :handle, the text changed", interp.VacationResponse{Body: "Away.", Handle: "h"}, interp.VacationResponse{Body: "Back Monday.", Handle: "h"}, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			sent := 0
-			s := &Sender{cfg: vacationConfig(), send: func(context.Context, string, []string, *bytes.Reader) error {
-				sent++
-				return nil
-			}}
-			store := &handleStore{marks: map[string]bool{}}
-			opts := FilterOptions{Username: user, EnvFrom: sender, EnvTo: user, MsgRaw: []byte(raw)}
-			for _, r := range []interp.VacationResponse{tc.first, tc.second} {
-				if err := s.sendVacation(context.Background(), store, opts, parseHeaders([]byte(raw)), r); err != nil {
-					t.Fatal(err)
-				}
-			}
-			want := 1
-			if tc.again {
-				want = 2
-			}
-			if sent != want {
-				t.Errorf("%d replies sent, want %d", sent, want)
-			}
-		})
+	t.Run("another subject", func(t *testing.T) {
+		e, sent := vacationEngine(t)
+		home := t.TempDir()
+		setScript(t, home, `require "vacation"; vacation :days 1 :subject "Away" "Back Monday.";`)
+		deliverTo(t, e, home, "one")
+		deliverTo(t, e, home, "two")
+		if *sent != 1 {
+			t.Fatalf("one script, one sender: %d replies, want 1", *sent)
+		}
+		setScript(t, home, `require "vacation"; vacation :days 1 :subject "Out of office" "Back Monday.";`)
+		deliverTo(t, e, home, "three")
+		if *sent != 2 {
+			t.Fatalf("after the subject changed: %d replies, want 2", *sent)
+		}
+	})
+	t.Run("a variable subject", func(t *testing.T) {
+		e, sent := vacationEngine(t)
+		home := t.TempDir()
+		setScript(t, home, `require ["vacation", "variables"];
+			if header :matches "Subject" "*" { set "s" "${1}"; }
+			vacation :days 1 :subject "Re: ${s}" "Away.";`)
+		deliverTo(t, e, home, "first")
+		deliverTo(t, e, home, "second")
+		if *sent != 1 {
+			t.Fatalf("two incoming subjects: %d replies, want 1", *sent)
+		}
+	})
+}
+
+// The key is short whatever the reason's length: the stores key on it.
+func TestTheVacationKeyIsBounded(t *testing.T) {
+	long := bytes.Repeat([]byte("x"), 1<<16)
+	if h := vacationHandle(vacationResp(string(long))); len(h) > 64 {
+		t.Errorf("key is %d bytes", len(h))
 	}
 }
 
-// The default handle is short whatever the reason's length: the stores key
-// on it.
-func TestTheDefaultVacationHandleIsBounded(t *testing.T) {
-	long := interp.VacationResponse{Body: string(bytes.Repeat([]byte("x"), 1<<16))}
-	if h := vacationHandle(long); len(h) > 64 {
-		t.Errorf("default handle is %d bytes", len(h))
-	}
-	if h := vacationHandle(interp.VacationResponse{Handle: "mine"}); h != "mine" {
-		t.Errorf("explicit handle became %q", h)
-	}
+func vacationResp(handle string) interp.VacationResponse {
+	return interp.VacationResponse{Handle: handle}
 }

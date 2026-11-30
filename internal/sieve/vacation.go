@@ -305,25 +305,11 @@ func crlf(s string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\n", "\r\n")
 }
 
-// vacationHandle is what tells one vacation from another for "already
-// answered": the script's :handle, else its own arguments (RFC 5230 §4.7) -
-// the reason, :subject, :from and whether it is MIME, as the reference builds
-// its default handle - so a rewritten reply answers a sender again. The
-// default is hashed: the reason can be long, and the stores key on it.
+// vacationHandle is the key of the already-answered mark: the interpreter's
+// handle, which is the script's :handle or, without one, its own arguments as
+// written (RFC 5230 4.7). Hashed, because a reason can be long and both stores
+// key on it.
 func vacationHandle(r interp.VacationResponse) string {
-	if r.Handle != "" {
-		return r.Handle
-	}
-	subject, from, kind := "<default-subject>", "<default-from>", "<NO-MIME>"
-	if r.SubjectGiven {
-		subject = r.Subject
-	}
-	if r.From != "" {
-		from = r.From
-	}
-	if r.IsMime {
-		kind = "<MIME>"
-	}
-	sum := sha256.Sum256([]byte(r.Body + subject + from + kind))
-	return "default-" + hex.EncodeToString(sum[:16])
+	sum := sha256.Sum256([]byte(r.Handle))
+	return "h-" + hex.EncodeToString(sum[:16])
 }
