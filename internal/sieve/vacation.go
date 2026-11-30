@@ -3,6 +3,8 @@ package sieve
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"mime"
@@ -49,7 +51,8 @@ func (s *Sender) sendVacation(
 		return nil
 	}
 
-	sent, err := store.VacationSent(ctx, opts.Username, opts.HomeDir, resp.Handle, sender)
+	handle := vacationHandle(resp)
+	sent, err := store.VacationSent(ctx, opts.Username, opts.HomeDir, handle, sender)
 	if err != nil {
 		return fmt.Errorf("sieve/sender: vacation dedup lookup: %w", err)
 	}
@@ -87,7 +90,7 @@ func (s *Sender) sendVacation(
 	}
 
 	if period := s.vacationPeriod(resp); period > 0 {
-		if err := store.MarkVacationSent(ctx, opts.Username, opts.HomeDir, resp.Handle, sender, period); err != nil {
+		if err := store.MarkVacationSent(ctx, opts.Username, opts.HomeDir, handle, sender, period); err != nil {
 			slog.Warn("sieve/sender: vacation dedup mark failed", "user", opts.Username, "err", err)
 		}
 	}
@@ -300,4 +303,27 @@ func oneLine(s string) string {
 
 func crlf(s string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\n", "\r\n")
+}
+
+// vacationHandle is what tells one vacation from another for "already
+// answered": the script's :handle, else its own arguments (RFC 5230 §4.7) -
+// the reason, :subject, :from and whether it is MIME, as the reference builds
+// its default handle - so a rewritten reply answers a sender again. The
+// default is hashed: the reason can be long, and the stores key on it.
+func vacationHandle(r interp.VacationResponse) string {
+	if r.Handle != "" {
+		return r.Handle
+	}
+	subject, from, kind := "<default-subject>", "<default-from>", "<NO-MIME>"
+	if r.SubjectGiven {
+		subject = r.Subject
+	}
+	if r.From != "" {
+		from = r.From
+	}
+	if r.IsMime {
+		kind = "<MIME>"
+	}
+	sum := sha256.Sum256([]byte(r.Body + subject + from + kind))
+	return "default-" + hex.EncodeToString(sum[:16])
 }
