@@ -143,6 +143,12 @@ type SieveConfig struct {
 	// remembered: the same message to the same address within it is not
 	// sent again. 0 = not remembered. Default: 43200 (12 hours).
 	RedirectDuplicatePeriod int `koanf:"sieve_redirect_duplicate_period"`
+	// FromEnvelopeRecipient lets mail Sieve writes itself (vacation without
+	// :from, notify, report) come from the address the message was delivered
+	// to when that is not the login or an identity alias - an alias of another
+	// domain. Off: such mail comes from the login. A script's :from never
+	// gets past the login and the identity aliases, set or not.
+	FromEnvelopeRecipient bool `koanf:"sieve_from_envelope_recipient"`
 	// MaxScripts caps a user's stored scripts; replacing one adds none. 0 = unlimited.
 	MaxScripts int `koanf:"sieve_max_num_scripts"`
 	// MaxStorage caps the bytes of a user's stored scripts. 0 = unlimited.
@@ -3125,6 +3131,7 @@ func Defaults() *Config {
 	c.Sieve.MaxRedirects = 32
 	c.Sieve.SendRateLimit = 0
 	c.Sieve.RedirectDuplicatePeriod = 43200
+	c.Sieve.FromEnvelopeRecipient = false
 	c.Sieve.MaxActions = 32
 	c.Sieve.DuplicateMaxPeriod = 604800
 	c.Sieve.VacationMinPeriod = 86400
@@ -4142,7 +4149,7 @@ func (cfg *Config) SubmissionHostname() string {
 // rendered at. Raised in the same commit that starts reading a key the chart
 // did not render before, together with the entry in schemaAdditions below and
 // the bump in values.yaml.
-const minConfigSchema = 34
+const minConfigSchema = 35
 
 // schemaAdditions names what each schema version started rendering, so a
 // warning can say which settings are being defaulted rather than only that a
@@ -4195,6 +4202,7 @@ var schemaAdditions = map[int][]string{
 	32: {"storage.mail_crypt", "storage.mail_temp_dir"},
 	33: {"sieve.sieve_send_rate_limit"},
 	34: {"sieve.sieve_redirect_duplicate_period"},
+	35: {"sieve.sieve_from_envelope_recipient"},
 }
 
 // warnConfigSchemaSkew says which settings this binary reads that the chart

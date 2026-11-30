@@ -192,11 +192,10 @@ func (s *Sender) sendNotify(ctx context.Context, opts FilterOptions, hdr textpro
 	// Falls back to <> if original message had null sender.
 	envelopeFrom := opts.EnvFrom
 
-	from := opts.EnvTo
-	if from == "" {
-		from = ownFrom(opts, n.From, "notify")
-	}
-	if from == "" {
+	var from string
+	if opts.EnvTo != "" {
+		from = s.generatedFrom(opts, opts.EnvTo, "notify_default")
+	} else if from = ownFrom(opts, n.From, "notify"); from == "" {
 		from = opts.Username
 	}
 
@@ -233,7 +232,7 @@ func (s *Sender) sendReport(ctx context.Context, opts FilterOptions, r interp.Ac
 	if r.Target == "" {
 		return fmt.Errorf("sieve/sender: report has no target")
 	}
-	from := opts.EnvTo
+	from := s.generatedFrom(opts, opts.EnvTo, "report_default")
 	ua := s.cfg.ReportUserAgent
 	if ua == "" {
 		ua = "yarilo"

@@ -72,11 +72,7 @@ func (s *Sender) sendVacation(
 		// The default is the address the message came to, which :addresses
 		// or an alias of another domain can make another mailbox's: it is
 		// held to the same rule, and the login stands in for it (#2748).
-		from = ownFrom(opts, replyFrom, "vacation_default")
-		if from == "" {
-			from = opts.Username
-		}
-		from = (&mail.Address{Address: from}).String()
+		from = (&mail.Address{Address: s.generatedFrom(opts, replyFrom, "vacation_default")}).String()
 	}
 	subject := oneLine(resp.Subject)
 	if !resp.SubjectGiven {
@@ -332,17 +328,51 @@ func ownFrom(opts FilterOptions, from, action string) string {
 	if from == "" {
 		return ""
 	}
-	addr := from
-	if a, err := mail.ParseAddress(from); err == nil {
-		addr = a.Address
+	if isOwnAddress(opts, from) {
+		return from
 	}
-	for _, own := range append([]string{opts.Username}, opts.IdentityAliases...) {
-		if own != "" && strings.Contains(own, "@") && strings.EqualFold(addr, own) {
-			return from
-		}
-	}
+	addr := addrSpec(from)
 	metricFromRefused.WithLabelValues(action).Inc()
 	slog.Debug("sieve/sender: the From would not be the user's address, another is used",
 		"user", opts.Username, "action", action, "from", addr)
 	return ""
+}
+
+// addrSpec is the address of a From value, with any display name dropped.
+func addrSpec(v string) string {
+	if a, err := mail.ParseAddress(v); err == nil {
+		return a.Address
+	}
+	return v
+}
+
+// isOwnAddress says whether v is the login or one of the identity aliases.
+func isOwnAddress(opts FilterOptions, v string) bool {
+	addr := addrSpec(v)
+	for _, own := range append([]string{opts.Username}, opts.IdentityAliases...) {
+		if own != "" && strings.Contains(own, "@") && strings.EqualFold(addr, own) {
+			return true
+		}
+	}
+	return false
+}
+
+// generatedFrom is the From of mail Sieve writes itself when the script named
+// none: candidate when it is the login or an identity alias; with
+// sieve_from_envelope_recipient, also when it is the address the message was
+// delivered to (the envelope recipient, set by routing, never by the script
+// or the sender); otherwise the login, counted under action.
+func (s *Sender) generatedFrom(opts FilterOptions, candidate, action string) string {
+	if candidate != "" && isOwnAddress(opts, candidate) {
+		return candidate
+	}
+	if s.cfg.FromEnvelopeRecipient && candidate != "" && strings.EqualFold(addrSpec(candidate), opts.EnvTo) {
+		return candidate
+	}
+	if candidate != "" {
+		metricFromRefused.WithLabelValues(action).Inc()
+		slog.Debug("sieve/sender: the From would not be the user's address, the login is used",
+			"user", opts.Username, "action", action, "from", addrSpec(candidate))
+	}
+	return opts.Username
 }
