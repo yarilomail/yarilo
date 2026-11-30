@@ -196,6 +196,20 @@ func TestAnUnchangedStampDoesNotTouchTheIndex(t *testing.T) {
 	if _, err := box.ReconcileIndex(mailboxbase.Open(box, idx), idx, folder); err != nil {
 		t.Fatal(err)
 	}
+	// A directory changed within syncSecs gets a new check time on every pass,
+	// so the next one looks again; the first pass moved the message and changed
+	// both. A second ticking before the measured pass moved the stamp, and this
+	// row failed 3 times in 300 (#2756). Aged past the window and stamped once
+	// more, the folder is settled: an unchanged pass is one at any second.
+	old := time.Now().Add(-time.Duration(2*syncSecs) * time.Second)
+	for _, sub := range []string{"new", "cur"} {
+		if err := os.Chtimes(filepath.Join(box.home, "Maildir", sub), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := box.ReconcileIndex(mailboxbase.Open(box, idx), idx, folder); err != nil {
+		t.Fatal(err)
+	}
 	path := indexFileIn(t, box.home)
 	before, err := os.Stat(path)
 	if err != nil {
