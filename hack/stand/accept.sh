@@ -71,13 +71,14 @@ verdict() {
   esac
 }
 
-# srs_judge compares the SRS domain with dkim-milter-fwd's sign_domain: a bounce
-# goes back through the one, the forwarded copy is signed with the other.
+# srs_judge compares the SRS domain with arc-milter's seal domain: a bounce goes
+# back through the one, the forwarded copy is sealed with the other. DKIM no
+# longer signs a forward (dkim-milter#42), so its sign domain is not the measure.
 srs_judge() {
   if [ -n "$1" ] && [ "$1" = "$2" ]; then
     echo "ok $1"
   else
-    echo "fail SRS domain '${1:-none}', sign_domain '${2:-none}'"
+    echo "fail SRS domain '${1:-none}', seal_domain '${2:-none}'"
   fi
 }
 
@@ -530,16 +531,16 @@ fi
 unset MASTER_PW
 
 if ! kubectl -n "$RELAY_NS" --request-timeout=60s get deploy relay-fwd-out >/dev/null 2>&1; then
-  verdict "SRS domain is the forwarder's sign domain" skip "no relay-fwd-out in $RELAY_NS"
+  verdict "SRS domain is the forwarder's seal domain" skip "no relay-fwd-out in $RELAY_NS"
 else
   srs=$(kubectl -n "$RELAY_NS" --request-timeout=60s get deploy relay-postsrsd \
     -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="SRS_DOMAIN")].value}' 2>/dev/null || true)
-  sign=$(kubectl -n "$RELAY_NS" --request-timeout=60s logs deploy/dkim-milter-fwd --tail=-1 2>/dev/null |
-    grep -ao '"sign_domain":"[^"]*"' | tail -1 | sed 's/.*:"//; s/"$//' || true)
-  judged=$(srs_judge "$srs" "$sign")
+  seal=$(kubectl -n "$RELAY_NS" --request-timeout=60s get deploy arc-milter \
+    -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="SEAL_DOMAIN")].value}' 2>/dev/null || true)
+  judged=$(srs_judge "$srs" "$seal")
   case "$judged" in
-    ok*) verdict "SRS domain is the forwarder's sign domain" ok "${judged#ok }" ;;
-    *) verdict "SRS domain is the forwarder's sign domain" fail "${judged#fail }" ;;
+    ok*) verdict "SRS domain is the forwarder's seal domain" ok "${judged#ok }" ;;
+    *) verdict "SRS domain is the forwarder's seal domain" fail "${judged#fail }" ;;
   esac
 fi
 

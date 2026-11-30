@@ -1,0 +1,73 @@
+# The stand's mail trap: a mail system outside the stand, for ext.test. It
+# keeps every message for ext.test as it arrived and sends mail as an ext.test
+# author (yarilo-smoketest -mailtrap-*). The stand's DNS gives ext.test an MX
+# on mx.ext.test, which is this Service's fixed address (dns-zone.sh), so the
+# relays reach it the way they reach any other domain.
+#
+# Installed by mailtrap-apply.sh, which sets the image.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ext-trap
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mailtrap
+  namespace: ext-trap
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mailtrap
+  template:
+    metadata:
+      labels:
+        app: mailtrap
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+      containers:
+        - name: mailtrap
+          image: IMAGE
+          command: ["yarilo-smoketest", "-mailtrap-listen=:2525", "-mailtrap-domain=ext.test", "-mailtrap-dir=/var/mailtrap"]
+          ports:
+            - name: smtp
+              containerPort: 2525
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: kept
+              mountPath: /var/mailtrap
+      volumes:
+        - name: kept
+          emptyDir:
+            sizeLimit: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mailtrap
+  namespace: ext-trap
+spec:
+  # mx.ext.test in the stand's zone; keep the two equal.
+  clusterIP: 10.152.183.245
+  selector:
+    app: mailtrap
+  ports:
+    - name: smtp
+      port: 25
+      targetPort: smtp

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Writes stand-dns/test.db from the stand's dkim table: one TXT per row with a
-# public key, nothing else but SOA and NS. No A or MX: mail to .test domains is
-# routed by the relays' transport maps and must stay so.
+# public key, plus SOA and NS. No A or MX for the stand's own domains: mail to
+# them is routed by the relays' transport maps and must stay so. The one
+# exception is ext.test, the mail trap outside the stand (mailtrap.yaml): an MX
+# on the trap's fixed Service address, and SPF for the pod network it sends from.
 #
 # Usage: KUBECONFIG=~/.kube/ihorru-sbox-nc.yaml bash hack/sandbox/dns-zone.sh
 
@@ -36,6 +38,9 @@ rows=$(kubectl -n db --request-timeout=30s exec mysql-0 -- sh -c \
     done
     echo "$selector._domainkey.${domain%.test} IN TXT ($parts )"
   done <<< "$rows"
+  echo 'ext IN MX 10 mx.ext.test.'
+  echo "mx.ext IN A ${MAILTRAP_IP:-10.152.183.245}"
+  echo "ext IN TXT \"v=spf1 ip4:${POD_CIDR:-10.1.0.0/16} -all\""
 } > "$ZONE"
 
 echo "dns-zone: $(grep -c ' IN TXT ' "$ZONE") TXT records in $ZONE"
