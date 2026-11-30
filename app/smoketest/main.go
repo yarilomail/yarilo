@@ -233,6 +233,13 @@ func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
 	flag.Parse()
 
+	if ran, err := runMailtrap(); ran {
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "mailtrap:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if *flagPushListen != "" {
 		if err := runPushListen(); err != nil && !errors.Is(err, context.Canceled) {
 			fmt.Fprintln(os.Stderr, "push-listen:", err)
