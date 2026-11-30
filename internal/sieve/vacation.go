@@ -69,7 +69,14 @@ func (s *Sender) sendVacation(
 
 	from := ownFrom(opts, oneLine(resp.From), "vacation")
 	if from == "" {
-		from = (&mail.Address{Address: replyFrom}).String()
+		// The default is the address the message came to, which :addresses
+		// or an alias of another domain can make another mailbox's: it is
+		// held to the same rule, and the login stands in for it (#2748).
+		from = ownFrom(opts, replyFrom, "vacation_default")
+		if from == "" {
+			from = opts.Username
+		}
+		from = (&mail.Address{Address: from}).String()
 	}
 	subject := oneLine(resp.Subject)
 	if !resp.SubjectGiven {
@@ -335,7 +342,7 @@ func ownFrom(opts FilterOptions, from, action string) string {
 		}
 	}
 	metricFromRefused.WithLabelValues(action).Inc()
-	slog.Debug("sieve/sender: :from is not the user's address, the default is used",
+	slog.Debug("sieve/sender: the From would not be the user's address, another is used",
 		"user", opts.Username, "action", action, "from", addr)
 	return ""
 }

@@ -12,29 +12,35 @@ import (
 	"github.com/yarilomail/yarilo/v2/pkg/config"
 )
 
-// A script's :from is used only when it is the login or one of the userdb
-// identity_aliases; nothing from the envelope counts, so a forged ORCPT or an
-// envelope alias of another domain does not make :from the user's (#2748).
-// The check runs through real scripts.
-func TestFromIsTheUsersOwnAddress(t *testing.T) {
+// A vacation reply's From is always the login or one of the userdb
+// identity_aliases (#2748). A script's :from outside that set is refused; so
+// is the default, the address the message came to, when :addresses or an
+// alias of another domain makes it another mailbox's - the login stands in.
+// Nothing from the envelope makes an address the user's. Real scripts run.
+func TestTheReplyFromIsAlwaysTheUsersOwn(t *testing.T) {
 	const login = "u1@example.com"
 	cfg := config.Defaults().Sieve
 	cfg.Enabled = true
 	cfg.SubmissionHost = "submit.invalid:587"
 	for _, tc := range []struct {
-		name, from   string
+		name, script string
 		envTo, orcpt string
 		want         string
-		refused      bool
+		refused      string // the action label that moves; "" for none
 	}{
-		{name: "the login", from: `"u1@example.com"`, want: "From: u1@example.com\r\n"},
-		{name: "the login, name and case", from: `"Me <U1@Example.com>"`, want: "From: Me <U1@Example.com>\r\n"},
-		{name: "an identity alias", from: `"sales@example.com"`, want: "From: sales@example.com\r\n"},
-		{name: "another domain", from: `"ceo@b.example"`, want: "From: <u1@example.com>\r\n", refused: true},
-		{name: "another mailbox of the domain", from: `"boss@example.com"`, want: "From: <u1@example.com>\r\n", refused: true},
-		{name: "a forged ORCPT", from: `"ceo@b.example"`, orcpt: "ceo@b.example", want: "From: <u1@example.com>\r\n", refused: true},
-		{name: "an envelope alias of another domain", from: `"info@b.example"`, envTo: "info@b.example",
-			want: "From: <info@b.example>\r\n", refused: true},
+		{name: ":from the login", script: `vacation :from "u1@example.com" "Away.";`, want: "From: u1@example.com\r\n"},
+		{name: ":from the login, name and case", script: `vacation :from "Me <U1@Example.com>" "Away.";`, want: "From: Me <U1@Example.com>\r\n"},
+		{name: ":from an identity alias", script: `vacation :from "sales@example.com" "Away.";`, want: "From: sales@example.com\r\n"},
+		{name: ":from another domain", script: `vacation :from "ceo@b.example" "Away.";`, want: "From: <u1@example.com>\r\n", refused: "vacation"},
+		{name: ":from another mailbox of the domain", script: `vacation :from "boss@example.com" "Away.";`, want: "From: <u1@example.com>\r\n", refused: "vacation"},
+		{name: ":from with a forged ORCPT", script: `vacation :from "ceo@b.example" "Away.";`, orcpt: "ceo@b.example",
+			want: "From: <u1@example.com>\r\n", refused: "vacation"},
+		{name: "default, to the login", script: `vacation "Away.";`, want: "From: <u1@example.com>\r\n"},
+		{name: "default, to an identity alias", script: `vacation "Away.";`, envTo: "sales@example.com", want: "From: <sales@example.com>\r\n"},
+		{name: "default, :addresses names another domain", script: `vacation :addresses ["ceo@b.example"] "Away.";`, envTo: "ceo@b.example",
+			want: "From: <u1@example.com>\r\n", refused: "vacation_default"},
+		{name: "default, an envelope alias of another domain", script: `vacation "Away.";`, envTo: "info@b.example",
+			want: "From: <u1@example.com>\r\n", refused: "vacation_default"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := New(cfg, nil, nil, nil)
@@ -46,7 +52,7 @@ func TestFromIsTheUsersOwnAddress(t *testing.T) {
 			}
 			home := t.TempDir()
 			store, ctx := newTestStore(), context.Background()
-			if err := store.SaveScript(ctx, login, home, "main", []byte(`require "vacation"; vacation :from `+tc.from+` "Away.";`)); err != nil {
+			if err := store.SaveScript(ctx, login, home, "main", []byte(`require "vacation"; `+tc.script)); err != nil {
 				t.Fatal(err)
 			}
 			if err := store.SetActive(ctx, login, home, "main"); err != nil {
@@ -61,15 +67,22 @@ func TestFromIsTheUsersOwnAddress(t *testing.T) {
 				IdentityAliases: []string{"sales@example.com"},
 				MsgRaw:          []byte("From: bob@ext.test\r\nTo: " + envTo + "\r\nSubject: hi\r\n\r\nHello.\r\n"),
 			}
-			before := testutil.ToFloat64(metricFromRefused.WithLabelValues("vacation"))
+			labels := []string{"vacation", "vacation_default"}
+			before := map[string]float64{}
+			for _, l := range labels {
+				before[l] = testutil.ToFloat64(metricFromRefused.WithLabelValues(l))
+			}
 			if _, err := e.Filter(ctx, opts); err != nil {
 				t.Fatal(err)
 			}
 			if !strings.Contains(msg, tc.want) {
 				t.Fatalf("reply lacks %q:\n%s", tc.want, msg)
 			}
-			if moved := testutil.ToFloat64(metricFromRefused.WithLabelValues("vacation")) - before; (moved == 1) != tc.refused {
-				t.Errorf("sieve_from_refused_total moved by %v, refused %v", moved, tc.refused)
+			for _, l := range labels {
+				moved := testutil.ToFloat64(metricFromRefused.WithLabelValues(l)) - before[l]
+				if want := l == tc.refused; (moved == 1) != want {
+					t.Errorf("sieve_from_refused_total{action=%q} moved by %v, want moved %v", l, moved, want)
+				}
 			}
 		})
 	}
