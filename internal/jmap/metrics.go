@@ -41,3 +41,8 @@ var (
 		Help: "JMAP WebSocket connections open in this pod.",
 	})
 )
+
+var metricConcurrencyRefused = promauto.NewCounterVec(prometheus.CounterOpts{
+	Name: "jmap_concurrency_refused_total",
+	Help: "Requests refused because the user had the limit of them in progress, by limit: maxConcurrentRequests or maxConcurrentUpload.",
+}, []string{"limit"})

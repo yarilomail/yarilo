@@ -95,6 +95,9 @@ type Server struct {
 	// websockets counts the WebSocket handlers still running: a hijacked
 	// connection is outside what http.Server.Shutdown waits for.
 	websockets sync.WaitGroup
+	// requests and uploads are what maxConcurrentRequests and
+	// maxConcurrentUpload bound.
+	requests, uploads inflight
 }
 
 // New builds the server and registers its routes.
