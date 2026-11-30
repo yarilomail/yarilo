@@ -701,7 +701,10 @@ func (s *session) LMTPData(r io.Reader, status goSmtp.StatusCollector) error {
 				EnvFrom:  s.from,
 				EnvTo:    rcpt,
 				OrigRcpt: s.orcpt[rcpt],
-				MsgRaw:   msg,
+				// The addresses the user may send as, for :from; never the
+				// envelope, which the sending side sets.
+				IdentityAliases: userInfo.IdentityAliases,
+				MsgRaw:          msg,
 				FolderExists: func(_ context.Context, f string) (bool, error) {
 					box, _, rel, closeTarget := s.deliveryTarget(userInfo, rcptBox, rcptMbox, f, false)
 					defer closeTarget()

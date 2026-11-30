@@ -107,14 +107,15 @@ func (s *session) runImapSieveScript(scriptName, cause, mailboxName, rel string,
 	rc.Close()
 
 	res, err := eng.RunIMAPEvent(context.Background(), sieve.IMAPEventOptions{
-		Username:     s.userInfo.Username,
-		HomeDir:      s.userInfo.Home,
-		Cause:        cause,
-		Mailbox:      mailboxName,
-		SrcMailbox:   srcMailbox,
-		ChangedFlags: changedFlags,
-		MsgRaw:       raw,
-		ScriptName:   scriptName,
+		Username:        s.userInfo.Username,
+		HomeDir:         s.userInfo.Home,
+		Cause:           cause,
+		Mailbox:         mailboxName,
+		SrcMailbox:      srcMailbox,
+		ChangedFlags:    changedFlags,
+		MsgRaw:          raw,
+		ScriptName:      scriptName,
+		IdentityAliases: s.userInfo.IdentityAliases,
 	})
 	if err != nil {
 		slog.Error("imapsieve: run", "user", s.userInfo.Username, "cause", cause, "folder", rel, "err", err)

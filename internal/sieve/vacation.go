@@ -314,11 +314,13 @@ func vacationHandle(r interp.VacationResponse) string {
 	return "h-" + hex.EncodeToString(sum[:16])
 }
 
-// ownFrom is the script's :from when it is one of the user's own addresses,
-// else "" for the default (#2748). A user's script must not send as another
-// mailbox: the outbound signer signs by the From domain, so any other address
-// would carry a valid signature of a domain the user does not hold. The
-// reference checks the syntax only; this rule is stricter.
+// ownFrom is the script's :from when it is the login or one of the userdb
+// identity_aliases, the set JMAP offers; else "" for the default (#2748).
+// Nothing from the envelope counts: the sending side sets the recipient and
+// ORCPT, and an envelope alias of another domain is not an address the user
+// may send as (decision 2026-11-06). The outbound signer signs by the From
+// domain, so another address would carry a valid signature of a domain the
+// user does not hold. The reference checks the syntax only.
 func ownFrom(opts FilterOptions, from, action string) string {
 	if from == "" {
 		return ""
@@ -327,7 +329,7 @@ func ownFrom(opts FilterOptions, from, action string) string {
 	if a, err := mail.ParseAddress(from); err == nil {
 		addr = a.Address
 	}
-	for _, own := range []string{opts.Username, opts.EnvTo, opts.OrigRcpt} {
+	for _, own := range append([]string{opts.Username}, opts.IdentityAliases...) {
 		if own != "" && strings.Contains(own, "@") && strings.EqualFold(addr, own) {
 			return from
 		}
