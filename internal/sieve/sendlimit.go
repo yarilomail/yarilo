@@ -26,6 +26,10 @@ const sendRateFile = ".yarilo.sieve-send-rate"
 const sendRateTTL = 2 * time.Hour
 
 var (
+	metricFromRefused = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "sieve_from_refused_total",
+		Help: "A script's :from that is not the user's own address, replaced by the default, by action: vacation, notify.",
+	}, []string{"action"})
 	metricSendRefused = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "sieve_send_refused_total",
 		Help: "Sieve sends refused by sieve_send_rate_limit, one per recipient, by action: redirect, vacation, notify, report.",

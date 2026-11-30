@@ -194,7 +194,10 @@ func (s *Sender) sendNotify(ctx context.Context, opts FilterOptions, hdr textpro
 
 	from := opts.EnvTo
 	if from == "" {
-		from = n.From
+		from = ownFrom(opts, n.From, "notify")
+	}
+	if from == "" {
+		from = opts.Username
 	}
 
 	// Every address of the mailto: counts against the send limit.

@@ -67,7 +67,7 @@ func (s *Sender) sendVacation(
 		return nil
 	}
 
-	from := oneLine(resp.From)
+	from := ownFrom(opts, oneLine(resp.From), "vacation")
 	if from == "" {
 		from = (&mail.Address{Address: replyFrom}).String()
 	}
@@ -312,4 +312,28 @@ func crlf(s string) string {
 func vacationHandle(r interp.VacationResponse) string {
 	sum := sha256.Sum256([]byte(r.Handle))
 	return "h-" + hex.EncodeToString(sum[:16])
+}
+
+// ownFrom is the script's :from when it is one of the user's own addresses,
+// else "" for the default (#2748). A user's script must not send as another
+// mailbox: the outbound signer signs by the From domain, so any other address
+// would carry a valid signature of a domain the user does not hold. The
+// reference checks the syntax only; this rule is stricter.
+func ownFrom(opts FilterOptions, from, action string) string {
+	if from == "" {
+		return ""
+	}
+	addr := from
+	if a, err := mail.ParseAddress(from); err == nil {
+		addr = a.Address
+	}
+	for _, own := range []string{opts.Username, opts.EnvTo, opts.OrigRcpt} {
+		if own != "" && strings.Contains(own, "@") && strings.EqualFold(addr, own) {
+			return from
+		}
+	}
+	metricFromRefused.WithLabelValues(action).Inc()
+	slog.Debug("sieve/sender: :from is not the user's address, the default is used",
+		"user", opts.Username, "action", action, "from", addr)
+	return ""
 }
