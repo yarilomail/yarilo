@@ -12,7 +12,7 @@ hostname: ""
 ## the binary compares it against what it needs and says which settings it will
 ## be defaulting silently. The chart version cannot do this job: it does not
 ## move on develop (#1528).
-config_schema_version: 34
+config_schema_version: 35
 
 ## Size limit of the /tmp emptyDir in every pod; empty: none. Past it kubelet
 ## evicts the pod. storage.mail_temp_dir lives there, with its
@@ -2456,6 +2456,14 @@ sieve:
   ## same message to the same address is not forwarded twice within it (the
   ## message stays in INBOX instead). 0 = not remembered. Default: 12 hours.
   sieve_redirect_duplicate_period: 43200
+  ## sieve_from_envelope_recipient: mail Sieve writes itself (a vacation reply
+  ## without :from, a notification, a report) may come from the address the
+  ## message was delivered to when that is an alias of another domain. Off:
+  ## it comes from the login or an identity alias, and an alias of another
+  ## domain gives way to the login. Turn it on only where every alias leads to
+  ## a domain this server signs itself: it lets a reply go out as that alias.
+  ## A script's :from is never affected; :addresses and the ORCPT never count.
+  sieve_from_envelope_recipient: false
   ## sieve_max_num_scripts caps the scripts one user may store; replacing a
   ## stored script adds none. ManageSieve refuses past it. 0 = unlimited.
   sieve_max_num_scripts: 0

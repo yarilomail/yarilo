@@ -28,7 +28,7 @@ const sendRateTTL = 2 * time.Hour
 var (
 	metricFromRefused = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "sieve_from_refused_total",
-		Help: "A reply From that would not be the login or an identity alias, replaced, by action: vacation (:from), vacation_default (the address the message came to), notify.",
+		Help: "A reply From that would not be the login or an identity alias, replaced, by action: vacation and notify (a script's :from), vacation_default, notify_default and report_default (the address the message came to).",
 	}, []string{"action"})
 	metricSendRefused = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "sieve_send_refused_total",
