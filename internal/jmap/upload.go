@@ -233,6 +233,13 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request, id identit
 		jmapcore.WriteProblem(w, http.StatusServiceUnavailable, "Mail store unavailable")
 		return
 	}
+	// maxConcurrentUpload is advertised with the value of maxConcurrentRequests.
+	leave, ok := s.uploads.enter(id.user, s.opts.Limits.MaxConcurrentRequests)
+	if !ok {
+		overConcurrency(id, "maxConcurrentUpload").Write(w)
+		return
+	}
+	defer leave()
 	max := s.uploadMax()
 	if r.ContentLength > max {
 		writeLimit(w, "maxSizeUpload")

@@ -692,7 +692,8 @@ type JMAPProtocolConfig struct {
 	// every URL in the session resource, so it must be the externally visible
 	// name rather than the pod address.
 	BaseURL string `koanf:"jmap_base_url"`
-	// MaxConcurrentRequests caps simultaneous API calls per session. Default 10.
+	// MaxConcurrentRequests caps one user's API requests in progress, and
+	// separately their uploads. Default 10.
 	MaxConcurrentRequests int `koanf:"jmap_max_concurrent_requests"`
 	// MaxObjectsInGet caps objects per Foo/get. Default 500.
 	MaxObjectsInGet int `koanf:"jmap_max_objects_in_get"`

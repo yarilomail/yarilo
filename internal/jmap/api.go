@@ -66,6 +66,12 @@ func (s *Server) registry(lazy *lazyStore, accountID string) jmapcore.Registry {
 
 // handleAPI runs one batch of method calls (RFC 8620 §3).
 func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request, id identity) {
+	leave, ok := s.requests.enter(id.user, s.opts.Limits.MaxConcurrentRequests)
+	if !ok {
+		overConcurrency(id, "maxConcurrentRequests").Write(w)
+		return
+	}
+	defer leave()
 	// The login layer caps the body at jmap_max_size_request before proxying,
 	// so this is the backend's own floor rather than the primary check: a
 	// request reaching it oversized means the hop was bypassed.
