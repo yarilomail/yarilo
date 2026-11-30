@@ -229,6 +229,9 @@ func (s *Sender) vacationPeriod(resp interp.VacationResponse) int {
 // headers, so only a plain one gets Content-Type.
 func buildVacationReply(from, to, subject, body string, isMime bool, orig textproto.MIMEHeader) []byte {
 	var b bytes.Buffer
+	// X-Sieve marks mail Sieve itself wrote, as the reference does on every
+	// message it generates.
+	b.WriteString("X-Sieve: yarilo\r\n")
 	fmt.Fprintf(&b, "Message-ID: <%d.sieve-vacation@yarilo>\r\n", time.Now().UnixNano())
 	fmt.Fprintf(&b, "Date: %s\r\n", time.Now().UTC().Format("Mon, 02 Jan 2006 15:04:05 +0000"))
 	fmt.Fprintf(&b, "From: %s\r\n", from)
@@ -245,8 +248,9 @@ func buildVacationReply(from, to, subject, body string, isMime bool, orig textpr
 	case refs != "":
 		fmt.Fprintf(&b, "References: %s\r\n", refs)
 	}
-	b.WriteString("Auto-Submitted: auto-replied\r\n")
-	b.WriteString("X-Auto-Response-Suppress: OOF, AutoReply\r\n")
+	b.WriteString("Auto-Submitted: auto-replied (vacation)\r\n")
+	b.WriteString("Precedence: bulk\r\n")
+	b.WriteString("X-Auto-Response-Suppress: All\r\n")
 	b.WriteString("MIME-Version: 1.0\r\n")
 	if !isMime {
 		b.WriteString("Content-Type: text/plain; charset=utf-8\r\n")

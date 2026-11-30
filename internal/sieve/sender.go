@@ -208,7 +208,7 @@ func (s *Sender) sendNotify(ctx context.Context, opts FilterOptions, hdr textpro
 		return nil
 	}
 	recipient = strings.Join(allowed, ",")
-	msg := buildNotifyMessage(from, recipient, subject, body)
+	msg := buildNotifyMessage(from, recipient, subject, body, opts.Username)
 	send := s.send
 	if send == nil {
 		send = s.submit
@@ -254,12 +254,14 @@ func buildReportMessage(from, to, userAgent, origMailFrom, origRcptTo string, r 
 	now := time.Now().UTC().Format("Mon, 02 Jan 2006 15:04:05 +0000")
 
 	var b bytes.Buffer
+	b.WriteString("X-Sieve: yarilo\r\n")
 	fmt.Fprintf(&b, "Message-ID: <%d.sieve-report@yarilo>\r\n", time.Now().UnixNano())
 	fmt.Fprintf(&b, "Date: %s\r\n", now)
 	fmt.Fprintf(&b, "From: %s\r\n", from)
 	fmt.Fprintf(&b, "To: %s\r\n", to)
 	fmt.Fprintf(&b, "Subject: %s report\r\n", r.FeedbackType)
-	b.WriteString("Auto-Submitted: auto-generated\r\n")
+	b.WriteString("Auto-Submitted: auto-generated (report)\r\n")
+	// Not in the reference: kept, so Exchange sends no auto-reply back.
 	b.WriteString("X-Auto-Response-Suppress: All\r\n")
 	b.WriteString("MIME-Version: 1.0\r\n")
 	fmt.Fprintf(&b, "Content-Type: multipart/report; report-type=feedback-report; boundary=\"%s\"\r\n", boundary)
@@ -313,15 +315,19 @@ func messageHeaders(raw []byte) []byte {
 	return raw
 }
 
-// buildNotifyMessage constructs a minimal RFC 5435 notification email.
-func buildNotifyMessage(from, to, subject, body string) []byte {
+// buildNotifyMessage constructs a minimal RFC 5435 notification email; owner
+// is the address of the user whose script sent it (RFC 5436 §2.7).
+func buildNotifyMessage(from, to, subject, body, owner string) []byte {
 	var b bytes.Buffer
+	b.WriteString("X-Sieve: yarilo\r\n")
 	fmt.Fprintf(&b, "Message-ID: <%d.sieve-notify@yarilo>\r\n", time.Now().UnixNano())
 	fmt.Fprintf(&b, "Date: %s\r\n", time.Now().UTC().Format("Mon, 02 Jan 2006 15:04:05 +0000"))
 	fmt.Fprintf(&b, "From: %s\r\n", from)
 	fmt.Fprintf(&b, "To: %s\r\n", to)
 	fmt.Fprintf(&b, "Subject: %s\r\n", subject)
-	b.WriteString("Auto-Submitted: auto-notified\r\n")
+	fmt.Fprintf(&b, "Auto-Submitted: auto-notified; owner-email=%q\r\n", oneLine(owner))
+	b.WriteString("Precedence: bulk\r\n")
+	// Not in the reference: kept, so Exchange sends no auto-reply back.
 	b.WriteString("X-Auto-Response-Suppress: All\r\n")
 	b.WriteString("MIME-Version: 1.0\r\n")
 	b.WriteString("Content-Type: text/plain; charset=utf-8\r\n")
