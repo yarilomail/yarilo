@@ -3,6 +3,8 @@ package sieve
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"mime"
@@ -49,7 +51,8 @@ func (s *Sender) sendVacation(
 		return nil
 	}
 
-	sent, err := store.VacationSent(ctx, opts.Username, opts.HomeDir, resp.Handle, sender)
+	handle := vacationHandle(resp)
+	sent, err := store.VacationSent(ctx, opts.Username, opts.HomeDir, handle, sender)
 	if err != nil {
 		return fmt.Errorf("sieve/sender: vacation dedup lookup: %w", err)
 	}
@@ -64,9 +67,16 @@ func (s *Sender) sendVacation(
 		return nil
 	}
 
-	from := oneLine(resp.From)
+	from := ownFrom(opts, oneLine(resp.From), "vacation")
 	if from == "" {
-		from = (&mail.Address{Address: replyFrom}).String()
+		// The default is the address the message came to, which :addresses
+		// or an alias of another domain can make another mailbox's: it is
+		// held to the same rule, and the login stands in for it (#2748).
+		from = ownFrom(opts, replyFrom, "vacation_default")
+		if from == "" {
+			from = opts.Username
+		}
+		from = (&mail.Address{Address: from}).String()
 	}
 	subject := oneLine(resp.Subject)
 	if !resp.SubjectGiven {
@@ -87,7 +97,7 @@ func (s *Sender) sendVacation(
 	}
 
 	if period := s.vacationPeriod(resp); period > 0 {
-		if err := store.MarkVacationSent(ctx, opts.Username, opts.HomeDir, resp.Handle, sender, period); err != nil {
+		if err := store.MarkVacationSent(ctx, opts.Username, opts.HomeDir, handle, sender, period); err != nil {
 			slog.Warn("sieve/sender: vacation dedup mark failed", "user", opts.Username, "err", err)
 		}
 	}
@@ -300,4 +310,39 @@ func oneLine(s string) string {
 
 func crlf(s string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\n", "\r\n")
+}
+
+// vacationHandle is the key of the already-answered mark: the interpreter's
+// handle, which is the script's :handle or, without one, its own arguments as
+// written (RFC 5230 4.7). Hashed, because a reason can be long and both stores
+// key on it.
+func vacationHandle(r interp.VacationResponse) string {
+	sum := sha256.Sum256([]byte(r.Handle))
+	return "h-" + hex.EncodeToString(sum[:16])
+}
+
+// ownFrom is the script's :from when it is the login or one of the userdb
+// identity_aliases, the set JMAP offers; else "" for the default (#2748).
+// Nothing from the envelope counts: the sending side sets the recipient and
+// ORCPT, and an envelope alias of another domain is not an address the user
+// may send as (decision 2026-11-06). The outbound signer signs by the From
+// domain, so another address would carry a valid signature of a domain the
+// user does not hold. The reference checks the syntax only.
+func ownFrom(opts FilterOptions, from, action string) string {
+	if from == "" {
+		return ""
+	}
+	addr := from
+	if a, err := mail.ParseAddress(from); err == nil {
+		addr = a.Address
+	}
+	for _, own := range append([]string{opts.Username}, opts.IdentityAliases...) {
+		if own != "" && strings.Contains(own, "@") && strings.EqualFold(addr, own) {
+			return from
+		}
+	}
+	metricFromRefused.WithLabelValues(action).Inc()
+	slog.Debug("sieve/sender: the From would not be the user's address, another is used",
+		"user", opts.Username, "action", action, "from", addr)
+	return ""
 }

@@ -120,8 +120,12 @@ type FilterOptions struct {
 	EnvTo    string
 	// OrigRcpt is the recipient as first given (LMTP ORCPT), when known.
 	OrigRcpt string
-	AuthUser string
-	MsgRaw   []byte
+	// IdentityAliases are the userdb identity_aliases: the addresses besides
+	// the login the user may send as, the set JMAP offers. A script's :from
+	// must be one of them or the login (ownFrom).
+	IdentityAliases []string
+	AuthUser        string
+	MsgRaw          []byte
 	// FolderExists is called by the mailboxexists Sieve test (RFC 5490).
 	FolderExists func(ctx context.Context, folder string) (bool, error)
 	// MailboxByID resolves a MAILBOXID (RFC 8474 objectid) to the folder name

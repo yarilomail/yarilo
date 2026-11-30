@@ -60,8 +60,11 @@ func TestVacationReply(t *testing.T) {
 		{name: "not addressed to the user (§4.5)", headers: "From: bob@ext.test\r\nTo: list@ext.test\r\nSubject: Hello\r\n"},
 		{name: "the user in Cc", headers: "From: bob@ext.test\r\nTo: x@ext.test\r\nCc: Someone <U@Example.com>\r\nSubject: Hello\r\n", sent: true},
 		{name: "the user in Resent-To", headers: "From: bob@ext.test\r\nTo: x@ext.test\r\nResent-To: u@example.com\r\nSubject: Hello\r\n", sent: true},
-		{name: ":addresses in To, the reply is from it", headers: "From: bob@ext.test\r\nTo: alias@example.com\r\nSubject: Hello\r\n",
-			resp: interp.VacationResponse{Addresses: []string{"alias@example.com"}}, sent: true, has: []string{"From: <alias@example.com>\r\n"}},
+		// :addresses decides that the message is the user's, not whom the reply
+		// is from: an address that is not the login or an identity alias gives
+		// way to the login (#2748).
+		{name: ":addresses in To: answered, from the login", headers: "From: bob@ext.test\r\nTo: alias@example.com\r\nSubject: Hello\r\n",
+			resp: interp.VacationResponse{Addresses: []string{"alias@example.com"}}, sent: true, has: []string{"From: <u@example.com>\r\n"}},
 		{name: "check_recipient off replies to any message", cfg: func(c *config.SieveConfig) { c.VacationCheckRecipient = false },
 			headers: "From: bob@ext.test\r\nTo: list@ext.test\r\nSubject: Hello\r\n", sent: true, has: []string{"From: <u@example.com>\r\n"}},
 		{name: "not to the user's own address (§4.6)", envFrom: user, headers: base},
@@ -83,9 +86,9 @@ func TestVacationReply(t *testing.T) {
 		{name: "a sender merely containing owner is answered", envFrom: "theowner-x@ext.test", headers: base, sent: true},
 		{name: "not to an address of :addresses, whatever its case", envFrom: "Alias@Example.com", headers: base,
 			resp: interp.VacationResponse{Addresses: []string{"alias@example.com"}}},
-		{name: "the original recipient counts with use_original_recipient", cfg: func(c *config.SieveConfig) { c.VacationUseOriginalRecipient = true },
+		{name: "the original recipient counts with use_original_recipient; the reply is from the login", cfg: func(c *config.SieveConfig) { c.VacationUseOriginalRecipient = true },
 			orig: "first@example.com", headers: "From: bob@ext.test\r\nTo: first@example.com\r\nSubject: Hello\r\n", sent: true,
-			has: []string{"From: <first@example.com>\r\n"}},
+			has: []string{"From: <u@example.com>\r\n"}},
 		{name: "the original recipient ignored without it", orig: "first@example.com",
 			headers: "From: bob@ext.test\r\nTo: first@example.com\r\nSubject: Hello\r\n"},
 		{name: "a plain body gets text/plain", headers: base, resp: interp.VacationResponse{Body: "away\n"}, sent: true,
