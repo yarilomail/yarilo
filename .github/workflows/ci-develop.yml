@@ -82,6 +82,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      # The keyless cosign signature of the develop chart is issued for this workflow's identity.
+      id-token: write
 
     steps:
       - name: Checkout
@@ -217,6 +219,38 @@ jobs:
             push "$tag"
             echo "$tag $(docker inspect --format '{{join .RepoDigests " "}}' "$tag")"
           done
+
+      ## Every develop chart is published and signed as a release chart is, so
+      ## the signing step has run long before a release depends on it. A
+      ## repository of its own: Artifact Hub indexes charts/yarilo only.
+      - name: Set up Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+        with:
+          ## Same pin as the lint job in gate.yml.
+          version: v3.19.0
+
+      - name: Set up ORAS
+        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6
+
+      - name: Push and sign the develop chart
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          CHART="ghcr.io/${GITHUB_REPOSITORY_OWNER}/charts-dev/yarilo"
+          VERSION="${{ steps.version.outputs.chart_version }}"
+          echo "${GH_TOKEN}" | helm registry login ghcr.io --username "${{ github.actor }}" --password-stdin
+          echo "${GH_TOKEN}" | cosign login ghcr.io --username "${{ github.actor }}" --password-stdin
+          echo "${GH_TOKEN}" | oras login ghcr.io --username "${{ github.actor }}" --password-stdin
+          if ! helm show chart "oci://${CHART}" --version "${VERSION}" >/dev/null 2>&1; then
+            helm package helm --destination "${RUNNER_TEMP}/chart"
+            helm push "${RUNNER_TEMP}/chart/yarilo-${VERSION}.tgz" "oci://ghcr.io/${GITHUB_REPOSITORY_OWNER}/charts-dev"
+          fi
+          hack/release/sign-chart.sh "${CHART}" "${VERSION}" ci-develop.yml
 
   ## Exported to the docs repo's settings-export branch, which its PR check reads.
   settings:
