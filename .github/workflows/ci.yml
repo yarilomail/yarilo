@@ -82,6 +82,8 @@ jobs:
     permissions:
       contents: write
       packages: write
+      # The keyless cosign signature of the chart is issued for this workflow's identity.
+      id-token: write
 
     steps:
       - name: Checkout
@@ -335,14 +337,31 @@ jobs:
           helm package helm --destination "${RUNNER_TEMP}/chart"
           helm push "${RUNNER_TEMP}/chart/yarilo-${VERSION}.tgz" "${CHART_REPO}"
 
-      ## Artifact Hub reads an OCI repository's metadata from its
-      ## `artifacthub.io` tag; the repositoryID in it earns the Verified
-      ## Publisher label. Metadata only, so re-pushing it on every release is
-      ## harmless.
       - name: Set up ORAS
         if: steps.version.outputs.is_release == 'true'
         uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
 
+      - name: Install cosign
+        if: steps.version.outputs.is_release == 'true'
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6
+
+      ## Artifact Hub marks the chart Signed from this signature.
+      - name: Sign the Helm chart
+        if: steps.version.outputs.is_release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "${GH_TOKEN}" | cosign login ghcr.io --username "${{ github.actor }}" --password-stdin
+          echo "${GH_TOKEN}" | oras login ghcr.io --username "${{ github.actor }}" --password-stdin
+          hack/release/sign-chart.sh "ghcr.io/${GITHUB_REPOSITORY_OWNER}/charts/yarilo" \
+            "${{ steps.version.outputs.chart_version }}" ci.yml
+
+      ## Artifact Hub reads an OCI repository's metadata from its
+      ## `artifacthub.io` tag; the repositoryID in it earns the Verified
+      ## Publisher label. Metadata only, so re-pushing it on every release is
+      ## harmless.
       - name: Push Artifact Hub repository metadata
         if: steps.version.outputs.is_release == 'true'
         env:
