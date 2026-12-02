@@ -9,6 +9,12 @@
 # The stand has 150 test users (u1-u150, d00001-d00003), so a row over the cap
 # runs on a release deployed with a lower one.
 #
+# A round takes minutes, one kubectl exec a user. An index idle longer than
+# mail_index_keep_idle is closed by its time whatever the caps, and the second
+# round would measure that instead: deploy the arm with a keep_idle longer than
+# a round. The script prints each round's length beside the settings and stops,
+# saying why, when a round outlasts keep_idle.
+#
 # Usage:
 #   KUBECONFIG=~/.kube/sbox.yaml bash hack/stand/lmtp-keep-spread.sh <label> <out-dir>
 
@@ -63,11 +69,20 @@ image=$(k -n "$NS" get pod yarilo-backend-0 -o jsonpath='{.spec.containers[0].im
 keep=$(helm -n "$NS" get values yarilo -a -o json 2>/dev/null |
   awk 'match($0, /"mail_index_keep_[a-z]+":[0-9]+/) { while (match($0, /"mail_index_keep_[a-z]+":[0-9]+/)) { printf "%s ", substr($0, RSTART + 1, RLENGTH - 1); $0 = substr($0, RSTART + RLENGTH) } }' | tr -d '"')
 echo "== $LABEL $image, $(users | wc -l) users, ${keep:-keep settings unread}" | tee "$L"
+idle=$(printf '%s\n' $keep | awk -F: '$1 == "mail_index_keep_idle" { print $2 }')
+[ -n "$idle" ] || { echo "lmtp-keep-spread: the release's mail_index_keep_idle cannot be read" >&2; exit 1; }
 state before
 for round in 1 2; do
+  t0=$(date +%s)
   for u in $(users); do
     bash "$HERE/lmtp-rate.sh" "$NS" yarilo-backend-0 yarilo-imap yarilo-lmtp-login 24 "$u" 2 > /dev/null 2>&1 ||
       echo "lmtp-keep-spread: $u round $round failed" >&2
   done
+  secs=$(($(date +%s) - t0))
+  echo "== $LABEL round $round took ${secs}s, mail_index_keep_idle ${idle}s" | tee -a "$L"
+  if [ "$round" -eq 1 ] && [ "$secs" -ge "$idle" ]; then
+    echo "lmtp-keep-spread: round 1 took ${secs}s, not less than mail_index_keep_idle ${idle}s: the first users' indexes are closed by their time before round 2 reaches them, so round 2 would measure the timeout, not the caps; deploy the arm with a longer mail_index_keep_idle" | tee -a "$L" >&2
+    exit 1
+  fi
   state "after-round-$round"
 done
