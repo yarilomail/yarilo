@@ -16,6 +16,7 @@ import (
 
 	goSmtp "github.com/emersion/go-smtp"
 
+	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 	"github.com/yarilomail/yarilo/v2/internal/loginproto"
 	"github.com/yarilomail/yarilo/v2/internal/quotawarn"
 	"github.com/yarilomail/yarilo/v2/internal/sieve"
@@ -67,6 +68,11 @@ type Options struct {
 	// (nil, nil) = user not found → 550; (nil, err) = transient → 451.
 	// Nil skips the check (unit tests / director-only nodes).
 	UserdbLookup func(ctx context.Context, username string) (*mailbox.UserInfo, error)
+
+	// ResolveUserdb turns a userdb record yarilo-auth returned with a
+	// recipient's token into the recipient's storage config, as UserdbLookup
+	// does with its own. Nil keeps the resolver's defaults and the home.
+	ResolveUserdb func(username string, ui *protocol.UserInfo) *mailbox.UserInfo
 
 	// QuotaEngine enables quota enforcement on delivery: over-quota messages
 	// are rejected with 452 4.2.2. Usage is summed from the recipient's index.
@@ -350,41 +356,45 @@ func (s *session) rcptLocal(to, token string) (err error) {
 	// Done before opening the mailbox so Home and QuotaRules are correct.
 	var userInfo *mailbox.UserInfo
 	phase := time.Now()
-	if s.opts.UserdbLookup != nil {
+	switch {
+	case s.tokens != nil:
+		// The recipient's own token admits it, its warden session owns the
+		// recipient's locks, and the userdb record comes back in the same
+		// exchange with yarilo-auth (#2724). One that fails later is retired
+		// at once.
+		ui, sessionID, admitted, rerr := s.rcptByToken(to, user, token, resolver)
+		observeRcptPhase(rcptPhaseToken, phase)
+		if admitted {
+			defer func() {
+				if err != nil {
+					s.tokens.retire(to)
+				}
+			}()
+		}
+		if rerr != nil {
+			return rerr
+		}
+		ui.SessionID = sessionID
+		userInfo = ui
+	case s.opts.UserdbLookup != nil:
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		ui, cherr := s.opts.UserdbLookup(ctx, user)
 		cancel()
 		observeRcptPhase(rcptPhaseUserdb, phase)
 		if cherr != nil {
 			slog.Error("lmtp: userdb lookup failed", "user", user, "err", cherr)
-			return &goSmtp.SMTPError{Code: 451, EnhancedCode: goSmtp.EnhancedCode{4, 3, 0}, Message: "Temporary user lookup error"}
+			return errUserLookupTemp
 		}
 		if ui == nil {
-			return &goSmtp.SMTPError{Code: 550, EnhancedCode: goSmtp.EnhancedCode{5, 1, 1}, Message: "No such user here"}
+			return errNoSuchUser
 		}
 		userInfo = ui
-	} else {
+	default:
 		ui, err := resolver.UserInfo(user, "")
 		if err != nil {
-			return &goSmtp.SMTPError{Code: 550, EnhancedCode: goSmtp.EnhancedCode{5, 1, 1}, Message: "No such user here"}
+			return errNoSuchUser
 		}
 		userInfo = ui
-	}
-	if s.tokens != nil {
-		// The recipient's own token admits it, and its warden session owns
-		// the recipient's locks; one that fails later is retired at once.
-		phase = time.Now()
-		sessionID, verr := s.tokens.verify(to, userInfo.Username, token)
-		observeRcptPhase(rcptPhaseToken, phase)
-		if verr != nil {
-			return verr
-		}
-		defer func() {
-			if err != nil {
-				s.tokens.retire(to)
-			}
-		}()
-		userInfo.SessionID = sessionID
 	}
 	s.stampLockID(userInfo)
 	if s.rcptUserInfo == nil {

@@ -26,7 +26,10 @@
 #
 # Each RCPT phase is given as ms a recipient, in lmtp-login and on the backend
 # (lmtp_rcpt_phase_seconds), with yarilo-auth's own time for VERIFY beside the
-# backend's token phase (docs-internal#363).
+# backend's token phase (docs-internal#363). On a token connection the token
+# phase is the one exchange that also brings the userdb record, so no userdb
+# phase is shown there. The tokens retired at the end of each transaction are
+# a line of their own, beside yarilo-auth's time for a CONSUME.
 #
 # YARILO_LEG_PROFILE=<seconds> also takes a CPU profile of every backend's
 # yarilo-lmtp (:8083, pprof is on in the sandbox values) at the start of each
@@ -83,7 +86,7 @@ page() {
     # delivery, so only a failed read is an error, not an empty match.
     m=$(k -n "$NS" exec "$pod" -c yarilo-lmtp -- sh -c 'wget -qO- http://127.0.0.1:8083/metrics' 2>/dev/null) ||
       { echo "lmtp-leg: $pod does not answer on :8083/metrics" >&2; return 1; }
-    printf '%s\n' "$m" | { grep -E '^lmtp_(delivery|rcpt_phase)_seconds_(sum|count)' || true; } | sed "s/^/$pod /" >> "$1"
+    printf '%s\n' "$m" | { grep -E '^lmtp_(delivery|rcpt_phase|rcpt_token_retire)_seconds_(sum|count)' || true; } | sed "s/^/$pod /" >> "$1"
   done
   # yarilo-auth's own time for VERIFY, every replica: against the backend's
   # token phase it tells the server's work from waiting on the way to it.
@@ -92,7 +95,7 @@ page() {
     case "$p" in *-auth-*) ;; *) continue ;; esac
     m=$(k -n "$NS" exec "${p#pod/}" -- sh -c 'wget -qO- http://127.0.0.1:8080/metrics' 2>/dev/null) ||
       { echo "lmtp-leg: ${p#pod/} does not answer on :8080/metrics" >&2; return 1; }
-    printf '%s\n' "$m" | { grep -E '^yarilo_auth_request_seconds_(sum|count)\{.*verb="VERIFY"' || true; } | sed "s/^/AUTH ${p#pod/} /" >> "$1"
+    printf '%s\n' "$m" | { grep -E '^yarilo_auth_request_seconds_(sum|count)\{.*verb="(VERIFY|CONSUME)"' || true; } | sed "s/^/AUTH ${p#pod/} /" >> "$1"
   done
   # yarilo-lmtp's cgroup as it stands at the read, from the container itself:
   # cpu.stat (nr_periods, nr_throttled, throttled_usec) and cpu.max, whose
@@ -155,8 +158,9 @@ row() {
       match($2, /phase="[^"]*"/); ph = substr($2, RSTART + 7, RLENGTH - 8)
       add("br " ph ($2 ~ /_sum\{/ ? " s" : " n"), $3)
     }
-    $1 == "AUTH" && $3 ~ /^yarilo_auth_request_seconds_sum\{/ { add("av s", $4) }
-    $1 == "AUTH" && $3 ~ /^yarilo_auth_request_seconds_count\{/ { add("av n", $4) }
+    $1 == "AUTH" && $3 ~ /verb="VERIFY"/ { add($3 ~ /_sum\{/ ? "av s" : "av n", $4) }
+    $1 == "AUTH" && $3 ~ /verb="CONSUME"/ { add($3 ~ /_sum\{/ ? "ac s" : "ac n", $4) }
+    $2 ~ /^lmtp_rcpt_token_retire_seconds_(sum|count)/ { add($2 ~ /_sum/ ? "rt s" : "rt n", $3) }
     /^yarilo_lmtp_login_backend_phase_seconds_(sum|count)\{/ {
       match($0, /phase="[^"]*"/); ph = substr($0, RSTART + 7, RLENGTH - 8)
       add(ph ($0 ~ /_sum\{/ ? "_s" : "_n"), $2)
@@ -193,6 +197,9 @@ row() {
         if (out != "") printf "  %s RCPT, ms a recipient: %s\n", (side == 1 ? "lmtp-login" : "backend"), substr(out, 3)
       }
       if (d["av n"] > 0) printf "  yarilo-auth VERIFY on the server: %.2f ms a request (%d requests)\n", d["av s"] * 1000 / d["av n"], d["av n"]
+      # The tokens of a transaction, retired at its end all at
+      # once, beside the time yarilo-auth takes for one CONSUME.
+      if (d["rt n"] > 0) printf "  backend token retire: %.2f ms a transaction (%d); yarilo-auth CONSUME on the server %.2f ms a request (%d)\n", d["rt s"] * 1000 / d["rt n"], d["rt n"], d["ac s"] * 1000 / (d["ac n"] + (d["ac n"] == 0)), d["ac n"]
       t = d["res"] + d["full"]; share = 0
       if (t > 0) share = 100 * d["res"] / t
       printf "  TLS handshakes %d, resumed %d (%.0f %%)\n", t, d["res"], share

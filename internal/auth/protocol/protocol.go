@@ -1233,7 +1233,18 @@ func (s *Server) handleConn(conn net.Conn) {
 				live.drop(fields[1])
 			}
 		case "CONSUME":
-			s.handleConsume(sc, fields)
+			// Under the same bound as VERIFY: a delivery retires all its
+			// recipients' tokens at once, and they must not queue behind
+			// each other on this connection (#2724).
+			args := fields
+			sem <- struct{}{}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer func() { <-sem }()
+				start := time.Now()
+				observeRequest("CONSUME", s.handleConsume(sc, args), start)
+			}()
 		}
 	}
 }
@@ -1572,32 +1583,46 @@ func (s *Server) authenticatePassword(conn net.Conn, id, service, remoteIP, loca
 
 // handleConsume retires the token of a session that opened, CONSUME\t<id>\t<token>
 // → OK or FAIL\t<id>; FAIL: it was gone, maybe into another session (#2259).
-func (s *Server) handleConsume(conn net.Conn, fields []string) {
+// The metric result label is returned.
+func (s *Server) handleConsume(conn net.Conn, fields []string) string {
 	if len(fields) < 3 {
 		if len(fields) >= 2 {
 			fmt.Fprintf(conn, "FAIL\t%s\n", fields[1])
 		}
-		return
+		return "bad_request"
 	}
 	if s.tokenStore == nil || !s.tokenStore.Consume(fields[2]) {
 		fmt.Fprintf(conn, "FAIL\t%s\n", fields[1])
-		return
+		return "fail"
 	}
 	fmt.Fprintf(conn, "OK\t%s\n", fields[1])
+	return "ok"
 }
 
 // handleVerify processes a VERIFY command from a backend pod.
 //
 // Wire format:
 //
-//	VERIFY\t<id>\t<token>\tuser=<username>\tsession=<sessionID>\n
+//	VERIFY\t<id>\t<token>\tuser=<username>\tsession=<sessionID>[\tuserdb=<service>]\n
 //	→ OK\t<id>\tuser=<username>\tsession=<sessionID>\tservice=<service>\n
 //	→ FAIL\t<id>\n
 //
 // The token stays valid until CONSUME retires it or its TTL ends (#2259); a
-// user= or session= that does not match the stored token is a FAIL.
-// The metric result label is returned for the caller to observe, mirroring
-// handleAuth.
+// user= or session= that does not match the stored token is a FAIL. The
+// claimed user is put through auth_username_format first, as SESSION put the
+// user it issued the token to.
+//
+// With userdb=, a delivery asks for the recipient's userdb record in the same
+// exchange: once the token holds, the token's user is looked up on behalf of
+// that service, and the reply carries the record after a userdb=yes marker:
+//
+//	→ OK\t<id>\tuser=<username>\tsession=<sessionID>\tservice=<service>\tuserdb=yes[\t<field>=<value>...]\n
+//	→ NOTFOUND\t<id>\n                  the userdb does not know the user
+//	→ FAIL\t<id>\treason=userdb: <why>\n  the userdb could not answer
+//
+// The token is checked before the userdb is asked, so a bad token learns
+// nothing about the user. The metric result label is returned for the caller
+// to observe, mirroring handleAuth.
 func (s *Server) handleVerify(conn net.Conn, fields []string) string {
 	if len(fields) < 3 {
 		if len(fields) >= 2 {
@@ -1608,13 +1633,17 @@ func (s *Server) handleVerify(conn net.Conn, fields []string) string {
 	id := fields[1]
 	tok := fields[2]
 
-	var claimedUser, claimedSession string
+	var claimedUser, claimedSession, userdbService string
+	withUserdb := false
 	for _, f := range fields[3:] {
 		switch {
 		case strings.HasPrefix(f, "user="):
-			claimedUser = f[len("user="):]
+			claimedUser = canonicalUser(s.usernameFormat, f[len("user="):])
 		case strings.HasPrefix(f, "session="):
 			claimedSession = f[len("session="):]
+		case strings.HasPrefix(f, "userdb="):
+			withUserdb = true
+			userdbService = f[len("userdb="):]
 		}
 	}
 
@@ -1638,8 +1667,38 @@ func (s *Server) handleVerify(conn net.Conn, fields []string) string {
 		fmt.Fprintf(conn, "FAIL\t%s\n", id)
 		return "fail"
 	}
-	slog.Info("auth: verify ok", "user", username, "session", sessionID)
-	fmt.Fprintf(conn, "OK\t%s\tuser=%s\tsession=%s\tservice=%s\n", id, username, sessionID, service)
+	if !withUserdb {
+		slog.Info("auth: verify ok", "user", username, "session", sessionID)
+		fmt.Fprintf(conn, "OK\t%s\tuser=%s\tsession=%s\tservice=%s\n", id, username, sessionID, service)
+		return "ok"
+	}
+	return s.verifyUserdb(conn, id, username, sessionID, service, userdbService)
+}
+
+// verifyUserdb answers a VERIFY whose token held and which asked for the
+// user's userdb record too.
+func (s *Server) verifyUserdb(conn net.Conn, id, username, sessionID, service, userdbService string) string {
+	if s.userdb == nil {
+		fmt.Fprintf(conn, "FAIL\t%s\treason=userdb: not configured\n", id)
+		return "userdb_error"
+	}
+	ui, err := LookupUserdb(s.userdb, username, sqlvars.Vars{Service: userdbService})
+	if err != nil {
+		slog.Warn("auth: verify: userdb lookup failed", "user", username, "err", err)
+		fmt.Fprintf(conn, "FAIL\t%s\treason=%s\n", id, escapeReason("userdb: "+err.Error()))
+		return "userdb_error"
+	}
+	if ui == nil {
+		fmt.Fprintf(conn, "NOTFOUND\t%s\n", id)
+		return "notfound"
+	}
+	expandUserMailPaths(ui, s.defaultMailPath, s.defaultInboxPath)
+	reply := fmt.Sprintf("OK\t%s\tuser=%s\tsession=%s\tservice=%s\tuserdb=yes", id, username, sessionID, service)
+	if out := marshalUserInfo(ui); out != "" {
+		reply += "\t" + out
+	}
+	slog.Info("auth: verify ok", "user", username, "session", sessionID, "userdb", true)
+	fmt.Fprintf(conn, "%s\n", reply)
 	return "ok"
 }
 

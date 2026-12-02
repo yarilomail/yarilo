@@ -1,6 +1,7 @@
 package lmtp
 
 import (
+	"errors"
 	"log/slog"
 	"sync"
 	"sync/atomic"
@@ -10,7 +11,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
+	authclient "github.com/yarilomail/yarilo/v2/internal/auth/client"
 	"github.com/yarilomail/yarilo/v2/internal/loginproto"
+	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
 // A connection from lmtp-login proves nothing at its preamble: each recipient
@@ -35,6 +38,12 @@ var metricRcptTokenRefused = promauto.NewCounterVec(prometheus.CounterOpts{
 	Name: "lmtp_rcpt_token_refused_total",
 	Help: "Recipients refused for their session token, by reason: missing, reused within the transaction, or not verified.",
 }, []string{"reason"})
+
+var metricRcptTokenRetire = promauto.NewHistogram(prometheus.HistogramOpts{
+	Name:    "lmtp_rcpt_token_retire_seconds",
+	Help:    "Duration of retiring a transaction's recipient tokens with yarilo-auth at its end, all of them at once.",
+	Buckets: rcptPhaseBuckets,
+})
 
 var metricUnprovenClosed = promauto.NewCounterVec(prometheus.CounterOpts{
 	Name: "lmtp_unproven_connections_closed_total",
@@ -84,65 +93,150 @@ func (t *rcptTokens) refuse(reason string) error {
 	return &goSmtp.SMTPError{Code: 550, EnhancedCode: goSmtp.EnhancedCode{5, 7, 1}, Message: "Recipient not authorized"}
 }
 
-// verify admits rcpt for user by token, and returns the warden session the
-// token is bound to.
-func (t *rcptTokens) verify(rcpt, user, token string) (string, error) {
+// verify admits rcpt for user by token, and returns what yarilo-auth answered
+// in the same exchange: the warden session the token is bound to and the
+// user's userdb record. A token that does not hold is refused here; once it
+// held, the recipient is admitted and its token pending, so a recipient the
+// userdb then refuses has its token retired with the rest of its failure.
+func (t *rcptTokens) verify(rcpt, user, token string) (*authclient.Verified, error) {
 	if token == "" {
-		return "", t.refuse("missing")
+		return nil, t.refuse("missing")
 	}
 	t.mu.Lock()
 	for _, p := range t.pending {
 		if p == token {
 			t.mu.Unlock()
-			return "", t.refuse("reused")
+			return nil, t.refuse("reused")
 		}
 	}
 	t.mu.Unlock()
-	sessionID, err := t.pre.VerifyRecipient(token, user)
-	if err != nil {
+	v, err := t.pre.VerifyRecipient(token, user)
+	switch held, refused := tokenHeld(err); {
+	case refused:
 		slog.Info("lmtp: recipient token refused", "rcpt", rcpt, "user", user, "err", err)
-		return "", t.refuse("invalid")
+		return nil, t.refuse("invalid")
+	case !held:
+		// yarilo-auth not reached or not answering: the token is untested.
+		return nil, err
 	}
 	t.mu.Lock()
 	if t.pending == nil {
 		t.pending = map[string]string{}
 	}
-	if old, ok := t.pending[rcpt]; ok {
-		t.retireLocked(rcpt, old)
-	}
+	old, replaced := t.pending[rcpt]
 	t.pending[rcpt] = token
 	t.admitted = true
 	t.mu.Unlock()
-	return sessionID, nil
+	if replaced {
+		t.send(map[string]string{rcpt: old})
+	}
+	return v, err
+}
+
+// tokenHeld sorts a VerifyRecipient result: held when the token held,
+// whatever the userdb then said; refused when the token did not hold. Neither
+// is a yarilo-auth that could not be asked or did not answer.
+func tokenHeld(err error) (held, refused bool) {
+	var ue *authclient.UserdbError
+	switch {
+	case err == nil, errors.Is(err, authclient.ErrUserNotFound), errors.As(err, &ue),
+		errors.Is(err, authclient.ErrNoUserdbRecord):
+		return true, false
+	case errors.Is(err, authclient.ErrAuthFailed), errors.Is(err, loginproto.ErrRecipientService):
+		return false, true
+	}
+	return false, false
 }
 
 // retire retires rcpt's token, if one is pending.
 func (t *rcptTokens) retire(rcpt string) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	if tok, ok := t.pending[rcpt]; ok {
-		t.retireLocked(rcpt, tok)
+	tok, ok := t.pending[rcpt]
+	delete(t.pending, rcpt)
+	t.mu.Unlock()
+	if ok {
+		t.send(map[string]string{rcpt: tok})
 	}
 }
 
-// retireAll retires every pending token.
+// retireAll retires every pending token, all at once, and returns when
+// yarilo-auth has answered each.
 func (t *rcptTokens) retireAll() {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	for rcpt, tok := range t.pending {
-		t.retireLocked(rcpt, tok)
+	out := t.pending
+	t.pending = nil
+	t.mu.Unlock()
+	if len(out) == 0 {
+		return
 	}
+	start := time.Now()
+	t.send(out)
+	metricRcptTokenRetire.Observe(time.Since(start).Seconds())
 }
 
-func (t *rcptTokens) retireLocked(rcpt, tok string) {
-	delete(t.pending, rcpt)
-	if err := t.pre.RetireRecipient(tok); err != nil {
-		slog.Warn("lmtp: recipient token not retired", "rcpt", rcpt, "err", err)
+// send retires toks with yarilo-auth, outside t.mu: a session's lock is never
+// held across a round trip. The requests go together on the multiplexed
+// connection and send waits for every answer.
+func (t *rcptTokens) send(toks map[string]string) {
+	var wg sync.WaitGroup
+	for rcpt, tok := range toks {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := t.pre.RetireRecipient(tok); err != nil {
+				slog.Warn("lmtp: recipient token not retired", "rcpt", rcpt, "err", err)
+			}
+		}()
 	}
+	wg.Wait()
 }
 
 // close retires what is left and stops the idle timer.
 func (t *rcptTokens) close() {
 	t.idle.Stop()
 	t.retireAll()
+}
+
+var (
+	errNoSuchUser     = &goSmtp.SMTPError{Code: 550, EnhancedCode: goSmtp.EnhancedCode{5, 1, 1}, Message: "No such user here"}
+	errUserLookupTemp = &goSmtp.SMTPError{Code: 451, EnhancedCode: goSmtp.EnhancedCode{4, 3, 0}, Message: "Temporary user lookup error"}
+)
+
+// rcptByToken admits a recipient by its token and resolves its storage config
+// from the userdb record yarilo-auth returned in the same exchange. admitted
+// says the token held, so the caller retires it if the recipient fails.
+//
+// The mailbox and its locks are named by the user yarilo-auth returned, the
+// one its userdb was asked for; the address's own spelling only had the
+// token checked against it.
+func (s *session) rcptByToken(to, user, token string, resolver *mailbox.Resolver) (ui *mailbox.UserInfo, sessionID string, admitted bool, err error) {
+	v, verr := s.tokens.verify(to, user, token)
+	held, _ := tokenHeld(verr)
+	var serr *goSmtp.SMTPError
+	switch {
+	case errors.As(verr, &serr):
+		// Refused for its token; counted and logged by verify.
+		return nil, "", false, verr
+	case !held:
+		slog.Error("lmtp: recipient token not checked: yarilo-auth did not answer", "rcpt", to, "err", verr)
+		return nil, "", false, errUserLookupTemp
+	case errors.Is(verr, authclient.ErrUserNotFound):
+		return nil, "", true, errNoSuchUser
+	case errors.Is(verr, authclient.ErrNoUserdbRecord):
+		slog.Error("lmtp: yarilo-auth answered the recipient's token without its userdb record; it predates single-exchange delivery",
+			"rcpt", to, "user", user)
+		return nil, "", true, errUserLookupTemp
+	case verr != nil:
+		slog.Error("lmtp: userdb lookup failed", "user", user, "err", verr)
+		return nil, "", true, errUserLookupTemp
+	}
+	if s.opts.ResolveUserdb != nil {
+		ui = s.opts.ResolveUserdb(v.Username, v.Userdb)
+	} else if mbi, rerr := resolver.UserInfo(v.Username, v.Userdb.Home); rerr == nil {
+		ui = mbi
+	}
+	if ui == nil {
+		return nil, "", true, errNoSuchUser
+	}
+	return ui, v.SessionID, true, nil
 }
