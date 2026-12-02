@@ -533,13 +533,10 @@ unset MASTER_PW
 if ! kubectl -n "$RELAY_NS" --request-timeout=60s get deploy relay-fwd-out >/dev/null 2>&1; then
   verdict "SRS domain is the forwarder's seal domain" skip "no relay-fwd-out in $RELAY_NS"
 else
-  # srs-milter-fwd rewrites the forwards; relay-postsrsd did before it.
-  srs=""
-  for dep in srs-milter-fwd relay-postsrsd; do
-    srs=$(kubectl -n "$RELAY_NS" --request-timeout=60s get deploy "$dep" \
-      -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="SRS_DOMAIN")].value}' 2>/dev/null || true)
-    [ -n "$srs" ] && break
-  done
+  # relay-fwd-out's own SRS domain: the one its srs-milter rewrites into and
+  # it is the MX of.
+  srs=$(kubectl -n "$RELAY_NS" --request-timeout=60s get deploy relay-fwd-out \
+    -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="SRS_DOMAIN")].value}' 2>/dev/null || true)
   seal=$(kubectl -n "$RELAY_NS" --request-timeout=60s get deploy arc-milter \
     -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="SEAL_DOMAIN")].value}' 2>/dev/null || true)
   judged=$(srs_judge "$srs" "$seal")
