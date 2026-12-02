@@ -142,7 +142,10 @@ func TestORCPTThroughTheSession(t *testing.T) {
 	if err := s.LMTPData(strings.NewReader("Subject: x\r\n\r\nb\r\n"), status); err != nil {
 		t.Fatal(err)
 	}
-	if got := <-rcpt; got != "RCPT TO:<u@example.com> ORCPT=RFC822;first@example.com" {
+	// The recipient's token follows ORCPT; its value is the auth server's.
+	got := <-rcpt
+	head, tok, _ := strings.Cut(got, " "+loginproto.RcptTokenParam+"=")
+	if head != "RCPT TO:<u@example.com> ORCPT=RFC822;first@example.com" || tok == "" {
 		t.Errorf("backend got %q (status %v)", got, status)
 	}
 }

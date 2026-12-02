@@ -6,9 +6,11 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	authclient "github.com/yarilomail/yarilo/v2/internal/auth/client"
@@ -58,7 +60,58 @@ type PreambleConn struct {
 	br            *bufio.Reader
 	consume       func()
 	consumeOnce   sync.Once
+
+	// rcpt is set on a listener with RecipientTokens: the connection proved
+	// nothing at the preamble, and each recipient brings its own token.
+	rcpt *PreambleListener
+	// readsEnded makes every later Read report EOF; see EndReads.
+	readsEnded atomic.Bool
 }
+
+// RecipientTokens reports whether this connection's recipients each carry
+// their own token (RcptTokenParam) instead of the preamble carrying one.
+func (c *PreambleConn) RecipientTokens() bool { return c.rcpt != nil }
+
+// VerifyRecipient checks a recipient's token with yarilo-auth: it must be
+// live, issued to user, and for the listener's service. It returns the warden
+// session the token is bound to. Neither the token nor its value reaches the
+// error.
+func (c *PreambleConn) VerifyRecipient(token, user string) (string, error) {
+	if c.rcpt == nil {
+		return "", errors.New("loginproto: connection does not take recipient tokens")
+	}
+	cl, err := c.rcpt.authClient()
+	if err != nil {
+		return "", fmt.Errorf("auth dial: %w", err)
+	}
+	got, sessionID, service, err := cl.Verify(token, user, "")
+	if err != nil {
+		return "", fmt.Errorf("token verify: %w", err)
+	}
+	if got != user {
+		return "", errors.New("token verify: user mismatch")
+	}
+	if !c.rcpt.serviceAccepted(service) {
+		return "", fmt.Errorf("token verify: service mismatch: got %q want %q", service, c.rcpt.ExpectedService)
+	}
+	return sessionID, nil
+}
+
+// RetireRecipient retires a recipient's token, so it admits nothing again.
+func (c *PreambleConn) RetireRecipient(token string) error {
+	if c.rcpt == nil {
+		return nil
+	}
+	cl, err := c.rcpt.authClient()
+	if err != nil {
+		return fmt.Errorf("auth dial: %w", err)
+	}
+	return cl.Consume(token)
+}
+
+// EndReads makes every later Read report EOF, so a server that has just
+// written its reply ends the session at its next read, the reply delivered.
+func (c *PreambleConn) EndReads() { c.readsEnded.Store(true) }
 
 // UnwrapPreambleConn walks a net.Conn wrapper chain (each wrapper exposing
 // Unwrap() net.Conn) to the underlying *PreambleConn, or nil if none. Servers
@@ -85,7 +138,12 @@ func (c *PreambleConn) RemoteAddr() net.Addr { return c.realAddr }
 
 // Read reads from the buffered reader (preserving any bytes already buffered
 // after the preamble line).
-func (c *PreambleConn) Read(b []byte) (int, error) { return c.br.Read(b) }
+func (c *PreambleConn) Read(b []byte) (int, error) {
+	if c.readsEnded.Load() {
+		return 0, io.EOF
+	}
+	return c.br.Read(b)
+}
 
 // Write retires the session's token once the first bytes reach the login: the
 // session is open, so the token may open no other (#2259).
@@ -141,6 +199,11 @@ type PreambleListener struct {
 	// session dial in mTLS, so the backend must terminate it here; otherwise the
 	// TLS ClientHello bytes are read as a preamble and every login fails.
 	TLSConfig *tls.Config
+	// RecipientTokens takes a preamble without USER and TOKEN: each recipient
+	// brings its own token on its RCPT (RcptTokenParam), checked with
+	// PreambleConn.VerifyRecipient. A preamble that still carries a token is
+	// refused, as is a userdb lookup at the preamble.
+	RecipientTokens bool
 
 	startOnce sync.Once
 	ready     chan acceptResult
@@ -381,6 +444,17 @@ func (l *PreambleListener) handshake(c net.Conn) (*PreambleConn, error) {
 	}
 
 	c.SetDeadline(time.Time{}) //nolint:errcheck
+
+	if l.RecipientTokens {
+		if pre.Token != "" || pre.User != "" {
+			return nil, errors.New("preamble carries a user on a listener that takes recipient tokens")
+		}
+		var realAddr net.Addr = c.RemoteAddr()
+		if ip := net.ParseIP(pre.Addr); ip != nil {
+			realAddr = &net.TCPAddr{IP: ip}
+		}
+		return &PreambleConn{Conn: c, SessionID: pre.SessionID, Service: l.ExpectedService, realAddr: realAddr, br: br, rcpt: l}, nil
+	}
 
 	authCl, err := l.authClient()
 	if err != nil {
