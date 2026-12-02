@@ -11,8 +11,6 @@ import (
 
 	goSmtp "github.com/emersion/go-smtp"
 	dto "github.com/prometheus/client_model/go"
-
-	"github.com/yarilomail/yarilo/v2/internal/loginproto"
 )
 
 func backendPhaseCount(t *testing.T, phase string) uint64 {
@@ -43,10 +41,17 @@ func phaseCounts(t *testing.T) map[string]uint64 {
 	return out
 }
 
+// deliverToBackend runs one message to one recipient on a fresh session's
+// connection to addr, and closes it.
+func deliverToBackend(addr, hostname, from, rcpt string, orcpt goSmtp.RcptOptions, data []byte, peerIP string, tlsCfg *tls.Config) error {
+	s := &session{opts: Options{Hostname: hostname, BackendTLS: tlsCfg}, peerIP: peerIP, from: from}
+	defer s.closeLinks()
+	return s.deliverGroup(addr, []rcptEntry{{to: rcpt, token: "t0ken", orcpt: orcpt, timeout: 5 * time.Second}}, data)[0]
+}
+
 func deliverOnce(addr string, tlsCfg *tls.Config) error {
-	return fanOutOne(addr, "test.local", "a@example.com", "u@example.com", goSmtp.RcptOptions{},
-		[]byte("Subject: x\r\n\r\nbody\r\n"), loginproto.Preamble{Addr: "127.0.0.1", User: "u@example.com"},
-		5*time.Second, tlsCfg)
+	return deliverToBackend(addr, "test.local", "a@example.com", "u@example.com", goSmtp.RcptOptions{},
+		[]byte("Subject: x\r\n\r\nbody\r\n"), "127.0.0.1", tlsCfg)
 }
 
 // One delivery observes each of the three backend phases once.

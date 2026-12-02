@@ -93,13 +93,12 @@ func TestASessionWhoseClientLeftStops(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ended := make(chan struct{})
-			sessionEnded = func() { close(ended) }
-			t.Cleanup(func() { sessionEnded = func() {} })
 
 			be, backendAddr := newGatedBackend(t, tc.leave)
 			proxyAddr := startLMTPLogin(t, testOpts(Options{
 				Hostname: "test.local", BackendAddr: backendAddr, AuthMasterAddr: startTestAuth(t),
 				WardenAddr: startTestWarden(t), ConcurrencyLimit: -1,
+				sessionEnded: func() { close(ended) },
 			}))
 			mta := dialMTA(t, proxyAddr)
 			mta.readCode(t, 220)

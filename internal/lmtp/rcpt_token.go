@@ -3,6 +3,7 @@ package lmtp
 import (
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	goSmtp "github.com/emersion/go-smtp"
@@ -25,8 +26,10 @@ import (
 const maxTokenRefusals = 3
 
 // unprovenIdle is how long a connection may stay open without one recipient
-// admitted by its token.
-var unprovenIdle = 10 * time.Second
+// admitted by its token. Atomic: a test shortens it while servers run.
+var unprovenIdle atomic.Int64
+
+func init() { unprovenIdle.Store(int64(10 * time.Second)) }
 
 var metricRcptTokenRefused = promauto.NewCounterVec(prometheus.CounterOpts{
 	Name: "lmtp_rcpt_token_refused_total",
@@ -51,13 +54,14 @@ type rcptTokens struct {
 
 func newRcptTokens(pre *loginproto.PreambleConn) *rcptTokens {
 	t := &rcptTokens{pre: pre}
-	t.idle = time.AfterFunc(unprovenIdle, func() {
+	idle := time.Duration(unprovenIdle.Load())
+	t.idle = time.AfterFunc(idle, func() {
 		t.mu.Lock()
 		admitted := t.admitted
 		t.mu.Unlock()
 		if !admitted {
 			metricUnprovenClosed.WithLabelValues("idle").Inc()
-			slog.Info("lmtp: closing a connection with no recipient admitted", "after", unprovenIdle)
+			slog.Info("lmtp: closing a connection with no recipient admitted", "after", idle)
 			pre.Close() //nolint:errcheck
 		}
 	})
