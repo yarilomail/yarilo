@@ -5,9 +5,13 @@ import "sync"
 // maxParallelDeliveries bounds how many recipients of one transaction are
 // delivered at once. lmtp-login sends every recipient a backend owns in one
 // transaction; delivered one after another, a message to five would take
-// five deliveries' time (#2724). Eight is above the recipients a message
-// usually has and below what one container at a 2-CPU limit runs well.
-const maxParallelDeliveries = 8
+// five deliveries' time (#2724). A delivery mostly waits, on the locks
+// service and on fsync, rather than computing: twenty at once under a 2-CPU
+// limit each took the time of one, with no throttling, so the bound is not
+// set by the CPU. It is there because lmtp_max_recipients defaults to no
+// limit, and an MTA decides how many recipients a transaction carries
+// (#2788).
+const maxParallelDeliveries = 32
 
 // deliverAll runs deliver for each recipient, at most maxParallelDeliveries
 // at once, and returns when all are done. A recipient named twice is
