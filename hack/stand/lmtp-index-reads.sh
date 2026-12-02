@@ -10,6 +10,13 @@
 # sdbox user's row under its own name, its folders made over IMAP; the row and
 # its mail are removed when the script ends, however it ends. 0 skips the row.
 #
+# YARILO_READS_PROFILE=<seconds> also takes a CPU profile of every backend's
+# yarilo-lmtp (:8083, pprof is on in the sandbox values) while the wide
+# account's messages are delivered, into <out-dir>/lmtp-<label>-<pod>.pprof:
+# where a folder's cost goes once the reads are gone (docs-internal#356).
+# Set YARILO_READS_WIDE_MSGS so the deliveries fill the window: at about 100 ms
+# a delivery to 200 folders, 300 messages fill 30 s.
+#
 # Usage:
 #   KUBECONFIG=~/.kube/sbox.yaml bash hack/stand/lmtp-index-reads.sh <label> <out-dir>
 #
@@ -26,6 +33,7 @@ MSGS="${YARILO_READS_MSGS:-300}"
 USERS="${YARILO_READS_USERS:-u49@d00001.test u99@d00002.test u149@d00003.test}"
 FOLDERS="${YARILO_READS_FOLDERS:-200}"
 WIDE_MSGS="${YARILO_READS_WIDE_MSGS:-100}"
+PROFILE="${YARILO_READS_PROFILE:-0}"
 WIDE="reads-wide@d00003.test"
 WIDE_FROM="u149@d00003.test"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -98,5 +106,21 @@ if [ "$FOLDERS" -gt 0 ]; then
   [ "$made" -eq "$FOLDERS" ] || { echo "lmtp-index-reads: $made of $FOLDERS folders made for $WIDE" >&2; exit 1; }
   echo "== $LABEL $WIDE: $FOLDERS folders made; a first delivery opens them, the next $WIDE_MSGS are measured" | tee -a "$L"
   bash "$HERE/lmtp-rate.sh" "$NS" yarilo-backend-0 yarilo-imap yarilo-lmtp-login 24 "$WIDE" 1 > /dev/null 2>&1
-  measure "$WIDE" "$WIDE_MSGS"
+  if [ "$PROFILE" -gt 0 ]; then
+    pids=()
+    for pod in $(backends); do
+      k -n "$NS" exec "$pod" -c yarilo-lmtp -- sh -c "wget -qO- 'http://127.0.0.1:8083/debug/pprof/profile?seconds=$PROFILE'" \
+        > "$OUT/lmtp-$LABEL-$pod.pprof" 2>/dev/null &
+      pids+=($!)
+    done
+    # The deliveries start inside the window and run past its end.
+    sleep 2
+    measure "$WIDE" "$WIDE_MSGS"
+    for pid in "${pids[@]}"; do wait "$pid" || echo "lmtp-index-reads: a profile capture failed" >&2; done
+    for f in "$OUT"/lmtp-"$LABEL"-*.pprof; do
+      [ -s "$f" ] || echo "lmtp-index-reads: $(basename "$f") is empty; that pod was not profiled" >&2
+    done
+  else
+    measure "$WIDE" "$WIDE_MSGS"
+  fi
 fi
