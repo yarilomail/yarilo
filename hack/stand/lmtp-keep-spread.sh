@@ -19,6 +19,13 @@
 # IMAP as lmtp-index-reads.sh makes it, removed when the script ends), two
 # messages to it, and a last line: what one user's many kept folders hold.
 #
+# YARILO_SPREAD_HEAP=1 also takes a heap profile of every backend's yarilo-lmtp
+# (:8083) at each state line, into <out-dir>/heap-<label>-<state>-<pod>.pprof:
+# what holds the memory a round leaves.
+#
+# With mail_index_keep_idle 0 (keeping off, the comparison row) the round-length
+# check does not apply and is skipped.
+#
 # Usage:
 #   KUBECONFIG=~/.kube/sbox.yaml bash hack/stand/lmtp-keep-spread.sh <label> <out-dir>
 
@@ -30,6 +37,7 @@ OUT="${2:?output directory}"
 NS="${YARILO_NS:-yarilo-sb}"
 DB_NS="${DB_NS:-db}"
 WIDE_FOLDERS="${YARILO_SPREAD_WIDE_FOLDERS:-0}"
+HEAP="${YARILO_SPREAD_HEAP:-0}"
 WIDE="reads-wide@d00003.test"
 WIDE_FROM="u149@d00003.test"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -41,7 +49,8 @@ L="$OUT/spread-$LABEL.txt"
 k() { kubectl --request-timeout=60s "$@"; }
 backends() { k -n "$NS" get pods -l app.kubernetes.io/component=backend -o name | cut -d/ -f2; }
 sql() {
-  k -n "$DB_NS" exec mysql-0 -- sh -c "mysql -uroot -p\"\$MYSQL_ROOT_PASSWORD\" yarilo -N -B -e \"$1\"" 2> >(grep -v 'Using a password' >&2)
+  # sed, not grep -v: a filter that prints nothing must not count as a failure.
+  k -n "$DB_NS" exec mysql-0 -- sh -c "mysql -uroot -p\"\$MYSQL_ROOT_PASSWORD\" yarilo -N -B -e \"$1\"" 2> >(sed '/Using a password/d' >&2)
 }
 cleanup() {
   [ "$WIDE_FOLDERS" -gt 0 ] || return 0
@@ -73,6 +82,11 @@ state() {
       echo "cgroup_bytes $(cat /sys/fs/cgroup/memory.current)"
       wget -qO- http://127.0.0.1:8083/metrics | grep -E "^fileindex_(kept_|folder_opened_from_disk)"') ||
       { echo "lmtp-keep-spread: $pod does not answer" >&2; return 1; }
+    if [ "$HEAP" = 1 ]; then
+      k -n "$NS" exec "$pod" -c yarilo-lmtp -- sh -c 'wget -qO- http://127.0.0.1:8083/debug/pprof/heap' \
+        > "$OUT/heap-$LABEL-$1-$pod.pprof" 2>/dev/null || echo "lmtp-keep-spread: no heap profile from $pod at $1" >&2
+      [ -s "$OUT/heap-$LABEL-$1-$pod.pprof" ] || echo "lmtp-keep-spread: the heap profile of $pod at $1 is empty" >&2
+    fi
     printf '%s\n' "$page" | awk -v label="$LABEL" -v name="$1" -v pod="$pod" '
       $1 == "rss_kb" { rss = $2 } $1 == "fds" { fds = $2 } $1 == "cgroup_bytes" { cg = $2 }
       $1 == "fileindex_kept_users_idle" { idle = $2 }
@@ -101,7 +115,7 @@ for round in 1 2; do
   done
   secs=$(($(date +%s) - t0))
   echo "== $LABEL round $round took ${secs}s, mail_index_keep_idle ${idle}s" | tee -a "$L"
-  if [ "$round" -eq 1 ] && [ "$secs" -ge "$idle" ]; then
+  if [ "$round" -eq 1 ] && [ "$idle" -gt 0 ] && [ "$secs" -ge "$idle" ]; then
     echo "lmtp-keep-spread: round 1 took ${secs}s, not less than mail_index_keep_idle ${idle}s: the first users' indexes are closed by their time before round 2 reaches them, so round 2 would measure the timeout, not the caps; deploy the arm with a longer mail_index_keep_idle" | tee -a "$L" >&2
     exit 1
   fi
