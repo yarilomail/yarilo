@@ -10,8 +10,11 @@
 #      the outbound signer; no DKIM-Signature of ours.
 #   3. tester@ext.test → u4 (redirect to x@ext.test): no DKIM-Signature of
 #      ours, the envelope rewritten by SRS, an ARC set.
-#   4. A bounce to the SRS address of 3, sent to relay-mx, reaches
+#   4. A bounce to the SRS address of 3, sent to relay-fwd-out's 25 (the SRS
+#      domain's MX), reaches
 #      tester@ext.test; the same address with a forged hash is refused at RCPT.
+#      relay-fwd-out's 25 refuses postmaster@localhost: it takes the SRS domain
+#      and nothing else.
 #      The trap's sender cannot send the null sender, so the bounce comes from
 #      postmaster@ext.test: srs-milter does not look at the sender.
 #
@@ -29,6 +32,8 @@ OUT="${1:-./dkim-three-$(date -u +%Y%m%d%H%M%S)}"
 mkdir -p "$OUT"
 RELAY_NS="${YARILO_RELAY_NS:-yarilo-relay}"
 MX="relay-mx.$RELAY_NS.svc.cluster.local:25"
+# The SRS domain's MX: relay-fwd-out on 25.
+SRS_MX="relay-fwd-out-srs.$RELAY_NS.svc.cluster.local:25"
 SIEVE_HOST="yarilo-managesieve-login.${YARILO_NS:-yarilo-sb}.svc.cluster.local"
 PASS="$(sandbox_password)"
 TAG="$(date -u +%Y%m%d%H%M%S)"
@@ -112,8 +117,8 @@ if [ -z "$srs" ]; then
   verdict FAIL "bounce back" "no SRS address from the external redirect"
 else
   before=$(kept)
-  if ! st -mailtrap-send="$MX" -mailtrap-from=postmaster@ext.test -mailtrap-to="$srs" -mailtrap-subject="dkim-three bounce $TAG" > "$OUT/bounce.send" 2>&1; then
-    verdict FAIL "bounce back" "relay-mx refused $srs: $(tr '\n' ' ' < "$OUT/bounce.send")"
+  if ! st -mailtrap-send="$SRS_MX" -mailtrap-from=postmaster@ext.test -mailtrap-to="$srs" -mailtrap-subject="dkim-three bounce $TAG" > "$OUT/bounce.send" 2>&1; then
+    verdict FAIL "bounce back" "relay-fwd-out refused $srs: $(tr '\n' ' ' < "$OUT/bounce.send")"
   else
     back=""
     for _ in $(seq 1 30); do
@@ -131,13 +136,22 @@ else
   fi
   # The hash is the field after the tag: replaced, the address is forged.
   forged=$(echo "$srs" | sed 's/^\(SRS0.\)[^=]*=/\1FORGED00=/')
-  if st -mailtrap-send="$MX" -mailtrap-from=postmaster@ext.test -mailtrap-to="$forged" -mailtrap-subject="dkim-three forged $TAG" > "$OUT/forged.send" 2>&1; then
-    verdict FAIL "forged bounce" "relay-mx accepted $forged"
+  if st -mailtrap-send="$SRS_MX" -mailtrap-from=postmaster@ext.test -mailtrap-to="$forged" -mailtrap-subject="dkim-three forged $TAG" > "$OUT/forged.send" 2>&1; then
+    verdict FAIL "forged bounce" "relay-fwd-out accepted $forged"
   elif grep -q '550' "$OUT/forged.send"; then
     verdict PASS "forged bounce" "refused with 550 at RCPT"
   else
     verdict FAIL "forged bounce" "not a 550: $(tr '\n' ' ' < "$OUT/forged.send")"
   fi
+fi
+
+# 25 is the SRS domain's MX and nothing else: a local name of the pod refused.
+if st -mailtrap-send="$SRS_MX" -mailtrap-from=postmaster@ext.test -mailtrap-to=postmaster@localhost -mailtrap-subject="dkim-three localhost $TAG" > "$OUT/localhost.send" 2>&1; then
+  verdict FAIL "25 takes the SRS domain alone" "relay-fwd-out accepted postmaster@localhost"
+elif grep -q '550' "$OUT/localhost.send"; then
+  verdict PASS "25 takes the SRS domain alone" "postmaster@localhost refused with 550"
+else
+  verdict FAIL "25 takes the SRS domain alone" "not a 550: $(tr '\n' ' ' < "$OUT/localhost.send")"
 fi
 
 echo "dkim-three: $fails failed; files in $OUT"
