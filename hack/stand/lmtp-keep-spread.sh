@@ -15,6 +15,10 @@
 # a round. The script prints each round's length beside the settings and stops,
 # saying why, when a round outlasts keep_idle.
 #
+# YARILO_SPREAD_WIDE_FOLDERS=<n> then adds one account of n folders (made over
+# IMAP as lmtp-index-reads.sh makes it, removed when the script ends), two
+# messages to it, and a last line: what one user's many kept folders hold.
+#
 # Usage:
 #   KUBECONFIG=~/.kube/sbox.yaml bash hack/stand/lmtp-keep-spread.sh <label> <out-dir>
 
@@ -24,12 +28,29 @@ trap 'rc=$?; echo "lmtp-keep-spread: line $LINENO: $BASH_COMMAND exited $rc" >&2
 LABEL="${1:?label}"
 OUT="${2:?output directory}"
 NS="${YARILO_NS:-yarilo-sb}"
+DB_NS="${DB_NS:-db}"
+WIDE_FOLDERS="${YARILO_SPREAD_WIDE_FOLDERS:-0}"
+WIDE="reads-wide@d00003.test"
+WIDE_FROM="u149@d00003.test"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../sandbox/creds.sh
+. "$HERE/../sandbox/creds.sh"
 mkdir -p "$OUT"
 L="$OUT/spread-$LABEL.txt"
 
 k() { kubectl --request-timeout=60s "$@"; }
 backends() { k -n "$NS" get pods -l app.kubernetes.io/component=backend -o name | cut -d/ -f2; }
+sql() {
+  k -n "$DB_NS" exec mysql-0 -- sh -c "mysql -uroot -p\"\$MYSQL_ROOT_PASSWORD\" yarilo -N -B -e \"$1\"" 2> >(grep -v 'Using a password' >&2)
+}
+cleanup() {
+  [ "$WIDE_FOLDERS" -gt 0 ] || return 0
+  sql "DELETE FROM mailbox WHERE username='$WIDE'" || true
+  for pod in $(backends); do
+    k -n "$NS" exec "$pod" -c yarilo-imap -- rm -rf "/var/mail/vhosts/d00003.test/$WIDE" >/dev/null 2>&1 || true
+  done
+}
+trap cleanup EXIT
 
 users() {
   local n
@@ -86,3 +107,22 @@ for round in 1 2; do
   fi
   state "after-round-$round"
 done
+
+if [ "$WIDE_FOLDERS" -gt 0 ]; then
+  cleanup >/dev/null 2>&1
+  sql "INSERT INTO mailbox (username, password, mbtype, home, maildir, quota_bytes, local_part, domain, active, mpath)
+       SELECT '$WIDE', password, mbtype, home, maildir, quota_bytes, 'reads-wide', domain, 1, 'd00003.test/$WIDE'
+       FROM mailbox WHERE username='$WIDE_FROM'"
+  pass=$(sandbox_password)
+  script=$(printf 'a LOGIN %s %s\r\n' "$WIDE" "$pass"
+    for i in $(seq -w 1 "$WIDE_FOLDERS"); do printf 'c%s CREATE F%s\r\n' "$i" "$i"; done
+    printf 'z LOGOUT\r\n')
+  made=$(printf '%s' "$script" | k -n "$NS" exec -i yarilo-backend-0 -c yarilo-imap -- nc -w 30 yarilo-imap-login 143 |
+    tr -d '\r' | grep -c '^c[0-9]* OK' || true)
+  [ "$made" -eq "$WIDE_FOLDERS" ] || { echo "lmtp-keep-spread: $made of $WIDE_FOLDERS folders made for $WIDE" >&2; exit 1; }
+  state before-wide
+  bash "$HERE/lmtp-rate.sh" "$NS" yarilo-backend-0 yarilo-imap yarilo-lmtp-login 24 "$WIDE" 2 > /dev/null 2>&1 ||
+    echo "lmtp-keep-spread: $WIDE failed" >&2
+  echo "== $LABEL $WIDE: $WIDE_FOLDERS folders made and delivered to" | tee -a "$L"
+  state after-wide
+fi
