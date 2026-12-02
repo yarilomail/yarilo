@@ -25,6 +25,9 @@
 #   KUBECONFIG=~/.kube/sbox.yaml bash hack/stand/lmtp-leg.sh <label> <out-dir>
 
 set -Eeuo pipefail
+# A command set -e stops on names itself: a run once ended after two rows of
+# four with nothing said (#2724).
+trap 'rc=$?; echo "lmtp-leg: line $LINENO: $BASH_COMMAND exited $rc" >&2' ERR
 
 LABEL="${1:?label}"
 OUT="${2:?output directory}"
@@ -45,7 +48,13 @@ backends() { k -n "$NS" get pods -l app.kubernetes.io/component=backend -o name 
 # the backend lines tagged with their pod.
 page() {
   local pod
-  pod=$(k -n "$NS" get pods -o name | grep -m1 'lmtp-login' | cut -d/ -f2)
+  # The whole list first: under pipefail a reader that stops early (grep -m1,
+  # head) fails the pipe by SIGPIPE, and set -e ends the script without a word.
+  local pods p
+  pods=$(k -n "$NS" get pods -o name)
+  pod=
+  for p in $pods; do case "$p" in *lmtp-login*) pod=${p#pod/}; break ;; esac; done
+  [ -n "$pod" ] || { echo "lmtp-leg: no lmtp-login pod" >&2; return 1; }
   k -n "$NS" exec "$pod" -- sh -c 'wget -qO- http://127.0.0.1:8080/metrics' > "$1" 2>/dev/null ||
     { echo "lmtp-leg: $pod does not answer on :8080/metrics" >&2; return 1; }
   for pod in $(backends); do
@@ -104,9 +113,9 @@ if [ "$MULTI" -gt 0 ]; then
   # The recipients are accounts of one type whose mail the first backend
   # holds; the deliveries each backend counts in the row prove the routing.
   set -- $MULTI_RANGE
-  rcpts=$(k -n "$NS" exec yarilo-backend-0 -c yarilo-imap -- sh -c "
-    for n in \$(seq $1 $2); do [ -d /var/mail/vhosts/$MULTI_DOMAIN/u\$n@$MULTI_DOMAIN ] && echo u\$n@$MULTI_DOMAIN; done" 2>/dev/null |
-    head -n "$MULTI" | paste -sd, -)
+  found=$(k -n "$NS" exec yarilo-backend-0 -c yarilo-imap -- sh -c "
+    for n in \$(seq $1 $2); do [ -d /var/mail/vhosts/$MULTI_DOMAIN/u\$n@$MULTI_DOMAIN ] && echo u\$n@$MULTI_DOMAIN; done" 2>/dev/null || true)
+  rcpts=$(printf '%s\n' $found | awk -v n="$MULTI" 'NR <= n' | paste -sd, -)
   have=$(echo "$rcpts" | tr ',' '\n' | grep -c . || true)
   [ "$have" -eq "$MULTI" ] || { echo "lmtp-leg: $have of $MULTI recipients found on yarilo-backend-0" >&2; exit 1; }
   echo "== $LABEL $MULTI recipients a message: $rcpts" | tee -a "$L"
