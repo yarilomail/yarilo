@@ -152,7 +152,8 @@ type Backend struct {
 	idleFolders int
 	sweepArmed  bool
 	// now and after are test seams: the clock idle time is read from and the
-	// timer that sweeps.
+	// timer that sweeps. Nil is the wall clock and time.AfterFunc, so two
+	// Backends built alike compare equal (app/yarilo-backend-api).
 	now   func() time.Time
 	after func(time.Duration, func())
 }
@@ -258,9 +259,6 @@ func New(opts ...Option) *Backend {
 		cachePurgeMinSize:   defaultCachePurgeMinSize,
 
 		cachePurgeContinuedPct: defaultCachePurgeContinuedPct,
-
-		now:   time.Now,
-		after: func(d time.Duration, f func()) { time.AfterFunc(d, f) },
 	}
 	for _, opt := range opts {
 		opt(b)

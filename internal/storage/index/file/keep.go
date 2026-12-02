@@ -73,7 +73,7 @@ func (b *Backend) release(key string, ref *refUserIndex) []*userIndex {
 	ref.ui.mu.Lock()
 	n := len(ref.ui.open)
 	ref.ui.mu.Unlock()
-	ref.idle = &idleEntry{since: b.now(), folders: n}
+	ref.idle = &idleEntry{since: b.clock(), folders: n}
 	ref.idle.elem = b.idle.PushBack(key)
 	b.idleFolders += n
 	metricKeptUsers.WithLabelValues("kept").Inc()
@@ -112,7 +112,7 @@ func (b *Backend) dropLocked(reason string) *userIndex {
 // evictLocked closes, oldest first, what is past its time or over a bound.
 func (b *Backend) evictLocked() []*userIndex {
 	var out []*userIndex
-	now := b.now()
+	now := b.clock()
 	for b.idle.Len() > 0 {
 		front := b.users[idleKey(b.idle.Front())]
 		switch {
@@ -137,7 +137,7 @@ func (b *Backend) armSweepLocked() {
 	}
 	front := b.users[idleKey(b.idle.Front())]
 	b.sweepArmed = true
-	b.after(b.keep.Timeout-b.now().Sub(front.idle.since), b.sweep)
+	b.timer(b.keep.Timeout-b.clock().Sub(front.idle.since), b.sweep)
 }
 
 func (b *Backend) sweep() {
@@ -158,6 +158,21 @@ func (b *Backend) CloseIdle() {
 	}
 	b.usersMu.Unlock()
 	closeAll(closing)
+}
+
+func (b *Backend) clock() time.Time {
+	if b.now != nil {
+		return b.now()
+	}
+	return time.Now()
+}
+
+func (b *Backend) timer(d time.Duration, f func()) {
+	if b.after != nil {
+		b.after(d, f)
+		return
+	}
+	time.AfterFunc(d, f)
 }
 
 // idleKey is the cache key an idle list element holds.
