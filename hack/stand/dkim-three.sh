@@ -13,8 +13,10 @@
 #   4. A bounce to the SRS address of 3, sent to relay-fwd-out's 25 (the SRS
 #      domain's MX), reaches
 #      tester@ext.test; the same address with a forged hash is refused at RCPT.
-#      relay-fwd-out's 25 refuses postmaster@localhost: it takes the SRS domain
-#      and nothing else.
+#      relay-fwd-out's 25 takes the SRS domain and nothing else:
+#      postmaster@localhost is refused (any 5xx, Postfix stops a name with no
+#      dot first), and a subdomain of the SRS domain, which relay_domains
+#      alone would pass, gets the 550 of the recipient table.
 #      The trap's sender cannot send the null sender, so the bounce comes from
 #      postmaster@ext.test: srs-milter does not look at the sender.
 #
@@ -145,13 +147,26 @@ else
   fi
 fi
 
-# 25 is the SRS domain's MX and nothing else: a local name of the pod refused.
-if st -mailtrap-send="$SRS_MX" -mailtrap-from=postmaster@ext.test -mailtrap-to=postmaster@localhost -mailtrap-subject="dkim-three localhost $TAG" > "$OUT/localhost.send" 2>&1; then
-  verdict FAIL "25 takes the SRS domain alone" "relay-fwd-out accepted postmaster@localhost"
-elif grep -q '550' "$OUT/localhost.send"; then
-  verdict PASS "25 takes the SRS domain alone" "postmaster@localhost refused with 550"
+# 25 is the SRS domain's MX and nothing else.
+SRS_DOMAIN=$(kubectl -n "$RELAY_NS" get deploy relay-fwd-out \
+  -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="SRS_DOMAIN")].value}')
+# refused <name> <recipient> <code pattern>: the 25 listener refuses the
+# recipient with a code that matches.
+refused() {
+  local f="$OUT/$1.send"
+  if st -mailtrap-send="$SRS_MX" -mailtrap-from=postmaster@ext.test -mailtrap-to="$2" -mailtrap-subject="dkim-three $1 $TAG" > "$f" 2>&1; then
+    verdict FAIL "25 refuses $2" "relay-fwd-out accepted it"
+  elif grep -qE "SMTP error $3" "$f"; then
+    verdict PASS "25 refuses $2" "$(grep -oE "SMTP error [0-9]{3}" "$f" | head -1)"
+  else
+    verdict FAIL "25 refuses $2" "not $3: $(tr '\n' ' ' < "$f")"
+  fi
+}
+refused localhost postmaster@localhost '5[0-9]{2}'
+if [ -z "$SRS_DOMAIN" ]; then
+  verdict FAIL "25 refuses a subdomain" "relay-fwd-out has no SRS_DOMAIN"
 else
-  verdict FAIL "25 takes the SRS domain alone" "not a 550: $(tr '\n' ' ' < "$OUT/localhost.send")"
+  refused subdomain "postmaster@sub.$SRS_DOMAIN" 550
 fi
 
 echo "dkim-three: $fails failed; files in $OUT"
