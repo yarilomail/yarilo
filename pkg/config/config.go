@@ -3095,11 +3095,12 @@ func Defaults() *Config {
 	c.Storage.MailIndexLogRotateMinAge = 60
 	c.Storage.MailIndexLog2MaxAge = 2 * 24 * 3600
 	c.Storage.MailIndexKeepIdle = 60
-	// Measured on the stand (docs-internal#358): 100 kept users of 6 folders
-	// took yarilo-lmtp to 103 MiB at peak against a 256 MiB container; these
-	// keep about a quarter of the limit at that rate.
-	c.Storage.MailIndexKeepUsers = 64
-	c.Storage.MailIndexKeepFolders = 1024
+	// Measured on the stand (docs-internal#358): a kept folder holds about
+	// 10 KB of live heap, so the folders cap is what bounds the memory: 2048
+	// is about 20 MB over the 22-32 MB a delivery round leaves anyway. A cap
+	// of users below the users mailed within keep_idle reopens every folder.
+	c.Storage.MailIndexKeepUsers = 256
+	c.Storage.MailIndexKeepFolders = 2048
 	c.Storage.MailSyncWalkMemoryRaw = "64M"
 	c.AuthService.StartupWaitSeconds = 30
 	c.LocksClient.StartupWaitSeconds = 30
