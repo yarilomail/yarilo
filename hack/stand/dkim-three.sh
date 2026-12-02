@@ -13,6 +13,8 @@
 #   4. A bounce to the SRS address of 3, sent to relay-fwd-out's 25 (the SRS
 #      domain's MX), reaches
 #      tester@ext.test; the same address with a forged hash is refused at RCPT.
+#      relay-fwd-out's 25 refuses postmaster@localhost: it takes the SRS domain
+#      and nothing else.
 #      The trap's sender cannot send the null sender, so the bounce comes from
 #      postmaster@ext.test: srs-milter does not look at the sender.
 #
@@ -141,6 +143,15 @@ else
   else
     verdict FAIL "forged bounce" "not a 550: $(tr '\n' ' ' < "$OUT/forged.send")"
   fi
+fi
+
+# 25 is the SRS domain's MX and nothing else: a local name of the pod refused.
+if st -mailtrap-send="$SRS_MX" -mailtrap-from=postmaster@ext.test -mailtrap-to=postmaster@localhost -mailtrap-subject="dkim-three localhost $TAG" > "$OUT/localhost.send" 2>&1; then
+  verdict FAIL "25 takes the SRS domain alone" "relay-fwd-out accepted postmaster@localhost"
+elif grep -q '550' "$OUT/localhost.send"; then
+  verdict PASS "25 takes the SRS domain alone" "postmaster@localhost refused with 550"
+else
+  verdict FAIL "25 takes the SRS domain alone" "not a 550: $(tr '\n' ' ' < "$OUT/localhost.send")"
 fi
 
 echo "dkim-three: $fails failed; files in $OUT"
