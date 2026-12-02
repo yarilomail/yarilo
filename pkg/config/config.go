@@ -2657,6 +2657,15 @@ type StorageConfig struct {
 	// folded as .log.2: the expunge history JMAP and QRESYNC answer from.
 	// Default 2 days; 0 keeps none.
 	MailIndexLog2MaxAge int `koanf:"mail_index_log2_max_age"`
+	// MailIndexKeepIdle is how long, in seconds, a user's folder index stays
+	// open in yarilo-lmtp and yarilo-quota-status after the delivery or check
+	// that opened it, for the next one (#2766). Default 60; 0 closes it at once.
+	MailIndexKeepIdle int `koanf:"mail_index_keep_idle"`
+	// MailIndexKeepUsers caps the users whose index is kept so at once.
+	MailIndexKeepUsers int `koanf:"mail_index_keep_users"`
+	// MailIndexKeepFolders caps the folder indexes those users hold together:
+	// each holds up to two file descriptors.
+	MailIndexKeepFolders int `koanf:"mail_index_keep_folders"`
 	// MailSyncWalkMemory is the memory the whole-folder walks of one process
 	// may hold together: a walk weighs its folder's messages times a measured
 	// cost per file, waits for room, and a folder larger than the whole budget
@@ -3085,6 +3094,9 @@ func Defaults() *Config {
 	c.Storage.MailCachePurgeContinuedPercentage = 200
 	c.Storage.MailIndexLogRotateMinAge = 60
 	c.Storage.MailIndexLog2MaxAge = 2 * 24 * 3600
+	c.Storage.MailIndexKeepIdle = 60
+	c.Storage.MailIndexKeepUsers = 256
+	c.Storage.MailIndexKeepFolders = 4096
 	c.Storage.MailSyncWalkMemoryRaw = "64M"
 	c.AuthService.StartupWaitSeconds = 30
 	c.LocksClient.StartupWaitSeconds = 30
@@ -3356,6 +3368,9 @@ func (cfg *Config) validate() error {
 		return err
 	}
 	if err := validateStorageEscapeChar(cfg.Storage.MailboxListStorageEscapeChar); err != nil {
+		return err
+	}
+	if err := validateIndexKeep(cfg.Storage); err != nil {
 		return err
 	}
 	if err := ValidateNamespaceTypes(cfg.Namespaces); err != nil {
@@ -3651,6 +3666,20 @@ func CheckListenerTLS(name string, svc *ServiceConfig, ssl SSLConfig) (warning s
 // corrupts the round trip, but it is still the wrong thing to hand an operator:
 // the value is unreachable to reason about and the failure it used to cause was
 // silent (#1078).
+// validateIndexKeep refuses a kept index without bounds: 0 idle time turns
+// keeping off, but a cap of 0 users or folders would keep without limit.
+func validateIndexKeep(s StorageConfig) error {
+	switch {
+	case s.MailIndexKeepIdle < 0:
+		return fmt.Errorf("storage.mail_index_keep_idle %d: seconds, 0 or more", s.MailIndexKeepIdle)
+	case s.MailIndexKeepUsers < 1:
+		return fmt.Errorf("storage.mail_index_keep_users %d: at least 1", s.MailIndexKeepUsers)
+	case s.MailIndexKeepFolders < 1:
+		return fmt.Errorf("storage.mail_index_keep_folders %d: at least 1", s.MailIndexKeepFolders)
+	}
+	return nil
+}
+
 func validateStorageEscapeChar(c string) error {
 	if c == "" {
 		return nil // escaping disabled
@@ -4149,7 +4178,7 @@ func (cfg *Config) SubmissionHostname() string {
 // rendered at. Raised in the same commit that starts reading a key the chart
 // did not render before, together with the entry in schemaAdditions below and
 // the bump in values.yaml.
-const minConfigSchema = 35
+const minConfigSchema = 36
 
 // schemaAdditions names what each schema version started rendering, so a
 // warning can say which settings are being defaulted rather than only that a
@@ -4203,6 +4232,7 @@ var schemaAdditions = map[int][]string{
 	33: {"sieve.sieve_send_rate_limit"},
 	34: {"sieve.sieve_redirect_duplicate_period"},
 	35: {"sieve.sieve_from_envelope_recipient"},
+	36: {"storage.mail_index_keep_idle", "storage.mail_index_keep_users", "storage.mail_index_keep_folders"},
 }
 
 // warnConfigSchemaSkew says which settings this binary reads that the chart

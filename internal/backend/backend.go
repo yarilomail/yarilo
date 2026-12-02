@@ -62,6 +62,9 @@ type Server struct {
 	managesieve *mssvr.Server   // nil if ManageSieve not configured
 	locker      locks.Locker    // cross-process write coordinator; nil = disabled
 	quotaClone  *quota.Clone    // usage mirror; flushed on Close
+	// index is the folder index every protocol of this process shares; LMTP
+	// keeps a user's open between deliveries (#2766).
+	index *file.Backend
 
 	// Per-protocol TLS configs, kept so each Run* binds its listener before
 	// reporting readiness. New cannot bind: the co-located pod runs one
@@ -556,6 +559,7 @@ func New(cfg *config.Config) (*Server, error) {
 
 	return &Server{
 		cfg:         cfg,
+		index:       idx,
 		telem:       telem,
 		imap:        imapServer,
 		pop3:        pop3Server,
@@ -683,6 +687,10 @@ func (s *Server) RunLMTP(ctx context.Context) error {
 	if err := s.telem.Start(ctx); err != nil {
 		return err
 	}
+	// A delivery is the only holder of its recipient's index: kept, the next
+	// one finds the folders open instead of reading each from disk (#2766).
+	s.index.SetKeepIdle(IndexKeep(s.cfg.Storage))
+	defer s.index.CloseIdle()
 	svcs := s.cfg.Services
 	if s.lmtp == nil || !svcs.LMTP.Active() {
 		slog.Warn("lmtp: no listener configured")
@@ -1042,6 +1050,16 @@ func IndexOptions(cfg config.StorageConfig, locker locks.Locker) []file.Option {
 	))
 	opts = append(opts, file.WithLog2MaxAge(time.Duration(cfg.MailIndexLog2MaxAge)*time.Second))
 	return opts
+}
+
+// IndexKeep is how long and within what bounds a process that opts in keeps
+// a user's folder index open after its last handle (#2766).
+func IndexKeep(cfg config.StorageConfig) file.KeepIdle {
+	return file.KeepIdle{
+		Timeout: time.Duration(cfg.MailIndexKeepIdle) * time.Second,
+		Users:   cfg.MailIndexKeepUsers,
+		Folders: cfg.MailIndexKeepFolders,
+	}
 }
 
 // BuildMailboxByDriver constructs the mailbox backend for a named driver

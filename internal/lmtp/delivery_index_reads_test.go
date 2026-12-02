@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
+	fileindex "github.com/yarilomail/yarilo/v2/internal/storage/index/file"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxbase"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailops"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
@@ -82,5 +84,44 @@ func TestADeliveryReadsTheIndexOnceAFolder(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// With the recipient's index kept between deliveries, a delivery after the
+// first opens no folder from disk: the quota count finds them open (#2766).
+func TestASecondDeliveryOpensNoFolderFromDisk(t *testing.T) {
+	for _, d := range costDrivers {
+		t.Run(d.name, func(t *testing.T) {
+			resolver := &mailbox.Resolver{Root: t.TempDir(), HomeTemplate: "%d/%n", DefaultQuotaRules: []string{"*:storage=10G"}}
+			info, err := resolver.UserInfo("alice@example.com", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			info.Driver = d.name
+			opts := costOptions(d, resolver)
+			opts.Index = fileindex.New(fileindex.WithFsync(mailbox.FsyncNever),
+				fileindex.WithKeepIdle(fileindex.KeepIdle{Timeout: time.Minute, Users: 16, Folders: 256}))
+			s := &session{opts: opts, from: "s@x", rcpts: []string{info.Username},
+				rcptUserInfo: map[string]*mailbox.UserInfo{info.Username: info}}
+			var opened float64
+			for k := range 3 {
+				raw := costMessage(200 + k)
+				before := counterValue(t, "fileindex_folder_opened_from_disk_total")
+				sink := &statusSink{}
+				if err := s.LMTPData(strings.NewReader(raw), sink); err != nil {
+					t.Fatal(err)
+				}
+				if err := sink.errs[info.Username]; err != nil {
+					t.Fatalf("the delivery was refused: %v", err)
+				}
+				opened = counterValue(t, "fileindex_folder_opened_from_disk_total") - before
+				if k == 0 && opened == 0 {
+					t.Fatal("the first delivery opened no folder from disk: the counter does not count")
+				}
+			}
+			if opened != 0 {
+				t.Errorf("the third delivery opened %v folders from disk, want 0", opened)
+			}
+		})
 	}
 }

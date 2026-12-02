@@ -10,6 +10,7 @@
 package file
 
 import (
+	"container/list"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -142,6 +143,19 @@ type Backend struct {
 	// fs.mu rather than contending the cross-process lock.
 	usersMu sync.Mutex
 	users   map[string]*refUserIndex
+
+	// keep holds an index past its last handle (keep.go, #2766); idle lists
+	// the kept ones nobody holds, oldest first, by cache key, and idleFolders
+	// is the folder states they hold together. All under usersMu.
+	keep        KeepIdle
+	idle        list.List
+	idleFolders int
+	sweepArmed  bool
+	// now and after are test seams: the clock idle time is read from and the
+	// timer that sweeps. Nil is the wall clock and time.AfterFunc, so two
+	// Backends built alike compare equal (app/yarilo-backend-api).
+	now   func() time.Time
+	after func(time.Duration, func())
 }
 
 // refUserIndex is the cache entry: a shared userIndex plus a reference
@@ -149,6 +163,8 @@ type Backend struct {
 type refUserIndex struct {
 	ui   *userIndex
 	refs int // protected by Backend.usersMu
+	// idle is set while the index is kept with no handle (keep.go).
+	idle *idleEntry
 }
 
 // Option configures a Backend at construction time.
@@ -290,6 +306,7 @@ func (b *Backend) OpenUser(u *mailbox.UserInfo) mailbox.UserIndex {
 		ref = &refUserIndex{ui: ui}
 		b.users[key] = ref
 	}
+	b.reuseLocked(ref)
 	ref.refs++
 	b.usersMu.Unlock()
 	// u.SessionID is the IMAP/POP3 login-proxy correlation ID (empty for LMTP
@@ -554,12 +571,12 @@ func (h *userHandle) JournalSizes(folderID uint64) (int64, int64, error) {
 func (h *userHandle) Close() error {
 	h.b.usersMu.Lock()
 	ref := h.b.users[h.cacheKey]
-	if ref != nil {
+	if ref != nil && ref.idle == nil {
 		ref.refs--
 		if ref.refs <= 0 {
-			delete(h.b.users, h.cacheKey)
-			h.b.usersMu.Unlock()
-			return h.ui.Close()
+			// release unlocks usersMu; what it hands back is closed outside it.
+			closeAll(h.b.release(h.cacheKey, ref))
+			return nil
 		}
 	}
 	h.b.usersMu.Unlock()

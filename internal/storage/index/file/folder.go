@@ -126,6 +126,7 @@ func (u *userIndex) openFolder(folder string, uidValidity uint32, traceID string
 	if err := u.loadOrInit(fs, uidValidity); err != nil {
 		return nil, err
 	}
+	metricOpenedFromDisk.Inc()
 	if err := u.stampLineage(fs); err != nil {
 		return nil, err
 	}

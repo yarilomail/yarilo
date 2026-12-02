@@ -67,7 +67,9 @@ func main() {
 	// a session pod's locked create (#993). A policy service observes; it does
 	// not establish state. CountUsage already skips a folder it cannot open, so
 	// a not-yet-indexed folder contributes zero rather than failing the read.
-	idx := file.New(file.WithNoCreate())
+	// Kept between checks as in yarilo-lmtp: a check counts every folder of
+	// the recipient on each RCPT (#2766).
+	idx := file.New(file.WithNoCreate(), file.WithKeepIdle(backendpkg.IndexKeep(cfg.Storage)))
 
 	qs := cfg.QuotaStatus
 	limits := quota.ParseRules(qs.DefaultQuotaRules)

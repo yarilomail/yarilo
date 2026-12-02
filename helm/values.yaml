@@ -12,7 +12,7 @@ hostname: ""
 ## the binary compares it against what it needs and says which settings it will
 ## be defaulting silently. The chart version cannot do this job: it does not
 ## move on develop (#1528).
-config_schema_version: 35
+config_schema_version: 36
 
 ## Size limit of the /tmp emptyDir in every pod; empty: none. Past it kubelet
 ## evicts the pod. storage.mail_temp_dir lives there, with its
@@ -281,6 +281,10 @@ storage:
   mail_sync_walk_memory: "64M"   # memory the folder walks of one process hold together; "0" unbounded (quote it)
   mail_index_log2_max_age: 172800        # 2 days - a fold keeps the folded log as .log.2 this long, so JMAP
   ##                                         #          and QRESYNC clients stay incremental across one fold; 0 keeps none.
+  mail_index_keep_idle: 60           # seconds yarilo-lmtp and yarilo-quota-status keep a user's folder indexes open
+  ##                                 # after a delivery or check, for the next one (#2766); 0 closes them at once
+  mail_index_keep_users: 256         # users kept so at once, oldest closed first; at least 1
+  mail_index_keep_folders: 4096      # folder indexes those users hold together, up to two fds each; at least 1
   max_concurrent_writes: 0           # 0 = unlimited; tune to storage type: ~32 HDD, ~256 SSD
   ## mailbox_list_utf8: true            # true = UTF-8 on disk (default); false = modified-UTF-7 for legacy migrations
   ##                                    # UPGRADE NOTE: before 2.3.55 this key was documented but never rendered,
