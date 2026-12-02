@@ -349,10 +349,12 @@ func (s *session) rcptLocal(to, token string) (err error) {
 	// Userdb lookup: verify recipient exists and get per-user storage config.
 	// Done before opening the mailbox so Home and QuotaRules are correct.
 	var userInfo *mailbox.UserInfo
+	phase := time.Now()
 	if s.opts.UserdbLookup != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		ui, cherr := s.opts.UserdbLookup(ctx, user)
 		cancel()
+		observeRcptPhase(rcptPhaseUserdb, phase)
 		if cherr != nil {
 			slog.Error("lmtp: userdb lookup failed", "user", user, "err", cherr)
 			return &goSmtp.SMTPError{Code: 451, EnhancedCode: goSmtp.EnhancedCode{4, 3, 0}, Message: "Temporary user lookup error"}
@@ -371,7 +373,9 @@ func (s *session) rcptLocal(to, token string) (err error) {
 	if s.tokens != nil {
 		// The recipient's own token admits it, and its warden session owns
 		// the recipient's locks; one that fails later is retired at once.
+		phase = time.Now()
 		sessionID, verr := s.tokens.verify(to, userInfo.Username, token)
+		observeRcptPhase(rcptPhaseToken, phase)
 		if verr != nil {
 			return verr
 		}
@@ -388,6 +392,7 @@ func (s *session) rcptLocal(to, token string) (err error) {
 	}
 	s.rcptUserInfo[to] = userInfo
 
+	phase = time.Now()
 	box := s.opts.Mailbox.OpenUser(userInfo)
 	defer box.Close() //nolint:errcheck
 
@@ -406,14 +411,17 @@ func (s *session) rcptLocal(to, token string) (err error) {
 		}
 		slog.Info("lmtp: provisioned mailbox", "user", user)
 	}
+	observeRcptPhase(rcptPhaseMailbox, phase)
 
 	// Per-(IP, mailbox) rate limit (cluster-wide via
 	// pkg/locks COUNTER-INC). Counter unavailable is non-fatal -
 	// log + accept so a locks outage cannot block delivery.
 	if rl := s.opts.Config.RateLimit; rl.Enabled && s.opts.Locker != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		phase = time.Now()
 		err := checkRecipientRate(ctx, s.opts.Locker, s.peerIP, to,
 			rl.PerRecipientBurst, rl.PerRecipientWindowSeconds)
+		observeRcptPhase(rcptPhaseRate, phase)
 		cancel()
 		if errors.Is(err, ErrRateLimited) {
 			slog.Warn("lmtp: recipient rate limit exceeded", "ip", s.peerIP, "rcpt", to,
