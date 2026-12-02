@@ -197,9 +197,7 @@ func (q *Quota) checkDelivery(folder string, bytes int64) error {
 	}
 	entries, _ := q.box.ListFolders()
 	names := mailbox.SelectableNames(entries)
-	// A folder no session has opened still sums its records (#1728).
-	q.fillSizes(names)
-	u := quota.CountUsage(q.box, names, lim)
+	u := q.countFilled(names, lim)
 	if quota.IsOverWithGrace(u, effLim, bytes, 1, q.cfg.Policy.StorageGrace) {
 		return &RefusedError{Reason: RefusedOverQuota}
 	}
@@ -211,6 +209,56 @@ func (q *Quota) checkDelivery(folder string, bytes int64) error {
 		q.cfg.Clone.Mirror(q.user.Username, after)
 	}
 	return nil
+}
+
+// countFilled is the usage with every folder's sizeless records filled first,
+// so a folder no session has opened still sums its records (#1728): one read
+// of a folder's index answers both, and a fill rereads only the folder it
+// stamped (#2722).
+func (q *Quota) countFilled(folders []string, lim quota.Limits) quota.Usage {
+	counter, ok := mailbox.Counting(q.box).(mailbox.FolderCounter)
+	filler, canFill := q.box.(interface {
+		FillSizelessUIDs(*mailbox.Folder, []uint32) (int, error)
+		FillSizeless(*mailbox.Folder) (int, error)
+	})
+	if !ok || !canFill {
+		q.fillSizes(folders)
+		return quota.CountUsage(q.box, folders, lim)
+	}
+	var u quota.Usage
+	for _, name := range folders {
+		_, ignore := lim.EffectiveLimits(name)
+		if !ignore {
+			quota.MetricFoldersOpened.Inc()
+		}
+		fc, err := counter.CountFolder(name)
+		if err != nil {
+			continue
+		}
+		if !fc.SizelessListed || len(fc.Sizeless) > 0 {
+			var n int
+			var ferr error
+			if fc.SizelessListed {
+				n, ferr = filler.FillSizelessUIDs(fc.Folder, fc.Sizeless)
+			} else {
+				n, ferr = filler.FillSizeless(fc.Folder)
+			}
+			if ferr != nil {
+				slog.Warn("mailops: sizes not filled", "folder", name, "err", ferr)
+			}
+			if n > 0 {
+				if fc, err = counter.CountFolder(name); err != nil {
+					continue
+				}
+			}
+		}
+		if ignore {
+			continue
+		}
+		u.StorageBytes += int64(fc.VSize)
+		u.Messages += int64(fc.Messages)
+	}
+	return u
 }
 
 func (q *Quota) fillSizes(folders []string) {

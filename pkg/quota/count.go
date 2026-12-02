@@ -26,16 +26,30 @@ func CountUsage(box mailbox.Box, folders []string, limits Limits) Usage {
 			continue
 		}
 		MetricFoldersOpened.Inc()
-		f, err := box.Folder(name, 0)
-		if err != nil {
+		bytes, msgs, ok := folderUsage(box, name)
+		if !ok {
 			continue
 		}
-		md, err := box.Metadata(f.ID)
-		if err != nil {
-			continue
-		}
-		u.StorageBytes += int64(md.VSize)
-		u.Messages += int64(md.Messages)
+		u.StorageBytes += int64(bytes)
+		u.Messages += int64(msgs)
 	}
 	return u
+}
+
+// folderUsage reads one folder's size and count, in one read of its index
+// where the box can (#2722).
+func folderUsage(box mailbox.Box, name string) (uint64, uint32, bool) {
+	if c, ok := box.(mailbox.FolderCounter); ok {
+		fc, err := c.CountFolder(name)
+		return fc.VSize, fc.Messages, err == nil
+	}
+	f, err := box.Folder(name, 0)
+	if err != nil {
+		return 0, 0, false
+	}
+	md, err := box.Metadata(f.ID)
+	if err != nil {
+		return 0, 0, false
+	}
+	return md.VSize, md.Messages, true
 }
