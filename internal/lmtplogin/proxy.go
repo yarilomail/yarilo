@@ -305,13 +305,12 @@ func (s *session) LMTPData(r io.Reader, status goSmtp.StatusCollector) error {
 		wg.Add(1)
 		go func(e rcptEntry) {
 			defer wg.Done()
-			pre := loginproto.Preamble{
-				Addr:      s.peerIP,
-				SessionID: e.wardenID,
-				User:      e.username,
-				Token:     e.token,
-			}
-			rerr := fanOutOne(e.backendAddr, s.opts.Hostname, s.from, e.to, e.orcpt, data, pre, e.timeout, s.opts.BackendTLS)
+			// The preamble names the client only; the recipient's token
+			// rides on its RCPT (#2724).
+			pre := loginproto.Preamble{Addr: s.peerIP}
+			opts := e.orcpt
+			opts.Private = map[string]string{loginproto.RcptTokenParam: e.token}
+			rerr := fanOutOne(e.backendAddr, s.opts.Hostname, s.from, e.to, opts, data, pre, e.timeout, s.opts.BackendTLS)
 			if rerr == nil {
 				slog.Info("lmtplogin: delivered", "rcpt", e.to, "size", len(data))
 			} else {
@@ -621,7 +620,7 @@ func dialBackend(addr string, timeout time.Duration, tlsCfg *tls.Config) (net.Co
 
 // fanOutOne opens a single backend connection for rcpt, writes the preamble,
 // then completes a minimal LMTP transaction: LHLO → MAIL FROM → RCPT TO → DATA.
-func fanOutOne(backendAddr, hostname, from, rcpt string, orcpt goSmtp.RcptOptions, data []byte, pre loginproto.Preamble, timeout time.Duration, tlsCfg *tls.Config) error {
+func fanOutOne(backendAddr, hostname, from, rcpt string, rcptOpts goSmtp.RcptOptions, data []byte, pre loginproto.Preamble, timeout time.Duration, tlsCfg *tls.Config) error {
 	// Each phase is observed only once it completed: a phase an error ended
 	// says nothing about how long it takes (docs-internal#318).
 	start := time.Now()
@@ -654,7 +653,7 @@ func fanOutOne(backendAddr, hostname, from, rcpt string, orcpt goSmtp.RcptOption
 	if err := c.Mail(from, nil); err != nil {
 		return fmt.Errorf("lmtplogin: MAIL FROM: %w", err)
 	}
-	if err := c.Rcpt(rcpt, &orcpt); err != nil {
+	if err := c.Rcpt(rcpt, &rcptOpts); err != nil {
 		return err
 	}
 	observeBackendPhase(backendPhaseSetup, start)

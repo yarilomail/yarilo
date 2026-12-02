@@ -154,6 +154,10 @@ func New(opts Options) *Server {
 	// Advertised as SIZE and enforced while reading, so an oversized body is never held.
 	srv.MaxMessageBytes = opts.QuotaMailSize
 	srv.MaxRecipients = opts.Config.MaxRecipients
+	if opts.AuthAddr != "" {
+		// Each recipient from lmtp-login carries its own token (#2724).
+		srv.PrivateRcptParams = []string{loginproto.RcptTokenParam}
+	}
 
 	s.srv = srv
 	return s
@@ -173,6 +177,7 @@ func (s *Server) Serve(ln net.Listener) error {
 			AuthTLS:         s.opts.AuthTLS,
 			ExpectedService: "lmtp",
 			TLSConfig:       s.opts.PreambleTLS,
+			RecipientTokens: true,
 		}
 	}
 	wa, unknown := parseWorkarounds(s.opts.Config.ClientWorkarounds)
@@ -206,7 +211,11 @@ func (b *backend) NewSession(c *goSmtp.Conn) (goSmtp.Session, error) {
 			}
 		}
 	}
-	return &session{opts: b.opts, srv: b.srv, peerIP: peerIP, mtaConn: mtaConn, connID: nextConnID(), lockID: locks.NewID()}, nil
+	s := &session{opts: b.opts, srv: b.srv, peerIP: peerIP, mtaConn: mtaConn, connID: nextConnID(), lockID: locks.NewID()}
+	if pre := loginproto.UnwrapPreambleConn(mtaConn); pre != nil && pre.RecipientTokens() {
+		s.tokens = newRcptTokens(pre)
+	}
+	return s, nil
 }
 
 // connIDSeq is a per-process monotonic counter identifying one LMTP
@@ -236,6 +245,10 @@ type session struct {
 
 	// connID identifies this LMTP connection (see nextConnID).
 	connID uint64
+
+	// tokens is set on a connection from lmtp-login: each recipient is
+	// admitted by its own session token (#2724). Nil without a preamble.
+	tokens *rcptTokens
 
 	// lockID names this connection in every lock owner it takes -- per
 	// connection, not per delivery: one id covers every message on the link.
@@ -307,7 +320,11 @@ func (s *session) Mail(from string, _ *goSmtp.MailOptions) error {
 
 func (s *session) Rcpt(to string, opts *goSmtp.RcptOptions) error {
 	slog.Debug("lmtp: command", "conn_id", s.connID, "cmd", "RCPT", "to", to)
-	if err := s.rcptLocal(to); err != nil {
+	token := ""
+	if opts != nil {
+		token = opts.Private[loginproto.RcptTokenParam]
+	}
+	if err := s.rcptLocal(to, token); err != nil {
 		return err
 	}
 	if opts != nil && opts.OriginalRecipient != "" {
@@ -319,7 +336,7 @@ func (s *session) Rcpt(to string, opts *goSmtp.RcptOptions) error {
 	return nil
 }
 
-func (s *session) rcptLocal(to string) error {
+func (s *session) rcptLocal(to, token string) (err error) {
 	user, _, err := resolveMailbox(to)
 	if err != nil {
 		return &goSmtp.SMTPError{Code: 501, EnhancedCode: goSmtp.EnhancedCode{5, 1, 3}, Message: "Bad recipient address"}
@@ -350,6 +367,20 @@ func (s *session) rcptLocal(to string) error {
 			return &goSmtp.SMTPError{Code: 550, EnhancedCode: goSmtp.EnhancedCode{5, 1, 1}, Message: "No such user here"}
 		}
 		userInfo = ui
+	}
+	if s.tokens != nil {
+		// The recipient's own token admits it, and its warden session owns
+		// the recipient's locks; one that fails later is retired at once.
+		sessionID, verr := s.tokens.verify(to, userInfo.Username, token)
+		if verr != nil {
+			return verr
+		}
+		defer func() {
+			if err != nil {
+				s.tokens.retire(to)
+			}
+		}()
+		userInfo.SessionID = sessionID
 	}
 	s.stampLockID(userInfo)
 	if s.rcptUserInfo == nil {
@@ -654,6 +685,10 @@ func (s *session) resolveRcptUserInfo(rcpt, username string) *mailbox.UserInfo {
 
 func (s *session) LMTPData(r io.Reader, status goSmtp.StatusCollector) error {
 	slog.Debug("lmtp: command", "conn_id", s.connID, "cmd", "DATA", "from", s.from, "rcpts", len(s.rcpts))
+	if s.tokens != nil {
+		// Every recipient here is answered by the time this returns.
+		defer s.tokens.retireAll()
+	}
 	data, err := io.ReadAll(r)
 	if err != nil {
 		return err
@@ -722,7 +757,7 @@ func (s *session) LMTPData(r io.Reader, status goSmtp.StatusCollector) error {
 			}
 			// Sieve takes this user's script and duplicate locks; they announce the
 			// delivery, not the process (#1672).
-			sieveCtx := locks.WithID(context.Background(), s.lockID)
+			sieveCtx := locks.WithID(context.Background(), userInfo.LockID())
 			result, ferr := s.opts.SieveEngine.Filter(sieveCtx, fopts)
 			if ferr != nil {
 				slog.Error("lmtp: sieve filter error, using implicit keep", "rcpt", rcpt, "err", ferr)
@@ -804,6 +839,9 @@ func (s *session) Reset() {
 	s.rcpts = nil
 	s.rcptUserInfo = nil
 	s.orcpt = nil
+	if s.tokens != nil {
+		s.tokens.retireAll()
+	}
 }
 
 // sessionEnded is a test seam: it runs when the session is torn down.
@@ -812,6 +850,9 @@ var sessionEnded = func() {}
 func (s *session) Logout() error {
 	defer sessionEnded()
 	slog.Debug("lmtp: command", "conn_id", s.connID, "cmd", "QUIT")
+	if s.tokens != nil {
+		s.tokens.close()
+	}
 	return nil
 }
 

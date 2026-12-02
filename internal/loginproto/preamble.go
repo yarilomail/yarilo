@@ -104,3 +104,8 @@ func fieldValue(v string) string {
 		return r
 	}, v)
 }
+
+// RcptTokenParam is the private RCPT parameter that carries a recipient's
+// session token from lmtp-login to the backend LMTP, on a listener with
+// PreambleListener.RecipientTokens only.
+const RcptTokenParam = "XYARILOTOKEN"
