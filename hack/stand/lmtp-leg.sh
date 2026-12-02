@@ -32,6 +32,14 @@
 # yarilo-lmtp (:8083, pprof is on in the sandbox values) at the start of each
 # row, into <out-dir>/leg-<label>-<row>-<pod>.pprof.
 #
+# YARILO_LEG_TRACE=<seconds> takes, two seconds into each row, an execution
+# trace and a block profile of every backend's yarilo-lmtp over that many
+# seconds, into leg-<label>-<row>-<pod>.trace and .block. The trace shows time
+# in system calls, the network and locks, which a CPU profile cannot; the block
+# profile is empty unless telemetry.pprof.blockProfileRate is set for the run
+# (docs-internal#364). A pass that traces is slowed by it: take its ms from a
+# pass without.
+#
 # Usage:
 #   KUBECONFIG=~/.kube/sbox.yaml bash hack/stand/lmtp-leg.sh <label> <out-dir>
 
@@ -49,6 +57,7 @@ MULTI="${YARILO_LEG_MULTI:-5}"
 MULTI_DOMAIN="${YARILO_LEG_MULTI_DOMAIN:-d00003.test}"
 MULTI_RANGE="${YARILO_LEG_MULTI_RANGE:-101 148}"
 PROFILE="${YARILO_LEG_PROFILE:-0}"
+TRACE="${YARILO_LEG_TRACE:-0}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 mkdir -p "$OUT"
 L="$OUT/leg-$LABEL.txt"
@@ -107,8 +116,27 @@ row() {
       pids+=($!)
     done
   fi
+  if [ "$TRACE" -gt 0 ]; then
+    # Two seconds in, so the window holds deliveries and not the row's start.
+    (
+      sleep 2
+      for pod in $(backends); do
+        k -n "$NS" exec "$pod" -c yarilo-lmtp -- sh -c "wget -qO- 'http://127.0.0.1:8083/debug/pprof/trace?seconds=$TRACE'" \
+          > "$OUT/leg-$LABEL-$1-$pod.trace" 2>/dev/null &
+        k -n "$NS" exec "$pod" -c yarilo-lmtp -- sh -c "wget -qO- 'http://127.0.0.1:8083/debug/pprof/block?seconds=$TRACE'" \
+          > "$OUT/leg-$LABEL-$1-$pod.block" 2>/dev/null &
+      done
+      wait
+    ) &
+    pids+=($!)
+  fi
   rate=$(bash "$HERE/lmtp-rate.sh" "$NS" yarilo-backend-0 yarilo-imap yarilo-lmtp-login 24 "$2" "$3" 2>&1 | tail -1)
-  for pod in "${pids[@]}"; do wait "$pod" || echo "lmtp-leg: a profile capture failed" >&2; done
+  for pod in "${pids[@]}"; do wait "$pod" || echo "lmtp-leg: a profile or trace capture failed" >&2; done
+  if [ "$TRACE" -gt 0 ]; then
+    for f in "$OUT"/leg-"$LABEL"-"$1"-*.trace; do
+      [ -s "$f" ] || echo "lmtp-leg: $(basename "$f") is empty; that pod was not traced" >&2
+    done
+  fi
   if [ "$PROFILE" -gt 0 ]; then
     for f in "$OUT"/leg-"$LABEL"-"$1"-*.pprof; do
       [ -s "$f" ] || echo "lmtp-leg: $(basename "$f") is empty; that pod was not profiled" >&2
