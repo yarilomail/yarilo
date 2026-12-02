@@ -231,8 +231,13 @@ jobs:
       ## cache is safe passed for a day while the fields inside it were
       ## unguarded (#1626). Half a minute of runner time buys the only check
       ## that can fail on it.
-      - name: Run storage, IMAP and cache tests under the race detector
-        run: go test -race -count=1 ./internal/storage/... ./internal/imap/... ./internal/msgcache/...
+      ##
+      ## LMTP and the tier-to-tier protocol joined when the backend began
+      ## delivering a transaction's recipients in parallel and lmtp-login
+      ## began sharing a backend connection across messages (#2724): two races
+      ## in their tests had passed this gate unseen (reviewer, 2026-12-02).
+      - name: Run storage, IMAP, cache and LMTP tests under the race detector
+        run: go test -race -count=1 ./internal/storage/... ./internal/imap/... ./internal/msgcache/... ./internal/lmtp/... ./internal/lmtplogin/... ./internal/loginproto/...
 
       ## The flatcurve FTS engine is cgo + libxapian and only builds with the
       ## "flatcurve" tag; the runner installs libxapian-dev / g++ on demand.
