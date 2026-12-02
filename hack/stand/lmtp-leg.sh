@@ -15,7 +15,8 @@
 #   leg          dial + setup + data less delivery: what the phases put in the
 #                remainder; the row says how far the two are apart
 #
-# and the share of TLS handshakes resumed. The last row sends each message to
+# and the share of TLS handshakes resumed, and how many of yarilo-lmtp's CFS
+# periods were throttled (from the node's cadvisor; none with no CPU limit). The last row sends each message to
 # MULTI recipients (5) of one storage type that one backend holds: lmtp-login
 # opens a connection a recipient and runs them at once, so its phases are given
 # a connection as well as a message, and the deliveries a backend counted say
@@ -62,6 +63,19 @@ page() {
       grep '^lmtp_delivery_seconds_' | sed "s/^/$pod /" >> "$1" ||
       { echo "lmtp-leg: $pod does not answer on :8083/metrics" >&2; return 1; }
   done
+  # yarilo-lmtp's CFS periods, from the cadvisor of each node a backend runs
+  # on, as "THROTTLE <pod> <periods|throttled> <n>".
+  local nodes node
+  nodes=$(k -n "$NS" get pods -l app.kubernetes.io/component=backend -o jsonpath='{.items[*].spec.nodeName}' | tr ' ' '\n' | sort -u)
+  for node in $nodes; do
+    k get --raw "/api/v1/nodes/$node/proxy/metrics/cadvisor" 2>/dev/null | awk -v ns="namespace=\"$NS\"" '
+      /^container_cpu_cfs_(throttled_)?periods_total\{/ && index($0, "container=\"yarilo-lmtp\"") && index($0, ns) {
+        match($0, /pod="[^"]*"/); pod = substr($0, RSTART + 5, RLENGTH - 6)
+        kind = ($0 ~ /^container_cpu_cfs_throttled/) ? "throttled" : "periods"
+        split($0, f, "} "); split(f[2], v, " ")
+        print "THROTTLE", pod, kind, v[1]
+      }' >> "$1"
+  done
 }
 
 # row <name> <rcpts> <messages>
@@ -80,6 +94,7 @@ row() {
       add(ph ($0 ~ /_sum\{/ ? "_s" : "_n"), $2)
     }
     /^yarilo_lmtp_login_backend_tls_handshakes_total\{/ { add($0 ~ /resumed="true"/ ? "res" : "full", $2) }
+    $1 == "THROTTLE" { add("cfs_" $3, $4) }
     $2 ~ /^lmtp_delivery_seconds_(sum|count)\{outcome="delivered"\}$/ {
       add($2 ~ /_sum/ ? "del_s" : "del_n", $3)
       if ($2 ~ /_count/) add("pod " $1, $3)
@@ -100,6 +115,10 @@ row() {
       t = d["res"] + d["full"]; share = 0
       if (t > 0) share = 100 * d["res"] / t
       printf "  TLS handshakes %d, resumed %d (%.0f %%)\n", t, d["res"], share
+      if (d["cfs_periods"] > 0)
+        printf "  yarilo-lmtp CPU throttled in %d of %d periods (%.0f %%)\n", d["cfs_throttled"], d["cfs_periods"], 100 * d["cfs_throttled"] / d["cfs_periods"]
+      else
+        print "  yarilo-lmtp: no CFS periods counted (no CPU limit)"
     }' "$OUT/leg-$LABEL-$1-before.prom" "$OUT/leg-$LABEL-$1-after.prom" | tee -a "$L"
 }
 
