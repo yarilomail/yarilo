@@ -53,7 +53,7 @@ func (u *userIndex) countOpen(id uint64) (mailbox.FolderCount, error) {
 		if err != nil {
 			return err
 		}
-		c = mailbox.FolderCount{Folder: snap, VSize: fs.vsize.Vsize, Messages: fs.vsize.MessageCount}
+		c = mailbox.FolderCount{Folder: snap, VSize: fs.vsize.Vsize, Messages: fs.vsize.MessageCount, SizelessListed: true}
 		c.Sizeless, err = fs.sizelessUnvouched()
 		return err
 	})

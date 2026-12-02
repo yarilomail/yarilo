@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	fileindex "github.com/yarilomail/yarilo/v2/internal/storage/index/file"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/dboxv2"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/maildir"
@@ -112,4 +114,46 @@ func mustFolder(t *testing.T, box *mailboxbase.Box, name string) *mailbox.Folder
 		t.Fatal(err)
 	}
 	return f
+}
+
+func indexReads(t *testing.T) uint64 {
+	t.Helper()
+	mfs, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mf := range mfs {
+		if mf.GetName() == "fileindex_read_seconds" {
+			return mf.GetMetric()[0].GetHistogram().GetSampleCount()
+		}
+	}
+	return 0
+}
+
+// A count outside a delivery reads no more than before: a session's usage
+// goes through the counting box, one read a folder, and the fallback a box
+// that settles on open keeps is the open and the size, never the sizeless
+// list a count does not use (#2722).
+func TestAUsageCountOutsideADeliveryReadsNoMore(t *testing.T) {
+	box, info, folders, _ := countFixture(t, "sdbox")
+	for _, name := range folders {
+		mustFolder(t, box, name)
+	}
+	q := newQuota(QuotaConfig{}, box, info, false)
+	before := indexReads(t)
+	if _, err := q.Usage("test", false); err != nil {
+		t.Fatal(err)
+	}
+	if got := indexReads(t) - before; got != uint64(len(folders)) {
+		t.Errorf("a session's usage over %d folders read the index %d times, want one a folder", len(folders), got)
+	}
+	before = indexReads(t)
+	for _, name := range folders {
+		if _, err := box.CountFolder(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := indexReads(t) - before; got != uint64(2*len(folders)) {
+		t.Errorf("counting %d folders on a session box read the index %d times, want two a folder (open, size)", len(folders), got)
+	}
 }

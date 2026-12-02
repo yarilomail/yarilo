@@ -108,8 +108,9 @@ func (b *Box) FillSizelessUIDs(f *mailbox.Folder, uids []uint32) (int, error) {
 }
 
 // CountFolder is what a quota count reads of one folder: one read where the
-// index can answer it so, else the open, the size and the sizeless list one by
-// one. A session box settles on open, so it keeps that path (#2722).
+// index can answer it so, else the open and the size as before, without the
+// sizeless list, which a count does not need (#2722). A session box settles on
+// open, so it keeps that path.
 func (b *Box) CountFolder(name string) (mailbox.FolderCount, error) {
 	if c, ok := b.index.(mailbox.FolderCounter); ok && b.mode != openSession {
 		b.makeConfigured(name)
@@ -123,13 +124,7 @@ func (b *Box) CountFolder(name string) (mailbox.FolderCount, error) {
 	if err != nil {
 		return mailbox.FolderCount{}, err
 	}
-	c := mailbox.FolderCount{Folder: f, VSize: vsize, Messages: msgs}
-	if l, ok := b.index.(mailbox.SizelessLister); ok {
-		if c.Sizeless, err = l.SizelessUIDs(f.ID); err != nil {
-			return mailbox.FolderCount{}, err
-		}
-	}
-	return c, nil
+	return mailbox.FolderCount{Folder: f, VSize: vsize, Messages: msgs}, nil
 }
 
 // Readable reports whether a record resolves to a body at all: one that does

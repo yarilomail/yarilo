@@ -219,6 +219,7 @@ func (q *Quota) countFilled(folders []string, lim quota.Limits) quota.Usage {
 	counter, ok := mailbox.Counting(q.box).(mailbox.FolderCounter)
 	filler, canFill := q.box.(interface {
 		FillSizelessUIDs(*mailbox.Folder, []uint32) (int, error)
+		FillSizeless(*mailbox.Folder) (int, error)
 	})
 	if !ok || !canFill {
 		q.fillSizes(folders)
@@ -234,8 +235,14 @@ func (q *Quota) countFilled(folders []string, lim quota.Limits) quota.Usage {
 		if err != nil {
 			continue
 		}
-		if len(fc.Sizeless) > 0 {
-			n, ferr := filler.FillSizelessUIDs(fc.Folder, fc.Sizeless)
+		if !fc.SizelessListed || len(fc.Sizeless) > 0 {
+			var n int
+			var ferr error
+			if fc.SizelessListed {
+				n, ferr = filler.FillSizelessUIDs(fc.Folder, fc.Sizeless)
+			} else {
+				n, ferr = filler.FillSizeless(fc.Folder)
+			}
 			if ferr != nil {
 				slog.Warn("mailops: sizes not filled", "folder", name, "err", ferr)
 			}

@@ -484,7 +484,10 @@ type FolderCount struct {
 	Folder   *Folder
 	VSize    uint64
 	Messages uint32
-	Sizeless []uint32
+	// Sizeless is read only with the rest in one read; SizelessListed says
+	// it was, so a caller that fills them need not list them again.
+	Sizeless       []uint32
+	SizelessListed bool
 }
 
 // FolderCounter answers a FolderCount by folder name in one read, where opening,
