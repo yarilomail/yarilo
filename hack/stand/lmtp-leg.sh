@@ -49,7 +49,7 @@ backends() { k -n "$NS" get pods -l app.kubernetes.io/component=backend -o name 
 # page <file>: lmtp-login's metrics and every backend's yarilo-lmtp metrics,
 # the backend lines tagged with their pod.
 page() {
-  local pod
+  local pod m
   # The whole list first: under pipefail a reader that stops early (grep -m1,
   # head) fails the pipe by SIGPIPE, and set -e ends the script without a word.
   local pods p
@@ -60,9 +60,11 @@ page() {
   k -n "$NS" exec "$pod" -- sh -c 'wget -qO- http://127.0.0.1:8080/metrics' > "$1" 2>/dev/null ||
     { echo "lmtp-leg: $pod does not answer on :8080/metrics" >&2; return 1; }
   for pod in $(backends); do
-    k -n "$NS" exec "$pod" -c yarilo-lmtp -- sh -c 'wget -qO- http://127.0.0.1:8083/metrics' 2>/dev/null |
-      grep '^lmtp_delivery_seconds_' | sed "s/^/$pod /" >> "$1" ||
+    # A fresh pod has no lmtp_delivery_seconds_ series before its first
+    # delivery, so only a failed read is an error, not an empty match.
+    m=$(k -n "$NS" exec "$pod" -c yarilo-lmtp -- sh -c 'wget -qO- http://127.0.0.1:8083/metrics' 2>/dev/null) ||
       { echo "lmtp-leg: $pod does not answer on :8083/metrics" >&2; return 1; }
+    printf '%s\n' "$m" | { grep '^lmtp_delivery_seconds_' || true; } | sed "s/^/$pod /" >> "$1"
   done
   # yarilo-lmtp's cgroup as it stands at the read, from the container itself:
   # cpu.stat (nr_periods, nr_throttled, throttled_usec) and cpu.max, whose
