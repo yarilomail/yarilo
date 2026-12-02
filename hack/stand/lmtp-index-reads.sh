@@ -48,8 +48,9 @@ sql() {
 }
 backends() { k -n "$NS" get pods -l app.kubernetes.io/component=backend -o name | cut -d/ -f2; }
 
-# counters prints "<reads> <deliveries> <delivery seconds>" summed over the
-# backends' yarilo-lmtp containers; deliveries are the delivered ones.
+# counters prints "<reads> <deliveries> <delivery seconds> <folders opened
+# from disk>" summed over the backends' yarilo-lmtp containers; deliveries are
+# the delivered ones.
 counters() {
   local pod
   for pod in $(backends); do
@@ -59,7 +60,8 @@ counters() {
     $1 == "fileindex_read_seconds_count" { r += $2 }
     $1 == "lmtp_delivery_seconds_count{outcome=\"delivered\"}" { n += $2 }
     $1 == "lmtp_delivery_seconds_sum{outcome=\"delivered\"}" { s += $2 }
-    END { printf "%d %d %.6f\n", r, n, s }'
+    $1 == "fileindex_folder_opened_from_disk_total" { o += $2 }
+    END { printf "%d %d %.6f %d\n", r, n, s, o }'
 }
 
 # measure <user> <messages>: one line of reads and milliseconds a delivery.
@@ -69,10 +71,10 @@ measure() {
   rate=$(bash "$HERE/lmtp-rate.sh" "$NS" yarilo-backend-0 yarilo-imap yarilo-lmtp-login 24 "$1" "$2" 2>&1 | tail -1)
   b=$(counters)
   printf '%s %s\n' "$a" "$b" | awk -v label="$LABEL" -v user="$1" -v rate="$rate" '{
-    reads = $4 - $1; n = $5 - $2; s = $6 - $3
+    reads = $5 - $1; n = $6 - $2; s = $7 - $3; o = $8 - $4
     if (n <= 0) { printf "%s %s: no delivery counted (%s)\n", label, user, rate; exit 1 }
-    printf "%s %s: %d deliveries, %.1f index reads a delivery, %.1f ms a delivery (lmtp_delivery_seconds); %s\n",
-      label, user, n, reads / n, s * 1000 / n, rate
+    printf "%s %s: %d deliveries, %.1f index reads a delivery, %.1f ms a delivery (lmtp_delivery_seconds), %d folders opened from disk; %s\n",
+      label, user, n, reads / n, s * 1000 / n, o, rate
   }' | tee -a "$L"
 }
 
