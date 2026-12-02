@@ -477,6 +477,22 @@ type SizelessLister interface {
 	SizelessUIDs(folderID uint64) ([]uint32, error)
 }
 
+// FolderCount is what a quota count needs of one folder, taken from one read
+// of its index: the folder, its aggregate virtual size and message count, and
+// the records that sum cannot vouch for yet (#2722).
+type FolderCount struct {
+	Folder   *Folder
+	VSize    uint64
+	Messages uint32
+	Sizeless []uint32
+}
+
+// FolderCounter answers a FolderCount by folder name in one read, where opening,
+// sizing and listing the sizeless records would read the index three times.
+type FolderCounter interface {
+	CountFolder(folder string) (FolderCount, error)
+}
+
 // SizeStamper writes a virtual size into records that carry none, for the pass
 // that recovered the names those sizes were kept beside (#1728).
 type SizeStamper interface {

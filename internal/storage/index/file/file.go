@@ -488,6 +488,9 @@ func (h *userHandle) GetMessagesUnlocked(folderID uint64, uids mailbox.SeqSet) (
 func (h *userHandle) GetMessages(folderID uint64, uids mailbox.SeqSet) ([]*mailbox.MessageMeta, error) {
 	return h.stamped(folderID).GetMessages(folderID, uids)
 }
+func (h *userHandle) CountFolder(folder string) (mailbox.FolderCount, error) {
+	return h.ui.CountFolder(folder, h.traceID)
+}
 func (h *userHandle) FolderVSize(folderID uint64) (uint64, uint32, error) {
 	return h.stamped(folderID).FolderVSize(folderID)
 }
