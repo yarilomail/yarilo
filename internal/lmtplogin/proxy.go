@@ -16,7 +16,6 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,8 +26,6 @@ import (
 
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 	"github.com/yarilomail/yarilo/v2/internal/cluster/proto"
-	"github.com/yarilomail/yarilo/v2/internal/lmtpreply"
-	"github.com/yarilomail/yarilo/v2/internal/loginproto"
 	"github.com/yarilomail/yarilo/v2/internal/warden"
 	"github.com/yarilomail/yarilo/v2/pkg/authclient"
 )
@@ -107,6 +104,11 @@ type Options struct {
 	// MaxRecipients is lmtp_max_recipients: advertised as LIMITS RCPTMAX and
 	// enforced at RCPT. 0 = unlimited.
 	MaxRecipients int
+
+	// sessionEnded is a test seam: it runs when an MTA session of this
+	// server is torn down. Per server, so a session another test left
+	// running cannot reach it.
+	sessionEnded func()
 }
 
 // ErrTooManyConcurrent is returned when the cluster-wide delivery count for a
@@ -226,6 +228,11 @@ type session struct {
 
 	// reqID generates the LOOKUP correlation id.
 	reqID atomic.Uint64
+
+	// links are the session's backend connections by address, kept across
+	// messages and closed at the end of the session (#2724).
+	linksMu sync.Mutex
+	links   map[string]*backendLink
 }
 
 func (s *session) Mail(from string, _ *goSmtp.MailOptions) error {
@@ -295,43 +302,47 @@ func (s *session) LMTPData(r io.Reader, status goSmtp.StatusCollector) error {
 		return err
 	}
 
-	type result struct {
-		to  string
-		err error
+	// One transaction a backend, all of them at once (#2724): the
+	// recipients a backend owns share its connection, and the backend
+	// delivers them in parallel.
+	var addrs []string
+	groups := map[string][]int{}
+	for i, e := range s.rcpts {
+		if _, ok := groups[e.backendAddr]; !ok {
+			addrs = append(addrs, e.backendAddr)
+		}
+		groups[e.backendAddr] = append(groups[e.backendAddr], i)
 	}
-	results := make(chan result, len(s.rcpts))
+	results := make([]error, len(s.rcpts))
 	var wg sync.WaitGroup
-	for _, e := range s.rcpts {
+	for _, addr := range addrs {
 		wg.Add(1)
-		go func(e rcptEntry) {
+		go func(addr string, idx []int) {
 			defer wg.Done()
-			// The preamble names the client only; the recipient's token
-			// rides on its RCPT (#2724).
-			pre := loginproto.Preamble{Addr: s.peerIP}
-			opts := e.orcpt
-			opts.Private = map[string]string{loginproto.RcptTokenParam: e.token}
-			rerr := fanOutOne(e.backendAddr, s.opts.Hostname, s.from, e.to, opts, data, pre, e.timeout, s.opts.BackendTLS)
-			if rerr == nil {
-				slog.Info("lmtplogin: delivered", "rcpt", e.to, "size", len(data))
-			} else {
-				slog.Error("lmtplogin: delivery failed", "rcpt", e.to, "err", rerr)
+			entries := make([]rcptEntry, len(idx))
+			for k, i := range idx {
+				entries[k] = s.rcpts[i]
 			}
-			results <- result{to: e.to, err: rerr}
-		}(e)
+			for k, err := range s.deliverGroup(addr, entries, data) {
+				results[idx[k]] = err
+			}
+		}(addr, groups[addr])
 	}
 	wg.Wait()
-	close(results)
 
-	for res := range results {
-		var smtpErr error
-		if res.err != nil {
-			if smtp, ok := res.err.(*goSmtp.SMTPError); ok {
-				smtpErr = smtp
-			} else {
-				smtpErr = &goSmtp.SMTPError{Code: 451, EnhancedCode: goSmtp.EnhancedCode{4, 2, 0}, Message: "Delivery failed"}
-			}
+	for i, e := range s.rcpts {
+		rerr := results[i]
+		if rerr == nil {
+			slog.Info("lmtplogin: delivered", "rcpt", e.to, "size", len(data))
+			status.SetStatus(e.to, nil)
+			continue
 		}
-		status.SetStatus(res.to, smtpErr)
+		slog.Error("lmtplogin: delivery failed", "rcpt", e.to, "err", rerr)
+		var smtpErr *goSmtp.SMTPError
+		if !errors.As(rerr, &smtpErr) {
+			smtpErr = &goSmtp.SMTPError{Code: 451, EnhancedCode: goSmtp.EnhancedCode{4, 2, 0}, Message: "Delivery failed"}
+		}
+		status.SetStatus(e.to, smtpErr)
 	}
 
 	// Release warden slots for all recipients regardless of outcome.
@@ -354,11 +365,10 @@ func (s *session) Reset() {
 	s.from = ""
 }
 
-// sessionEnded is a test seam: it runs when the MTA session is torn down.
-var sessionEnded = func() {}
-
 func (s *session) Logout() error {
-	defer sessionEnded()
+	if s.opts.sessionEnded != nil {
+		defer s.opts.sessionEnded()
+	}
 	s.Reset()
 	s.wardenMu.Lock()
 	if s.wardenConn != nil {
@@ -378,6 +388,7 @@ func (s *session) Logout() error {
 		s.dirConn = nil
 	}
 	s.dirMu.Unlock()
+	s.closeLinks()
 	return nil
 }
 
@@ -616,73 +627,6 @@ func dialBackend(addr string, timeout time.Duration, tlsCfg *tls.Config) (net.Co
 		return nil, fmt.Errorf("lmtplogin: dial backend %s: %w", addr, err)
 	}
 	return conn, nil
-}
-
-// fanOutOne opens a single backend connection for rcpt, writes the preamble,
-// then completes a minimal LMTP transaction: LHLO → MAIL FROM → RCPT TO → DATA.
-func fanOutOne(backendAddr, hostname, from, rcpt string, rcptOpts goSmtp.RcptOptions, data []byte, pre loginproto.Preamble, timeout time.Duration, tlsCfg *tls.Config) error {
-	// Each phase is observed only once it completed: a phase an error ended
-	// says nothing about how long it takes (docs-internal#318).
-	start := time.Now()
-	conn, err := dialBackend(backendAddr, timeout, tlsCfg)
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	observeBackendPhase(backendPhaseDial, start)
-	if tc, ok := conn.(*tls.Conn); ok {
-		backendTLSHandshakes.WithLabelValues(strconv.FormatBool(tc.ConnectionState().DidResume)).Inc()
-	}
-	start = time.Now()
-	// Not SetDeadline: the client resets it on every command.
-	stop := time.AfterFunc(timeout, func() { conn.Close() })
-	defer stop.Stop()
-
-	// Preamble must be written before go-smtp reads the 220 greeting from the
-	// backend - the backend's PreambleListener consumes it first.
-	if _, err := fmt.Fprint(conn, pre.Format()); err != nil {
-		return fmt.Errorf("lmtplogin: write preamble: %w", err)
-	}
-
-	c := goSmtp.NewClientLMTP(conn)
-	// The backend takes ORCPT without announcing DSN.
-	c.ForceORCPT = true
-	if err := c.Hello(hostname); err != nil {
-		return fmt.Errorf("lmtplogin: LHLO: %w", err)
-	}
-	if err := c.Mail(from, nil); err != nil {
-		return fmt.Errorf("lmtplogin: MAIL FROM: %w", err)
-	}
-	if err := c.Rcpt(rcpt, &rcptOpts); err != nil {
-		return err
-	}
-	observeBackendPhase(backendPhaseSetup, start)
-	start = time.Now()
-	wc, err := c.Data()
-	if err != nil {
-		return fmt.Errorf("lmtplogin: DATA command: %w", err)
-	}
-	if _, err := wc.Write(data); err != nil {
-		wc.Close() //nolint:errcheck
-		return fmt.Errorf("lmtplogin: write body: %w", err)
-	}
-	perRcpt, closeErr := wc.CloseWithLMTPResponse()
-	if _, answered := closeErr.(goSmtp.LMTPDataError); closeErr == nil || answered {
-		observeBackendPhase(backendPhaseData, start) // the backend answered for the recipient
-	}
-	if lmtpErr, ok := closeErr.(goSmtp.LMTPDataError); ok {
-		if smtpErr, found := lmtpErr[rcpt]; found {
-			// Strip the backend's per-recipient "<rcpt> " prefix; this server
-			// prepends its own, else it doubles up.
-			return lmtpreply.StripRcptPrefix(smtpErr, rcpt)
-		}
-		return nil
-	}
-	if closeErr != nil {
-		return fmt.Errorf("lmtplogin: data response: %w", closeErr)
-	}
-	_ = perRcpt
-	return nil
 }
 
 // ---- helpers ----------------------------------------------------------------

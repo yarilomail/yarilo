@@ -209,7 +209,7 @@ func TestRcptTokenAdvertisedOnThePreambleListenerOnly(t *testing.T) {
 // one already used are refused, a bad one among good ones fails alone, and the
 // warden session of the token owns the recipient's locks.
 func TestRcptTokenAdmitsItsOwnRecipient(t *testing.T) {
-	var logs bytes.Buffer
+	var logs lockedBuffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() { slog.SetDefault(prev) })
@@ -322,9 +322,9 @@ func TestRcptTokenUnprovenConnectionClosed(t *testing.T) {
 		t.Errorf("the connection answered %q after the limit", c.sc.Text())
 	}
 
-	prev := unprovenIdle
-	unprovenIdle = 100 * time.Millisecond
-	t.Cleanup(func() { unprovenIdle = prev })
+	prev := unprovenIdle.Load()
+	unprovenIdle.Store(int64(100 * time.Millisecond))
+	t.Cleanup(func() { unprovenIdle.Store(prev) })
 	idle := st.dial(t)
 	idle.conn.SetReadDeadline(time.Now().Add(2 * time.Second)) //nolint:errcheck
 	if idle.sc.Scan() {
@@ -333,4 +333,23 @@ func TestRcptTokenUnprovenConnectionClosed(t *testing.T) {
 	if err := idle.sc.Err(); err != nil && strings.Contains(err.Error(), "timeout") {
 		t.Error("an idle unproven connection was kept open")
 	}
+}
+
+// lockedBuffer is a log sink the server's goroutines write while the test
+// reads it.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }
