@@ -19,9 +19,18 @@
 # periods throttled and the time throttled a message, from the container's own
 # cgroup cpu.stat, its limit from cpu.max. The last row sends each message to
 # MULTI recipients (5) of one storage type that one backend holds: lmtp-login
-# opens a connection a recipient and runs them at once, so its phases are given
-# a connection as well as a message, and the deliveries a backend counted say
-# whether they all went to one.
+# sends them in one transaction on a connection it keeps for the session
+# (#2778), so its phases are given a transaction as well as a message, and the
+# deliveries a backend counted say whether they all went to one. Connections
+# are the dials, transactions the data phases.
+#
+# Each RCPT phase is given as ms a recipient, in lmtp-login and on the backend
+# (lmtp_rcpt_phase_seconds), with yarilo-auth's own time for VERIFY beside the
+# backend's token phase (docs-internal#363).
+#
+# YARILO_LEG_PROFILE=<seconds> also takes a CPU profile of every backend's
+# yarilo-lmtp (:8083, pprof is on in the sandbox values) at the start of each
+# row, into <out-dir>/leg-<label>-<row>-<pod>.pprof.
 #
 # Usage:
 #   KUBECONFIG=~/.kube/sbox.yaml bash hack/stand/lmtp-leg.sh <label> <out-dir>
@@ -39,6 +48,7 @@ USERS="${YARILO_LEG_USERS:-u49@d00001.test u99@d00002.test u149@d00003.test}"
 MULTI="${YARILO_LEG_MULTI:-5}"
 MULTI_DOMAIN="${YARILO_LEG_MULTI_DOMAIN:-d00003.test}"
 MULTI_RANGE="${YARILO_LEG_MULTI_RANGE:-101 148}"
+PROFILE="${YARILO_LEG_PROFILE:-0}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 mkdir -p "$OUT"
 L="$OUT/leg-$LABEL.txt"
@@ -64,7 +74,16 @@ page() {
     # delivery, so only a failed read is an error, not an empty match.
     m=$(k -n "$NS" exec "$pod" -c yarilo-lmtp -- sh -c 'wget -qO- http://127.0.0.1:8083/metrics' 2>/dev/null) ||
       { echo "lmtp-leg: $pod does not answer on :8083/metrics" >&2; return 1; }
-    printf '%s\n' "$m" | { grep '^lmtp_delivery_seconds_' || true; } | sed "s/^/$pod /" >> "$1"
+    printf '%s\n' "$m" | { grep -E '^lmtp_(delivery|rcpt_phase)_seconds_(sum|count)' || true; } | sed "s/^/$pod /" >> "$1"
+  done
+  # yarilo-auth's own time for VERIFY, every replica: against the backend's
+  # token phase it tells the server's work from waiting on the way to it.
+  # "AUTH <pod> <series> <value>".
+  for p in $pods; do
+    case "$p" in *-auth-*) ;; *) continue ;; esac
+    m=$(k -n "$NS" exec "${p#pod/}" -- sh -c 'wget -qO- http://127.0.0.1:8080/metrics' 2>/dev/null) ||
+      { echo "lmtp-leg: ${p#pod/} does not answer on :8080/metrics" >&2; return 1; }
+    printf '%s\n' "$m" | { grep -E '^yarilo_auth_request_seconds_(sum|count)\{.*verb="VERIFY"' || true; } | sed "s/^/AUTH ${p#pod/} /" >> "$1"
   done
   # yarilo-lmtp's cgroup as it stands at the read, from the container itself:
   # cpu.stat (nr_periods, nr_throttled, throttled_usec) and cpu.max, whose
@@ -79,14 +98,37 @@ page() {
 # row <name> <rcpts> <messages>
 row() {
   local rate
+  local pids=() pod f
   page "$OUT/leg-$LABEL-$1-before.prom"
+  if [ "$PROFILE" -gt 0 ]; then
+    for pod in $(backends); do
+      k -n "$NS" exec "$pod" -c yarilo-lmtp -- sh -c "wget -qO- 'http://127.0.0.1:8083/debug/pprof/profile?seconds=$PROFILE'" \
+        > "$OUT/leg-$LABEL-$1-$pod.pprof" 2>/dev/null &
+      pids+=($!)
+    done
+  fi
   rate=$(bash "$HERE/lmtp-rate.sh" "$NS" yarilo-backend-0 yarilo-imap yarilo-lmtp-login 24 "$2" "$3" 2>&1 | tail -1)
+  for pod in "${pids[@]}"; do wait "$pod" || echo "lmtp-leg: a profile capture failed" >&2; done
+  if [ "$PROFILE" -gt 0 ]; then
+    for f in "$OUT"/leg-"$LABEL"-"$1"-*.pprof; do
+      [ -s "$f" ] || echo "lmtp-leg: $(basename "$f") is empty; that pod was not profiled" >&2
+    done
+  fi
   page "$OUT/leg-$LABEL-$1-after.prom"
   echo "$rate" > "$OUT/leg-$LABEL-$1-rate.txt"
   awk -v label="$LABEL" -v name="$1" -v rate="$rate" '
     FNR == 1 { f++ }
     function add(key, v) { d[key] += (f == 1 ? -v : v) }
-    /^yarilo_lmtp_login_rcpt_phase_seconds_sum\{/ { add("rcpt", $2) }
+    /^yarilo_lmtp_login_rcpt_phase_seconds_(sum|count)\{/ {
+      match($0, /phase="[^"]*"/); ph = substr($0, RSTART + 7, RLENGTH - 8)
+      if ($0 ~ /_sum\{/) { add("rcpt", $2); add("lr " ph " s", $2) } else add("lr " ph " n", $2)
+    }
+    $2 ~ /^lmtp_rcpt_phase_seconds_(sum|count)\{/ {
+      match($2, /phase="[^"]*"/); ph = substr($2, RSTART + 7, RLENGTH - 8)
+      add("br " ph ($2 ~ /_sum\{/ ? " s" : " n"), $3)
+    }
+    $1 == "AUTH" && $3 ~ /^yarilo_auth_request_seconds_sum\{/ { add("av s", $4) }
+    $1 == "AUTH" && $3 ~ /^yarilo_auth_request_seconds_count\{/ { add("av n", $4) }
     /^yarilo_lmtp_login_backend_phase_seconds_(sum|count)\{/ {
       match($0, /phase="[^"]*"/); ph = substr($0, RSTART + 7, RLENGTH - 8)
       add(ph ($0 ~ /_sum\{/ ? "_s" : "_n"), $2)
@@ -100,17 +142,29 @@ row() {
     }
     END {
       nkv = split(rate, kv, /[ =]/); for (i = 1; i < nkv; i += 2) r[kv[i]] = kv[i + 1]
-      m = r["acked"]; conns = d["data_n"]
-      if (m < 2 || conns < 1) { printf "%s %s: nothing to read (%s)\n", label, name, rate; exit 1 }
+      m = r["acked"]; tx = d["data_n"]
+      if (m < 2 || tx < 1) { printf "%s %s: nothing to read (%s)\n", label, name, rate; exit 1 }
+      # A connection carries many transactions since #2778: the connections
+      # are the dials, the transactions the data phases.
+      conns = d["dial_n"]
       client = r["ms_per"]; del = d["del_s"] * 1000 / m; rc = d["rcpt"] * 1000 / m
       dial = d["dial_s"] * 1000 / m; setup = d["setup_s"] * 1000 / m; data = d["data_s"] * 1000 / m
       rem = client - del - rc; leg = dial + setup + data - del
       pods = ""; for (k in d) if (k ~ /^pod / && d[k] > 0) pods = pods sprintf(" %s=%d", substr(k, 5), d[k])
-      printf "%s %s: %d messages, %d backend connections, %d deliveries (%s)\n", label, name, m, conns, d["del_n"], substr(pods, 2)
+      printf "%s %s: %d messages, %d backend connections, %d transactions, %d deliveries (%s)\n", label, name, m, conns, tx, d["del_n"], substr(pods, 2)
       printf "  ms a message: client %.1f, delivery %.1f, rcpt %.1f, remainder %.1f | dial %.2f, setup %.2f, data %.2f, leg %.1f (remainder less leg %+.1f)\n",
         client, del, rc, rem, dial, setup, data, leg, rem - leg
-      printf "  ms a connection: dial %.2f, setup %.2f, data %.2f; delivery %.2f a delivery\n",
-        d["dial_s"] * 1000 / conns, d["setup_s"] * 1000 / conns, d["data_s"] * 1000 / conns, d["del_s"] * 1000 / (d["del_n"] + (d["del_n"] == 0))
+      printf "  ms a transaction: setup %.2f, data %.2f; dial %.2f a connection; delivery %.2f a delivery\n",
+        d["setup_s"] * 1000 / tx, d["data_s"] * 1000 / tx, d["dial_s"] * 1000 / (conns + (conns == 0)), d["del_s"] * 1000 / (d["del_n"] + (d["del_n"] == 0))
+      # Each RCPT phase as ms a recipient, in lmtp-login and on the backend.
+      for (side = 1; side <= 2; side++) {
+        pre = (side == 1 ? "lr " : "br "); out = ""
+        np = split("userdb token mailbox rate warden_dial warden_lookup warden_connect director_dial director_lookup", order, " ")
+        for (i = 1; i <= np; i++) if (d[pre order[i] " n"] > 0)
+          out = out sprintf(", %s %.2f", order[i], d[pre order[i] " s"] * 1000 / d[pre order[i] " n"])
+        if (out != "") printf "  %s RCPT, ms a recipient: %s\n", (side == 1 ? "lmtp-login" : "backend"), substr(out, 3)
+      }
+      if (d["av n"] > 0) printf "  yarilo-auth VERIFY on the server: %.2f ms a request (%d requests)\n", d["av s"] * 1000 / d["av n"], d["av n"]
       t = d["res"] + d["full"]; share = 0
       if (t > 0) share = 100 * d["res"] / t
       printf "  TLS handshakes %d, resumed %d (%.0f %%)\n", t, d["res"], share
