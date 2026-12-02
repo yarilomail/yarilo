@@ -10,6 +10,10 @@
 #      the outbound signer; no DKIM-Signature of ours.
 #   3. tester@ext.test → u4 (redirect to x@ext.test): no DKIM-Signature of
 #      ours, the envelope rewritten by SRS, an ARC set.
+#   4. A bounce to the SRS address of 3, sent to relay-mx, reaches
+#      tester@ext.test; the same address with a forged hash is refused at RCPT.
+#      The trap's sender cannot send the null sender, so the bounce comes from
+#      postmaster@ext.test: srs-milter does not look at the sender.
 #
 # Each case prints PASS or FAIL with what the trap kept; the scripts are
 # removed at the end. Exit 1 on any FAIL.
@@ -90,6 +94,7 @@ else
   verdict FAIL "redirect internal" "no LMTP delivery to u51@d00002.test in relay-fwd's log since $since"
 fi
 
+srs=""
 fwd=$(echo "$new" | grep -e '-x@ext.test.eml$' | tail -1 || true)
 if [ -z "$fwd" ]; then
   verdict FAIL "redirect external" "the redirect did not reach the trap"
@@ -99,6 +104,39 @@ else
     verdict PASS "redirect external" "no DKIM-Signature, SRS envelope, ARC set ($fwd)"
   else
     verdict FAIL "redirect external" "$(echo "$r" | tr '\n' ' ')"
+  fi
+  srs=$(echo "$r" | sed -n 's/^envelope from: <\(SRS0=[^>]*\)>$/\1/p' | head -1)
+fi
+
+if [ -z "$srs" ]; then
+  verdict FAIL "bounce back" "no SRS address from the external redirect"
+else
+  before=$(kept)
+  if ! st -mailtrap-send="$MX" -mailtrap-from=postmaster@ext.test -mailtrap-to="$srs" -mailtrap-subject="dkim-three bounce $TAG" > "$OUT/bounce.send" 2>&1; then
+    verdict FAIL "bounce back" "relay-mx refused $srs: $(tr '\n' ' ' < "$OUT/bounce.send")"
+  else
+    back=""
+    for _ in $(seq 1 30); do
+      for f in $(comm -13 <(echo "$before") <(kept) | grep -e '-tester@ext.test.eml$' || true); do
+        if kubectl -n ext-trap exec "$trap_pod" -- grep -q "^Subject: dkim-three bounce $TAG" "/var/mailtrap/$f"; then back=$f; fi
+      done
+      [ -n "$back" ] && break
+      sleep 2
+    done
+    if [ -n "$back" ]; then
+      verdict PASS "bounce back" "$srs turned back to tester@ext.test ($back)"
+    else
+      verdict FAIL "bounce back" "nothing for tester@ext.test with the bounce's subject reached the trap"
+    fi
+  fi
+  # The hash is the field after the tag: replaced, the address is forged.
+  forged=$(echo "$srs" | sed 's/^\(SRS0.\)[^=]*=/\1FORGED00=/')
+  if st -mailtrap-send="$MX" -mailtrap-from=postmaster@ext.test -mailtrap-to="$forged" -mailtrap-subject="dkim-three forged $TAG" > "$OUT/forged.send" 2>&1; then
+    verdict FAIL "forged bounce" "relay-mx accepted $forged"
+  elif grep -q '550' "$OUT/forged.send"; then
+    verdict PASS "forged bounce" "refused with 550 at RCPT"
+  else
+    verdict FAIL "forged bounce" "not a 550: $(tr '\n' ' ' < "$OUT/forged.send")"
   fi
 fi
 
