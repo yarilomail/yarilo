@@ -283,10 +283,11 @@ storage:
   ##                                         #          and QRESYNC clients stay incremental across one fold; 0 keeps none.
   mail_index_keep_idle: 60           # seconds yarilo-lmtp and yarilo-quota-status keep a user's folder indexes open
   ##                                 # after a delivery or check, for the next one (#2766); 0 closes them at once
-  mail_index_keep_users: 64          # users kept so at once, oldest closed first; at least 1
-  mail_index_keep_folders: 1024      # folder indexes those users hold together, up to two fds each; at least 1
-  ##                                 # 100 kept users of 6 folders took yarilo-lmtp to ~103 MiB at peak
-  ##                                 # (docs-internal#358): raise both with its memory limit
+  mail_index_keep_users: 256         # users kept so at once, oldest closed first; at least 1
+  mail_index_keep_folders: 2048      # folder indexes those users hold together, up to two fds each; at least 1
+  ##                                 # The folders cap bounds the memory: a kept folder holds ~10 KB of live
+  ##                                 # heap (docs-internal#358), so 2048 is ~20 MB in yarilo-lmtp's 256 MiB.
+  ##                                 # With more memory for the container, raise both.
   max_concurrent_writes: 0           # 0 = unlimited; tune to storage type: ~32 HDD, ~256 SSD
   ## mailbox_list_utf8: true            # true = UTF-8 on disk (default); false = modified-UTF-7 for legacy migrations
   ##                                    # UPGRADE NOTE: before 2.3.55 this key was documented but never rendered,
