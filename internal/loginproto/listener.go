@@ -72,30 +72,39 @@ type PreambleConn struct {
 // their own token (RcptTokenParam) instead of the preamble carrying one.
 func (c *PreambleConn) RecipientTokens() bool { return c.rcpt != nil }
 
-// VerifyRecipient checks a recipient's token with yarilo-auth: it must be
-// live, issued to user, and for the listener's service. It returns the warden
-// session the token is bound to. Neither the token nor its value reaches the
-// error.
-func (c *PreambleConn) VerifyRecipient(token, user string) (string, error) {
+// RecipientService is the service a delivery names to the userdb.
+const RecipientService = "lmtp"
+
+// VerifyRecipient checks a recipient's token with yarilo-auth and returns the
+// token's user's userdb record from the same exchange. The token must be live,
+// issued to user (after auth_username_format, applied by yarilo-auth), and for
+// the listener's service. Neither the token nor its value reaches the error.
+//
+// The token is checked first: an error wrapping authclient.ErrAuthFailed or
+// naming a service mismatch is the token's fault. After it held,
+// authclient.ErrUserNotFound says the userdb does not know the user, an
+// *authclient.UserdbError that it could not answer, and
+// authclient.ErrNoUserdbRecord that yarilo-auth answered without the record.
+func (c *PreambleConn) VerifyRecipient(token, user string) (*authclient.Verified, error) {
 	if c.rcpt == nil {
-		return "", errors.New("loginproto: connection does not take recipient tokens")
+		return nil, errors.New("loginproto: connection does not take recipient tokens")
 	}
 	cl, err := c.rcpt.authClient()
 	if err != nil {
-		return "", fmt.Errorf("auth dial: %w", err)
+		return nil, fmt.Errorf("auth dial: %w", err)
 	}
-	got, sessionID, service, err := cl.Verify(token, user, "")
+	v, err := cl.VerifyUserdb(token, user, RecipientService)
 	if err != nil {
-		return "", fmt.Errorf("token verify: %w", err)
+		return nil, fmt.Errorf("token verify: %w", err)
 	}
-	if got != user {
-		return "", errors.New("token verify: user mismatch")
+	if !c.rcpt.serviceAccepted(v.Service) {
+		return nil, fmt.Errorf("token verify: %w: service mismatch: got %q want %q", ErrRecipientService, v.Service, c.rcpt.ExpectedService)
 	}
-	if !c.rcpt.serviceAccepted(service) {
-		return "", fmt.Errorf("token verify: service mismatch: got %q want %q", service, c.rcpt.ExpectedService)
-	}
-	return sessionID, nil
+	return v, nil
 }
+
+// ErrRecipientService says a recipient's token was issued for another service.
+var ErrRecipientService = errors.New("token for another service")
 
 // RetireRecipient retires a recipient's token, so it admits nothing again.
 func (c *PreambleConn) RetireRecipient(token string) error {

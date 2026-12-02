@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/yarilomail/yarilo/v2/pkg/lineio"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
@@ -91,16 +92,24 @@ func WithMasterDefaultInboxPath(p string) MasterServerOption {
 }
 
 func (s *MasterServer) applyMailPathDefaults(ui *UserInfo) {
+	expandUserMailPaths(ui, s.defaultMailPath, s.defaultInboxPath)
+}
+
+// expandUserMailPaths expands a userdb record's mail location and fills its
+// mail and inbox paths from the cluster defaults where the userdb gave none.
+// USER on the master listener and VERIFY with userdb= on the client listener
+// share it, so a delivery resolves one mailbox whichever answered it.
+func expandUserMailPaths(ui *UserInfo, defaultMailPath, defaultInboxPath string) {
 	if ui.MailLocation != "" {
 		ui.MailLocation = mailbox.ExpandVars(ui.MailLocation, ui.Username)
 	}
-	if ui.MailPath == "" && s.defaultMailPath != "" {
-		mp := mailbox.ExpandHome(s.defaultMailPath, ui.Home)
+	if ui.MailPath == "" && defaultMailPath != "" {
+		mp := mailbox.ExpandHome(defaultMailPath, ui.Home)
 		mp = strings.ReplaceAll(mp, "%h", ui.Home)
 		ui.MailPath = mailbox.ExpandVars(mp, ui.Username)
 	}
-	if ui.InboxPath == "" && s.defaultInboxPath != "" {
-		ip := mailbox.ExpandHome(s.defaultInboxPath, ui.Home)
+	if ui.InboxPath == "" && defaultInboxPath != "" {
+		ip := mailbox.ExpandHome(defaultInboxPath, ui.Home)
 		ip = strings.ReplaceAll(ip, "%h", ui.Home)
 		ui.InboxPath = mailbox.ExpandVars(ip, ui.Username)
 	}
@@ -211,7 +220,8 @@ func (s *MasterServer) handleConn(conn net.Conn) {
 			fmt.Fprintf(conn, "OK\t%s\n", parseID(fields))
 		case "USER":
 			noteMasterRequest("USER")
-			s.handleUser(conn, fields)
+			start := time.Now()
+			observeMasterRequest("USER", s.handleUser(conn, fields), start)
 		case "SESSION":
 			noteMasterRequest("SESSION")
 			s.handleSession(conn, fields, peer)
@@ -243,16 +253,18 @@ func (s *MasterServer) handleConn(conn net.Conn) {
 //	USER <id> <username>\t<fields>  on hit
 //	NOTFOUND <id>                   on (nil, nil)
 //	FAIL <id> reason=...            on backend error
-func (s *MasterServer) handleUser(conn net.Conn, fields []string) {
+//
+// The result label for the duration histogram is returned.
+func (s *MasterServer) handleUser(conn net.Conn, fields []string) string {
 	if len(fields) < 3 {
 		id := parseID(fields)
 		fmt.Fprintf(conn, "FAIL\t%s\treason=USER requires id + username\n", id)
-		return
+		return "bad_request"
 	}
 	id, username := fields[1], canonicalUser(s.usernameFormat, fields[2])
 	if s.userdb == nil {
 		fmt.Fprintf(conn, "NOTFOUND\t%s\n", id)
-		return
+		return "notfound"
 	}
 	// The protocol asking, when it is a login or a delivery: a userdb rule
 	// on %s refuses there (#2227). Lookups that are neither send none.
@@ -265,19 +277,20 @@ func (s *MasterServer) handleUser(conn net.Conn, fields []string) {
 	ui, err := LookupUserdb(s.userdb, username, v)
 	if err != nil {
 		fmt.Fprintf(conn, "FAIL\t%s\treason=%s\n", id, escapeReason(err.Error()))
-		return
+		return "error"
 	}
 	if ui == nil {
 		fmt.Fprintf(conn, "NOTFOUND\t%s\n", id)
-		return
+		return "notfound"
 	}
 	s.applyMailPathDefaults(ui)
 	out := marshalUserInfo(ui)
 	if out == "" {
 		fmt.Fprintf(conn, "USER\t%s\t%s\n", id, username)
-		return
+		return "ok"
 	}
 	fmt.Fprintf(conn, "USER\t%s\t%s\t%s\n", id, username, out)
+	return "ok"
 }
 
 // handleList streams one `LIST <id> <username>` line per enumerable user,

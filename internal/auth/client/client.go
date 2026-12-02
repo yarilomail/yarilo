@@ -361,6 +361,89 @@ func (c *Client) Verify(token, username, sessionID string) (string, string, stri
 	return parseVerifyResponse(line)
 }
 
+// ErrNoUserdbRecord says yarilo-auth held the token but answered without the
+// userdb record VerifyUserdb asked for: it predates the single exchange.
+var ErrNoUserdbRecord = errors.New("auth/client: verify answered without the userdb record")
+
+// UserdbError says the token held but the userdb could not answer.
+type UserdbError struct{ Reason string }
+
+func (e *UserdbError) Error() string { return "auth/client: verify: " + e.Reason }
+
+// Verified is a token held by VerifyUserdb, with its user's userdb record.
+type Verified struct {
+	Username  string // the token's user, after auth_username_format
+	SessionID string
+	Service   string
+	Userdb    *protocol.UserInfo
+}
+
+// VerifyUserdb is Verify that also returns the token's user's userdb record,
+// looked up on behalf of userdbService, in the same exchange. Returns
+// (nil, ErrUserNotFound) when the token holds but the userdb does not know
+// the user, a *UserdbError when the userdb could not answer, ErrAuthFailed
+// for a token that does not hold, and ErrNoUserdbRecord when the server
+// answered OK without the record.
+func (c *Client) VerifyUserdb(token, username, userdbService string) (*Verified, error) {
+	if wireUnsafe(token, username, userdbService) {
+		return nil, ErrAuthFailed
+	}
+	id := c.nextID()
+	req := fmt.Sprintf("VERIFY\t%s\t%s\tuser=%s\tsession=\tuserdb=%s", id, token, username, userdbService)
+	line, err := c.exchangeWithin(id, req, c.opts.VerifyTimeout, true)
+	if err != nil {
+		return nil, err
+	}
+	return parseVerifyUserdbResponse(line)
+}
+
+// parseVerifyUserdbResponse reads the reply to a VERIFY with userdb=. The four
+// named fields come first, in order; the userdb record follows the marker.
+func parseVerifyUserdbResponse(line string) (*Verified, error) {
+	fields := strings.Split(line, "\t")
+	switch fields[0] {
+	case "OK":
+		v := &Verified{}
+		rest := fields[2:]
+		marked := false
+		for len(rest) > 0 && !marked {
+			f := rest[0]
+			rest = rest[1:]
+			switch {
+			case strings.HasPrefix(f, "user="):
+				v.Username = f[len("user="):]
+			case strings.HasPrefix(f, "session="):
+				v.SessionID = f[len("session="):]
+			case strings.HasPrefix(f, "service="):
+				v.Service = f[len("service="):]
+			case f == "userdb=yes":
+				marked = true
+			}
+		}
+		if !marked {
+			return nil, ErrNoUserdbRecord
+		}
+		ui, err := protocol.ParseUserInfo(rest)
+		if err != nil {
+			return nil, fmt.Errorf("auth/client: verify userdb fields: %w", err)
+		}
+		ui.Username = v.Username
+		v.Userdb = ui
+		return v, nil
+	case "NOTFOUND":
+		return nil, ErrUserNotFound
+	case "FAIL":
+		for _, f := range fields[2:] {
+			if r, ok := strings.CutPrefix(f, "reason=userdb: "); ok {
+				return nil, &UserdbError{Reason: "userdb: " + r}
+			}
+		}
+		return nil, ErrAuthFailed
+	default:
+		return nil, fmt.Errorf("auth/client: unknown verify verb %q", fields[0])
+	}
+}
+
 // ErrTokenGone says a token to retire was no longer there: retired by another
 // session, or expired (#2259).
 var ErrTokenGone = errors.New("auth/client: token already retired or expired")

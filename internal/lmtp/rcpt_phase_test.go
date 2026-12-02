@@ -15,8 +15,9 @@ func rcptPhaseCount(t *testing.T, phase string) uint64 {
 	return m.GetHistogram().GetSampleCount()
 }
 
-// One RCPT admitted by its token observes its userdb, token and mailbox
-// phases once each; a refused one stops at the token (docs-internal#363).
+// One RCPT admitted by its token observes its token and mailbox phases once
+// each, and no userdb phase: the userdb record came with the token, in one
+// exchange with yarilo-auth (#2724). A refused one stops at the token.
 func TestARcptObservesEachOfItsPhasesOnce(t *testing.T) {
 	st := newTokenStand(t)
 	tok := st.issue(t, "alice@example.com", "s1")
@@ -37,8 +38,12 @@ func TestARcptObservesEachOfItsPhasesOnce(t *testing.T) {
 	}
 	after := count()
 	for _, p := range phases {
-		if d := after[p] - before[p]; d != 1 {
-			t.Errorf("admitted RCPT: phase %s observed %d times, want 1", p, d)
+		want := uint64(1)
+		if p == rcptPhaseUserdb {
+			want = 0
+		}
+		if d := after[p] - before[p]; d != want {
+			t.Errorf("admitted RCPT: phase %s observed %d times, want %d", p, d, want)
 		}
 	}
 
@@ -47,7 +52,7 @@ func TestARcptObservesEachOfItsPhasesOnce(t *testing.T) {
 		t.Fatal(r)
 	}
 	after = count()
-	for p, want := range map[string]uint64{rcptPhaseUserdb: 1, rcptPhaseToken: 1, rcptPhaseMailbox: 0} {
+	for p, want := range map[string]uint64{rcptPhaseUserdb: 0, rcptPhaseToken: 1, rcptPhaseMailbox: 0} {
 		if d := after[p] - before[p]; d != want {
 			t.Errorf("refused RCPT: phase %s observed %d times, want %d", p, d, want)
 		}

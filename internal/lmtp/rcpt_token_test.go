@@ -4,12 +4,15 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,18 +25,63 @@ import (
 )
 
 // tokenStand is a backend LMTP behind the preamble listener, with the auth
-// server whose tokens admit its recipients (#2724).
+// server whose tokens admit its recipients and whose userdb answers for them
+// in the same exchange (#2724).
 type tokenStand struct {
 	store *authtoken.Store
 	addr  string
+	udb   *standUserdb
+
+	cmdMu sync.Mutex
+	cmds  []string // what the backend sent yarilo-auth, a line each, token blanked
+	// lookups counts the backend's own userdb lookups: a recipient admitted
+	// by its token must not make one.
+	lookups atomic.Int64
 
 	mu  sync.Mutex
 	uis map[string]*mailbox.UserInfo // the UserInfo each recipient was delivered with
 }
 
+// standUserdb knows every user except those in unknown, and answers with an
+// error while failing is set.
+type standUserdb struct {
+	mu      sync.Mutex
+	asked   []string
+	unknown map[string]bool
+	failing bool
+}
+
+func (u *standUserdb) Lookup(name string) (*protocol.UserInfo, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.asked = append(u.asked, name)
+	if u.failing {
+		return nil, errors.New("userdb backend down")
+	}
+	if u.unknown[name] {
+		return nil, nil
+	}
+	return &protocol.UserInfo{Username: name, Home: "/home/" + name}, nil
+}
+
+type tokenStandOpts struct {
+	usernameFormat string
+	// oldAuth strips userdb= from every VERIFY on its way to yarilo-auth, so
+	// the backend meets a server that predates the single exchange.
+	oldAuth bool
+}
+
 func newTokenStand(t *testing.T) *tokenStand {
+	return newTokenStandWith(t, tokenStandOpts{})
+}
+
+func newTokenStandWith(t *testing.T, o tokenStandOpts) *tokenStand {
 	t.Helper()
-	st := &tokenStand{store: authtoken.New(time.Minute), uis: map[string]*mailbox.UserInfo{}}
+	st := &tokenStand{
+		store: authtoken.New(time.Minute),
+		uis:   map[string]*mailbox.UserInfo{},
+		udb:   &standUserdb{unknown: map[string]bool{}},
+	}
 	t.Cleanup(st.store.Close)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -41,23 +89,34 @@ func newTokenStand(t *testing.T) *tokenStand {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go protocol.NewServer(nil, protocol.WithTokenStore(st.store)).Serve(ctx, authLn) //nolint:errcheck
+	go protocol.NewServer(nil, protocol.WithTokenStore(st.store), protocol.WithUserdb(st.udb),
+		protocol.WithUsernameFormat(o.usernameFormat)).Serve(ctx, authLn) //nolint:errcheck
 
 	dir := t.TempDir()
+	resolver := &mailbox.Resolver{Root: dir, HomeTemplate: "%d/%n"}
+	record := func(user string, ui *mailbox.UserInfo) {
+		st.mu.Lock()
+		st.uis[user] = ui
+		st.mu.Unlock()
+	}
 	srv := New(testOpts(Options{
 		Hostname: "lmtp.test",
 		Config:   config.LMTPProtocolConfig{ReadTimeout: 5, WriteTimeout: 5},
 		Mailbox:  maildir.New(),
 		Index:    fileindex.New(),
-		Resolver: &mailbox.Resolver{Root: dir, HomeTemplate: "%d/%n"},
+		Resolver: resolver,
 		UserdbLookup: func(_ context.Context, user string) (*mailbox.UserInfo, error) {
+			st.lookups.Add(1)
 			ui := &mailbox.UserInfo{Username: user, Home: filepath.Join(dir, user), Driver: "maildir"}
-			st.mu.Lock()
-			st.uis[user] = ui
-			st.mu.Unlock()
+			record(user, ui)
 			return ui, nil
 		},
-		AuthAddr: authLn.Addr().String(),
+		ResolveUserdb: func(user string, _ *protocol.UserInfo) *mailbox.UserInfo {
+			ui := &mailbox.UserInfo{Username: user, Home: filepath.Join(dir, user), Driver: "maildir"}
+			record(user, ui)
+			return ui
+		},
+		AuthAddr: st.authProxy(t, ctx, authLn.Addr().String(), o.oldAuth),
 	}))
 	ln, err := new(net.ListenConfig).Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
@@ -352,4 +411,73 @@ func (l *lockedBuffer) String() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.b.String()
+}
+
+// authProxy stands between the backend and yarilo-auth, recording each line
+// the backend sends.
+func (st *tokenStand) authProxy(t *testing.T, ctx context.Context, upstream string, stripUserdb bool) string {
+	t.Helper()
+	ln, err := new(net.ListenConfig).Listen(ctx, "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() }) //nolint:errcheck
+	go func() {
+		for {
+			down, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			up, err := new(net.Dialer).DialContext(ctx, "tcp", upstream)
+			if err != nil {
+				down.Close() //nolint:errcheck
+				continue
+			}
+			go func() { _, _ = io.Copy(down, up); down.Close() }() //nolint:errcheck
+			go func() {
+				defer up.Close() //nolint:errcheck
+				rd := bufio.NewReader(down)
+				for {
+					line, err := rd.ReadString('\n')
+					if err != nil {
+						return
+					}
+					f := strings.Split(strings.TrimRight(line, "\n"), "\t")
+					if stripUserdb && f[0] == "VERIFY" {
+						kept := f[:0]
+						for _, x := range f {
+							if !strings.HasPrefix(x, "userdb=") {
+								kept = append(kept, x)
+							}
+						}
+						f = kept
+						line = strings.Join(f, "\t") + "\n"
+					}
+					if len(f) > 2 && (f[0] == "VERIFY" || f[0] == "CONSUME") {
+						f[2] = "<token>"
+					}
+					st.cmdMu.Lock()
+					st.cmds = append(st.cmds, strings.Join(f, " "))
+					st.cmdMu.Unlock()
+					if _, err := io.WriteString(up, line); err != nil {
+						return
+					}
+				}
+			}()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+// sent returns the lines the backend sent yarilo-auth whose command is verb.
+func (st *tokenStand) sent(verb string) []string {
+	st.cmdMu.Lock()
+	defer st.cmdMu.Unlock()
+	var out []string
+	for _, c := range st.cmds {
+		if strings.HasPrefix(c, verb+" ") {
+			out = append(out, c)
+		}
+	}
+	return out
 }

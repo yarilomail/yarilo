@@ -497,6 +497,11 @@ func New(cfg *config.Config) (*Server, error) {
 			lmtpOpts.UserdbLookup = lazyUserdbLookup(addr, "lmtp",
 				func() (*authclient.Client, error) { return authclient.Dial(addr, authTLS) },
 				lmtpResolver)
+			// A recipient admitted by its token brings its userdb record
+			// from the same exchange with yarilo-auth (#2724).
+			lmtpOpts.ResolveUserdb = func(username string, ui *protocol.UserInfo) *mailbox.UserInfo {
+				return ResolveUserInfo(lmtpResolver, username, ui)
+			}
 		}
 		lmtpServer = lmtp.New(lmtpOpts)
 	}
