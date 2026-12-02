@@ -1407,8 +1407,12 @@ components:
         cpu: 50m
         memory: 64Mi
       limits:
-        ## unmeasured - a starting point, not a recommendation (#1040)
-        cpu: 500m
+        ## Measured (docs-internal#360): at 500m a message to five recipients on
+        ## one backend was throttled in 66 % of CFS periods, 11.3 ms a message,
+        ## and a delivery took 15.25 ms against 9.66 ms with no limit. A stream
+        ## of such messages needs about two thirds of a core on average and more
+        ## within a period, so 1 is at the edge with a second MTA stream.
+        cpu: "2"
         memory: 256Mi
 
   ## Postfix SASL proxy - delegates smtpd_sasl_type=dovecot authentication to yarilo-auth.
