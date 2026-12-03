@@ -159,9 +159,16 @@ func buildAuthTLS() (*tls.Config, error) {
 	if !pool.AppendCertsFromPEM(caPEM) {
 		return nil, fmt.Errorf("CA %q contains no certificates", authCA)
 	}
+	// The internal certificates name the service, not the address dialled
+	// (localhost, a pod IP): without a ServerName Go refuses the handshake, so
+	// no auth command reached a master listener under internal mTLS.
+	if tlsServerName == "" {
+		return nil, fmt.Errorf("--tls-server-name is required with --auth-cert: the internal certificate's name, e.g. yarilo-internal")
+	}
 	return &tls.Config{
 		Certificates: []tls.Certificate{cert},
 		RootCAs:      pool,
+		ServerName:   tlsServerName,
 		MinVersion:   tls.VersionTLS12,
 	}, nil
 }
@@ -179,6 +186,7 @@ Auth-plane flags:
   --auth-cert  mTLS client cert (env: YARILO_AUTH_CERT)
   --auth-key   mTLS client key  (env: YARILO_AUTH_KEY)
   --auth-ca    CA bundle that signs the server cert (env: YARILO_AUTH_CA)
+  --tls-server-name  name in the server cert, required with mTLS (env: YARILO_ADMIN_TLS_SERVER_NAME, e.g. yarilo-internal)
 
 When --auth-cert/--auth-key/--auth-ca are unset, the connection is plain TCP (dev / smoke only).`)
 }
