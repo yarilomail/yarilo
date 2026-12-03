@@ -2,6 +2,7 @@ package lmtp
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"strings"
 	"sync"
@@ -243,4 +244,45 @@ func keys[V any](m map[string]V) []string {
 		out = append(out, k)
 	}
 	return out
+}
+
+// A transaction's tokens are retired in one CONSUME carrying all of them, and
+// a transaction with none pending sends none (#2789).
+func TestRcptTokensRetiredInOneRequest(t *testing.T) {
+	st := newTokenStand(t)
+	users := []string{"a1@example.com", "a2@example.com", "a3@example.com"}
+	var toks []string
+	c := st.dial(t)
+	c.cmd("MAIL FROM:<a@ext.test>")
+	for i, u := range users {
+		tok := st.issue(t, u, fmt.Sprintf("s%d", i))
+		toks = append(toks, tok)
+		if r := c.rcpt(u, tok); code(r) != "250" {
+			t.Fatal(r)
+		}
+	}
+	if r := c.cmd("DATA"); code(r) != "354" {
+		t.Fatal(r)
+	}
+	fmtLine(c, "Subject: x\r\n\r\nbody\r\n.")
+	for range users {
+		if r := c.line(); code(r) != "250" {
+			t.Fatalf("delivery: %q", r)
+		}
+	}
+	for i, tok := range toks {
+		if st.live(tok) {
+			t.Errorf("token %d live after the transaction", i)
+		}
+	}
+	consumes := st.sent("CONSUME")
+	if len(consumes) != 1 || len(strings.Fields(consumes[0])) != 2+len(users) {
+		t.Fatalf("CONSUME sent %q, want one carrying %d tokens", consumes, len(users))
+	}
+
+	c.cmd("RSET")
+	c.cmd("RSET")
+	if n := len(st.sent("CONSUME")); n != 1 {
+		t.Errorf("RSET with nothing pending sent a CONSUME: %d in all", n)
+	}
 }

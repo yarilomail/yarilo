@@ -1,6 +1,8 @@
 package authtoken_test
 
 import (
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -15,6 +17,7 @@ type store interface {
 	Issue(username, sessionID, service string) (string, error)
 	Validate(tok string) (username, sessionID, service string, ok bool)
 	Consume(tok string) bool
+	ConsumeAll(toks []string) []bool
 	Close()
 }
 
@@ -62,6 +65,32 @@ func runSuite(t *testing.T, s store) {
 		}
 		if s.Consume(tok) {
 			t.Error("a second Consume reported the token present")
+		}
+	})
+
+	// A transaction's tokens in one exchange with the store (#2789): each
+	// reported as it was, and none left behind.
+	t.Run("ConsumeAll", func(t *testing.T) {
+		if got := s.ConsumeAll(nil); len(got) != 0 {
+			t.Errorf("empty list: %v", got)
+		}
+		var toks []string
+		for i := range 3 {
+			tok, _ := s.Issue(fmt.Sprintf("u%d@example.com", i), "s", "lmtp")
+			toks = append(toks, tok)
+		}
+		s.Consume(toks[1])
+		got := s.ConsumeAll(toks)
+		if want := []bool{true, false, true}; !slices.Equal(got, want) {
+			t.Errorf("ConsumeAll = %v, want %v", got, want)
+		}
+		for i, tok := range toks {
+			if _, _, _, ok := s.Validate(tok); ok {
+				t.Errorf("token %d live after ConsumeAll", i)
+			}
+		}
+		if got := s.ConsumeAll(toks); !slices.Equal(got, []bool{false, false, false}) {
+			t.Errorf("second ConsumeAll = %v, want all gone", got)
 		}
 	})
 

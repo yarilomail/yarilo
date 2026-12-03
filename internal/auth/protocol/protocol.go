@@ -971,6 +971,9 @@ type TokenStore interface {
 	Issue(username, sessionID, service string) (string, error)
 	Validate(tok string) (username, sessionID, service string, ok bool)
 	Consume(tok string) bool
+	// ConsumeAll retires toks in one exchange with the store and reports,
+	// for each, whether it was there.
+	ConsumeAll(toks []string) []bool
 }
 
 // WithTokenStore attaches the session token store. When set, every successful
@@ -1583,7 +1586,12 @@ func (s *Server) authenticatePassword(conn net.Conn, id, service, remoteIP, loca
 
 // handleConsume retires the token of a session that opened, CONSUME\t<id>\t<token>
 // → OK or FAIL\t<id>; FAIL: it was gone, maybe into another session (#2259).
-// The metric result label is returned.
+//
+// With more than one token, CONSUME\t<id>\t<tok1>\t<tok2>..., a delivery
+// retires its transaction's tokens in one request and one exchange with the
+// store (#2789): OK\t<id> when every one was there, else
+// OK\t<id>\tgone=<i>,<j> with the zero-based positions of those already
+// retired or expired. The metric result label is returned.
 func (s *Server) handleConsume(conn net.Conn, fields []string) string {
 	if len(fields) < 3 {
 		if len(fields) >= 2 {
@@ -1591,12 +1599,31 @@ func (s *Server) handleConsume(conn net.Conn, fields []string) string {
 		}
 		return "bad_request"
 	}
-	if s.tokenStore == nil || !s.tokenStore.Consume(fields[2]) {
-		fmt.Fprintf(conn, "FAIL\t%s\n", fields[1])
-		return "fail"
+	id, toks := fields[1], fields[2:]
+	if len(toks) == 1 {
+		if s.tokenStore == nil || !s.tokenStore.Consume(toks[0]) {
+			fmt.Fprintf(conn, "FAIL\t%s\n", id)
+			return "fail"
+		}
+		fmt.Fprintf(conn, "OK\t%s\n", id)
+		return "ok"
 	}
-	fmt.Fprintf(conn, "OK\t%s\n", fields[1])
-	return "ok"
+	if s.tokenStore == nil {
+		fmt.Fprintf(conn, "FAIL\t%s\treason=not-configured\n", id)
+		return "error"
+	}
+	var gone []string
+	for i, ok := range s.tokenStore.ConsumeAll(toks) {
+		if !ok {
+			gone = append(gone, strconv.Itoa(i))
+		}
+	}
+	if len(gone) == 0 {
+		fmt.Fprintf(conn, "OK\t%s\n", id)
+		return "ok"
+	}
+	fmt.Fprintf(conn, "OK\t%s\tgone=%s\n", id, strings.Join(gone, ","))
+	return "partial"
 }
 
 // handleVerify processes a VERIFY command from a backend pod.

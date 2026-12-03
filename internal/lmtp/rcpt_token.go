@@ -175,20 +175,29 @@ func (t *rcptTokens) retireAll() {
 }
 
 // send retires toks with yarilo-auth, outside t.mu: a session's lock is never
-// held across a round trip. The requests go together on the multiplexed
-// connection and send waits for every answer.
+// held across a round trip. One token goes as a plain CONSUME; more go in one
+// request, one exchange with the token store (#2789).
 func (t *rcptTokens) send(toks map[string]string) {
-	var wg sync.WaitGroup
+	rcpts := make([]string, 0, len(toks))
+	list := make([]string, 0, len(toks))
 	for rcpt, tok := range toks {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if err := t.pre.RetireRecipient(tok); err != nil {
-				slog.Warn("lmtp: recipient token not retired", "rcpt", rcpt, "err", err)
-			}
-		}()
+		rcpts = append(rcpts, rcpt)
+		list = append(list, tok)
 	}
-	wg.Wait()
+	if len(list) == 1 {
+		if err := t.pre.RetireRecipient(list[0]); err != nil {
+			slog.Warn("lmtp: recipient token not retired", "rcpt", rcpts[0], "err", err)
+		}
+		return
+	}
+	gone, err := t.pre.RetireRecipients(list)
+	if err != nil {
+		slog.Warn("lmtp: recipient tokens not retired", "recipients", len(list), "err", err)
+		return
+	}
+	for _, i := range gone {
+		slog.Warn("lmtp: recipient token not retired", "rcpt", rcpts[i], "err", "already retired or expired")
+	}
 }
 
 // close retires what is left and stops the idle timer.

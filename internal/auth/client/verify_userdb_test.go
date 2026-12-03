@@ -40,3 +40,18 @@ func TestParseVerifyUserdbResponse(t *testing.T) {
 		t.Errorf("userdb failure: %v", err)
 	}
 }
+
+func TestParseConsumeAll(t *testing.T) {
+	if g, err := parseConsumeAll("OK\t3", 3); err != nil || g != nil {
+		t.Errorf("all there: %v %v", g, err)
+	}
+	if g, err := parseConsumeAll("OK\t3\tgone=0,2", 3); err != nil || len(g) != 2 || g[0] != 0 || g[1] != 2 {
+		t.Errorf("two gone: %v %v", g, err)
+	}
+	if _, err := parseConsumeAll("OK\t3\tgone=5", 3); err == nil {
+		t.Error("a position past the list was accepted")
+	}
+	if _, err := parseConsumeAll("FAIL\t3\treason=not-configured", 3); err == nil {
+		t.Error("FAIL read as success")
+	}
+}

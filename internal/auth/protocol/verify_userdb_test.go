@@ -39,6 +39,14 @@ func (m *memTokens) Validate(tok string) (string, string, string, bool) {
 	return v[0], v[1], v[2], ok
 }
 
+func (m *memTokens) ConsumeAll(toks []string) []bool {
+	out := make([]bool, len(toks))
+	for i, tok := range toks {
+		out[i] = m.Consume(tok)
+	}
+	return out
+}
+
 func (m *memTokens) Consume(tok string) bool {
 	if m.gate != nil {
 		m.inConsume.Done()
@@ -252,4 +260,31 @@ func serveMasterServer(t *testing.T, srv *MasterServer) string {
 	go srv.Serve(ctx, ln) //nolint:errcheck
 	t.Cleanup(cancel)
 	return ln.Addr().String()
+}
+
+// CONSUME with several tokens retires them in one request and names the
+// positions already gone; one token answers as it always did (#2789).
+func TestConsumeListForm(t *testing.T) {
+	s, ts := verifyServer(t, &askedUserdb{users: map[string]*UserInfo{}})
+	var toks []string
+	for i := range 3 {
+		tok, _ := ts.Issue(fmt.Sprintf("u%d@example.com", i), "s", "lmtp")
+		toks = append(toks, tok)
+	}
+	if f := s.send("CONSUME\t%d\t%s\t%s", toks[0], toks[1]); strings.Join(f[2:], " ") != "" || f[0] != "OK" {
+		t.Errorf("all there: %q, want a bare OK", f)
+	}
+	if f := s.send("CONSUME\t%d\t%s\t%s\t%s", toks[0], toks[2], toks[1]); f[0] != "OK" || len(f) != 3 || f[2] != "gone=0,2" {
+		t.Errorf("two gone: %q, want OK gone=0,2", f)
+	}
+	single, _ := ts.Issue("solo@example.com", "s", "imap")
+	if f := s.send("CONSUME\t%d\t%s", single); f[0] != "OK" || len(f) != 2 {
+		t.Errorf("one token: %q, want OK", f)
+	}
+	if f := s.send("CONSUME\t%d\t%s", single); f[0] != "FAIL" || len(f) != 2 {
+		t.Errorf("one token, gone: %q, want a bare FAIL", f)
+	}
+	if f := s.send("CONSUME\t%d"); f[0] != "FAIL" {
+		t.Errorf("no token: %q, want FAIL", f)
+	}
 }
