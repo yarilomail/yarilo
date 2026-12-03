@@ -1,8 +1,5 @@
-// Package folderstamp keeps an account's folder list between deliveries
-// (#2773). Every change to the list made through a storage driver writes a new
-// token into a stamp file in the account's store; a kept list is answered
-// while the token it was walked under is still the one on disk. The stamp lives
-// on the shared storage, so a change made on any backend is seen by all.
+// Package folderstamp keeps an account's folder list while a stamp file, which
+// every change to the list rewrites on the shared storage, is unchanged (#2773).
 package folderstamp
 
 import (
@@ -31,9 +28,8 @@ var metricLists = promauto.NewCounterVec(prometheus.CounterOpts{
 	Help: "Folder lists asked for where they may be kept, by result: kept (answered from the kept list), walked (the stamp changed or the list was not kept), unstamped (the account has no stamp yet, walked and not kept).",
 }, []string{"result"})
 
-// Bump writes a new token into dir's stamp, after a change to the folder list
-// has completed: written aside and renamed, so a reader sees the old token or
-// the new one, never a part. A failure is returned; the change itself stands.
+// Bump writes a new token into dir's stamp once a change to the list is done;
+// written aside and renamed, a reader sees the old token or the new one.
 func Bump(dir string) error {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -59,9 +55,8 @@ func Bump(dir string) error {
 	return nil
 }
 
-// read is the token on disk, "" when there is no stamp. It opens and reads the
-// file rather than stat it: on NFS an open revalidates against the server
-// (close-to-open), an attribute may come from the client's cache.
+// read is the token on disk, "" without a stamp: opened, not stat-ed, as NFS
+// revalidates an open but may answer a stat from its cache.
 func read(dir string) (string, error) {
 	b, err := os.ReadFile(filepath.Join(dir, FileName))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -70,8 +65,7 @@ func read(dir string) (string, error) {
 	return string(b), err
 }
 
-// Keep bounds the kept lists: how long one stays after its last use, and how
-// many accounts at once, the oldest dropped first. Zero Users keeps nothing.
+// Keep bounds the kept lists by idle time and accounts; zero Users keeps none.
 type Keep struct {
 	Timeout time.Duration
 	Users   int
@@ -92,8 +86,7 @@ var (
 	lru   = list.New()
 )
 
-// SetKeep turns keeping on for this process, within k. A process that never
-// calls it walks every time, as before.
+// SetKeep turns keeping on for this process; without it every call walks.
 func SetKeep(k Keep) {
 	mu.Lock()
 	defer mu.Unlock()
@@ -101,10 +94,8 @@ func SetKeep(k Keep) {
 	trimLocked(time.Now())
 }
 
-// List answers dir's folder list: the kept one while dir's stamp holds the
-// token it was walked under, otherwise walk's, kept under the token read
-// before the walk. An account without a stamp is walked and not kept: only a
-// change writes a stamp, so its absence says nothing about the list.
+// List answers the kept list while dir's stamp holds its token, else walks and
+// keeps; without a stamp it walks and keeps nothing.
 func List(dir string, walk func() ([]mailbox.FolderEntry, error)) ([]mailbox.FolderEntry, error) {
 	mu.Lock()
 	on := keep.Users > 0
@@ -128,8 +119,7 @@ func List(dir string, walk func() ([]mailbox.FolderEntry, error)) ([]mailbox.Fol
 		return out, nil
 	}
 	mu.Unlock()
-	// The token is read before the walk: a change landing during it leaves a
-	// newer token on disk, and the next call walks again.
+	// Read before the walk: a change during it leaves a newer token behind.
 	entries, err := walk()
 	if err != nil {
 		return nil, err
