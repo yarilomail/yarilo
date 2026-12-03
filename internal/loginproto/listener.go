@@ -118,6 +118,19 @@ func (c *PreambleConn) RetireRecipient(token string) error {
 	return cl.Consume(token)
 }
 
+// RetireRecipients retires toks in one request and returns the positions of
+// those already gone.
+func (c *PreambleConn) RetireRecipients(toks []string) ([]int, error) {
+	if c.rcpt == nil {
+		return nil, nil
+	}
+	cl, err := c.rcpt.authClient()
+	if err != nil {
+		return nil, fmt.Errorf("auth dial: %w", err)
+	}
+	return cl.ConsumeAll(toks)
+}
+
 // EndReads makes every later Read report EOF, so a server that has just
 // written its reply ends the session at its next read, the reply delivered.
 func (c *PreambleConn) EndReads() { c.readsEnded.Store(true) }

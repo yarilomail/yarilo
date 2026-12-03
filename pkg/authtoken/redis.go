@@ -98,5 +98,30 @@ func (s *RedisStore) Consume(tok string) bool {
 	return err == nil && n > 0
 }
 
+// ConsumeAll removes toks in one pipeline, one round trip to Redis, and
+// reports for each whether it was there. A failed pipeline reports none.
+func (s *RedisStore) ConsumeAll(toks []string) []bool {
+	out := make([]bool, len(toks))
+	if len(toks) == 0 {
+		return out
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
+	defer cancel()
+	cmds := make([]*redis.IntCmd, len(toks))
+	_, err := s.client.Pipelined(ctx, func(p redis.Pipeliner) error {
+		for i, tok := range toks {
+			cmds[i] = p.Del(ctx, s.keyPrefix+tok)
+		}
+		return nil
+	})
+	if err != nil {
+		return out
+	}
+	for i, c := range cmds {
+		out[i] = c.Val() > 0
+	}
+	return out
+}
+
 // Close is a no-op; the caller manages the Redis client lifecycle.
 func (s *RedisStore) Close() {}

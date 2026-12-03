@@ -523,6 +523,13 @@ func (t *tokenRecorder) Validate(tok string) (string, string, string, bool) {
 }
 
 func (t *tokenRecorder) Consume(string) bool { return true }
+func (t *tokenRecorder) ConsumeAll(toks []string) []bool {
+	out := make([]bool, len(toks))
+	for i := range out {
+		out[i] = true
+	}
+	return out
+}
 
 // A SCRAM login must carry the token the password path carries: the backend
 // verifies it, so a session without one cannot open (#1733).

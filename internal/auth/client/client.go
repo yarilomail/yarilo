@@ -469,6 +469,60 @@ func (c *Client) Consume(token string) error {
 	}
 }
 
+// ConsumeAll retires toks in one request (#2789) and returns the positions of
+// those already retired or expired. One token goes as a plain Consume. A
+// yarilo-auth older than the list form retires only the first and answers OK;
+// the rest expire on their own.
+func (c *Client) ConsumeAll(toks []string) ([]int, error) {
+	switch len(toks) {
+	case 0:
+		return nil, nil
+	case 1:
+		if err := c.Consume(toks[0]); errors.Is(err, ErrTokenGone) {
+			return []int{0}, nil
+		} else if err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
+	if wireUnsafe(toks...) {
+		return nil, ErrAuthFailed
+	}
+	id := c.nextID()
+	line, err := c.exchangeWithin(id, "CONSUME\t"+id+"\t"+strings.Join(toks, "\t"), c.opts.VerifyTimeout, true)
+	if err != nil {
+		return nil, err
+	}
+	return parseConsumeAll(line, len(toks))
+}
+
+func parseConsumeAll(line string, n int) ([]int, error) {
+	fields := strings.Split(line, "\t")
+	switch fields[0] {
+	case "OK":
+		for _, f := range fields[2:] {
+			list, ok := strings.CutPrefix(f, "gone=")
+			if !ok {
+				continue
+			}
+			var gone []int
+			for _, p := range strings.Split(list, ",") {
+				i, err := strconv.Atoi(p)
+				if err != nil || i < 0 || i >= n {
+					return nil, fmt.Errorf("auth/client: consume: bad position %q", p)
+				}
+				gone = append(gone, i)
+			}
+			return gone, nil
+		}
+		return nil, nil
+	case "FAIL":
+		return nil, fmt.Errorf("auth/client: consume refused: %s", strings.Join(fields[2:], " "))
+	default:
+		return nil, fmt.Errorf("auth/client: unknown consume verb %q", fields[0])
+	}
+}
+
 func (c *Client) nextID() string {
 	return strconv.FormatUint(c.seq.Add(1), 10)
 }

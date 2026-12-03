@@ -23,6 +23,9 @@ func (c *countingTokenStore) Validate(string) (string, string, string, bool) {
 	return "", "", "", false
 }
 func (c *countingTokenStore) Consume(string) bool { return false }
+func (c *countingTokenStore) ConsumeAll(toks []string) []bool {
+	return make([]bool, len(toks))
+}
 
 // A connection from a uid outside the allowed set gets FAIL on SESSION and no
 // token is issued; the allowed uid gets one. Without the gate both get a token.

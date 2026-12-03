@@ -84,6 +84,18 @@ func (s *Store) Validate(tok string) (username, sessionID, service string, ok bo
 	return e.username, e.sessionID, e.service, true
 }
 
+// ConsumeAll is Consume for each of toks, under one lock.
+func (s *Store) ConsumeAll(toks []string) []bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]bool, len(toks))
+	for i, tok := range toks {
+		_, out[i] = s.entries[tok]
+		delete(s.entries, tok)
+	}
+	return out
+}
+
 // Consume removes tok once a session it opened is established, so it cannot
 // open a second one. Reports whether it was there.
 func (s *Store) Consume(tok string) bool {
