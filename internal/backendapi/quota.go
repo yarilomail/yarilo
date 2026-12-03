@@ -254,7 +254,8 @@ func (s *Server) handleQuotaRecalc(w http.ResponseWriter, r *http.Request) {
 			limits = quota.ParseRules(pui.QuotaRules)
 		}
 	}
-	u := quota.CountUsage(bundle.mbox, names, limits)
+	// What the rebuilt aggregates hold, not the summary this recount drops.
+	u := quota.CountUsageFromIndexes(bundle.mbox, names, limits)
 	apiJSON(w, quotaRecalcResponse{
 		User:         req.User,
 		StorageBytes: u.StorageBytes,

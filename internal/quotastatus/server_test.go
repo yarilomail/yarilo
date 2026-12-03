@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/yarilomail/yarilo/v2/internal/quotastatus"
+	"github.com/yarilomail/yarilo/v2/internal/storage/foldercounts"
 	file "github.com/yarilomail/yarilo/v2/internal/storage/index/file"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/maildir"
 	"github.com/yarilomail/yarilo/v2/pkg/dict"
@@ -435,5 +436,31 @@ func TestPolicyCheck_LargerThanTheLimitWithinGraceFits(t *testing.T) {
 		"request": "smtpd_access_policy", "recipient": "alice@example.com", "size": "2000",
 	}); a != "OK" {
 		t.Errorf("a 2000-byte message into an empty mailbox with a 1K limit and 10M grace answered %q, want OK", a)
+	}
+}
+
+// quota-status counts as the delivery does: a folder's row in the account's
+// count summary stands for its index (#2812). Alice's index holds one byte; a
+// row of 2 KiB puts her over a 1 KiB limit.
+func TestPolicyCheck_CountsFromTheSummary(t *testing.T) {
+	var root string
+	addr := startStorageServerOpts(t, []string{"*:storage=1K"}, nil, 0,
+		map[string]uint32{"alice@example.com": 1},
+		func(o *quotastatus.Options) {
+			ui, _ := o.UserdbLookup(context.Background(), "alice@example.com")
+			if r, ok := o.Mailbox.OpenUser(ui).(interface{ StoreRoot() string }); ok {
+				root = r.StoreRoot()
+			}
+		})
+	if root == "" {
+		t.Fatal("the store names no root")
+	}
+	if err := foldercounts.Update(root, map[string]*foldercounts.Row{"INBOX": {VSize: 2048, Messages: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if a := policyCheck(t, addr, map[string]string{
+		"request": "smtpd_access_policy", "recipient": "alice@example.com", "size": "100",
+	}); !strings.HasPrefix(a, "554 5.2.2") {
+		t.Errorf("with a 2 KiB row against 1 KiB, got %q", a)
 	}
 }
