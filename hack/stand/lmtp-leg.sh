@@ -31,6 +31,14 @@
 # phase is shown there. The tokens retired at the end of each transaction are
 # a line of their own, beside yarilo-auth's time for a CONSUME.
 #
+# Around each row the leg also reads the lock service and Valkey (#2787): the
+# acquisitions yarilo-locks served, ok and busy, a message and its own time for
+# one; Valkey round trips a lock and their time, from yarilo_locks_backend_seconds;
+# yarilo-lmtp's side of it, the wait for a lock and the parts of a lock command
+# (pool, exchange); and the Valkey master's commands, from INFO commandstats,
+# a message and in microseconds a call, the busiest first. Valkey serves the
+# token store and the auth cache too, so its lines are the whole store's.
+#
 # YARILO_LEG_PROFILE=<seconds> also takes a CPU profile of every backend's
 # yarilo-lmtp (:8083, pprof is on in the sandbox values) at the start of each
 # row, into <out-dir>/leg-<label>-<row>-<pod>.pprof.
@@ -61,6 +69,7 @@ MULTI_DOMAIN="${YARILO_LEG_MULTI_DOMAIN:-d00003.test}"
 MULTI_RANGE="${YARILO_LEG_MULTI_RANGE:-101 148}"
 PROFILE="${YARILO_LEG_PROFILE:-0}"
 TRACE="${YARILO_LEG_TRACE:-0}"
+REDIS_NS="${YARILO_REDIS_NS:-redis}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 mkdir -p "$OUT"
 L="$OUT/leg-$LABEL.txt"
@@ -86,7 +95,7 @@ page() {
     # delivery, so only a failed read is an error, not an empty match.
     m=$(k -n "$NS" exec "$pod" -c yarilo-lmtp -- sh -c 'wget -qO- http://127.0.0.1:8083/metrics' 2>/dev/null) ||
       { echo "lmtp-leg: $pod does not answer on :8083/metrics" >&2; return 1; }
-    printf '%s\n' "$m" | { grep -E '^lmtp_(delivery|rcpt_phase|rcpt_token_retire)_seconds_(sum|count)' || true; } | sed "s/^/$pod /" >> "$1"
+    printf '%s\n' "$m" | { grep -E '^(lmtp_(delivery|rcpt_phase|rcpt_token_retire)_seconds|yarilo_locks_(acquire_wait|client_part)_seconds)_(sum|count)' || true; } | sed "s/^/$pod /" >> "$1"
   done
   # yarilo-auth's own time for VERIFY, every replica: against the backend's
   # token phase it tells the server's work from waiting on the way to it.
@@ -97,6 +106,26 @@ page() {
       { echo "lmtp-leg: ${p#pod/} does not answer on :8080/metrics" >&2; return 1; }
     printf '%s\n' "$m" | { grep -E '^yarilo_auth_request_seconds_(sum|count)\{.*verb="(VERIFY|CONSUME)"' || true; } | sed "s/^/AUTH ${p#pod/} /" >> "$1"
   done
+  # The lock service, every replica: its acquisitions by result and its own
+  # time for them, refusals, and its Valkey commands. "LOCKS <pod> <series> <value>".
+  for p in $pods; do
+    case "$p" in *-locks-*) ;; *) continue ;; esac
+    m=$(k -n "$NS" exec "${p#pod/}" -- sh -c 'wget -qO- http://127.0.0.1:8080/metrics' 2>/dev/null) ||
+      { echo "lmtp-leg: ${p#pod/} does not answer on :8080/metrics" >&2; return 1; }
+    printf '%s\n' "$m" | { grep -E '^yarilo_locks_(acquire_seconds_(sum|count)|busy_total|backend_seconds_(sum|count))' || true; } | sed "s/^/LOCKS ${p#pod\/} /" >> "$1"
+  done
+  # The Valkey master's command counts and times. "VALKEY <command> <calls> <usec>".
+  local vp found=
+  for vp in $(k -n "$REDIS_NS" get pods -o name | cut -d/ -f2); do
+    case "$vp" in *sentinel*|*probe*) continue ;; esac
+    m=$(k -n "$REDIS_NS" exec "$vp" -c valkey -- sh -c 'REDISCLI_AUTH=$VALKEY_PROBE_PASSWORD valkey-cli --no-auth-warning ROLE' 2>/dev/null) || continue
+    [ "${m%%$'\n'*}" = master ] || continue
+    k -n "$REDIS_NS" exec "$vp" -c valkey -- sh -c 'REDISCLI_AUTH=$VALKEY_PROBE_PASSWORD valkey-cli --no-auth-warning INFO commandstats' 2>/dev/null |
+      tr -d '\r' | awk -F'[:,=]' '/^cmdstat_/ { print "VALKEY", substr($1, 9), $3, $5 }' >> "$1"
+    found=1
+    break
+  done
+  [ -n "$found" ] || { echo "lmtp-leg: no Valkey master answered in $REDIS_NS" >&2; return 1; }
   # yarilo-lmtp's cgroup as it stands at the read, from the container itself:
   # cpu.stat (nr_periods, nr_throttled, throttled_usec) and cpu.max, whose
   # "max" says there is no CPU limit. "CGROUP <pod> <key> <value>".
@@ -166,6 +195,18 @@ row() {
       add(ph ($0 ~ /_sum\{/ ? "_s" : "_n"), $2)
     }
     /^yarilo_lmtp_login_backend_tls_handshakes_total\{/ { add($0 ~ /resumed="true"/ ? "res" : "full", $2) }
+    $1 == "LOCKS" && $3 ~ /^yarilo_locks_acquire_seconds_(sum|count)/ {
+      match($3, /result="[^"]*"/); res = substr($3, RSTART + 8, RLENGTH - 9)
+      add("lk " res ($3 ~ /_sum/ ? " s" : " n"), $4)
+    }
+    $1 == "LOCKS" && $3 ~ /^yarilo_locks_busy_total/ { add("lk busy", $4) }
+    $1 == "LOCKS" && $3 ~ /^yarilo_locks_backend_seconds_(sum|count)/ { add($3 ~ /_sum/ ? "lv s" : "lv n", $4) }
+    $2 ~ /^yarilo_locks_acquire_wait_seconds_(sum|count)/ { add($2 ~ /_sum/ ? "lw s" : "lw n", $3) }
+    $2 ~ /^yarilo_locks_client_part_seconds_(sum|count)/ {
+      match($2, /part="[^"]*"/); pt = substr($2, RSTART + 6, RLENGTH - 7)
+      add("lp " pt ($2 ~ /_sum/ ? " s" : " n"), $3)
+    }
+    $1 == "VALKEY" { add("vc " $2, $3); add("vu " $2, $4); vcmd[$2] = 1 }
     $1 == "CGROUP" && $3 ~ /^(nr_periods|nr_throttled|throttled_usec)$/ { add($3, $4) }
     $1 == "CGROUP" && $3 == "cpu_max" && f == 2 { lim = lim sprintf(" %s=%s", $2, $4) }
     $2 ~ /^lmtp_delivery_seconds_(sum|count)\{outcome="delivered"\}$/ {
@@ -200,6 +241,22 @@ row() {
       # The tokens of a transaction, retired at its end all at
       # once, beside the time yarilo-auth takes for one CONSUME.
       if (d["rt n"] > 0) printf "  backend token retire: %.2f ms a transaction (%d); yarilo-auth CONSUME on the server %.2f ms a request (%d)\n", d["rt s"] * 1000 / d["rt n"], d["rt n"], d["ac s"] * 1000 / (d["ac n"] + (d["ac n"] == 0)), d["ac n"]
+      # The lock service and its store (#2787).
+      ln = d["lk ok n"] + d["lk busy n"] + d["lk error n"]
+      if (ln > 0) printf "  yarilo-locks: %.2f acquisitions a message (ok %d, busy %d, error %d), %.3f ms each on the server; Valkey %.2f round trips an acquisition, %.3f ms each\n",
+        ln / m, d["lk ok n"], d["lk busy n"], d["lk error n"], (d["lk ok s"] + d["lk busy s"] + d["lk error s"]) * 1000 / ln, d["lv n"] / ln, d["lv s"] * 1000 / (d["lv n"] + (d["lv n"] == 0))
+      else printf "  yarilo-locks: no acquisitions in the row\n"
+      out = ""
+      for (k in d) if (k ~ /^lp .* n$/ && d[k] > 0) { pt = substr(k, 4, length(k) - 5); out = out sprintf(", %s %.3f ms (%d)", pt, d["lp " pt " s"] * 1000 / d[k], d[k]) }
+      # A blocking acquisition is the only kind that waits; a row may have none.
+      if (d["lw n"] > 0) out = sprintf(", blocking wait %.2f ms an acquisition (%d)", d["lw s"] * 1000 / d["lw n"], d["lw n"]) out
+      if (out != "") printf "  yarilo-lmtp lock client: %s\n", substr(out, 3)
+      vt = 0; nv = 0
+      for (c in vcmd) if (d["vc " c] > 0) { vt += d["vc " c]; vn[++nv] = c }
+      for (i = 2; i <= nv; i++) { c = vn[i]; for (j = i - 1; j >= 1 && d["vc " vn[j]] < d["vc " c]; j--) vn[j + 1] = vn[j]; vn[j + 1] = c }
+      out = ""
+      for (i = 1; i <= nv && i <= 8; i++) out = out sprintf(", %s %.2f (%.1f us)", vn[i], d["vc " vn[i]] / m, d["vu " vn[i]] / d["vc " vn[i]])
+      printf "  Valkey master: %.2f commands a message%s%s\n", vt / m, (out == "" ? "" : "; a message, busiest first: "), substr(out, 3)
       t = d["res"] + d["full"]; share = 0
       if (t > 0) share = 100 * d["res"] / t
       printf "  TLS handshakes %d, resumed %d (%.0f %%)\n", t, d["res"], share
