@@ -33,10 +33,12 @@
 #
 # Around each row the leg also reads the lock service and Valkey (#2787): the
 # acquisitions yarilo-locks served, ok and busy, a message and its own time for
-# one; Valkey round trips a lock and their time, from yarilo_locks_backend_seconds;
+# one; the commands it sent Valkey a message, by command (a script is one
+# command, releases and events count too), from yarilo_locks_backend_seconds;
 # yarilo-lmtp's side of it, the wait for a lock and the parts of a lock command
 # (pool, exchange); and the Valkey master's commands, from INFO commandstats,
-# a message and in microseconds a call, the busiest first. Valkey serves the
+# a message and in microseconds a call, the busiest first: commands a script
+# runs inside count there one by one. Valkey serves the
 # token store and the auth cache too, so its lines are the whole store's.
 #
 # YARILO_LEG_PROFILE=<seconds> also takes a CPU profile of every backend's
@@ -200,7 +202,11 @@ row() {
       add("lk " res ($3 ~ /_sum/ ? " s" : " n"), $4)
     }
     $1 == "LOCKS" && $3 ~ /^yarilo_locks_busy_total/ { add("lk busy", $4) }
-    $1 == "LOCKS" && $3 ~ /^yarilo_locks_backend_seconds_(sum|count)/ { add($3 ~ /_sum/ ? "lv s" : "lv n", $4) }
+    $1 == "LOCKS" && $3 ~ /^yarilo_locks_backend_seconds_(sum|count)/ {
+      add($3 ~ /_sum/ ? "lv s" : "lv n", $4)
+      match($3, /command="[^"]*"/); cm = substr($3, RSTART + 9, RLENGTH - 10); lcmd[cm] = 1
+      add("lc " cm ($3 ~ /_sum/ ? " s" : " n"), $4)
+    }
     $2 ~ /^yarilo_locks_acquire_wait_seconds_(sum|count)/ { add($2 ~ /_sum/ ? "lw s" : "lw n", $3) }
     $2 ~ /^yarilo_locks_client_part_seconds_(sum|count)/ {
       match($2, /part="[^"]*"/); pt = substr($2, RSTART + 6, RLENGTH - 7)
@@ -243,9 +249,14 @@ row() {
       if (d["rt n"] > 0) printf "  backend token retire: %.2f ms a transaction (%d); yarilo-auth CONSUME on the server %.2f ms a request (%d)\n", d["rt s"] * 1000 / d["rt n"], d["rt n"], d["ac s"] * 1000 / (d["ac n"] + (d["ac n"] == 0)), d["ac n"]
       # The lock service and its store (#2787).
       ln = d["lk ok n"] + d["lk busy n"] + d["lk error n"]
-      if (ln > 0) printf "  yarilo-locks: %.2f acquisitions a message (ok %d, busy %d, error %d), %.3f ms each on the server; Valkey %.2f round trips an acquisition, %.3f ms each\n",
-        ln / m, d["lk ok n"], d["lk busy n"], d["lk error n"], (d["lk ok s"] + d["lk busy s"] + d["lk error s"]) * 1000 / ln, d["lv n"] / ln, d["lv s"] * 1000 / (d["lv n"] + (d["lv n"] == 0))
+      if (ln > 0) printf "  yarilo-locks: %.2f acquisitions a message (ok %d, busy %d, error %d), %.3f ms each on the server\n",
+        ln / m, d["lk ok n"], d["lk busy n"], d["lk error n"], (d["lk ok s"] + d["lk busy s"] + d["lk error s"]) * 1000 / ln
       else printf "  yarilo-locks: no acquisitions in the row\n"
+      # Every command the service sent its Valkey, releases and events
+      # included; a script (evalsha) is one, whatever it runs inside.
+      out = ""
+      for (cm in lcmd) if (d["lc " cm " n"] > 0) out = out sprintf(", %s %.2f (%.3f ms)", cm, d["lc " cm " n"] / m, d["lc " cm " s"] * 1000 / d["lc " cm " n"])
+      if (d["lv n"] > 0) printf "  yarilo-locks to Valkey: %.2f commands a message, %.3f ms each; by command, a message:%s\n", d["lv n"] / m, d["lv s"] * 1000 / d["lv n"], substr(out, 2)
       out = ""
       for (k in d) if (k ~ /^lp .* n$/ && d[k] > 0) { pt = substr(k, 4, length(k) - 5); out = out sprintf(", %s %.3f ms (%d)", pt, d["lp " pt " s"] * 1000 / d[k], d[k]) }
       # A blocking acquisition is the only kind that waits; a row may have none.
