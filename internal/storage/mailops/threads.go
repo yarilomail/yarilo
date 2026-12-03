@@ -42,16 +42,33 @@ func withThreadLock(ctx context.Context, l locks.Locker, user, owner string, fn 
 	return locks.WithLockWaiting(ctx, l, locks.ThreadsKey(user), owner, threadLockTTL, threadLockRenew, threadLockWait, fn)
 }
 
+// withThreadLockEvents is withThreadLock carrying events: before goes with the
+// first lock request, published whatever it answers, so the queued attempt
+// that may follow does not send it again; after goes with the release.
+func withThreadLockEvents(ctx context.Context, l locks.Locker, user, owner string, before *locks.Event, after func() *locks.Event, fn func(context.Context) error) error {
+	err := locks.WithLockEvents(ctx, l, locks.ThreadsKey(user), owner, threadLockTTL, threadLockRenew, before, after, fn)
+	if !errors.Is(err, locks.ErrBusy) {
+		return err
+	}
+	return locks.WithLockWaitingEvents(ctx, l, locks.ThreadsKey(user), owner, threadLockTTL, threadLockRenew, threadLockWait, after, fn)
+}
+
 // recordThread puts a saved message into its conversation (#2217), queueing
 // for the account's lock. A failure leaves the mail as it is, outside its
 // conversation, until a client asks for its thread id and ThreadLate records
 // it (#2420).
-func (o *Ops) recordThread(guid [16]byte, raw []byte) {
+//
+// folderEv is the saved message's folder event. It goes out before the record
+// is written: with the lock request when the record takes the lock, on its own
+// otherwise.
+func (o *Ops) recordThread(guid [16]byte, raw []byte, folderEv *locks.Event) {
 	if o.cfg.Threads == nil || o.user == nil || guid == ([16]byte{}) {
+		o.emit(folderEv)
 		return
 	}
 	path := threads.PathFor(o.user)
 	if path == "" {
+		o.emit(folderEv)
 		return
 	}
 	if timer := o.cfg.ThreadTimer; timer != nil {
@@ -68,7 +85,16 @@ func (o *Ops) recordThread(guid [16]byte, raw []byte) {
 	defer cancel()
 	var err error
 	if o.cfg.Locker != nil {
-		err = withThreadLock(ctx, o.cfg.Locker, user, owner, rec)
+		// The sidecar is written after the folder's event went out: a reader
+		// between the two saw the old conversation. The threads event goes
+		// with the release when a record was written.
+		after := func() *locks.Event {
+			if !wrote {
+				return nil
+			}
+			return &locks.Event{Resource: locks.ThreadsKey(user), Type: locks.EventThreads}
+		}
+		err = withThreadLockEvents(ctx, o.cfg.Locker, user, owner, folderEv, after, rec)
 	} else {
 		err = rec(ctx)
 	}
@@ -76,11 +102,6 @@ func (o *Ops) recordThread(guid [16]byte, raw []byte) {
 		metricThreadRecordFailed.Inc()
 		slog.Warn(o.cfg.Protocol+": message saved but not threaded", "user", user, "err", err)
 		return
-	}
-	// The sidecar is written after the folder's event went out: a reader
-	// between the two saw the old conversation.
-	if wrote {
-		locks.EmitBest(o.cfg.Locker, locks.ThreadsKey(user), locks.EventThreads, "")
 	}
 	o.mergeThreads(user, path)
 }

@@ -126,8 +126,10 @@ func (o *Ops) Save(box mailbox.Box, folder string, f *mailbox.Folder, req SaveRe
 	}
 	slog.Debug(o.cfg.Protocol+": save timing", "folder", folder, "uid", m.UID, "size", req.Size,
 		"save_ms", tIndex.Sub(tSave).Milliseconds(), "index_ms", time.Since(tIndex).Milliseconds())
-	o.CommittedIn(box, f, locks.EventDelivered, m.UID, UsageDelta(m), m.GUID)
-	o.recordThread(m.GUID, head.buf)
+	// The folder's event goes with the thread record's lock request, which
+	// follows it: one request to the lock service fewer (#2787).
+	o.committedQuiet(f, locks.EventDelivered, UsageDelta(m), m.UID, m.GUID)
+	o.recordThread(m.GUID, head.buf, o.messageEvent(box, f.Name, locks.EventDelivered, m.UID))
 	return Saved{Meta: m, Folder: f, Filename: name}, nil
 }
 

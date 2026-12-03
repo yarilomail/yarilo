@@ -72,6 +72,13 @@ func (o *Ops) Committed(f *mailbox.Folder, ev locks.EventType, uid, vsize uint32
 
 // CommittedIn is Committed for a change in box, whose store names the event.
 func (o *Ops) CommittedIn(box mailbox.Box, f *mailbox.Folder, ev locks.EventType, uid, vsize uint32, guid [16]byte) {
+	o.committedQuiet(f, ev, vsize, uid, guid)
+	o.EmitMessageIn(box, f.Name, ev, uid)
+}
+
+// committedQuiet is CommittedIn without the event, for a caller that sends it
+// with its next request to the lock service (#2787).
+func (o *Ops) committedQuiet(f *mailbox.Folder, ev locks.EventType, vsize, uid uint32, guid [16]byte) {
 	if ev == locks.EventDelivered || ev == locks.EventExpunged {
 		o.ftsNotify(f, ev == locks.EventExpunged, uid, guid)
 		d, n := int64(vsize), int64(1)
@@ -80,7 +87,6 @@ func (o *Ops) CommittedIn(box mailbox.Box, f *mailbox.Folder, ev locks.EventType
 		}
 		o.Quota.committed(vsize > 0, d, n)
 	}
-	o.EmitMessageIn(box, f.Name, ev, uid)
 }
 
 // EmitMessage publishes a change to one folder for IDLE sessions on any pod;
@@ -95,11 +101,30 @@ func (o *Ops) EmitMessageIn(box mailbox.Box, folder string, ev locks.EventType, 
 	if o.cfg.Locker == nil || o.user == nil || o.user.Username == "" {
 		return
 	}
+	o.emit(o.messageEvent(box, folder, ev, uid))
+}
+
+// messageEvent is the event EmitMessageIn sends; nil when there is no one to
+// send it to.
+func (o *Ops) messageEvent(box mailbox.Box, folder string, ev locks.EventType, uid uint32) *locks.Event {
+	if o.cfg.Locker == nil || o.user == nil || o.user.Username == "" {
+		return nil
+	}
+	return &locks.Event{
+		Resource: locks.MailboxKey(mailbox.LockUserOf(box, o.user.Username), folder),
+		Type:     ev, Payload: strconv.FormatUint(uint64(uid), 10),
+	}
+}
+
+// emit sends e on its own, best effort; nil sends nothing.
+func (o *Ops) emit(e *locks.Event) {
+	if e == nil {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	payload := strconv.FormatUint(uint64(uid), 10)
-	if err := o.cfg.Locker.Emit(ctx, locks.MailboxKey(mailbox.LockUserOf(box, o.user.Username), folder), ev, payload); err != nil {
-		slog.Debug(o.cfg.Protocol+": emit event failed", "folder", folder, "type", string(ev), "err", err)
+	if err := o.cfg.Locker.Emit(ctx, e.Resource, e.Type, e.Payload); err != nil {
+		slog.Debug(o.cfg.Protocol+": emit event failed", "resource", e.Resource, "type", string(e.Type), "err", err)
 	}
 }
 

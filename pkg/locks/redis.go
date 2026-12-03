@@ -254,7 +254,7 @@ return take()
 //	ARGV[3] = release channel prefix; the resource follows it
 //
 //	returns {1, resource, next ticket} on success, 0 if not found.
-var releaseScript = redis.NewScript(luaParseValue + `
+const releaseBody = `
 local v = redis.call("GET", KEYS[1])
 if not v then return 0 end
 local resource, _, kind = parseValue(v)
@@ -275,7 +275,25 @@ local next_up = redis.call("ZRANGE", ARGV[2] .. "q:" .. resource, 0, 0)
 -- contender waiting elsewhere is woken by this and nothing else (#1821).
 redis.call("PUBLISH", ARGV[3] .. resource, next_up[1] or "")
 return {1, resource, next_up[1] or ""}
-`)
+`
+
+var releaseScript = redis.NewScript(luaParseValue + releaseBody)
+
+// publishFrom publishes the (channel, message) pairs in ARGV from index n on.
+const publishFrom = `
+local function publishFrom(n)
+  for i = n, #ARGV, 2 do redis.call("PUBLISH", ARGV[i], ARGV[i + 1]) end
+end
+`
+
+// acquireEmitScript publishes the events in ARGV[7..] (channel, message), then
+// runs acquireScript's body: one exchange for an event and the lock that
+// follows it (#2787).
+var acquireEmitScript = redis.NewScript(luaParseValue + publishFrom + "local function take()\n" + acquireBody + "end\npublishFrom(7)\nreturn take()\n")
+
+// releaseEmitScript runs releaseScript's body, then publishes the events in
+// ARGV[4..], whether or not the lock was still there.
+var releaseEmitScript = redis.NewScript(luaParseValue + publishFrom + "local function release()\n" + releaseBody + "end\nlocal r = release()\npublishFrom(4)\nreturn r\n")
 
 // renewScript extends the TTL, routing to the exclusive resource index or
 // the shared ZSET member's score depending on the lockValue's kind field.
@@ -377,6 +395,47 @@ func (b *RedisBackend) Release(ctx context.Context, lockID string) error {
 		[]string{b.lockKey(lockID)},
 		lockID, b.keyPrefix, b.wakeChannel(""),
 	).Result()
+	if err != nil {
+		return fmt.Errorf("locks/redis: release: %w", err)
+	}
+	if fields, _ := res.([]interface{}); len(fields) != 3 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// eventArgs is evs as the (channel, message) pairs the emit scripts publish.
+func (b *RedisBackend) eventArgs(evs []Event) []any {
+	out := make([]any, 0, 2*len(evs))
+	for _, e := range evs {
+		out = append(out, b.channel(e.Resource), string(e.Type)+"\t"+e.Payload)
+	}
+	return out
+}
+
+// AcquireEmit implements Backend.
+func (b *RedisBackend) AcquireEmit(ctx context.Context, resource, owner, site string, ttl time.Duration, evs []Event) (string, Holder, error) {
+	if resource == "" || owner == "" {
+		return "", Holder{}, fmt.Errorf("locks/redis: resource and owner must be non-empty")
+	}
+	id, err := randID()
+	if err != nil {
+		return "", Holder{}, fmt.Errorf("locks/redis: generate id: %w", err)
+	}
+	args := append([]any{id, lockValue(resource, owner, "x", site), ttl.Milliseconds(), b.keyPrefix, "", b.wakeChannel(resource)}, b.eventArgs(evs)...)
+	res, err := acquireEmitScript.Run(ctx, b.rdb,
+		[]string{b.resKey(resource), b.lockKey(id), b.sharedKey(resource), b.queueKey(resource)}, args...,
+	).Result()
+	if err != nil {
+		return "", Holder{}, fmt.Errorf("locks/redis: acquire: %w", err)
+	}
+	return parseAcquireResult(res, id)
+}
+
+// ReleaseEmit implements Backend.
+func (b *RedisBackend) ReleaseEmit(ctx context.Context, lockID string, evs []Event) error {
+	args := append([]any{lockID, b.keyPrefix, b.wakeChannel("")}, b.eventArgs(evs)...)
+	res, err := releaseEmitScript.Run(ctx, b.rdb, []string{b.lockKey(lockID)}, args...).Result()
 	if err != nil {
 		return fmt.Errorf("locks/redis: release: %w", err)
 	}

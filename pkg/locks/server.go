@@ -244,6 +244,10 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 			s.handleLockShared(ctx, conn, fields, peer)
 		case cmdUnlock:
 			s.handleUnlock(ctx, conn, fields, peer)
+		case cmdLockEmit:
+			s.handleLockEmit(ctx, conn, fields, peer)
+		case cmdUnlockEmit:
+			s.handleUnlockEmit(ctx, conn, fields, peer)
 		case cmdRenew:
 			s.handleRenew(ctx, conn, fields, peer)
 		case cmdEmit:
@@ -293,7 +297,11 @@ func (s *Server) handleLock(ctx context.Context, w io.Writer, fields []string, p
 	}
 	start := time.Now()
 	id, current, err := s.backend.Acquire(ctx, resource, owner, site, "", ttl)
-	dur := time.Since(start).Seconds()
+	s.answerLock(w, peer, resource, owner, site, id, current, time.Since(start).Seconds(), err)
+}
+
+// answerLock writes an exclusive acquisition's answer and counts it.
+func (s *Server) answerLock(w io.Writer, peer, resource, owner, site, id string, current Holder, dur float64, err error) {
 	switch {
 	case err == nil:
 		s.metrics.observeAcquire(dur, "ok")
@@ -355,8 +363,12 @@ func (s *Server) handleUnlock(ctx context.Context, w io.Writer, fields []string,
 		_ = writeFields(w, respError, "bad_unlock")
 		return
 	}
-	lockID := fields[1]
-	if err := s.backend.Release(ctx, lockID); err != nil {
+	s.answerUnlock(w, peer, fields[1], s.backend.Release(ctx, fields[1]))
+}
+
+// answerUnlock writes a release's answer.
+func (s *Server) answerUnlock(w io.Writer, peer, lockID string, err error) {
+	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			// The holder came to release a lock that was already gone: it
 			// expired, so nothing announced the resource as free (#1809).
@@ -421,18 +433,61 @@ func (s *Server) handleCounterInc(ctx context.Context, w io.Writer, fields []str
 	_ = writeFields(w, respOK, strconv.FormatInt(v, 10))
 }
 
+// eventsFor is one emitted event as published: on its resource, and on the
+// account's channel with the key in front of the payload. The writer sends one
+// event, and both go to the store in one trip.
+func eventsFor(resource, t, payload string) ([]Event, string) {
+	evs := []Event{{Resource: resource, Type: EventType(t), Payload: payload}}
+	user := accountOf(resource)
+	if user != "" {
+		evs = append(evs, Event{Resource: AccountKey(user), Type: EventType(t), Payload: resource + "\x00" + payload})
+	}
+	return evs, user
+}
+
+// handleLockEmit is LOCK with an event published before the lock is tried:
+//
+//	LOCK-EMIT <resource> <owner> <ttl> <site> <ev-resource> <ev-type> <ev-payload>
+//
+// It answers as LOCK does; the event went out whatever the answer (#2787).
+func (s *Server) handleLockEmit(ctx context.Context, w io.Writer, fields []string, peer string) {
+	if len(fields) != 8 {
+		_ = writeFields(w, respError, "bad_lock")
+		return
+	}
+	resource, owner, site := fields[1], fields[2], fields[4]
+	if site == "" {
+		site = SiteUnknown
+	}
+	ttl, err := parseTTL(fields[3])
+	if err != nil {
+		_ = writeFields(w, respError, "bad_ttl")
+		return
+	}
+	evs, _ := eventsFor(fields[5], fields[6], fields[7])
+	start := time.Now()
+	id, current, err := s.backend.AcquireEmit(ctx, resource, owner, site, ttl, evs)
+	s.answerLock(w, peer, resource, owner, site, id, current, time.Since(start).Seconds(), err)
+}
+
+// handleUnlockEmit is UNLOCK with an event published after the release:
+//
+//	UNLOCK-EMIT <id> <ev-resource> <ev-type> <ev-payload>
+func (s *Server) handleUnlockEmit(ctx context.Context, w io.Writer, fields []string, peer string) {
+	if len(fields) != 5 {
+		_ = writeFields(w, respError, "bad_unlock")
+		return
+	}
+	evs, _ := eventsFor(fields[2], fields[3], fields[4])
+	s.answerUnlock(w, peer, fields[1], s.backend.ReleaseEmit(ctx, fields[1], evs))
+}
+
 func (s *Server) handleEmit(ctx context.Context, w io.Writer, fields []string, peer string) {
 	if len(fields) != 4 {
 		_ = writeFields(w, respError, "bad_emit")
 		return
 	}
-	evs := []Event{{Resource: fields[1], Type: EventType(fields[2]), Payload: fields[3]}}
-	// The account's channel hears it too, the key in front of the payload: the
-	// writer still sends one EMIT, and both go to the store in one trip.
-	user := accountOf(fields[1])
-	if user != "" {
-		evs = append(evs, Event{Resource: AccountKey(user), Type: EventType(fields[2]), Payload: fields[1] + "\x00" + fields[3]})
-	}
+	evs, user := eventsFor(fields[1], fields[2], fields[3])
 	errs := s.backend.PublishAll(ctx, evs)
 	if errs[0] != nil {
 		s.logger.Error("locks: publish failed", "peer", peer, "err", errs[0])
