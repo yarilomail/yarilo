@@ -51,6 +51,25 @@ func (b *Box) ListFolders() ([]mailbox.FolderEntry, error) {
 	return b.store.ListFolders()
 }
 
+// KeptFolders is ListFolders for the delivery's quota check: the store's kept
+// list where it keeps one (#2773), the configured folders made first.
+func (b *Box) KeptFolders() ([]mailbox.FolderEntry, error) {
+	kl, ok := b.store.(interface {
+		KeptFolders() ([]mailbox.FolderEntry, error)
+	})
+	if !ok {
+		return b.ListFolders()
+	}
+	entries, err := kl.KeptFolders()
+	if err != nil || !b.makesFolders() {
+		return entries, err
+	}
+	if len(mailboxcreate.Ensure(b.autoTarget(), b.auto.Mailboxes, entries)) == 0 {
+		return entries, nil
+	}
+	return kl.KeptFolders()
+}
+
 // FolderExists answers for the store, making the folder first when configured.
 func (b *Box) FolderExists(name string) (bool, error) {
 	b.makeConfigured(name)

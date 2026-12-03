@@ -102,15 +102,18 @@ func deliver(t *testing.T, o *Ops, box mailbox.Box, n int) {
 	}
 }
 
-// events reads the account channel until it has been quiet for a while.
+// events waits for the account channel's first event, up to a bound a loaded
+// runner still meets, then reads until it has been quiet for a while.
 func events(ch <-chan locks.Event) []string {
 	var out []string
+	wait := 5 * time.Second
 	for {
 		select {
 		case e := <-ch:
 			kind := strings.SplitN(e.Resource, ":", 2)[0]
 			out = append(out, kind+" "+string(e.Type))
-		case <-time.After(200 * time.Millisecond):
+			wait = 200 * time.Millisecond
+		case <-time.After(wait):
 			return out
 		}
 	}
@@ -158,7 +161,15 @@ func TestAQueuedThreadLockSendsTheFolderEventOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
-	go func() { deliver(t, o, box, 1); close(done) }()
+	go func() {
+		defer close(done)
+		body := "Message-ID: <1@x>\r\nSubject: s\r\n\r\nbody\r\n"
+		if _, err := o.Save(box, "INBOX", nil, SaveRequest{Body: strings.NewReader(body), Size: int64(len(body))}); err != nil {
+			t.Error(err)
+		}
+	}()
+	// The delivery ends before the rig's store closes, whatever fails first.
+	t.Cleanup(func() { _ = other.Unlock(ctx, held.ID); <-done })
 	if got := events(ch); !eq(got, []string{"mbox delivered"}) {
 		t.Fatalf("while the lock is held elsewhere, heard %q, want the folder event", got)
 	}

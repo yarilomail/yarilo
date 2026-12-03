@@ -134,6 +134,14 @@ func (v *validatingUser) FolderExists(folder string) (bool, error) {
 
 func (v *validatingUser) ListFolders() ([]FolderEntry, error) { return v.inner.ListFolders() }
 
+// KeptFolders passes the store's kept list on where it keeps one (#2773).
+func (v *validatingUser) KeptFolders() ([]FolderEntry, error) {
+	if kl, ok := v.inner.(interface{ KeptFolders() ([]FolderEntry, error) }); ok {
+		return kl.KeptFolders()
+	}
+	return v.inner.ListFolders()
+}
+
 func (v *validatingUser) Scan(folder string) ([]ScanRecord, error) {
 	if err := v.check(folder); err != nil {
 		return nil, err

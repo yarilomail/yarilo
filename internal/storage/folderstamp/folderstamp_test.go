@@ -3,6 +3,7 @@ package folderstamp
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,9 +28,10 @@ func keepFor(t *testing.T, k Keep) {
 	t.Cleanup(func() { SetKeep(Keep{}) })
 }
 
-// A list is kept only under a stamp, and only while the stamp holds.
+// A missing stamp is made by the first reader, and the list is kept under it
+// until a change writes a new token.
 func TestAListIsKeptWhileItsStampHolds(t *testing.T) {
-	keepFor(t, Keep{Timeout: time.Minute, Users: 8})
+	keepFor(t, Keep{Age: time.Minute, Users: 8})
 	dir := t.TempDir()
 	walk, n := counting("INBOX", "Sent")
 	steps := []struct {
@@ -37,13 +39,10 @@ func TestAListIsKeptWhileItsStampHolds(t *testing.T) {
 		bump  bool
 		walks int
 	}{
-		{"no stamp: walked", false, 1},
-		{"no stamp again: walked again, nothing kept", false, 2},
-		{"stamped: walked and kept", true, 3},
-		{"stamp unchanged: kept", false, 3},
-		{"stamp unchanged again: kept", false, 3},
-		{"stamp changed: walked", true, 4},
-		{"unchanged: kept", false, 4},
+		{"no stamp: made, walked and kept", false, 1},
+		{"stamp unchanged: kept", false, 1},
+		{"stamp changed: walked", true, 2},
+		{"unchanged: kept", false, 2},
 	}
 	for _, st := range steps {
 		if st.bump {
@@ -59,48 +58,91 @@ func TestAListIsKeptWhileItsStampHolds(t *testing.T) {
 			t.Fatalf("%s: %d walks, want %d", st.name, *n, st.walks)
 		}
 	}
+	if _, err := os.Stat(filepath.Join(dir, FileName)); err != nil {
+		t.Fatalf("the reader left no stamp: %v", err)
+	}
 }
 
-// Keeping off, as in every process but LMTP: every call walks, stamp or not.
-func TestNoKeepWalksEveryTime(t *testing.T) {
-	keepFor(t, Keep{})
+// Readers making a missing stamp at once end with one token, the one on disk.
+func TestReadersMakingTheStampAgreeOnOneToken(t *testing.T) {
 	dir := t.TempDir()
-	if err := Bump(dir); err != nil {
+	const readers = 16
+	got := make([]string, readers)
+	var wg sync.WaitGroup
+	for i := range readers {
+		wg.Go(func() {
+			tok, err := token(dir)
+			if err != nil {
+				t.Error(err)
+			}
+			got[i] = tok
+		})
+	}
+	wg.Wait()
+	disk, err := os.ReadFile(filepath.Join(dir, FileName))
+	if err != nil {
 		t.Fatal(err)
 	}
+	for i, tok := range got {
+		if tok != string(disk) || len(tok) != 32 {
+			t.Fatalf("reader %d has %q, the stamp holds %q", i, tok, disk)
+		}
+	}
+}
+
+// A kept list is walked again once older than the age from its walk, though
+// the token still matches and it was asked for all the while.
+func TestAKeptListIsWalkedAgainPastItsAge(t *testing.T) {
+	keepFor(t, Keep{Age: 120 * time.Millisecond, Users: 8})
+	dir := t.TempDir()
 	walk, n := counting("INBOX")
-	for range 3 {
+	deadline := time.Now().Add(100 * time.Millisecond)
+	for time.Now().Before(deadline) {
 		if _, err := List(dir, walk); err != nil {
 			t.Fatal(err)
 		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	if *n != 3 {
-		t.Fatalf("%d walks, want 3", *n)
+	if *n != 1 {
+		t.Fatalf("%d walks inside the age, want 1", *n)
+	}
+	time.Sleep(40 * time.Millisecond)
+	if _, err := List(dir, walk); err != nil {
+		t.Fatal(err)
+	}
+	if *n != 2 {
+		t.Fatalf("%d walks past the age, want 2", *n)
 	}
 }
 
-// The bounds: a list unused past the timeout is walked again, and past the
-// user cap the oldest account goes first.
-func TestKeptListsAreBounded(t *testing.T) {
-	keepFor(t, Keep{Timeout: 50 * time.Millisecond, Users: 1})
-	a, b := t.TempDir(), t.TempDir()
-	for _, d := range []string{a, b} {
-		if err := Bump(d); err != nil {
-			t.Fatal(err)
+// Keeping off, as in every process but LMTP, or an age of 0: every call walks.
+func TestNoKeepWalksEveryTime(t *testing.T) {
+	for _, k := range []Keep{{}, {Age: 0, Users: 8}} {
+		keepFor(t, k)
+		dir := t.TempDir()
+		walk, n := counting("INBOX")
+		for range 3 {
+			if _, err := List(dir, walk); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if *n != 3 {
+			t.Fatalf("keep %+v: %d walks, want 3", k, *n)
 		}
 	}
+}
+
+// Past the account cap the oldest goes first.
+func TestKeptListsAreCapped(t *testing.T) {
+	keepFor(t, Keep{Age: time.Minute, Users: 1})
+	a, b := t.TempDir(), t.TempDir()
 	walkA, na := counting("INBOX")
 	walkB, _ := counting("INBOX")
 	_, _ = List(a, walkA)
-	_, _ = List(b, walkB) // a is the oldest past the cap of one
+	_, _ = List(b, walkB)
 	_, _ = List(a, walkA)
 	if *na != 2 {
 		t.Fatalf("a walked %d times, want 2: the cap should have dropped it", *na)
-	}
-	time.Sleep(80 * time.Millisecond)
-	_, _ = List(a, walkA)
-	if *na != 3 {
-		t.Fatalf("a walked %d times, want 3: the timeout should have dropped it", *na)
 	}
 }
 
@@ -115,8 +157,5 @@ func TestBumpLeavesOneFile(t *testing.T) {
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) != 1 || entries[0].Name() != FileName {
 		t.Fatalf("dir holds %v (%v), want only %s", entries, err, FileName)
-	}
-	if b, _ := os.ReadFile(filepath.Join(dir, FileName)); len(b) != 32 {
-		t.Fatalf("token %q", b)
 	}
 }

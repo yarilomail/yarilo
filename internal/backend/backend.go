@@ -698,9 +698,9 @@ func (s *Server) RunLMTP(ctx context.Context) error {
 	keep := IndexKeep(s.cfg.Storage)
 	s.index.SetKeepIdle(keep)
 	defer s.index.CloseIdle()
-	// The folder list the quota counts is kept by the same bounds, while the
-	// account's stamp is unchanged (#2773).
-	folderstamp.SetKeep(folderstamp.Keep{Timeout: keep.Timeout, Users: keep.Users})
+	// The folder list the delivery's quota check counts is kept as long from
+	// its walk as an index stays idle, while the account's stamp holds (#2773).
+	folderstamp.SetKeep(folderstamp.Keep{Age: keep.Timeout, Users: keep.Users})
 	svcs := s.cfg.Services
 	if s.lmtp == nil || !svcs.LMTP.Active() {
 		slog.Warn("lmtp: no listener configured")

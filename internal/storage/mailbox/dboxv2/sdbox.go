@@ -1090,9 +1090,12 @@ var syncFile = (*os.File).Sync
 // configured mode has a reader (#1969).
 func (b *Backend) FsyncMode() mailbox.FsyncMode { return b.fsync }
 
-// ListFolders answers the folder list, kept between calls while the account's
-// stamp is unchanged where the process keeps lists (#2773).
-func (u *userMailbox) ListFolders() ([]mailbox.FolderEntry, error) {
+// ListFolders walks the store's folders.
+func (u *userMailbox) ListFolders() ([]mailbox.FolderEntry, error) { return u.walkFolders() }
+
+// KeptFolders is ListFolders for the delivery's quota check, kept while the
+// account's stamp holds where the process keeps lists (#2773).
+func (u *userMailbox) KeptFolders() ([]mailbox.FolderEntry, error) {
 	return folderstamp.List(u.home, u.walkFolders)
 }
 
