@@ -13,7 +13,11 @@ func (u *userIndex) SetFlagsDirty(folderID uint64, uid uint32, dirty bool) error
 		if err != nil || len(recs) == 0 {
 			return err
 		}
-		return fs.appendMutLog(recs...)
+		if err := fs.appendMutLog(recs...); err != nil {
+			return err
+		}
+		u.compactLogIfNeeded(fs)
+		return nil
 	})
 }
 
