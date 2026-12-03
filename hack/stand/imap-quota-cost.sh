@@ -40,8 +40,10 @@ sql() {
 }
 backends() { k -n "$NS" get pods -l app.kubernetes.io/component=backend -o name | cut -d/ -f2; }
 
-# counters prints "<append n> <append s> <getquotaroot n> <getquotaroot s>"
-# summed over the backends' yarilo-imap containers.
+# counters prints "<append n> <append s> <getquotaroot n> <getquotaroot s>
+# <folders from the summary> <folders from the index> <summary metric seen>"
+# summed over the backends' yarilo-imap containers. The last three come from
+# mailbox_folder_count_rows_total, which an image before the summary lacks.
 counters() {
   local pod
   for pod in $(backends); do
@@ -52,7 +54,9 @@ counters() {
     /^imap_command_seconds_sum\{command="Append",/ { as += $2 }
     /^imap_command_seconds_count\{command="GetQuotaRoot",/ { qn += $2 }
     /^imap_command_seconds_sum\{command="GetQuotaRoot",/ { qs += $2 }
-    END { printf "%d %.6f %d %.6f\n", an, as, qn, qs }'
+    /^mailbox_folder_count_rows_total\{source="summary"\}/ { rs += $2; seen = 1 }
+    /^mailbox_folder_count_rows_total\{source="counted"\}/ { rc += $2; seen = 1 }
+    END { printf "%d %.6f %d %.6f %d %d %d\n", an, as, qn, qs, rs, rc, seen }'
 }
 
 imap() {
@@ -101,11 +105,19 @@ measure() {
     printf 'z LOGOUT\r\n'; } | imap | grep -cE '^[pq][0-9]+ OK' || true)
   b=$(counters)
   [ "$ok" -eq $((MSGS + QUOTAS)) ] || { echo "imap-quota-cost: $ok of $((MSGS + QUOTAS)) commands answered OK for $1" >&2; exit 1; }
-  line=$(printf '%s %s\n' "$a" "$b" | awk -v label="$LABEL" -v user="$1" -v f="$2" '{
-    an = $5 - $1; as = $6 - $2; qn = $7 - $3; qs = $8 - $4
-    printf "%s %s (%s extra folders): APPEND %d, %.2f ms each; GETQUOTAROOT %d, %.2f ms each (imap_command_seconds)\n",
-      label, user, f, an, an ? as * 1000 / an : 0, qn, qn ? qs * 1000 / qn : 0
-  }')
+  line=$(printf '%s %s\n' "$a" "$b" | awk -v label="$LABEL" -v user="$1" -v f="$2" -v msgs="$MSGS" -v quotas="$QUOTAS" '{
+    an = $8 - $1; as = $9 - $2; qn = $10 - $3; qs = $11 - $4; rs = $12 - $5; rc = $13 - $6
+    # The counters must have seen exactly what was sent: another session on
+    # the same backends would mix into the numbers.
+    if (an != msgs || qn != quotas) {
+      printf "%s %s: the counters saw %d APPENDs and %d GETQUOTAROOTs, %d and %d were sent\n", label, user, an, qn, msgs, quotas
+      exit 1
+    }
+    src = "folders counted: no summary metric on this image"
+    if ($14) src = sprintf("folders counted: %d from the summary, %d from the index", rs, rc)
+    printf "%s %s (%s extra folders): APPEND %d, %.2f ms each; GETQUOTAROOT %d, %.2f ms each (imap_command_seconds); %s\n",
+      label, user, f, an, as * 1000 / an, qn, qs * 1000 / qn, src
+  }') || { echo "$line" | tee -a "$L" >&2; exit 1; }
   echo "$line" | tee -a "$L"
 }
 
