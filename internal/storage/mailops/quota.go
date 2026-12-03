@@ -63,6 +63,9 @@ type Quota struct {
 	// behind are this session's folders changed since their rows were last
 	// written: a count before the command's flush reads them from the index.
 	behind map[string]bool
+	// rowTried are the folders whose rows this session has had written once:
+	// one whose row cannot be written (sizeless) is not tried at every command.
+	rowTried map[string]bool
 }
 
 func newQuota(cfg QuotaConfig, box mailbox.Box, user *mailbox.UserInfo, delivery bool) *Quota {
@@ -95,7 +98,16 @@ func (q *Quota) Usage(reason string, useCache bool) (quota.Usage, error) {
 	if err != nil {
 		return quota.Usage{}, err
 	}
-	u := quota.CountUsageWithRows(q.box, mailbox.SelectableNames(entries), q.Limits(), q.rows())
+	u, missing := quota.CountUsageMissing(q.box, mailbox.SelectableNames(entries), q.Limits(), q.rows())
+	// The folders counted from their index get their rows at the command's end,
+	// once a session: an account written only over IMAP or JMAP has rows for
+	// every folder it counts, not only those it writes to (#2814).
+	for _, f := range missing {
+		if !q.rowTried[f] {
+			addMark(&q.rowTried, f)
+			addMark(&q.uncounted, f)
+		}
+	}
 	q.cacheUsage, q.cacheAt = u, time.Now()
 	if os := q.cfg.Policy.OverStatus; os.Mask != "" && os.LazyCheck && !q.overStatusChecked {
 		q.evalOverStatus(u)

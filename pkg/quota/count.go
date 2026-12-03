@@ -27,7 +27,15 @@ func CountUsage(box mailbox.Box, folders []string, limits Limits) Usage {
 // CountUsageWithRows is CountUsage over rows the caller read with SummaryRows
 // and took out of it the folders whose rows it knows to be behind.
 func CountUsageWithRows(box mailbox.Box, folders []string, limits Limits, rows map[string]foldercounts.Row) Usage {
-	return countUsage(box, folders, limits, rows)
+	u, _ := countUsageMissing(box, folders, limits, rows)
+	return u
+}
+
+// CountUsageMissing is CountUsageWithRows that also names the folders it
+// counted from their index, having no row, so the caller can have their rows
+// written (#2814).
+func CountUsageMissing(box mailbox.Box, folders []string, limits Limits, rows map[string]foldercounts.Row) (Usage, []string) {
+	return countUsageMissing(box, folders, limits, rows)
 }
 
 // CountUsageFromIndexes is CountUsage without the summary, for a recount that
@@ -45,10 +53,16 @@ func SummaryRows(box mailbox.Box) map[string]foldercounts.Row {
 }
 
 func countUsage(box mailbox.Box, folders []string, limits Limits, rows map[string]foldercounts.Row) Usage {
+	u, _ := countUsageMissing(box, folders, limits, rows)
+	return u
+}
+
+func countUsageMissing(box mailbox.Box, folders []string, limits Limits, rows map[string]foldercounts.Row) (Usage, []string) {
 	// Counting settles nothing: it needs the folder's id and the index behind
 	// it, and a session box would walk the store for every folder it opens.
 	box = mailbox.Counting(box)
 	var u Usage
+	var missing []string
 	fromRows := 0
 	defer func() { foldercounts.Counted(fromRows, len(folders)-fromRows) }()
 	for _, name := range folders {
@@ -68,8 +82,9 @@ func countUsage(box mailbox.Box, folders []string, limits Limits, rows map[strin
 		}
 		u.StorageBytes += int64(bytes)
 		u.Messages += int64(msgs)
+		missing = append(missing, name)
 	}
-	return u
+	return u, missing
 }
 
 // folderUsage reads one folder's size and count, in one read of its index
