@@ -21,7 +21,9 @@
 #
 # YARILO_SPREAD_HEAP=1 also takes a heap profile of every backend's yarilo-lmtp
 # (:8083) at each state line, into <out-dir>/heap-<label>-<state>-<pod>.pprof:
-# what holds the memory a round leaves.
+# what holds the memory a round leaves. Taken after a forced GC (gc=1): without
+# it the profile is the heap as of the last GC, and a read already garbage shows
+# as live (#2772).
 #
 # With mail_index_keep_idle 0 (keeping off, the comparison row) the round-length
 # check does not apply and is skipped.
@@ -83,7 +85,7 @@ state() {
       wget -qO- http://127.0.0.1:8083/metrics | grep -E "^fileindex_(kept_|folder_opened_from_disk)"') ||
       { echo "lmtp-keep-spread: $pod does not answer" >&2; return 1; }
     if [ "$HEAP" = 1 ]; then
-      k -n "$NS" exec "$pod" -c yarilo-lmtp -- sh -c 'wget -qO- http://127.0.0.1:8083/debug/pprof/heap' \
+      k -n "$NS" exec "$pod" -c yarilo-lmtp -- sh -c 'wget -qO- http://127.0.0.1:8083/debug/pprof/heap?gc=1' \
         > "$OUT/heap-$LABEL-$1-$pod.pprof" 2>/dev/null || echo "lmtp-keep-spread: no heap profile from $pod at $1" >&2
       [ -s "$OUT/heap-$LABEL-$1-$pod.pprof" ] || echo "lmtp-keep-spread: the heap profile of $pod at $1 is empty" >&2
     fi
