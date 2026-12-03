@@ -5,6 +5,11 @@ name: Gate - lint and test
 ## branch that the other would have refused.
 on:
   workflow_call:
+    outputs:
+      ## false when a push to develop changes nothing the image is built from
+      ## (stand scripts alone, docs): the caller then publishes no image.
+      image:
+        value: ${{ jobs.changes.outputs.image }}
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -28,6 +33,8 @@ jobs:
       actions: read
     outputs:
       code: ${{ steps.check.outputs.code }}
+      tooling: ${{ steps.check.outputs.tooling }}
+      image: ${{ steps.check.outputs.image }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7.0.1
@@ -41,7 +48,43 @@ jobs:
         run: |
           # A push whose tree passed the gate on its pull request is not gated
           # again; any other push, and a manual run, is.
+          CODE_RE='^(app/|hack/|helm/|helm_values/|internal/|pkg/|go\.mod$|go\.sum$|docker/Dockerfile$|\.github/workflows/)'
+          ## The stand's and the sandbox's scripts are tools, not what the
+          ## image is built from: a change to them alone is checked by its own
+          ## job and builds no image. The rest of hack/ holds Go programs the
+          ## gate itself runs, and stays code.
+          TOOLING_RE='^hack/(stand|sandbox)/'
+          ## code: lint and test run. tooling: the scripts' own job runs.
+          ## image: a push to develop builds and publishes an image.
+          classify() {
+            local changed="$1" code_hits rest
+            code_hits=$(printf '%s\n' "${changed}" | grep -E "${CODE_RE}" || true)
+            rest=$(printf '%s\n' "${code_hits}" | grep -vE "${TOOLING_RE}" | grep -v '^$' || true)
+            if [ -n "${rest}" ]; then
+              echo "code=true" >> "$GITHUB_OUTPUT"; echo "tooling=false" >> "$GITHUB_OUTPUT"; echo "image=true" >> "$GITHUB_OUTPUT"
+            elif [ -n "${code_hits}" ]; then
+              echo "code=false" >> "$GITHUB_OUTPUT"; echo "tooling=true" >> "$GITHUB_OUTPUT"; echo "image=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::only stand and sandbox scripts changed; their own checks run instead of lint and test, and no image is built"
+            else
+              echo "code=false" >> "$GITHUB_OUTPUT"; echo "tooling=false" >> "$GITHUB_OUTPUT"; echo "image=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::no code paths touched; lint and test are skipped, which satisfies them as required checks"
+            fi
+          }
           if [ "${{ github.event_name }}" = "push" ]; then
+            ## Whether this push builds an image is a question of what it
+            ## changed, asked before whether its tree was already gated.
+            BEFORE="${{ github.event.before }}"
+            if [ -n "${BEFORE}" ] && ! printf '%s' "${BEFORE}" | grep -qE '^0+$' && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+              PUSHED=$(git diff --name-only "${BEFORE}" "${GITHUB_SHA}")
+              if printf '%s\n' "${PUSHED}" | grep -E "${CODE_RE}" | grep -vqE "${TOOLING_RE}"; then
+                echo "image=true" >> "$GITHUB_OUTPUT"
+              else
+                echo "image=false" >> "$GITHUB_OUTPUT"
+                echo "::notice::this push changes no image input; no image is built"
+              fi
+            else
+              echo "image=true" >> "$GITHUB_OUTPUT"
+            fi
             TREE=$(git rev-parse "${GITHUB_SHA}^{tree}")
             HIT=$(curl -fsS -H "Authorization: Bearer ${GH_TOKEN}" \
               "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/artifacts?name=gated-tree-${TREE}&per_page=20" |
@@ -55,18 +98,15 @@ jobs:
           fi
           if [ "${{ github.event_name }}" != "pull_request" ]; then
             echo "code=true" >> "$GITHUB_OUTPUT"
+            echo "tooling=false" >> "$GITHUB_OUTPUT"
+            [ "${{ github.event_name }}" = "push" ] || echo "image=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           BASE="${{ github.event.pull_request.base.sha }}"
           CHANGED=$(git diff --name-only "${BASE}...${GITHUB_SHA}")
           echo "changed files:"
           echo "${CHANGED}"
-          if echo "${CHANGED}" | grep -qE '^(app/|hack/|helm/|helm_values/|internal/|pkg/|go\.mod$|go\.sum$|docker/Dockerfile$|\.github/workflows/)'; then
-            echo "code=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "code=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::no code paths touched; lint and test are skipped, which satisfies them as required checks"
-          fi
+          classify "${CHANGED}"
 
   lint:
     name: Lint
@@ -271,10 +311,52 @@ jobs:
 
   ## The tree a pull request's gate passed, so the push that merges it is not
   ## gated twice; on refs/pull/N/merge it is the tree the merge will produce.
+  tooling:
+    name: Stand scripts
+    needs: [changes]
+    if: needs.changes.outputs.tooling == 'true'
+    runs-on: [self-hosted, linux]
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      ## The checks CI can make of the scripts without a cluster.
+      - name: Test the stand scripts
+        run: go test ./hack/stand/...
+
+      ## Errors only: the scripts were never held to shellcheck's warnings, and
+      ## a gate that starts failing on lines nobody touched helps no one.
+      - name: shellcheck the changed scripts
+        run: |
+          if ! command -v shellcheck >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq shellcheck
+          fi
+          BASE="${{ github.event.pull_request.base.sha }}"
+          git diff --name-only --diff-filter=d "${BASE}...${GITHUB_SHA}" -- 'hack/stand/*.sh' 'hack/sandbox/*.sh' > changed.txt
+          cat changed.txt
+          [ -s changed.txt ] || exit 0
+          xargs -r shellcheck -S error -x < changed.txt
+
   record:
     name: Record the gated tree
-    needs: [lint, test]
-    if: github.event_name == 'pull_request' && needs.lint.result == 'success' && needs.test.result == 'success'
+    needs: [lint, test, tooling]
+    ## A tree gated by the scripts' own job alone is recorded too, or its
+    ## merge would run the full gate on develop.
+    if: >-
+      always() && github.event_name == 'pull_request' &&
+      ((needs.lint.result == 'success' && needs.test.result == 'success') ||
+       (needs.lint.result == 'skipped' && needs.test.result == 'skipped' && needs.tooling.result == 'success'))
     runs-on: [self-hosted, linux]
     permissions:
       contents: read
