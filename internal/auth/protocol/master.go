@@ -48,6 +48,21 @@ type MasterServer struct {
 	sessionPeers map[uint32]bool
 	// usernameFormat is auth_username_format, applied as on the client listener.
 	usernameFormat string
+	// flush carries a CACHE-FLUSH to the other replicas; nil when there is
+	// only this one (#2789).
+	flush FlushBroadcaster
+}
+
+// FlushBroadcaster sends a cache flush this replica has applied to every
+// other replica and reports how many applied it, this one included, of how
+// many are known.
+type FlushBroadcaster interface {
+	Broadcast(ctx context.Context, masks []string, removed uint32) (applied, known int, err error)
+}
+
+// WithMasterFlushBroadcast makes CACHE-FLUSH reach every replica through b.
+func WithMasterFlushBroadcast(b FlushBroadcaster) MasterServerOption {
+	return func(s *MasterServer) { s.flush = b }
 }
 
 // MasterServerOption tunes a NewMasterServer construction.
@@ -274,7 +289,7 @@ func (s *MasterServer) handleUser(conn net.Conn, fields []string) string {
 			v.Service = svc
 		}
 	}
-	ui, err := LookupUserdb(s.userdb, username, v)
+	ui, err := lookupUserdbCached(s.cache, s.userdb, username, v)
 	if err != nil {
 		fmt.Fprintf(conn, "FAIL\t%s\treason=%s\n", id, escapeReason(err.Error()))
 		return "error"
@@ -331,16 +346,31 @@ func (s *MasterServer) handleCacheFlush(conn net.Conn, fields []string) {
 		return
 	}
 	var n uint32
+	var masks []string
 	if len(fields) <= 2 {
 		n = s.cache.Clear()
 	} else {
-		masks := make([]string, 0, len(fields)-2)
+		masks = make([]string, 0, len(fields)-2)
 		for _, m := range fields[2:] {
 			masks = append(masks, canonicalUser(s.usernameFormat, m))
 		}
 		n = s.cache.ClearByUserMask(masks)
 	}
-	fmt.Fprintf(conn, "OK\t%s\t%d\n", id, n)
+	if s.flush == nil {
+		fmt.Fprintf(conn, "OK\t%s\t%d\n", id, n)
+		return
+	}
+	// The other replicas: replicas=<applied>/<known>. A channel that fails
+	// leaves this replica's flush done and says so; it never fails the flush.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	applied, known, err := s.flush.Broadcast(ctx, masks, n)
+	cancel()
+	if err != nil {
+		slog.Warn("auth: cache flush not sent to the other replicas", "err", err)
+		fmt.Fprintf(conn, "OK\t%s\t%d\treplicas=%d/%d\treason=%s\n", id, n, applied, known, escapeReason(err.Error()))
+		return
+	}
+	fmt.Fprintf(conn, "OK\t%s\t%d\treplicas=%d/%d\n", id, n, applied, known)
 }
 
 // handleSession issues a session token for username without passdb verification;

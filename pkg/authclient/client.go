@@ -326,8 +326,28 @@ func (c *Client) iterateUsersLocked(ctx context.Context) ([]string, error) {
 // entries whose username matches any mask are evicted (glob: `*`, `?`).
 // Returns the evicted-entry count reported by the server.
 func (c *Client) CacheFlush(ctx context.Context, masks []string) (uint32, error) {
+	r, err := c.CacheFlushReplicas(ctx, masks)
+	return r.Removed, err
+}
+
+// FlushResult is what a CACHE-FLUSH did: the entries the answering replica
+// removed and, when yarilo-auth runs several replicas sharing the flush
+// (#2789), how many applied it of how many are known.
+type FlushResult struct {
+	Removed uint32
+	// Shared is set when the answer counted replicas; Applied and Known
+	// are then meaningful.
+	Shared         bool
+	Applied, Known int
+	// Reason is why the flush did not reach the other replicas, if it did not.
+	Reason string
+}
+
+// CacheFlushReplicas is CacheFlush with the replica count.
+func (c *Client) CacheFlushReplicas(ctx context.Context, masks []string) (FlushResult, error) {
+	var r FlushResult
 	if c.closed.Load() {
-		return 0, ErrClosed
+		return r, ErrClosed
 	}
 	id := c.allocID()
 	cmd := "CACHE-FLUSH\t" + id
@@ -337,26 +357,38 @@ func (c *Client) CacheFlush(ctx context.Context, masks []string) (uint32, error)
 	cmd += "\n"
 	resp, err := c.exchange(ctx, cmd)
 	if err != nil {
-		return 0, err
+		return r, err
 	}
 	parts := strings.Split(resp, "\t")
 	if len(parts) < 2 || parts[1] != id {
-		return 0, fmt.Errorf("authclient: CACHE-FLUSH response for unexpected id: %q", resp)
+		return r, fmt.Errorf("authclient: CACHE-FLUSH response for unexpected id: %q", resp)
 	}
 	switch parts[0] {
 	case "OK":
 		if len(parts) < 3 {
-			return 0, fmt.Errorf("authclient: CACHE-FLUSH OK without count: %q", resp)
+			return r, fmt.Errorf("authclient: CACHE-FLUSH OK without count: %q", resp)
 		}
 		n, perr := strconv.ParseUint(parts[2], 10, 32)
 		if perr != nil {
-			return 0, fmt.Errorf("authclient: CACHE-FLUSH count parse: %w", perr)
+			return r, fmt.Errorf("authclient: CACHE-FLUSH count parse: %w", perr)
 		}
-		return uint32(n), nil
+		r.Removed = uint32(n)
+		for _, p := range parts[3:] {
+			if v, ok := strings.CutPrefix(p, "replicas="); ok {
+				a, k, _ := strings.Cut(v, "/")
+				r.Applied, _ = strconv.Atoi(a)
+				r.Known, _ = strconv.Atoi(k)
+				r.Shared = true
+			}
+			if v, ok := strings.CutPrefix(p, "reason="); ok {
+				r.Reason = v
+			}
+		}
+		return r, nil
 	case "FAIL":
-		return 0, fmt.Errorf("authclient: CACHE-FLUSH: %s", failReason(parts))
+		return r, fmt.Errorf("authclient: CACHE-FLUSH: %s", failReason(parts))
 	default:
-		return 0, fmt.Errorf("authclient: unexpected CACHE-FLUSH frame: %q", resp)
+		return r, fmt.Errorf("authclient: unexpected CACHE-FLUSH frame: %q", resp)
 	}
 }
 

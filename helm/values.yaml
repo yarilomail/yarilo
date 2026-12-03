@@ -939,20 +939,24 @@ components:
     internal_failure_delay_ms: 2000
 
     ## cache - in-process auth cache (LRU, bytes-bounded).
-    ## OPT-IN, disabled by default (sizeBytes: 0). Stores
+    ## On in this chart (cache_size below); "0" turns it off. Stores
     ## HMAC-ed passwords (never plain) keyed by
     ## `<service>\t<username>`. Positive entries hold the
     ## verified credential and bag; negative entries short-
-    ## circuit failed lookups for the NegativeTTL window. Evict
+    ## circuit failed lookups for the NegativeTTL window. Userdb
+    ## results share it: a found user lives ttl_seconds, an
+    ## unknown one negative_ttl_seconds (#2789). Evict
     ## selectively via `yarctl auth cache flush
-    ## [user-mask...]`.
+    ## [user-mask...]`; a flush reaches every replica.
     cache:
       ## cache_size - human-readable byte cap (1024-based units: b, k, M, G, T;
       ## a bare integer is bytes). "100M" == 104857600. Empty/0 disables caching.
       ## Quote it so a unit suffix stays a string.
       cache_size: "100M"
       ttl_seconds: 1800
-      negative_ttl_seconds: 1800
+      ## 0: no negative entries, so a user created after a refused
+      ## delivery receives the next one at once.
+      negative_ttl_seconds: 0
 
     ## penalty - cross-pod IP-bound auth-fail backoff. OPT-IN.
     ## Every failed auth from a given client IP increments the

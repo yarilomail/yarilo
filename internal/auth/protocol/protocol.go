@@ -1709,7 +1709,7 @@ func (s *Server) verifyUserdb(conn net.Conn, id, username, sessionID, service, u
 		fmt.Fprintf(conn, "FAIL\t%s\treason=userdb: not configured\n", id)
 		return "userdb_error"
 	}
-	ui, err := LookupUserdb(s.userdb, username, sqlvars.Vars{Service: userdbService})
+	ui, err := lookupUserdbCached(s.cache, s.userdb, username, sqlvars.Vars{Service: userdbService})
 	if err != nil {
 		slog.Warn("auth: verify: userdb lookup failed", "user", username, "err", err)
 		fmt.Fprintf(conn, "FAIL\t%s\treason=%s\n", id, escapeReason("userdb: "+err.Error()))

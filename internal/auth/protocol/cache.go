@@ -9,6 +9,7 @@ import (
 	"hash"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -26,6 +27,9 @@ type Cache struct {
 	entries map[string]*list.Element
 	lru     *list.List
 	hmacKey []byte
+	// stale is set while this replica may have missed a flush: every lookup
+	// misses and nothing is stored until it has caught up (#2789).
+	stale atomic.Bool
 	// telemetry counters
 	hits   uint64
 	misses uint64
@@ -44,6 +48,10 @@ type CacheEntry struct {
 	pwdMAC   []byte
 	username string // for selective flush by user mask
 	expires  time.Time
+	// userdb marks a userdb result (#2789): ui is the record, nil for a user
+	// the userdb does not know.
+	userdb bool
+	ui     *UserInfo
 }
 
 // NewCache returns a Cache bounded by sizeBytes. Non-positive
@@ -83,6 +91,12 @@ func estimateEntrySize(key string, e *CacheEntry) int64 {
 	n += int64(len(key))
 	n += int64(len(e.username))
 	n += int64(len(e.pwdMAC))
+	if e.ui != nil {
+		e.ui.VisitFields(func(k, v string) {
+			n += int64(len(k)) + int64(len(v)) + 16
+		})
+		n += int64(len(e.ui.Username)) + 64
+	}
 	if e.Fields != nil {
 		e.Fields.Each(func(k, v string) bool {
 			n += int64(len(k)) + int64(len(v)) + 16
@@ -97,6 +111,9 @@ func estimateEntrySize(key string, e *CacheEntry) int64 {
 // Returns (nil, false) on miss or password mismatch.
 func (c *Cache) Lookup(key, password string) (*CacheEntry, bool) {
 	if c == nil {
+		return nil, false
+	}
+	if c.bypassed() {
 		return nil, false
 	}
 	c.mu.Lock()
@@ -161,6 +178,9 @@ func (c *Cache) InsertFrom(key, username, password string, result Result, req *R
 func (c *Cache) insert(key, username, password string, result Result, req *Request) {
 	fields, unknown := req.Fields, req.Unknown
 	if c == nil {
+		return
+	}
+	if c.stale.Load() {
 		return
 	}
 	if result == ResultOK && c.ttl <= 0 {
@@ -350,4 +370,22 @@ func (c *Cache) Stats() (hits, misses uint64, sizeBytes, entryCount int64) {
 // cache hits are interchangeable.
 func MakeCacheKey(service, username string) string {
 	return fmt.Sprintf("%s\t%s", service, username)
+}
+
+// bypassed reports, and counts, a lookup the cache does not answer because
+// this replica may have missed a flush.
+func (c *Cache) bypassed() bool {
+	if !c.stale.Load() {
+		return false
+	}
+	cacheLookups.WithLabelValues("bypassed").Inc()
+	return true
+}
+
+// SetStale marks the cache as possibly behind a flush, or caught up. While
+// stale it answers nothing and stores nothing; lookups go to the databases.
+func (c *Cache) SetStale(stale bool) {
+	if c != nil {
+		c.stale.Store(stale)
+	}
 }

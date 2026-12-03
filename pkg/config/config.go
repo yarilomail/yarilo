@@ -2446,11 +2446,10 @@ type AuthCacheConfig struct {
 	TTLSeconds      int `koanf:"auth_cache_ttl"`
 	TTLSecondsAlias int `koanf:"ttl_seconds"`
 
-	// NegativeTTLSeconds is the lifetime of a negative (failed)
-	// entry. Default 1800 (30m). Cache poisoning by wrong-password
-	// retries is already prevented at the cache layer (see
-	// Cache.Insert anti-poisoning guard); this TTL governs only
-	// genuinely-unknown-user entries.
+	// NegativeTTLSeconds is the lifetime of a negative entry: a failed
+	// password, or a user the userdb does not know. Default 0, none: a user
+	// created after a refused delivery receives the next one at once
+	// (#2789; the reference keeps an hour).
 	NegativeTTLSeconds      int `koanf:"auth_cache_negative_ttl"`
 	NegativeTTLSecondsAlias int `koanf:"negative_ttl_seconds"`
 }
@@ -3157,7 +3156,7 @@ func Defaults() *Config {
 	c.Auth.FailureDelaySeconds = 2
 	c.Auth.InternalFailureDelayMs = 2000
 	c.Auth.Cache.TTLSeconds = 1800
-	c.Auth.Cache.NegativeTTLSeconds = 1800
+	c.Auth.Cache.NegativeTTLSeconds = 0
 	c.Quota.CloneFlushDelay = 10
 	c.QuotaStatus.AliasMaxHops = 5
 	c.FTS.FlatcurveMinTermSize = 2

@@ -124,16 +124,34 @@ func cmdAuthCacheFlush(args []string) error {
 	}
 	defer c.Close()
 
-	n, err := c.CacheFlush(ctx, args)
+	r, err := c.CacheFlushReplicas(ctx, args)
 	if err != nil {
 		return err
 	}
 	if len(args) == 0 {
-		fmt.Printf("%d cache entries flushed (full)\n", n)
+		fmt.Printf("%d cache entries flushed (full)\n", r.Removed)
 	} else {
-		fmt.Printf("%d cache entries flushed matching: %v\n", n, args)
+		fmt.Printf("%d cache entries flushed matching: %v\n", r.Removed, args)
 	}
-	return nil
+	if !r.Shared {
+		return nil
+	}
+	fmt.Printf("applied by %d of %d yarilo-auth replicas\n", r.Applied, r.Known)
+	return flushVerdict(r)
+}
+
+// flushVerdict fails a flush some replica did not confirm: a script that
+// flushes after removing a user has to see it, since that replica's cache may
+// still hold the user (#2789).
+func flushVerdict(r authclient.FlushResult) error {
+	if !r.Shared || (r.Applied >= r.Known && r.Known > 0 && r.Reason == "") {
+		return nil
+	}
+	why := ""
+	if r.Reason != "" {
+		why = ": " + r.Reason
+	}
+	return fmt.Errorf("the flush was not confirmed by every replica (%d of %d)%s", r.Applied, r.Known, why)
 }
 
 // buildAuthTLS constructs an mTLS client config from the

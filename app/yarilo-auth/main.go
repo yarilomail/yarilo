@@ -13,6 +13,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/redis/go-redis/v9"
+
+	"github.com/yarilomail/yarilo/v2/internal/auth/cacheflush"
 	"github.com/yarilomail/yarilo/v2/internal/auth/oauth2"
 	"github.com/yarilomail/yarilo/v2/internal/auth/passdbs"
 	"github.com/yarilomail/yarilo/v2/internal/auth/policy"
@@ -121,8 +124,19 @@ func main() {
 	// authenticate" state no other probe catches.
 	tel := startTelemetry(cfg.Telemetry, authCache)
 
-	tokenStore, tokenClose := buildTokenStore(cfg.Auth.Token, cfg.General.StartupDialRetries)
+	tokenStore, tokenRedis, tokenClose := buildTokenStore(cfg.Auth.Token, cfg.General.StartupDialRetries)
 	defer tokenClose()
+
+	// More than one replica needs the token store in Redis; the same Redis
+	// carries a cache flush to every replica (#2789). With the memory store
+	// there is one replica and a flush stays local.
+	var flush *cacheflush.Channel
+	if tokenRedis != nil && authCache != nil {
+		pod, _ := os.Hostname()
+		ttl := time.Duration(max(cfg.Auth.Cache.TTLSeconds, cfg.Auth.Cache.NegativeTTLSeconds)) * time.Second
+		flush = cacheflush.New(tokenRedis, cfg.Auth.Token.KeyPrefix, pod, authCache, ttl)
+		go flush.Run(ctx)
+	}
 
 	srvOpts := []protocol.ServerOption{
 		protocol.WithUsernameFormat(cfg.Auth.UsernameFormat),
@@ -243,6 +257,9 @@ func main() {
 			protocol.WithMasterCache(authCache),
 			protocol.WithMasterTokenStore(tokenStore),
 		}
+		if flush != nil {
+			masterOpts = append(masterOpts, protocol.WithMasterFlushBroadcast(flush))
+		}
 		if cfg.Storage.MailPath != "" {
 			masterOpts = append(masterOpts, protocol.WithMasterDefaultMailPath(cfg.Storage.MailPath))
 		}
@@ -353,7 +370,7 @@ func authLivenessCheck(cache *protocol.Cache, gate *telemetry.Gate) telemetry.Li
 
 // buildTokenStore creates the appropriate TokenStore based on config and returns
 // it along with a cleanup function. The caller must invoke cleanup on exit.
-func buildTokenStore(cfg config.AuthTokenConfig, dialRetries int) (protocol.TokenStore, func()) {
+func buildTokenStore(cfg config.AuthTokenConfig, dialRetries int) (protocol.TokenStore, redis.UniversalClient, func()) {
 	ttl := time.Duration(cfg.TTLSeconds) * time.Second
 	if cfg.Backend == "redis" {
 		// Address present and parsable: CheckRole("yarilo-auth") at start.
@@ -372,11 +389,11 @@ func buildTokenStore(cfg config.AuthTokenConfig, dialRetries int) (protocol.Toke
 			os.Exit(1)
 		}
 		slog.Info("auth: token store backend=redis", "addr", cfg.RedisAddr)
-		return authtoken.NewRedis(rdb, ttl, authtoken.WithKeyPrefix(cfg.KeyPrefix)), func() { rdb.Close() }
+		return authtoken.NewRedis(rdb, ttl, authtoken.WithKeyPrefix(cfg.KeyPrefix)), rdb, func() { rdb.Close() }
 	}
 	slog.Info("auth: token store backend=memory")
 	s := authtoken.New(ttl)
-	return s, s.Close
+	return s, nil, s.Close
 }
 
 // policyConfig is the policy client's configuration from yarilo.yaml.
