@@ -195,8 +195,7 @@ func (q *Quota) checkDelivery(folder string, bytes int64) error {
 	if ignore || effLim.Unlimited() {
 		return nil
 	}
-	entries, _ := q.box.ListFolders()
-	names := mailbox.SelectableNames(entries)
+	names := mailbox.SelectableNames(q.deliveryFolders())
 	u := q.countFilled(names, lim)
 	if quota.IsOverWithGrace(u, effLim, bytes, 1, q.cfg.Policy.StorageGrace) {
 		return &RefusedError{Reason: RefusedOverQuota}
@@ -209,6 +208,19 @@ func (q *Quota) checkDelivery(folder string, bytes int64) error {
 		q.cfg.Clone.Mirror(q.user.Username, after)
 	}
 	return nil
+}
+
+// deliveryFolders is the folder list for the delivery's count: the kept one
+// where the store keeps it (#2773); every other caller walks.
+func (q *Quota) deliveryFolders() []mailbox.FolderEntry {
+	if kl, ok := q.box.(interface {
+		KeptFolders() ([]mailbox.FolderEntry, error)
+	}); ok {
+		entries, _ := kl.KeptFolders()
+		return entries
+	}
+	entries, _ := q.box.ListFolders()
+	return entries
 }
 
 // countFilled is the usage with every folder's sizeless records filled first,
