@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
+	"github.com/yarilomail/yarilo/v2/internal/storage/folderstamp"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/crlf"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/mboxenc"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxmetrics"
@@ -930,7 +931,7 @@ func isASCIIName(s string) bool {
 }
 
 // Create provisions the cur/new/tmp triplet for a folder under the X lock.
-func (u *userMailbox) Create(folder string) error {
+func (u *userMailbox) createOnDisk(folder string) error {
 	if err := u.checkName(folder); err != nil {
 		return err
 	}
@@ -949,7 +950,7 @@ func (u *userMailbox) Create(folder string) error {
 
 // Delete removes the entire folder tree (cur/new/tmp + uidlist + markers)
 // under the X lock.
-func (u *userMailbox) Delete(folder string) error {
+func (u *userMailbox) deleteOnDisk(folder string) error {
 	if err := u.checkName(folder); err != nil {
 		return err
 	}
@@ -967,7 +968,7 @@ func (u *userMailbox) Delete(folder string) error {
 
 // Rename renames a folder on disk, holding the X lock on both names in
 // lexicographic order so concurrent Renames cannot deadlock.
-func (u *userMailbox) Rename(oldName, newName string) error {
+func (u *userMailbox) renameOnDisk(oldName, newName string) error {
 	if err := u.checkName(oldName); err != nil {
 		return err
 	}
@@ -1468,7 +1469,7 @@ func (u *userMailbox) FolderExists(folder string) (bool, error) {
 	return err == nil, err
 }
 
-func (u *userMailbox) ListFolders() ([]mailbox.FolderEntry, error) {
+func (u *userMailbox) walkFolders() ([]mailbox.FolderEntry, error) {
 	entries, err := os.ReadDir(u.mailPath)
 	if err != nil {
 		return nil, err
@@ -3548,4 +3549,29 @@ func (u *userMailbox) windowFromStamp(idx mailbox.UserIndex, folder *mailbox.Fol
 	}
 	metricStampHit.Inc()
 	u.folderCacheFor(folder.Name).markChecked()
+}
+
+// ListFolders answers the folder list, kept between calls while the account's
+// stamp is unchanged where the process keeps lists (#2773).
+func (u *userMailbox) ListFolders() ([]mailbox.FolderEntry, error) {
+	return folderstamp.List(u.mailPath, u.walkFolders)
+}
+
+// Create, Delete and Rename change the folder list: each marks it changed for
+// every kept copy once it has succeeded, whoever called it (#2773).
+func (u *userMailbox) Create(folder string) error { return u.bumpFolders(u.createOnDisk(folder)) }
+
+func (u *userMailbox) Delete(folder string) error { return u.bumpFolders(u.deleteOnDisk(folder)) }
+
+func (u *userMailbox) Rename(oldName, newName string) error {
+	return u.bumpFolders(u.renameOnDisk(oldName, newName))
+}
+
+func (u *userMailbox) bumpFolders(err error) error {
+	if err == nil {
+		if berr := folderstamp.Bump(u.mailPath); berr != nil {
+			slog.Warn("maildir: folder list stamp not written; kept lists may miss the change", "dir", u.mailPath, "err", berr)
+		}
+	}
+	return err
 }

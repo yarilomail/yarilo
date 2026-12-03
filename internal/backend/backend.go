@@ -28,6 +28,7 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/readyfile"
 	"github.com/yarilomail/yarilo/v2/internal/sieve"
 	"github.com/yarilomail/yarilo/v2/internal/stopaccept"
+	"github.com/yarilomail/yarilo/v2/internal/storage/folderstamp"
 	"github.com/yarilomail/yarilo/v2/internal/storage/index/file"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/virtual"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxbase"
@@ -694,8 +695,12 @@ func (s *Server) RunLMTP(ctx context.Context) error {
 	}
 	// A delivery is the only holder of its recipient's index: kept, the next
 	// one finds the folders open instead of reading each from disk (#2766).
-	s.index.SetKeepIdle(IndexKeep(s.cfg.Storage))
+	keep := IndexKeep(s.cfg.Storage)
+	s.index.SetKeepIdle(keep)
 	defer s.index.CloseIdle()
+	// The folder list the quota counts is kept by the same bounds, while the
+	// account's stamp is unchanged (#2773).
+	folderstamp.SetKeep(folderstamp.Keep{Timeout: keep.Timeout, Users: keep.Users})
 	svcs := s.cfg.Services
 	if s.lmtp == nil || !svcs.LMTP.Active() {
 		slog.Warn("lmtp: no listener configured")

@@ -19,6 +19,7 @@ import (
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/agestream"
+	"github.com/yarilomail/yarilo/v2/internal/storage/folderstamp"
 	"github.com/yarilomail/yarilo/v2/internal/storage/idxrebuild"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/crlf"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/mboxenc"
@@ -200,7 +201,7 @@ func (u *userMailbox) Init() error {
 	if err := os.MkdirAll(u.controlPath(), 0o700); err != nil {
 		return fmt.Errorf("sdbox/init: control: %w", err)
 	}
-	if err := os.MkdirAll(u.folderPath("INBOX"), 0o700); err != nil {
+	if err := u.ensureFolder(u.folderPath("INBOX")); err != nil {
 		return fmt.Errorf("sdbox/init: INBOX: %w", err)
 	}
 	if err := u.ensureUIDValidity(); err != nil {
@@ -258,7 +259,7 @@ func (u *userMailbox) UIDValidity() (uint32, error) {
 	return v, nil
 }
 
-func (u *userMailbox) Create(folder string) error {
+func (u *userMailbox) createOnDisk(folder string) error {
 	return u.withMailboxLock(folder, func() error {
 		if err := os.MkdirAll(u.folderPath(folder), 0o700); err != nil {
 			return fmt.Errorf("sdbox/create: %w", err)
@@ -272,7 +273,7 @@ func (u *userMailbox) Create(folder string) error {
 // before names were validated above the drivers (#1069).
 func (u *userMailbox) foldersRoot() string { return u.folderDir("") }
 
-func (u *userMailbox) Delete(folder string) error {
+func (u *userMailbox) deleteOnDisk(folder string) error {
 	return u.withMailboxLock(folder, func() error {
 		dir := u.folderDir(folder)
 		// Last check before the removal, on the resolved path rather than the
@@ -288,7 +289,7 @@ func (u *userMailbox) Delete(folder string) error {
 	})
 }
 
-func (u *userMailbox) Rename(oldName, newName string) error {
+func (u *userMailbox) renameOnDisk(oldName, newName string) error {
 	return u.withTwoMailboxLocks(oldName, newName, func() error {
 		from, to := u.folderDir(oldName), u.folderDir(newName)
 		if err := mailbox.GuardDestructivePaths(u.foldersRoot(), from, to); err != nil {
@@ -379,7 +380,7 @@ func (u *userMailbox) SaveReceived(folder string, r io.Reader, _ uint32, _ int64
 		mailboxmetrics.ObserveSavePart(driverName, "sem", time.Since(sem))
 		defer func() { <-u.b.writeSem }()
 	}
-	if err := os.MkdirAll(u.folderPath(folder), 0o700); err != nil {
+	if err := u.ensureFolder(u.folderPath(folder)); err != nil {
 		return "", 0, noGUID, fmt.Errorf("sdbox/save: mkdir: %w", mailboxmetrics.ClassifyWrite(driverName, folder, err))
 	}
 
@@ -534,7 +535,7 @@ var (
 // A zero guid is resolved from the source file's metadata.
 func (u *userMailbox) Move(srcFolder, dstFolder, filename string, guid [16]byte) (string, [16]byte, error) {
 	var noGUID [16]byte
-	if err := os.MkdirAll(u.folderPath(dstFolder), 0o700); err != nil {
+	if err := u.ensureFolder(u.folderPath(dstFolder)); err != nil {
 		return "", noGUID, fmt.Errorf("sdbox/move: mkdir dst: %w", err)
 	}
 	newName := filename
@@ -767,7 +768,7 @@ func (u *userMailbox) Copy(srcFolder, srcFilename, dstFolder string, dstUID uint
 	if dstUID == 0 {
 		return "", fmt.Errorf("sdbox/copy: dstUID 0 invalid")
 	}
-	if err := os.MkdirAll(u.folderPath(dstFolder), 0o700); err != nil {
+	if err := u.ensureFolder(u.folderPath(dstFolder)); err != nil {
 		return "", fmt.Errorf("sdbox/copy: mkdir dst: %w", err)
 	}
 	finalName := fmt.Sprintf("%s%d", sdboxMailPrefix, dstUID)
@@ -836,7 +837,7 @@ func (u *userMailbox) FolderExists(folder string) (bool, error) {
 // included. A directory is selectable when it owns a dbox-Mails subdirectory;
 // one holding only child folders is a \NoSelect container. The dbox-Mails leaf
 // is a message store, so the walk neither descends into nor emits it.
-func (u *userMailbox) ListFolders() ([]mailbox.FolderEntry, error) {
+func (u *userMailbox) walkFolders() ([]mailbox.FolderEntry, error) {
 	root := u.mailboxesRoot()
 	decode := func(name string) (string, bool) {
 		logical := name
@@ -1088,3 +1089,42 @@ var syncFile = (*os.File).Sync
 // FsyncMode is what a delivery makes durable here, so the wiring of the
 // configured mode has a reader (#1969).
 func (b *Backend) FsyncMode() mailbox.FsyncMode { return b.fsync }
+
+// ListFolders answers the folder list, kept between calls while the account's
+// stamp is unchanged where the process keeps lists (#2773).
+func (u *userMailbox) ListFolders() ([]mailbox.FolderEntry, error) {
+	return folderstamp.List(u.home, u.walkFolders)
+}
+
+// Create, Delete and Rename change the folder list: each marks it changed for
+// every kept copy once it has succeeded, whoever called it (#2773).
+func (u *userMailbox) Create(folder string) error { return u.bumpFolders(u.createOnDisk(folder)) }
+
+func (u *userMailbox) Delete(folder string) error { return u.bumpFolders(u.deleteOnDisk(folder)) }
+
+func (u *userMailbox) Rename(oldName, newName string) error {
+	return u.bumpFolders(u.renameOnDisk(oldName, newName))
+}
+
+func (u *userMailbox) bumpFolders(err error) error {
+	if err == nil {
+		if berr := folderstamp.Bump(u.home); berr != nil {
+			slog.Warn("sdbox: folder list stamp not written; kept lists may miss the change", "dir", u.home, "err", berr)
+		}
+	}
+	return err
+}
+
+// ensureFolder makes a folder's directory where a write finds it missing. A
+// folder made so changes the list as a Create does, so it is stamped too; one
+// already there costs the stat MkdirAll would make anyway.
+func (u *userMailbox) ensureFolder(path string) error {
+	if _, err := os.Stat(path); err == nil {
+		return nil
+	}
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		return err
+	}
+	_ = u.bumpFolders(nil)
+	return nil
+}
