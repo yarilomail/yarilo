@@ -136,13 +136,15 @@ func TestADeliveryCarriesItsEventsOnTheThreadLock(t *testing.T) {
 	}
 }
 
-// With threads off nothing takes the thread lock, and the folder event goes on
-// its own, as before.
+// With threads off no thread record carries the folder event, so it goes on
+// its own, as before; the count summary row takes the thread lock by itself
+// (#2812).
 func TestAnUnthreadedSaveSendsItsEventAlone(t *testing.T) {
 	log, o, box, ch, _ := deliveryRig(t, false)
 	deliver(t, o, box, 1)
-	if got := log.requests(); !eq(got, []string{"EMIT delivered"}) {
-		t.Errorf("requests %q, want one EMIT", got)
+	want := []string{"EMIT delivered", "LOCK threads:" + lockEventsUser, "UNLOCK"}
+	if got := log.requests(); !eq(got, want) {
+		t.Errorf("requests %q, want %q", got, want)
 	}
 	if got := events(ch); !eq(got, []string{"mbox delivered"}) {
 		t.Errorf("heard %q, want the folder event once", got)

@@ -130,8 +130,9 @@ func (o *Ops) Save(box mailbox.Box, folder string, f *mailbox.Folder, req SaveRe
 	// follows it: one request to the lock service fewer (#2787).
 	o.committedQuiet(box, f, locks.EventDelivered, UsageDelta(m), m.UID, m.GUID)
 	o.recordThread(m.GUID, head.buf, o.messageEvent(box, f.Name, locks.EventDelivered, m.UID))
-	// Written inside the thread record's lock hold when it took one; else here.
-	o.FlushCounts()
+	// Written inside the thread record's lock hold when it took one; else here,
+	// without a second wait when that lock was busy.
+	o.flushCountsNoWait()
 	return Saved{Meta: m, Folder: f, Filename: name}, nil
 }
 

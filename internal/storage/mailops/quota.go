@@ -57,6 +57,9 @@ type Quota struct {
 
 	overStatusChecked bool
 	loginAt           time.Time
+	// uncounted are the folders the last delivery count took from their
+	// index, whole: their rows are written with the delivery's (#2812).
+	uncounted map[string]bool
 }
 
 func newQuota(cfg QuotaConfig, box mailbox.Box, user *mailbox.UserInfo, delivery bool) *Quota {
@@ -278,6 +281,8 @@ func (q *Quota) countFilled(folders []string, lim quota.Limits) quota.Usage {
 				}
 			}
 		}
+		// The row is written with the delivery's, if the folder is whole then.
+		addMark(&q.uncounted, name)
 		if ignore {
 			continue
 		}

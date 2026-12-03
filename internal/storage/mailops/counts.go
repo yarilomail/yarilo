@@ -2,18 +2,24 @@ package mailops
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 
 	"github.com/yarilomail/yarilo/v2/internal/storage/foldercounts"
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
-// The count summary (#2812): a write that changes a personal folder's count
-// marks it, and the marks are written as rows once per command, under the
-// account's thread lock, each row read again from the index under the lock so
-// it never goes back to a state a later writer replaced.
+// The count summary (#2812): a write that changes a folder's count marks it,
+// and the marks are written once per command under the owner's thread lock.
+// A row of the user's own folder is read again from its index under the lock,
+// so it never goes back; a row of another owner's folder is dropped from that
+// owner's summary, to be counted and written by the owner's next delivery.
 
 func storeRoot(box mailbox.Box) string {
 	if r, ok := box.(interface{ StoreRoot() string }); ok {
@@ -22,84 +28,212 @@ func storeRoot(box mailbox.Box) string {
 	return ""
 }
 
-// markCounted notes a count-changing commit to a folder of the user's own box.
+// pending are rows a save could not write because the thread lock was busy,
+// by store root: the next write of that summary in this process takes them.
+var (
+	pendingMu sync.Mutex
+	pending   = map[string]map[string]bool{}
+)
+
+// countMarks are the folders of one summary whose rows are due.
+type countMarks struct {
+	counted, dropped map[string]bool
+	all              bool // drop the whole summary
+}
+
+func (m *countMarks) empty() bool {
+	return m == nil || len(m.counted) == 0 && len(m.dropped) == 0 && !m.all
+}
+
+func addMark(set *map[string]bool, folder string) {
+	if *set == nil {
+		*set = map[string]bool{}
+	}
+	(*set)[folder] = true
+}
+
+// marksFor is the marks of box's summary: the user's own, or another owner's.
+func (o *Ops) marksFor(box mailbox.Box) *countMarks {
+	if box == o.box {
+		if o.own == nil {
+			o.own = &countMarks{}
+		}
+		return o.own
+	}
+	if o.foreign == nil {
+		o.foreign = map[mailbox.Box]*countMarks{}
+	}
+	m := o.foreign[box]
+	if m == nil {
+		m = &countMarks{}
+		o.foreign[box] = m
+	}
+	return m
+}
+
+// markCounted notes a count-changing commit to a folder of box.
 func (o *Ops) markCounted(box mailbox.Box, folder string, ev locks.EventType) {
-	if ev != locks.EventDelivered && ev != locks.EventExpunged {
+	if ev != locks.EventDelivered && ev != locks.EventExpunged || box == nil || folder == "" {
 		return
 	}
-	if box == nil || box != o.box || folder == "" {
-		return
-	}
-	if o.counted == nil {
-		o.counted = map[string]bool{}
-	}
-	o.counted[folder] = true
+	m := o.marksFor(box)
+	addMark(&m.counted, folder)
 }
 
-// markDropped notes a deleted folder, whose row must go.
+// markDropped notes a deleted folder of box, whose row must go.
 func (o *Ops) markDropped(box mailbox.Box, folder string) {
-	if box != o.box {
+	if box == nil {
 		return
 	}
-	if o.dropped == nil {
-		o.dropped = map[string]bool{}
-	}
-	o.dropped[folder] = true
+	m := o.marksFor(box)
+	addMark(&m.dropped, folder)
 }
 
-// markRenamed drops the whole summary: a rename moves the folder's children
+// markRenamed drops box's whole summary: a rename moves the folder's children
 // too, whose names it cannot spell without the separator, and renames are rare.
 func (o *Ops) markRenamed(box mailbox.Box) {
-	if box == o.box {
-		o.dropAll = true
+	if box != nil {
+		o.marksFor(box).all = true
 	}
 }
 
-// FlushCounts writes the marked folders' rows under the account's thread lock;
+// FlushCounts writes the marks, each summary under its owner's thread lock;
 // a command calls it once at its end. Nothing marked costs nothing.
-func (o *Ops) FlushCounts() {
-	if len(o.counted) == 0 && len(o.dropped) == 0 && !o.dropAll {
-		return
+func (o *Ops) FlushCounts() { o.flushCounts(true) }
+
+// flushCountsNoWait is FlushCounts for a save that already waited for the
+// thread lock and did not get it: one try, and a busy lock leaves the rows
+// pending for this summary's next write rather than a second wait.
+func (o *Ops) flushCountsNoWait() { o.flushCounts(false) }
+
+func (o *Ops) flushCounts(wait bool) {
+	if !o.own.empty() || o.Quota != nil && len(o.Quota.uncounted) > 0 {
+		if !o.underLockMode(o.box, wait, o.writeCounts) {
+			o.stashOwn()
+		}
 	}
-	if o.cfg.Locker == nil || o.user == nil {
-		o.writeCounts()
-		return
-	}
-	user := o.user.Username
-	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), o.cfg.Protocol+"-counts"), threadLockTimeout)
-	defer cancel()
-	err := withThreadLock(ctx, o.cfg.Locker, user, locks.Owner(user, o.user.LockID()), func(context.Context) error {
-		o.writeCounts()
-		return nil
-	})
-	if err != nil {
-		// The rows stay as they were: a folder whose row is behind is right
-		// again at its next write, and a recount sets every row.
-		slog.Warn(o.cfg.Protocol+": folder count summary not updated", "user", user, "err", err)
-		o.counted, o.dropped, o.dropAll = nil, nil, false
+	foreign := o.foreign
+	o.foreign = nil
+	for box, m := range foreign {
+		if m.empty() {
+			continue
+		}
+		o.underLock(box, func() { dropMarks(o.cfg.Protocol, storeRoot(box), m) })
 	}
 }
 
-// writeCounts writes the marks; the caller holds the account's thread lock.
-func (o *Ops) writeCounts() {
-	counted, dropped, dropAll := o.counted, o.dropped, o.dropAll
-	o.counted, o.dropped, o.dropAll = nil, nil, false
+// stashOwn keeps the user's due rows for the next write of the summary.
+func (o *Ops) stashOwn() {
 	dir := storeRoot(o.box)
 	if dir == "" {
 		return
 	}
-	if dropAll {
-		if err := foldercounts.Drop(dir); err != nil {
-			slog.Warn(o.cfg.Protocol+": folder count summary not dropped", "dir", dir, "err", err)
+	pendingMu.Lock()
+	defer pendingMu.Unlock()
+	set := pending[dir]
+	if set == nil {
+		set = map[string]bool{}
+		pending[dir] = set
+	}
+	if o.own != nil {
+		for f := range o.own.counted {
+			set[f] = true
 		}
+	}
+	if o.Quota != nil {
+		for f := range o.Quota.uncounted {
+			set[f] = true
+		}
+		o.Quota.uncounted = nil
+	}
+	o.own = nil
+}
+
+func takePending(dir string) map[string]bool {
+	pendingMu.Lock()
+	defer pendingMu.Unlock()
+	set := pending[dir]
+	delete(pending, dir)
+	return set
+}
+
+// underLock runs fn under the thread lock of box's owner, waiting as a thread
+// record does; without a locker, as in a single process, it runs fn alone.
+func (o *Ops) underLock(box mailbox.Box, fn func()) { o.underLockMode(box, true, fn) }
+
+// underLockMode is underLock with one try when wait is false; it reports
+// whether fn ran.
+func (o *Ops) underLockMode(box mailbox.Box, wait bool, fn func()) bool {
+	owner := ""
+	if box != nil {
+		owner = box.Username()
+	}
+	if o.cfg.Locker == nil || owner == "" {
+		fn()
+		return true
+	}
+	lockID := "counts"
+	if o.user != nil && o.user.LockID() != "" {
+		lockID = o.user.LockID()
+	}
+	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), o.cfg.Protocol+"-counts"), threadLockTimeout)
+	defer cancel()
+	run := func(context.Context) error {
+		fn()
+		return nil
+	}
+	var err error
+	if wait {
+		err = withThreadLock(ctx, o.cfg.Locker, owner, locks.Owner(owner, lockID), run)
+	} else {
+		err = locks.WithLock(ctx, o.cfg.Locker, locks.ThreadsKey(owner), locks.Owner(owner, lockID), threadLockTTL, threadLockRenew, run)
+	}
+	if errors.Is(err, locks.ErrBusy) && !wait {
+		metricCountsPending.Inc()
+		return false
+	}
+	if err != nil {
+		// The rows stay as they were: a row behind is right again at its
+		// folder's next write, and a recount sets every row.
+		slog.Warn(o.cfg.Protocol+": folder count summary not updated", "owner", owner, "err", err)
+		if box == o.box {
+			o.own = nil
+		}
+	}
+	return true
+}
+
+// writeCounts writes the user's own marks, and a row for every folder the
+// last quota count took from its index; the caller holds the thread lock.
+func (o *Ops) writeCounts() {
+	m := o.own
+	o.own = nil
+	if m == nil {
+		m = &countMarks{}
+	}
+	if o.Quota != nil {
+		for f := range o.Quota.uncounted {
+			addMark(&m.counted, f)
+		}
+		o.Quota.uncounted = nil
+	}
+	dir := storeRoot(o.box)
+	for f := range takePending(dir) {
+		addMark(&m.counted, f)
+	}
+	if dir == "" || m.empty() {
+		return
+	}
+	if m.all {
+		dropMarks(o.cfg.Protocol, dir, m)
 		return
 	}
 	counter, ok := mailbox.Counting(o.box).(mailbox.FolderCounter)
 	set := map[string]*foldercounts.Row{}
-	for f := range dropped {
+	for f := range m.dropped {
 		set[f] = nil
 	}
-	for f := range counted {
+	for f := range m.counted {
 		set[f] = nil
 		if !ok {
 			continue
@@ -107,18 +241,54 @@ func (o *Ops) writeCounts() {
 		fc, err := counter.CountFolder(f)
 		// A folder whose aggregate does not vouch for every record is counted
 		// from its index, fill included, until a write finds it whole.
-		if err != nil || !fc.SizelessListed || len(fc.Sizeless) > 0 || fc.Folder == nil {
+		if err != nil || !fc.SizelessListed || len(fc.Sizeless) > 0 {
 			continue
 		}
-		var highest uint32
-		if fc.Folder.NextUID > 0 {
-			highest = fc.Folder.NextUID - 1
-		}
-		set[f] = &foldercounts.Row{VSize: fc.VSize, Messages: fc.Messages, HighestUID: highest}
+		set[f] = &foldercounts.Row{VSize: fc.VSize, Messages: fc.Messages}
 	}
 	if err := foldercounts.Update(dir, set); err != nil {
 		slog.Warn(o.cfg.Protocol+": folder count summary not written", "dir", dir, "err", err)
 	}
+}
+
+// dropMarks removes the marked rows of another owner's summary, or the whole
+// summary; the caller holds that owner's thread lock.
+func dropMarks(protocol, dir string, m *countMarks) {
+	if dir == "" {
+		return
+	}
+	var err error
+	if m.all {
+		err = foldercounts.Drop(dir)
+	} else {
+		set := map[string]*foldercounts.Row{}
+		for f := range m.counted {
+			set[f] = nil
+		}
+		for f := range m.dropped {
+			set[f] = nil
+		}
+		err = foldercounts.Update(dir, set)
+	}
+	if err != nil {
+		slog.Warn(protocol+": folder count summary not updated", "dir", dir, "err", err)
+	}
+}
+
+// DropSummary removes user's summary in dir under the user's thread lock, for
+// a writer outside mailops: the admin API and the migration (#2812).
+func DropSummary(locker locks.Locker, user, dir string) error {
+	if dir == "" {
+		return nil
+	}
+	if locker == nil {
+		return foldercounts.Drop(dir)
+	}
+	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), "admin-counts"), threadLockTimeout)
+	defer cancel()
+	return withThreadLock(ctx, locker, user, locks.Owner(user, "counts"), func(context.Context) error {
+		return foldercounts.Drop(dir)
+	})
 }
 
 // SummaryMismatches names every row of box's count summary that differs from
@@ -142,3 +312,8 @@ func SummaryMismatches(box mailbox.Box) []string {
 	}
 	return out
 }
+
+var metricCountsPending = promauto.NewCounter(prometheus.CounterOpts{
+	Name: "mailbox_folder_count_rows_pending_total",
+	Help: "Saves whose count summary rows waited for the summary's next write, the thread lock being busy.",
+})

@@ -51,10 +51,10 @@ type Ops struct {
 	box   mailbox.Box
 	user  *mailbox.UserInfo
 	Quota *Quota
-	// counted and dropped are the folders whose count summary rows are due
-	// at the command's end (#2812).
-	counted, dropped map[string]bool
-	dropAll          bool
+	// own and foreign are the count summary rows due at the command's end:
+	// the user's own, and other owners' by their box (#2812).
+	own     *countMarks
+	foreign map[mailbox.Box]*countMarks
 }
 
 // New opens a session for an interactive protocol; delivery uses NewDelivery.

@@ -21,9 +21,8 @@ const FileName = "yarilo-folder-counts"
 
 // Row is one folder's count after its last write.
 type Row struct {
-	VSize      uint64 `json:"v"`
-	Messages   uint32 `json:"m"`
-	HighestUID uint32 `json:"h"`
+	VSize    uint64 `json:"v"`
+	Messages uint32 `json:"m"`
 }
 
 var metricRows = promauto.NewCounterVec(prometheus.CounterOpts{
