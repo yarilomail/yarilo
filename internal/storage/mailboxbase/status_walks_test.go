@@ -111,6 +111,21 @@ func opensAt(t *testing.T, open func() mailbox.Box, n int) float64 {
 	return syncCount(t, "scanned") - before
 }
 
+// dirChanged is when the write last changed the INBOX's new/ or cur/.
+func dirChanged(t *testing.T, b *mailboxbase.Box) time.Time {
+	t.Helper()
+	dt, ok := mailbox.Driver(b.Store()).(mailbox.DirTimer)
+	if !ok {
+		t.Fatal("the store reports no directory times")
+	}
+	d := dt.DirTimes("INBOX")
+	sec, nsec := d.NewSec, d.NewNsec
+	if d.CurSec > sec || d.CurSec == sec && d.CurNsec > nsec {
+		sec, nsec = d.CurSec, d.CurNsec
+	}
+	return time.Unix(int64(sec), int64(nsec))
+}
+
 // A write of ours in one process carries the stamp: the others walk the folder
 // once, together, and not before the two seconds a change in the same tick of
 // the clock could hide in; a file put in from outside costs one walk to all
@@ -167,8 +182,16 @@ func TestAWriteCostsOneWalkToEveryProcess(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// The window runs from the directory's change, and the writer's own
+			// check has to fall inside it, as it does on a quick write. A write
+			// slowed past the next second stamps its check outside the window,
+			// which covers its change and rightly costs no walk: on a loaded
+			// machine that made this test see 0 walks. So the writer's clock is
+			// held at the write's start, and the window is read off the disk.
+			start := time.Now()
+			mailbox.SyncClock = func() time.Time { return start }
 			want := w.write(t, writer, f)
-			written := time.Now()
+			written := dirChanged(t, writer)
 			clock := written
 			mailbox.SyncClock = func() time.Time { return clock }
 			for _, at := range []int64{0, 1} { // the write's second, and the one after: inside the window

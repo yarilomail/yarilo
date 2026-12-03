@@ -55,6 +55,8 @@ type Ops struct {
 	// the user's own, and other owners' by their box (#2812).
 	own     *countMarks
 	foreign map[mailbox.Box]*countMarks
+	// threadLockMissed is set by a thread record that waited out a busy lock.
+	threadLockMissed bool
 }
 
 // New opens a session for an interactive protocol; delivery uses NewDelivery.

@@ -353,3 +353,24 @@ func TestABusyLockLeavesTheRowForTheNextWrite(t *testing.T) {
 	save(t, o, box, "INBOX", 1)
 	rowIsFresh(t, box, dir, "Late")
 }
+
+// A save with threads off has waited for nothing yet: with the thread lock held
+// elsewhere for less than the wait, it waits and writes its row before it
+// returns.
+func TestAnUnthreadedSaveWaitsForItsRow(t *testing.T) {
+	dial := lockstest.Server(t)
+	box, o, dir := openUser(t, dial, "nothreads@example.com", t.TempDir())
+	o.cfg.Threads = nil
+	ctx := locks.WithSite(context.Background(), "test")
+	holder := dial()
+	held, err := holder.Lock(ctx, locks.ThreadsKey("nothreads@example.com"), locks.Owner("nothreads@example.com", "other"), time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(500 * time.Millisecond)
+		_ = holder.Unlock(ctx, held.ID)
+	}()
+	save(t, o, box, "INBOX", 2)
+	rowIsFresh(t, box, dir, "INBOX")
+}
