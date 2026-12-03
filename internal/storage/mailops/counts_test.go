@@ -374,3 +374,30 @@ func TestAnUnthreadedSaveWaitsForItsRow(t *testing.T) {
 	save(t, o, box, "INBOX", 2)
 	rowIsFresh(t, box, dir, "INBOX")
 }
+
+// Every reader of the quota counts through quota.CountUsage, which takes a
+// folder's row (#2812): a planted row shows in the session's usage, and only a
+// recount from the indexes ignores it.
+func TestEveryQuotaReaderTakesTheRow(t *testing.T) {
+	dial := lockstest.Server(t)
+	box, o, dir := openUser(t, dial, "readers@example.com", t.TempDir())
+	save(t, o, box, "INBOX", 2)
+	if err := foldercounts.Update(dir, map[string]*foldercounts.Row{"INBOX": {VSize: 12345, Messages: 7}}); err != nil {
+		t.Fatal(err)
+	}
+	session := New(o.cfg, box, o.user) // an IMAP session's Ops
+	u, err := session.Quota.Usage("getquota", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.StorageBytes != 12345 || u.Messages != 7 {
+		t.Fatalf("the session's usage %+v did not take the row", u)
+	}
+	lim := quota.ParseRules(o.user.QuotaRules)
+	if got := quota.CountUsage(box, []string{"INBOX"}, lim); got != u {
+		t.Fatalf("CountUsage %+v, the session %+v", got, u)
+	}
+	if got := quota.CountUsageFromIndexes(box, []string{"INBOX"}, lim); got.Messages != 1 {
+		t.Fatalf("the recount took the row: %+v", got)
+	}
+}

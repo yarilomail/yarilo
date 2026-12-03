@@ -60,6 +60,9 @@ type Quota struct {
 	// uncounted are the folders the last delivery count took from their
 	// index, whole: their rows are written with the delivery's (#2812).
 	uncounted map[string]bool
+	// behind are this session's folders changed since their rows were last
+	// written: a count before the command's flush reads them from the index.
+	behind map[string]bool
 }
 
 func newQuota(cfg QuotaConfig, box mailbox.Box, user *mailbox.UserInfo, delivery bool) *Quota {
@@ -92,7 +95,7 @@ func (q *Quota) Usage(reason string, useCache bool) (quota.Usage, error) {
 	if err != nil {
 		return quota.Usage{}, err
 	}
-	u := quota.CountUsage(q.box, mailbox.SelectableNames(entries), q.Limits())
+	u := quota.CountUsageWithRows(q.box, mailbox.SelectableNames(entries), q.Limits(), q.rows())
 	q.cacheUsage, q.cacheAt = u, time.Now()
 	if os := q.cfg.Policy.OverStatus; os.Mask != "" && os.LazyCheck && !q.overStatusChecked {
 		q.evalOverStatus(u)
@@ -214,6 +217,16 @@ func (q *Quota) checkDelivery(folder string, bytes int64) error {
 	return nil
 }
 
+// rows is the account's summary less the folders this session changed and
+// has not written yet.
+func (q *Quota) rows() map[string]foldercounts.Row {
+	rows := quota.SummaryRows(q.box)
+	for f := range q.behind {
+		delete(rows, f)
+	}
+	return rows
+}
+
 // deliveryFolders is the folder list for the delivery's count: the kept one
 // where the store keeps it (#2773); every other caller walks.
 func (q *Quota) deliveryFolders() []mailbox.FolderEntry {
@@ -244,7 +257,7 @@ func (q *Quota) countFilled(folders []string, lim quota.Limits) quota.Usage {
 	var u quota.Usage
 	// A folder with a row in the account's summary is taken from it; the
 	// others are counted from their index as before (#2812).
-	rows := foldercounts.Read(storeRoot(q.box))
+	rows := q.rows()
 	fromRows := 0
 	defer func() { foldercounts.Counted(fromRows, len(folders)-fromRows) }()
 	for _, name := range folders {

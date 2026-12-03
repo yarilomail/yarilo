@@ -78,6 +78,9 @@ func (o *Ops) markCounted(box mailbox.Box, folder string, ev locks.EventType) {
 	}
 	m := o.marksFor(box)
 	addMark(&m.counted, folder)
+	if box == o.box && o.Quota != nil {
+		addMark(&o.Quota.behind, folder)
+	}
 }
 
 // markDropped notes a deleted folder of box, whose row must go.
@@ -210,6 +213,9 @@ func (o *Ops) writeCounts() {
 	o.own = nil
 	if m == nil {
 		m = &countMarks{}
+	}
+	if o.Quota != nil {
+		o.Quota.behind = nil
 	}
 	if o.Quota != nil {
 		for f := range o.Quota.uncounted {

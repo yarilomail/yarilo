@@ -6,15 +6,20 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/internal/storage/foldercounts"
 	"github.com/yarilomail/yarilo/v2/internal/storage/index/file"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/maildir"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxbase"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 	"github.com/yarilomail/yarilo/v2/pkg/quota"
 )
+
+// quotaRoots is the store root each test's quotaServer made, by test name.
+var quotaRoots sync.Map
 
 // quotaServer delivers one message and serves it under the given rules, so the
 // numbers a row reads are a real count of a real mailbox.
@@ -51,6 +56,9 @@ func quotaServer(t *testing.T, rules []string, policy quota.Policy, enabled bool
 	}
 	if err := ui.Close(); err != nil {
 		t.Fatalf("index close: %v", err)
+	}
+	if r, ok := box.(interface{ StoreRoot() string }); ok {
+		quotaRoots.Store(t.Name(), r.StoreRoot())
 	}
 
 	s := New(Options{
@@ -283,5 +291,27 @@ func TestTheQuotaFilterIsTheOneTheRFCDefines(t *testing.T) {
 	}
 	if unknown["type"] != "unsupportedFilter" {
 		t.Errorf("type = %v, want unsupportedFilter", unknown["type"])
+	}
+}
+
+// Quota/get counts as the delivery does: the folder's row in the account's
+// count summary stands for its index (#2812).
+func TestQuotaGetCountsFromTheSummary(t *testing.T) {
+	s, _ := quotaServer(t, []string{"*:storage=10M"}, quota.Policy{StoragePercentage: 100, MessagePercentage: 100}, true)
+	root, _ := quotaRoots.Load(t.Name())
+	if root == nil || root.(string) == "" {
+		t.Fatal("the store names no root")
+	}
+	if err := foldercounts.Update(root.(string), map[string]*foldercounts.Row{"INBOX": {VSize: 777777, Messages: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	got := quotaCall(t, s, "Quota/get", `{"accountId":"`+testAccount+`"}`)
+	list, _ := got["list"].([]any)
+	if len(list) != 1 {
+		t.Fatalf("list %v", got)
+	}
+	q, _ := list[0].(map[string]any)
+	if used, _ := q["used"].(float64); int64(used) != 777777 {
+		t.Errorf("used = %v, want the row's 777777", q["used"])
 	}
 }
