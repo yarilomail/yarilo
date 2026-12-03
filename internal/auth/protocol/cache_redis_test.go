@@ -3,6 +3,8 @@ package protocol
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -279,4 +281,59 @@ func (p *countPassdb) Authenticate(req *Request) (Result, error) {
 	}
 	req.Fields.Set("user", "alice")
 	return ResultOK, nil
+}
+
+// An entry with no positive lifetime is never written: Redis reads a zero
+// expiry as none, and such a key would never go. A failed login with the
+// negative lifetime at its default 0 leaves nothing.
+func TestRedisCacheWritesNothingWithoutALifetime(t *testing.T) {
+	m := miniredis.RunT(t)
+	c, _, _ := redisCacheOn(t, m, "k")
+	c.rds.put("t:l:x", "alice", &redisEntry{}, 0)
+	c.rds.put("t:l:y", "alice", &redisEntry{}, -time.Second)
+	for _, r := range []Result{ResultFail, ResultNext, ResultTempFail} {
+		c.Insert("imap\talice", "alice", "bad", r, nil)
+	}
+	c.insertUserdb(userdbCacheKey(&askedUserdb{}, "ghost", lmtpVars), "ghost", nil)
+	if keys := m.Keys(); len(keys) != 0 {
+		t.Errorf("keys written without a lifetime: %v", keys)
+	}
+}
+
+// A full flush of more users than one batch removes them all.
+func TestRedisCacheFlushInBatches(t *testing.T) {
+	m := miniredis.RunT(t)
+	c, _, _ := redisCacheOn(t, m, "k")
+	const users = 2*flushBatch + 50
+	for i := range users {
+		u := fmt.Sprintf("u%d@example.com", i)
+		c.Insert("imap\t"+u, u, "pw", ResultOK, nil)
+	}
+	n, err := c.Flush(nil)
+	if err != nil || n != users {
+		t.Fatalf("flush: %d, %v; want %d, nil", n, err, users)
+	}
+	if keys := m.Keys(); len(keys) != 0 {
+		t.Errorf("%d keys left after a full flush", len(keys))
+	}
+}
+
+// A flush Redis fails part way answers FAIL, never OK with a count: the
+// operator's yarctl exits with the error.
+func TestRedisCacheFlushThatFailsSaysSo(t *testing.T) {
+	m := miniredis.RunT(t)
+	c, _, _ := redisCacheOn(t, m, "k")
+	c.Insert("imap\talice", "alice", "pw", ResultOK, nil)
+	addr := serveMasterServer(t, NewMasterServer(nil, WithMasterCache(c)))
+	conn, rd := dialMaster(t, addr)
+	drainHandshake(t, rd)
+	m.SetError("LOADING redis is loading the dataset")
+	fmt.Fprintf(conn, "CACHE-FLUSH\t1\n")
+	line, err := rd.ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(line, "FAIL\t1\t") || !strings.Contains(line, "flush incomplete") {
+		t.Errorf("answer %q, want FAIL naming an incomplete flush", strings.TrimSpace(line))
+	}
 }

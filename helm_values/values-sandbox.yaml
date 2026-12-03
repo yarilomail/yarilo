@@ -631,6 +631,9 @@ components:
       externalTrafficPolicy: Cluster
 
   auth:
+    # Two replicas on one shared cache (#2789): what the redis driver is for
+    # exists on the stand, not only in unit tests.
+    replicas: 2
     ## Master users (#1301 window): impersonation via SASL authzid or the
     ## target*master separator. The masterdb is a dedicated table in the same
     ## MySQL as the main passdb; skip_schema + an explicit query, per the
@@ -726,6 +729,10 @@ components:
       cache_size: "100M"
       ttl_seconds: 1800
       negative_ttl_seconds: 1800
+      # The shared cache, so accept.sh and every run go through it with two
+      # replicas (#2789); the stand's own prefix beside its token prefix.
+      driver: redis
+      key_prefix: "yarilo-sb:authcache:"
 
   ## IMAP session pod.
   imap:

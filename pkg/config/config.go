@@ -3569,6 +3569,7 @@ func expandEnv(cfg *Config) {
 	cfg.JMAPLoginService.WebSocketTicketKey = expand(cfg.JMAPLoginService.WebSocketTicketKey)
 	cfg.BackendAPI.Token = expand(cfg.BackendAPI.Token)
 	cfg.Auth.Token.RedisPassword = expand(cfg.Auth.Token.RedisPassword)
+	cfg.Auth.Cache.DigestKey = expand(cfg.Auth.Cache.DigestKey)
 	cfg.WardenService.RedisPassword = expand(cfg.WardenService.RedisPassword)
 	cfg.LocksService.RedisPassword = expand(cfg.LocksService.RedisPassword)
 	cfg.Auth.Token.SentinelPassword = expand(cfg.Auth.Token.SentinelPassword)

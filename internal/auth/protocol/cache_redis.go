@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -20,7 +21,11 @@ import (
 //
 //	P l:{passdb key}   a login answer: result, fields, password digest
 //	P u:{userdb key}   a user record, or a user the userdb does not know
-//	P i:{user}         set of that user's keys, for a flush by user
+//	P i:{user}         set of that user's keys, for a flush by user; it
+//	                   lists keys that have expired too until it expires
+//	                   itself, which only matters where a userdb query reads
+//	                   the client's address and an active user collects a key
+//	                   per address
 //	P users            sorted set of cached users, scored by when their
 //	                   last key expires, for a flush by mask or of everything
 //
@@ -113,6 +118,10 @@ func decodeRedisEntry(raw []byte) (*redisEntry, bool) {
 // expiry, the user's index (never expiring before its longest key), and the
 // users set, trimmed of users whose keys have all expired.
 func (r *redisCache) put(key, user string, e *redisEntry, life time.Duration) {
+	// Redis reads a zero expiry as none: a key written so would never go.
+	if life <= 0 {
+		return
+	}
 	raw, err := json.Marshal(e)
 	if err != nil {
 		return
@@ -241,53 +250,94 @@ func (c *Cache) redisInsertUserdb(key, username string, ui *UserInfo) {
 	c.rds.put(c.rds.recordKey(key), username, e, stored)
 }
 
+// flushBatch is how many users one flush step handles: their indexes read in
+// one pipeline, their keys removed in another.
+const flushBatch = 200
+
+// flushBudget bounds a whole flush; past it the flush stops and says so.
+const flushBudget = 30 * time.Second
+
 // redisFlush removes the keys of the users matching masks, or of every
-// cached user with none. It walks only the users set, never the keyspace.
-func (c *Cache) redisFlush(masks []string) uint32 {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+// cached user with none. It walks only the users set, never the keyspace, in
+// batches of flushBatch users, two round trips a batch. Any error or the
+// budget running out stops it with an error naming what was removed so far:
+// a flush that did not finish must not read as done.
+func (c *Cache) redisFlush(masks []string) (uint32, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), flushBudget)
 	defer cancel()
-	var users []string
-	collect := func(match string) {
-		// ZSCAN yields member and score in turn: keep every other value.
-		it := c.rds.rdb.ZScan(ctx, c.rds.usersKey(), 0, match, 500).Iterator()
-		member := true
-		for v := range it.Vals(ctx) {
-			if member {
-				users = append(users, v)
-			}
-			member = !member
-		}
-		if err := it.Err(); err != nil {
-			slog.Debug("auth: cache flush could not list users", "err", err)
-		}
-	}
-	if len(masks) == 0 {
-		collect("")
-	} else {
-		for _, m := range masks {
-			collect(redisGlob(m))
-		}
-	}
 	var removed uint32
-	for _, u := range users {
-		keys, err := c.rds.rdb.SMembers(ctx, c.rds.indexKey(u)).Result()
-		if err != nil {
-			continue
+	patterns := []string{""}
+	if len(masks) > 0 {
+		patterns = patterns[:0]
+		for _, m := range masks {
+			patterns = append(patterns, redisGlob(m))
 		}
-		var n *redis.IntCmd
-		_, err = c.rds.rdb.TxPipelined(ctx, func(p redis.Pipeliner) error {
-			if len(keys) > 0 {
-				n = p.Del(ctx, keys...)
+	}
+	// The users first, the whole scan, then the removal: removing members
+	// while a scan walks the set may skip some.
+	var users []string
+	for _, match := range patterns {
+		var cursor uint64
+		for {
+			// ZSCAN yields member and score in turn.
+			vals, next, err := c.rds.rdb.ZScan(ctx, c.rds.usersKey(), cursor, match, flushBatch).Result()
+			if err != nil {
+				return 0, fmt.Errorf("flush incomplete after 0 entries: list users: %w", err)
+			}
+			for i := 0; i < len(vals); i += 2 {
+				users = append(users, vals[i])
+			}
+			if next == 0 {
+				break
+			}
+			cursor = next
+		}
+	}
+	for start := 0; start < len(users); start += flushBatch {
+		n, err := c.flushUsers(ctx, users[start:min(start+flushBatch, len(users))])
+		removed += n
+		if err != nil {
+			return removed, fmt.Errorf("flush incomplete after %d entries: %w", removed, err)
+		}
+	}
+	return removed, nil
+}
+
+// flushUsers removes users' keys, indexes and set members: one pipeline reads
+// the indexes, one removes everything they list.
+func (c *Cache) flushUsers(ctx context.Context, users []string) (uint32, error) {
+	if len(users) == 0 {
+		return 0, nil
+	}
+	idx := make([]*redis.StringSliceCmd, len(users))
+	if _, err := c.rds.rdb.Pipelined(ctx, func(p redis.Pipeliner) error {
+		for i, u := range users {
+			idx[i] = p.SMembers(ctx, c.rds.indexKey(u))
+		}
+		return nil
+	}); err != nil {
+		return 0, fmt.Errorf("read indexes: %w", err)
+	}
+	var dels []*redis.IntCmd
+	members := make([]any, len(users))
+	if _, err := c.rds.rdb.TxPipelined(ctx, func(p redis.Pipeliner) error {
+		for i, u := range users {
+			if keys := idx[i].Val(); len(keys) > 0 {
+				dels = append(dels, p.Del(ctx, keys...))
 			}
 			p.Del(ctx, c.rds.indexKey(u))
-			p.ZRem(ctx, c.rds.usersKey(), u)
-			return nil
-		})
-		if err == nil && n != nil {
-			removed += uint32(n.Val())
+			members[i] = u
 		}
+		p.ZRem(ctx, c.rds.usersKey(), members...)
+		return nil
+	}); err != nil {
+		return 0, fmt.Errorf("remove keys: %w", err)
 	}
-	return removed
+	var n uint32
+	for _, d := range dels {
+		n += uint32(d.Val())
+	}
+	return n, nil
 }
 
 // redisGlob turns a user mask (`*`, `?`) into a Redis MATCH pattern, quoting

@@ -283,7 +283,8 @@ func (c *Cache) Clear() uint32 {
 		return 0
 	}
 	if c.rds != nil {
-		return c.redisFlush(nil)
+		n, _ := c.redisFlush(nil)
+		return n
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -304,7 +305,8 @@ func (c *Cache) ClearByUserMask(masks []string) uint32 {
 		return c.Clear()
 	}
 	if c.rds != nil {
-		return c.redisFlush(masks)
+		n, _ := c.redisFlush(masks)
+		return n
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -384,4 +386,17 @@ func (c *Cache) Stats() (hits, misses uint64, sizeBytes, entryCount int64) {
 // cache hits are interchangeable.
 func MakeCacheKey(service, username string) string {
 	return fmt.Sprintf("%s\t%s", service, username)
+}
+
+// Flush is ClearByUserMask that reports a flush the redis driver could not
+// finish: what it removed, and why the rest stayed. The memory driver always
+// finishes.
+func (c *Cache) Flush(masks []string) (uint32, error) {
+	if c == nil {
+		return 0, nil
+	}
+	if c.rds != nil {
+		return c.redisFlush(masks)
+	}
+	return c.ClearByUserMask(masks), nil
 }
