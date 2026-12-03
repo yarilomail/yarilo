@@ -27,7 +27,7 @@ type Row struct {
 
 var metricRows = promauto.NewCounterVec(prometheus.CounterOpts{
 	Name: "mailbox_folder_count_rows_total",
-	Help: "Folders the delivery's quota count took, by source: summary (its row) or counted (its index, no row).",
+	Help: "Folders a quota count took, by source: summary (its row) or counted (its index, no row). Every reader of the quota counts through it.",
 }, []string{"source"})
 
 // Counted records how a count took its folders.

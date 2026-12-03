@@ -401,3 +401,34 @@ func TestEveryQuotaReaderTakesTheRow(t *testing.T) {
 		t.Fatalf("the recount took the row: %+v", got)
 	}
 }
+
+// An account written only through sessions gets a row for every folder its
+// count reads, not only for those it writes to: the folders a session counted
+// from their index have their rows written at the command's end (#2814).
+func TestASessionCountWritesTheRowsItCounted(t *testing.T) {
+	dial := lockstest.Server(t)
+	box, d, dir := openUser(t, dial, "imaponly@example.com", t.TempDir())
+	names := []string{"INBOX"}
+	for i := range 8 {
+		f := fmt.Sprintf("S%02d", i)
+		if err := box.Create(f); err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, f)
+	}
+	session := New(d.cfg, box, d.user)
+	if _, err := session.Quota.Usage("getquota", false); err != nil {
+		t.Fatal(err)
+	}
+	session.FlushCounts() // the command's end
+	for _, f := range names {
+		rowIsFresh(t, box, dir, f)
+	}
+	// Tried once a session: nothing is marked again for the same folders.
+	if _, err := session.Quota.Usage("getquota", false); err != nil {
+		t.Fatal(err)
+	}
+	if len(session.Quota.uncounted) != 0 {
+		t.Fatalf("a second count marked %v again", session.Quota.uncounted)
+	}
+}
