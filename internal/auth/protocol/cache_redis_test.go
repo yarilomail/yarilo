@@ -289,8 +289,8 @@ func (p *countPassdb) Authenticate(req *Request) (Result, error) {
 func TestRedisCacheWritesNothingWithoutALifetime(t *testing.T) {
 	m := miniredis.RunT(t)
 	c, _, _ := redisCacheOn(t, m, "k")
-	c.rds.put("t:l:x", "alice", &redisEntry{}, 0)
-	c.rds.put("t:l:y", "alice", &redisEntry{}, -time.Second)
+	c.rds.put("t:l:x", []string{"alice"}, &redisEntry{}, 0)
+	c.rds.put("t:l:y", []string{"alice"}, &redisEntry{}, -time.Second)
 	for _, r := range []Result{ResultFail, ResultNext, ResultTempFail} {
 		c.Insert("imap\talice", "alice", "bad", r, nil)
 	}

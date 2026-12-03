@@ -506,11 +506,10 @@ func (c *chainAuthenticator) AuthenticateMaster(authzid, authid, password, servi
 
 	// Master-flow caching: key the cache by (service, master,
 	// target) tuple so each (master impersonating target) pair
-	// caches independently. Cached under the master's name for
-	// selective flush - revoking a master's privileges then
-	// `auth cache flush <master>` evicts every impersonation
-	// entry in one sweep. Stale-privilege risk is bounded by the
-	// configured TTL plus the audit log.
+	// caches independently. Listed under both names for selective
+	// flush: `auth cache flush <master>` evicts every impersonation
+	// after a master's privileges are revoked, and flushing the
+	// target evicts every login made as them (#2807).
 	mkey := MakeCacheKey(service, "M:"+master+"\t"+target)
 	if entry, ok := c.cache.Lookup(mkey, password); ok {
 		return responseFromCache(target, entry), nil
@@ -526,11 +525,7 @@ func (c *chainAuthenticator) AuthenticateMaster(authzid, authid, password, servi
 	result, err := RunMasterAuth(c.chain, Chain(c.masterdb), target, req)
 
 	if err == nil && (result == ResultOK || result == ResultFail) {
-		// Cache under master's name (not target) for selective
-		// flush - admin revoking a master's privileges flushes
-		// by master, and all their impersonation cache entries
-		// drop in one sweep.
-		c.cache.Insert(mkey, master, password, result, req.Fields)
+		c.cache.InsertMaster(mkey, master, target, password, result, req.Fields)
 	}
 	resp := &AuthResponse{
 		Result: authResultFromChain(result),
@@ -2049,7 +2044,9 @@ func (s *Server) authenticate(target, master, password, service, remoteIP, local
 	// Regular flow: `<service>\t<user>`. Master flow: prefixed
 	// with `M:` and the target appended so each (master, target)
 	// pair caches independently.
-	var key, cacheUser string
+	// A master's login is listed under the target as well, so flushing either
+	// removes it (#2807).
+	var key, cacheUser, cacheTarget string
 	// A passdb that reads the client's addresses answers per address: one
 	// cached for an allowed address must not stand for another (#2227).
 	keyService := service
@@ -2058,7 +2055,7 @@ func (s *Server) authenticate(target, master, password, service, remoteIP, local
 	}
 	if target != "" && target != master {
 		key = MakeCacheKey(keyService, "M:"+master+"\t"+target)
-		cacheUser = master
+		cacheUser, cacheTarget = master, target
 	} else {
 		key = MakeCacheKey(keyService, master)
 		cacheUser = master
@@ -2103,7 +2100,7 @@ func (s *Server) authenticate(target, master, password, service, remoteIP, local
 	switch {
 	case err != nil:
 	case result == ResultOK || result == ResultFail:
-		s.cache.InsertFrom(key, cacheUser, password, result, req)
+		s.cache.insert(key, cacheUser, cacheTarget, password, result, req)
 	}
 
 	resp := &AuthResponse{

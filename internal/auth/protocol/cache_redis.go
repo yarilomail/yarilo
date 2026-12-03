@@ -117,7 +117,7 @@ func decodeRedisEntry(raw []byte) (*redisEntry, bool) {
 // put writes key for user in one exchange with Redis: the value with its
 // expiry, the user's index (never expiring before its longest key), and the
 // users set, trimmed of users whose keys have all expired.
-func (r *redisCache) put(key, user string, e *redisEntry, life time.Duration) {
+func (r *redisCache) put(key string, users []string, e *redisEntry, life time.Duration) {
 	// Redis reads a zero expiry as none: a key written so would never go.
 	if life <= 0 {
 		return
@@ -130,15 +130,18 @@ func (r *redisCache) put(key, user string, e *redisEntry, life time.Duration) {
 	defer cancel()
 	now := time.Now()
 	until := now.Add(life)
-	idx := r.indexKey(user)
 	_, err = r.rdb.Pipelined(ctx, func(p redis.Pipeliner) error {
 		p.Set(ctx, key, raw, life)
-		p.SAdd(ctx, idx, key)
-		// NX gives a new index its expiry, GT lengthens an existing one; an
-		// index never ends before the keys it lists.
-		p.ExpireNX(ctx, idx, life)
-		p.ExpireGT(ctx, idx, life)
-		p.ZAddGT(ctx, r.usersKey(), redis.Z{Score: float64(until.Unix()), Member: user})
+		// Each user it is listed under can flush it.
+		for _, user := range users {
+			idx := r.indexKey(user)
+			p.SAdd(ctx, idx, key)
+			// NX gives a new index its expiry, GT lengthens an existing one; an
+			// index never ends before the keys it lists.
+			p.ExpireNX(ctx, idx, life)
+			p.ExpireGT(ctx, idx, life)
+			p.ZAddGT(ctx, r.usersKey(), redis.Z{Score: float64(until.Unix()), Member: user})
+		}
 		p.ZRemRangeByScore(ctx, r.usersKey(), "-inf", "("+strconv.FormatInt(now.Unix(), 10))
 		return nil
 	})
@@ -179,7 +182,7 @@ func (c *Cache) redisLookup(key, password string) (*CacheEntry, bool) {
 	return out, true
 }
 
-func (c *Cache) redisInsert(key, username, password string, result Result, req *Request) {
+func (c *Cache) redisInsert(key, username, target, password string, result Result, req *Request) {
 	life := c.ttl
 	if result != ResultOK {
 		life = c.negTTL
@@ -195,7 +198,11 @@ func (c *Cache) redisInsert(key, username, password string, result Result, req *
 			return true
 		})
 	}
-	c.rds.put(c.rds.loginKey(key), username, e, life)
+	users := []string{username}
+	if target != "" && target != username {
+		users = append(users, target)
+	}
+	c.rds.put(c.rds.loginKey(key), users, e, life)
 }
 
 // userdbEntry turns a stored user record back into a lookup result.
@@ -251,7 +258,7 @@ func (c *Cache) redisInsertUserdb(key, username string, ui *UserInfo) {
 		// One lifetime more, for a failing userdb to read.
 		stored += c.ttl
 	}
-	c.rds.put(c.rds.recordKey(key), username, e, stored)
+	c.rds.put(c.rds.recordKey(key), []string{username}, e, stored)
 }
 
 // flushBatch is how many users one flush step handles: their indexes read in

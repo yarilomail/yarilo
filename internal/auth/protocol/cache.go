@@ -45,7 +45,10 @@ type CacheEntry struct {
 	PassdbID int
 	pwdMAC   []byte
 	username string // for selective flush by user mask
-	expires  time.Time
+	// target is the user a master logs in as: a flush of either name
+	// removes the entry (#2807).
+	target  string
+	expires time.Time
 	// userdb marks a userdb result (#2789): ui is the record, nil for a user
 	// the userdb does not know.
 	userdb bool
@@ -87,7 +90,7 @@ func (c *Cache) macPassword(plain string) []byte {
 func estimateEntrySize(key string, e *CacheEntry) int64 {
 	n := int64(96) // fixed: list element + map slot + struct headers
 	n += int64(len(key))
-	n += int64(len(e.username))
+	n += int64(len(e.username)) + int64(len(e.target))
 	n += int64(len(e.pwdMAC))
 	if e.ui != nil {
 		e.ui.VisitFields(func(k, v string) {
@@ -174,22 +177,29 @@ func (c *Cache) observeSize() {
 // before storage, for negative entries too. fields is stored by
 // reference; the caller must not mutate it after Insert returns.
 func (c *Cache) Insert(key, username, password string, result Result, fields *Fields) {
-	c.insert(key, username, password, result, &Request{Fields: fields})
+	c.insert(key, username, "", password, result, &Request{Fields: fields})
+}
+
+// InsertMaster stores the answer to master logging in as target. A flush of
+// either name removes it: the master's sweeps every login it made as anyone,
+// the target's every login made as them (#2807).
+func (c *Cache) InsertMaster(key, master, target, password string, result Result, fields *Fields) {
+	c.insert(key, master, target, password, result, &Request{Fields: fields})
 }
 
 // InsertFail stores a negative entry, remembering whether no passdb knew the
 // user: the policy server is told which kind of failure it was.
 func (c *Cache) InsertFail(key, username, password string, fields *Fields, unknown bool) {
-	c.insert(key, username, password, ResultFail, &Request{Fields: fields, Unknown: unknown})
+	c.insert(key, username, "", password, ResultFail, &Request{Fields: fields, Unknown: unknown})
 }
 
 // InsertFrom stores what a chain run left in req: its fields, whether no
 // passdb knew the user, and which one answered.
 func (c *Cache) InsertFrom(key, username, password string, result Result, req *Request) {
-	c.insert(key, username, password, result, req)
+	c.insert(key, username, "", password, result, req)
 }
 
-func (c *Cache) insert(key, username, password string, result Result, req *Request) {
+func (c *Cache) insert(key, username, target, password string, result Result, req *Request) {
 	fields, unknown := req.Fields, req.Unknown
 	if c == nil {
 		return
@@ -204,7 +214,7 @@ func (c *Cache) insert(key, username, password string, result Result, req *Reque
 		// No downgrade guard here: a wrong password's entry over a right one
 		// costs the right one a passdb lookup on its next login, its digest
 		// not matching, and nothing more.
-		c.redisInsert(key, username, password, result, req)
+		c.redisInsert(key, username, target, password, result, req)
 		return
 	}
 	c.mu.Lock()
@@ -227,6 +237,7 @@ func (c *Cache) insert(key, username, password string, result Result, req *Reque
 		Unknown:  unknown,
 		PassdbID: req.PassdbID,
 		username: username,
+		target:   target,
 	}
 	// Negative entries remember which password failed, so only that
 	// password short-circuits on lookup.
@@ -331,7 +342,7 @@ func (c *Cache) ClearByUserMask(masks []string) uint32 {
 	for k, el := range c.entries {
 		e := el.Value.(*CacheEntry) //nolint:errcheck // map+LRU only ever hold *CacheEntry
 		for _, m := range masks {
-			if userMaskMatch(m, e.username) {
+			if userMaskMatch(m, e.username) || (e.target != "" && userMaskMatch(m, e.target)) {
 				c.curSize -= estimateEntrySize(k, e)
 				delete(c.entries, k)
 				c.lru.Remove(el)
