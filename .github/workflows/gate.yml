@@ -48,7 +48,12 @@ jobs:
         run: |
           # A push whose tree passed the gate on its pull request is not gated
           # again; any other push, and a manual run, is.
-          CODE_RE='^(app/|hack/|helm/|helm_values/|internal/|pkg/|go\.mod$|go\.sum$|docker/Dockerfile$|\.github/workflows/)'
+          ## The one list of image and gate inputs; internal/pipelines reads it
+          ## from this line and holds both push triggers to it.
+          is_code() { printf '%s\n' "$1" | grep -qE '^(app/|hack/|helm/|helm_values/|internal/|pkg/|go\.mod$|go\.sum$|docker/Dockerfile$|\.github/workflows/)'; }
+          ## The files of a list that are code but not stand or sandbox scripts,
+          ## and those that are code at all.
+          code_files() { while IFS= read -r f; do [ -n "$f" ] && is_code "$f" && printf '%s\n' "$f"; done; return 0; }
           ## The stand's and the sandbox's scripts are tools, not what the
           ## image is built from: a change to them alone is checked by its own
           ## job and builds no image. The rest of hack/ holds Go programs the
@@ -58,7 +63,7 @@ jobs:
           ## image: a push to develop builds and publishes an image.
           classify() {
             local changed="$1" code_hits rest
-            code_hits=$(printf '%s\n' "${changed}" | grep -E "${CODE_RE}" || true)
+            code_hits=$(printf '%s\n' "${changed}" | code_files)
             rest=$(printf '%s\n' "${code_hits}" | grep -vE "${TOOLING_RE}" | grep -v '^$' || true)
             if [ -n "${rest}" ]; then
               echo "code=true" >> "$GITHUB_OUTPUT"; echo "tooling=false" >> "$GITHUB_OUTPUT"; echo "image=true" >> "$GITHUB_OUTPUT"
@@ -76,7 +81,7 @@ jobs:
             BEFORE="${{ github.event.before }}"
             if [ -n "${BEFORE}" ] && ! printf '%s' "${BEFORE}" | grep -qE '^0+$' && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
               PUSHED=$(git diff --name-only "${BEFORE}" "${GITHUB_SHA}")
-              if printf '%s\n' "${PUSHED}" | grep -E "${CODE_RE}" | grep -vqE "${TOOLING_RE}"; then
+              if printf '%s\n' "${PUSHED}" | code_files | grep -vqE "${TOOLING_RE}"; then
                 echo "image=true" >> "$GITHUB_OUTPUT"
               else
                 echo "image=false" >> "$GITHUB_OUTPUT"
