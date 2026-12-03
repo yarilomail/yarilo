@@ -3,14 +3,16 @@ package main
 import (
 	"context"
 	"net"
+	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 	"github.com/yarilomail/yarilo/v2/internal/auth/scheme"
+	"github.com/yarilomail/yarilo/v2/internal/backendapi"
+	"github.com/yarilomail/yarilo/v2/pkg/authclient"
 )
 
 // A verifier the CLI prints is one the auth layer accepts for that password
@@ -72,39 +74,21 @@ func TestSCRAMVerifierReadsStdin(t *testing.T) {
 	}
 }
 
-// cache flush reaches the auth master and reports what it evicted: all of it
-// without a mask, only the matching users with one.
-func TestAuthCacheFlushAgainstTheMaster(t *testing.T) {
+// cache flush goes through backend-api to the auth master and reports what it
+// evicted: only the matching users with a mask, all of it without one. A
+// backend container (YARILO_ADMIN_TYPE=backend) runs it as it stands.
+func TestAuthCacheFlushThroughTheAPI(t *testing.T) {
 	cache := protocol.NewCache(1<<20, time.Minute, time.Minute)
 	for _, u := range []string{"alice@a.test", "alice@b.test", "bob@a.test"} {
 		cache.Insert(protocol.MakeCacheKey("imap", u), u, "p", protocol.ResultOK, protocol.NewFields())
 	}
-	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	_ = ln.Close()
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go protocol.NewMasterServer(nil, protocol.WithMasterCache(cache)).ListenAndServe(ctx, addr, nil) //nolint:errcheck
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		c, err := (&net.Dialer{Timeout: 50 * time.Millisecond}).DialContext(ctx, "tcp", addr)
-		if err == nil {
-			_ = c.Close()
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("auth master never listened: %v", err)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	old := authAddr
-	authAddr = addr
-	t.Cleanup(func() { authAddr = old })
+	api := flushAPI(t, protocol.WithMasterCache(cache))
+	old := backendAPIURL
+	backendAPIURL = api
+	t.Cleanup(func() { backendAPIURL = old })
+	t.Setenv("YARILO_ADMIN_TYPE", "backend")
 
-	if out := mustYarctl(t, "auth", "cache", "flush", "alice@*"); !strings.HasPrefix(out, "2 cache entries flushed matching") {
+	if out := mustYarctl(t, "auth", "cache", "flush", "alice@*"); out != "2 cache entries flushed matching: [alice@*]" {
 		t.Errorf("flush alice@*: %q", out)
 	}
 	if out := mustYarctl(t, "auth", "cache", "flush"); out != "1 cache entries flushed (full)" {
@@ -113,38 +97,41 @@ func TestAuthCacheFlushAgainstTheMaster(t *testing.T) {
 	if _, err := yarctl(t, "auth", "cache", "nosuch"); err == nil {
 		t.Error("an unknown cache command was accepted")
 	}
-	if _, err := yarctl(t, "auth", "nosuch"); err == nil {
-		t.Error("an unknown auth command was accepted")
+	if _, err := yarctl(t, "auth", "scram-verifier"); err == nil || !strings.Contains(err.Error(), "different one") {
+		t.Errorf("a backend container ran an auth command other than cache: %v", err)
 	}
 }
 
-// The auth TLS flags are all or nothing, and each file is checked for what
-// it must hold.
-func TestAuthTLSFlags(t *testing.T) {
-	dir := t.TempDir()
-	notPEM := filepath.Join(dir, "ca.pem")
-	if err := os.WriteFile(notPEM, []byte("not a certificate"), 0o600); err != nil {
+// A flush yarilo-auth refuses is an error with its reason, not a count.
+func TestAuthCacheFlushFailIsAnError(t *testing.T) {
+	old := backendAPIURL
+	backendAPIURL = flushAPI(t)
+	t.Cleanup(func() { backendAPIURL = old })
+	out, err := yarctl(t, "auth", "cache", "flush", "alice@a.test")
+	if err == nil || !strings.Contains(err.Error(), "no cache configured") || out != "" {
+		t.Fatalf("out %q, err %v; want the master's reason", out, err)
+	}
+}
+
+// flushAPI runs an auth master and a backend-api connected to it, and returns
+// the API's URL.
+func flushAPI(t *testing.T, opts ...protocol.MasterServerOption) string {
+	t.Helper()
+	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
 		t.Fatal(err)
 	}
-	oldC, oldK, oldA := authCert, authKey, authCA
-	t.Cleanup(func() { authCert, authKey, authCA = oldC, oldK, oldA })
-	tests := []struct {
-		name          string
-		cert, key, ca string
-		want          string
-	}{
-		{"none", "", "", "", ""},
-		{"only a cert", "c.pem", "", "", "must all be set together"},
-		{"a cert that is not there", filepath.Join(dir, "absent"), filepath.Join(dir, "absent"), notPEM, "load client cert"},
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go protocol.NewMasterServer(nil, opts...).ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	c, err := authclient.DialWaiting(ctx, addr, nil, 2*time.Second)
+	if err != nil {
+		t.Fatalf("auth master never listened: %v", err)
 	}
-	for _, tc := range tests {
-		authCert, authKey, authCA = tc.cert, tc.key, tc.ca
-		cfg, err := buildAuthTLS()
-		switch {
-		case tc.want == "" && (err != nil || cfg != nil):
-			t.Errorf("%s: %v, %v; want plain TCP", tc.name, cfg, err)
-		case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
-			t.Errorf("%s: %v, want %q", tc.name, err, tc.want)
-		}
-	}
+	t.Cleanup(func() { _ = c.Close() })
+	ts := httptest.NewServer(backendapi.New(backendapi.Options{AuthClient: c}).Handler())
+	t.Cleanup(ts.Close)
+	return ts.URL
 }
