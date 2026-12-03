@@ -160,3 +160,59 @@ func TestUserdbCacheKeyIsApartFromPassdb(t *testing.T) {
 		t.Errorf("key %q", k)
 	}
 }
+
+// A lifetime of 0 neither stores nor reads: an entry written while the
+// lifetime was longer does not answer once it is 0. In Redis such an entry
+// outlives the redeploy that changed the setting (docs-internal#373).
+func TestAZeroLifetimeReadsNothingWrittenBefore(t *testing.T) {
+	type setup struct {
+		name      string
+		writer    func(t *testing.T) *Cache
+		readerFor func(t *testing.T, w *Cache, ttl, neg time.Duration) *Cache
+	}
+	setups := []setup{
+		{"memory", func(*testing.T) *Cache { return newUserdbCache(time.Hour, time.Hour) },
+			func(_ *testing.T, w *Cache, ttl, neg time.Duration) *Cache { w.ttl, w.negTTL = ttl, neg; return w }},
+		{"redis", func(t *testing.T) *Cache {
+			m := miniredis.RunT(t)
+			rdb := redis.NewClient(&redis.Options{Addr: m.Addr()})
+			t.Cleanup(func() { rdb.Close() }) //nolint:errcheck
+			return NewRedisCache(rdb, "t:", []byte("k"), time.Hour, time.Hour)
+		}, func(_ *testing.T, w *Cache, ttl, neg time.Duration) *Cache {
+			return NewRedisCache(w.rds.rdb, "t:", []byte("k"), ttl, neg)
+		}},
+	}
+	for _, s := range setups {
+		t.Run(s.name, func(t *testing.T) {
+			w := s.writer(t)
+			unknown := userdbCacheKey(&askedUserdb{}, "ghost", lmtpVars)
+			known := userdbCacheKey(&askedUserdb{}, "alice", lmtpVars)
+			w.insertUserdb(unknown, "ghost", nil)
+			w.insertUserdb(known, "alice", ui("alice"))
+			w.Insert("imap\tbob", "bob", "bad", ResultFail, nil)
+			w.Insert("imap\tcarol", "carol", "pw", ResultOK, nil)
+
+			r := s.readerFor(t, w, time.Hour, 0)
+			if _, hit := r.lookupUserdbEntry(unknown, false); hit {
+				t.Error("negative lifetime 0: a negative user record written before answered")
+			}
+			if _, ok := r.Lookup("imap\tbob", "bad"); ok {
+				t.Error("negative lifetime 0: a failed login written before answered")
+			}
+			if _, hit := r.lookupUserdbEntry(known, false); !hit {
+				t.Error("negative lifetime 0 hid a found user")
+			}
+
+			r = s.readerFor(t, w, 0, time.Hour)
+			if _, hit := r.lookupUserdbEntry(known, false); hit {
+				t.Error("lifetime 0: a user record written before answered")
+			}
+			if _, hit := r.lookupUserdbEntry(known, true); hit {
+				t.Error("lifetime 0: a user record written before answered a failing userdb")
+			}
+			if _, ok := r.Lookup("imap\tcarol", "pw"); ok {
+				t.Error("lifetime 0: a login written before answered")
+			}
+		})
+	}
+}
