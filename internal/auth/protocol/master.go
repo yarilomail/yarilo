@@ -274,7 +274,7 @@ func (s *MasterServer) handleUser(conn net.Conn, fields []string) string {
 			v.Service = svc
 		}
 	}
-	ui, err := LookupUserdb(s.userdb, username, v)
+	ui, err := lookupUserdbCached(s.cache, s.userdb, username, v)
 	if err != nil {
 		fmt.Fprintf(conn, "FAIL\t%s\treason=%s\n", id, escapeReason(err.Error()))
 		return "error"
@@ -331,10 +331,11 @@ func (s *MasterServer) handleCacheFlush(conn net.Conn, fields []string) {
 		return
 	}
 	var n uint32
+	var masks []string
 	if len(fields) <= 2 {
 		n = s.cache.Clear()
 	} else {
-		masks := make([]string, 0, len(fields)-2)
+		masks = make([]string, 0, len(fields)-2)
 		for _, m := range fields[2:] {
 			masks = append(masks, canonicalUser(s.usernameFormat, m))
 		}

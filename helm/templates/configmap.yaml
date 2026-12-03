@@ -416,6 +416,13 @@ data:
         auth_cache_size: {{ .Values.components.auth.cache.cache_size | quote }}
         auth_cache_ttl: {{ .Values.components.auth.cache.ttl_seconds | int64 }}
         auth_cache_negative_ttl: {{ .Values.components.auth.cache.negative_ttl_seconds | int64 }}
+        driver: {{ .Values.components.auth.cache.driver | default "memory" | quote }}
+        key_prefix: {{ .Values.components.auth.cache.key_prefix | default "yarilo:authcache:" | quote }}
+        {{- if eq (.Values.components.auth.cache.driver | default "memory") "redis" }}
+        digest_key: "${AUTH_CACHE_DIGEST_KEY}"
+        {{- else }}
+        digest_key: ""
+        {{- end }}
       penalty:
         enabled: {{ .Values.components.auth.penalty.enabled | default false }}
       policy:

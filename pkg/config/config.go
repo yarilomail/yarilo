@@ -2446,13 +2446,25 @@ type AuthCacheConfig struct {
 	TTLSeconds      int `koanf:"auth_cache_ttl"`
 	TTLSecondsAlias int `koanf:"ttl_seconds"`
 
-	// NegativeTTLSeconds is the lifetime of a negative (failed)
-	// entry. Default 1800 (30m). Cache poisoning by wrong-password
-	// retries is already prevented at the cache layer (see
-	// Cache.Insert anti-poisoning guard); this TTL governs only
-	// genuinely-unknown-user entries.
+	// NegativeTTLSeconds is the lifetime of a negative entry: a failed
+	// password, or a user the userdb does not know. Default 0, none: a user
+	// created after a refused delivery receives the next one at once
+	// (#2789; the reference keeps an hour).
 	NegativeTTLSeconds      int `koanf:"auth_cache_negative_ttl"`
 	NegativeTTLSecondsAlias int `koanf:"negative_ttl_seconds"`
+
+	// Driver is where the cache lives (#2789): "memory", in this process, as
+	// it always was; or "redis", one cache for every yarilo-auth replica, in
+	// the token store's Redis (auth.token.backend must be redis). Default
+	// memory.
+	Driver string `koanf:"driver"`
+	// KeyPrefix namespaces the redis driver's keys, as the token store's
+	// prefix does its own. Default "yarilo:authcache:".
+	KeyPrefix string `koanf:"key_prefix"`
+	// DigestKey keys the password digests the redis driver stores, the same on
+	// every replica; the chart fills it from a Secret it generates. Unused by
+	// the memory driver, whose key is per process.
+	DigestKey string `koanf:"digest_key" secret:"true"`
 }
 
 // CacheSizeBytes returns the cache size resolved to bytes at load. Zero means
@@ -3157,7 +3169,9 @@ func Defaults() *Config {
 	c.Auth.FailureDelaySeconds = 2
 	c.Auth.InternalFailureDelayMs = 2000
 	c.Auth.Cache.TTLSeconds = 1800
-	c.Auth.Cache.NegativeTTLSeconds = 1800
+	c.Auth.Cache.NegativeTTLSeconds = 0
+	c.Auth.Cache.Driver = "memory"
+	c.Auth.Cache.KeyPrefix = "yarilo:authcache:"
 	c.Quota.CloneFlushDelay = 10
 	c.QuotaStatus.AliasMaxHops = 5
 	c.FTS.FlatcurveMinTermSize = 2
@@ -4182,7 +4196,7 @@ func (cfg *Config) SubmissionHostname() string {
 // rendered at. Raised in the same commit that starts reading a key the chart
 // did not render before, together with the entry in schemaAdditions below and
 // the bump in values.yaml.
-const minConfigSchema = 36
+const minConfigSchema = 37
 
 // schemaAdditions names what each schema version started rendering, so a
 // warning can say which settings are being defaulted rather than only that a
@@ -4237,6 +4251,7 @@ var schemaAdditions = map[int][]string{
 	34: {"sieve.sieve_redirect_duplicate_period"},
 	35: {"sieve.sieve_from_envelope_recipient"},
 	36: {"storage.mail_index_keep_idle", "storage.mail_index_keep_users", "storage.mail_index_keep_folders"},
+	37: {"auth.cache.driver", "auth.cache.key_prefix", "auth.cache.digest_key"},
 }
 
 // warnConfigSchemaSkew says which settings this binary reads that the chart

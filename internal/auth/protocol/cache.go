@@ -26,6 +26,8 @@ type Cache struct {
 	entries map[string]*list.Element
 	lru     *list.List
 	hmacKey []byte
+	// rds is the redis driver; nil is the in-process one (#2789).
+	rds *redisCache
 	// telemetry counters
 	hits   uint64
 	misses uint64
@@ -44,6 +46,10 @@ type CacheEntry struct {
 	pwdMAC   []byte
 	username string // for selective flush by user mask
 	expires  time.Time
+	// userdb marks a userdb result (#2789): ui is the record, nil for a user
+	// the userdb does not know.
+	userdb bool
+	ui     *UserInfo
 }
 
 // NewCache returns a Cache bounded by sizeBytes. Non-positive
@@ -83,6 +89,12 @@ func estimateEntrySize(key string, e *CacheEntry) int64 {
 	n += int64(len(key))
 	n += int64(len(e.username))
 	n += int64(len(e.pwdMAC))
+	if e.ui != nil {
+		e.ui.VisitFields(func(k, v string) {
+			n += int64(len(k)) + int64(len(v)) + 16
+		})
+		n += int64(len(e.ui.Username)) + 64
+	}
 	if e.Fields != nil {
 		e.Fields.Each(func(k, v string) bool {
 			n += int64(len(k)) + int64(len(v)) + 16
@@ -98,6 +110,9 @@ func estimateEntrySize(key string, e *CacheEntry) int64 {
 func (c *Cache) Lookup(key, password string) (*CacheEntry, bool) {
 	if c == nil {
 		return nil, false
+	}
+	if c.rds != nil {
+		return c.redisLookup(key, password)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -167,6 +182,13 @@ func (c *Cache) insert(key, username, password string, result Result, req *Reque
 		return
 	}
 	if result == ResultFail && c.negTTL <= 0 {
+		return
+	}
+	if c.rds != nil {
+		// No downgrade guard here: a wrong password's entry over a right one
+		// costs the right one a passdb lookup on its next login, its digest
+		// not matching, and nothing more.
+		c.redisInsert(key, username, password, result, req)
 		return
 	}
 	c.mu.Lock()
@@ -239,6 +261,12 @@ func (c *Cache) Remove(key string) bool {
 	if c == nil {
 		return false
 	}
+	if c.rds != nil {
+		ctx, cancel := opCtx()
+		defer cancel()
+		n, _ := c.rds.rdb.Del(ctx, c.rds.loginKey(key)).Result()
+		return n > 0
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	el, ok := c.entries[key]
@@ -253,6 +281,9 @@ func (c *Cache) Remove(key string) bool {
 func (c *Cache) Clear() uint32 {
 	if c == nil {
 		return 0
+	}
+	if c.rds != nil {
+		return c.redisFlush(nil)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -271,6 +302,9 @@ func (c *Cache) ClearByUserMask(masks []string) uint32 {
 	}
 	if len(masks) == 0 {
 		return c.Clear()
+	}
+	if c.rds != nil {
+		return c.redisFlush(masks)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -337,7 +371,7 @@ func globMatch(pattern, s string) bool {
 // Stats returns hit / miss / size counters. sizeBytes is the
 // byte estimate, not entry count.
 func (c *Cache) Stats() (hits, misses uint64, sizeBytes, entryCount int64) {
-	if c == nil {
+	if c == nil || c.rds != nil {
 		return 0, 0, 0, 0
 	}
 	c.mu.Lock()

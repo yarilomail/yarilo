@@ -98,6 +98,32 @@ func (s *RedisStore) Consume(tok string) bool {
 	return err == nil && n > 0
 }
 
+// ValidateAlong is Validate with one more key read in the same round trip to
+// Redis: a delivery's token and its recipient's cached record (#2789). also
+// is that key's value, alsoOK whether it was there.
+func (s *RedisStore) ValidateAlong(tok, key string) (username, sessionID, service string, ok bool, also []byte, alsoOK bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), opTimeout)
+	defer cancel()
+	var t, a *redis.StringCmd
+	_, _ = s.client.Pipelined(ctx, func(p redis.Pipeliner) error {
+		t = p.Get(ctx, s.keyPrefix+tok)
+		a = p.Get(ctx, key)
+		return nil
+	})
+	if b, err := a.Bytes(); err == nil {
+		also, alsoOK = b, true
+	}
+	val, err := t.Result()
+	if err != nil {
+		return "", "", "", false, also, alsoOK
+	}
+	var p tokenPayload
+	if err := json.Unmarshal([]byte(val), &p); err != nil {
+		return "", "", "", false, also, alsoOK
+	}
+	return p.Username, p.SessionID, p.Service, true, also, alsoOK
+}
+
 // ConsumeAll removes toks in one pipeline, one round trip to Redis, and
 // reports for each whether it was there. A failed pipeline reports none.
 func (s *RedisStore) ConsumeAll(toks []string) []bool {
