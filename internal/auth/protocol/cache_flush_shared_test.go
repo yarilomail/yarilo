@@ -33,9 +33,9 @@ func TestCacheFlushReachesTheOtherReplica(t *testing.T) {
 	t.Cleanup(func() { probe.Close() }) //nolint:errcheck
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		keys, _ := probe.Keys(context.Background(), "t:auth-replica:*").Result()
+		replicas, _ := probe.ZCard(context.Background(), "t:auth-replicas").Result()
 		n, _ := probe.XLen(context.Background(), "t:cache-flush").Result()
-		if len(keys) == 2 && n > 0 {
+		if replicas == 2 && n > 0 {
 			break
 		}
 		if time.Now().After(deadline) {

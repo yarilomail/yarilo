@@ -3,6 +3,7 @@ package protocol
 import (
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -153,5 +154,41 @@ func TestUserdbCacheKeyIsApartFromPassdb(t *testing.T) {
 	k := userdbCacheKey(&askedUserdb{}, "alice@example.com", lmtpVars)
 	if !strings.HasPrefix(k, "U\t") {
 		t.Errorf("key %q", k)
+	}
+}
+
+// countPassdb accepts alice/pw and counts what reached it.
+type countPassdb struct{ n atomic.Int32 }
+
+func (p *countPassdb) Authenticate(req *Request) (Result, error) {
+	p.n.Add(1)
+	if req.Username != "alice" || req.Password != "pw" {
+		return ResultNext, nil
+	}
+	req.Fields.Set("user", "alice")
+	return ResultOK, nil
+}
+
+// A login whose answer is cached still goes to the passdb, and still succeeds,
+// while the cache is stale: a replica that may have missed a flush answers no
+// login from it (#2789).
+func TestALoginBypassesAStaleCache(t *testing.T) {
+	db := &countPassdb{}
+	cache := newUserdbCache(time.Hour, 0)
+	s := serveVars(t, NewServer([]Passdb{db}, WithCache(cache)))
+	for range 2 {
+		if got := s.plain("", "alice", "pw", "service=imap"); got != "OK" {
+			t.Fatalf("login: %s", got)
+		}
+	}
+	if n := db.n.Load(); n != 1 {
+		t.Fatalf("passdb asked %d times for two logins, want 1: the cache did not answer the second", n)
+	}
+	cache.SetStale(true)
+	if got := s.plain("", "alice", "pw", "service=imap"); got != "OK" {
+		t.Fatalf("login with a stale cache: %s, want OK", got)
+	}
+	if n := db.n.Load(); n != 2 {
+		t.Errorf("passdb asked %d times, want 2: a stale cache answered the login", n)
 	}
 }

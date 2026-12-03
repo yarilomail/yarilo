@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -101,8 +102,11 @@ func New(rdb redis.UniversalClient, prefix, pod string, cache Cache, ttl time.Du
 	}
 }
 
-func (c *Channel) presenceKey(pod string) string { return c.prefix + "auth-replica:" + pod }
-func (c *Channel) ackKey(id string) string       { return c.prefix + "cache-flush-ack:" + id }
+// replicasKey is one sorted set of the replicas, scored by their last
+// heartbeat: counting them reads one key, never a scan of a Redis that holds
+// a token per login and per recipient.
+func (c *Channel) replicasKey() string     { return c.prefix + "auth-replicas" }
+func (c *Channel) ackKey(id string) string { return c.prefix + "cache-flush-ack:" + id }
 
 // Broadcast sends a flush of masks (none: everything) that this replica has
 // already applied, removing removed entries, and waits for the others. It
@@ -160,17 +164,14 @@ func (c *Channel) ack(ctx context.Context, id string, removed uint32) error {
 	return nil
 }
 
-// known counts the replicas whose presence has not expired.
+// known counts the replicas whose last heartbeat is within presenceTTL.
 func (c *Channel) known(ctx context.Context) (int, error) {
-	var n int
-	it := c.rdb.Scan(ctx, 0, c.presenceKey("*"), 100).Iterator()
-	for range it.Vals(ctx) {
-		n++
-	}
-	if err := it.Err(); err != nil {
+	since := time.Now().Add(-presenceTTL).Unix()
+	n, err := c.rdb.ZCount(ctx, c.replicasKey(), strconv.FormatInt(since, 10), "+inf").Result()
+	if err != nil {
 		return 0, fmt.Errorf("cacheflush: count replicas: %w", err)
 	}
-	return max(n, 1), nil
+	return max(int(n), 1), nil
 }
 
 // Run keeps this replica's presence and reads the stream until ctx ends.
@@ -183,10 +184,13 @@ func (c *Channel) beat(ctx context.Context) {
 	t := time.NewTicker(heartbeat)
 	defer t.Stop()
 	for {
-		c.rdb.Set(ctx, c.presenceKey(c.pod), time.Now().Unix(), presenceTTL)
+		now := time.Now().Unix()
+		c.rdb.ZAdd(ctx, c.replicasKey(), redis.Z{Score: float64(now), Member: c.pod})
+		// Replicas gone without saying so drop out of the set.
+		c.rdb.ZRemRangeByScore(ctx, c.replicasKey(), "-inf", strconv.FormatInt(now-int64(presenceTTL/time.Second), 10))
 		select {
 		case <-ctx.Done():
-			c.rdb.Del(context.Background(), c.presenceKey(c.pod))
+			c.rdb.ZRem(context.Background(), c.replicasKey(), c.pod)
 			return
 		case <-t.C:
 		}

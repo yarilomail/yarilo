@@ -238,6 +238,11 @@ func TestMasterUserObservesItsDuration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Each duration is observed after its reply is written.
+	deadline := time.Now().Add(2 * time.Second)
+	for (histCount(t, masterRequestSeconds, "USER", "ok")-ok0 < 1 || histCount(t, masterRequestSeconds, "USER", "notfound")-nf0 < 1) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
 	if d := histCount(t, masterRequestSeconds, "USER", "ok") - ok0; d != 1 {
 		t.Errorf("USER ok observed %d times, want 1", d)
 	}

@@ -197,7 +197,7 @@ func TestAFlushCountsAReplicaThatDidNotConfirm(t *testing.T) {
 	m := miniredis.RunT(t)
 	a := start(t, m.Addr(), "auth-a", newFakeCache())
 	// A replica that is known but reads nothing.
-	m.Set("test:auth-replica:auth-gone", "1") //nolint:errcheck
+	m.ZAdd("test:auth-replicas", float64(time.Now().Unix()), "auth-gone") //nolint:errcheck
 	a.ch.wait = 200 * time.Millisecond
 	applied, known, err := a.ch.Broadcast(context.Background(), nil, 0)
 	if err != nil {
