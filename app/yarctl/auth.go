@@ -2,26 +2,15 @@ package main
 
 import (
 	"bufio"
-	"context"
-	"crypto/tls"
-	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/emersion/go-sasl"
-
-	"github.com/yarilomail/yarilo/v2/pkg/authclient"
-)
-
-var (
-	authAddr string
-	authCert string
-	authKey  string
-	authCA   string
 )
 
 func dispatchAuth(args []string) error {
@@ -108,69 +97,31 @@ func dispatchAuthCache(args []string) error {
 	}
 }
 
-// cmdAuthCacheFlush dials yarilo-auth's master socket and sends
-// CACHE-FLUSH with the supplied user-masks. No args = full flush.
+// cmdAuthCacheFlush asks backend-api to flush the auth cache; backend-api
+// passes it to yarilo-auth. No mask asks for a full flush, sent as all so the
+// API never reads a request without masks as one.
 func cmdAuthCacheFlush(args []string) error {
-	tlsCfg, err := buildAuthTLS()
+	body := map[string]any{"masks": args}
+	if len(args) == 0 {
+		body = map[string]any{"all": true}
+	}
+	// Not routed by user: the cache belongs to yarilo-auth, any backend-api reaches it.
+	data, err := doRequest(backendAPIURL, backendAPIToken, http.MethodPost, "/api/backend/auth/cache/flush", body)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	c, err := authclient.DialContext(ctx, authAddr, tlsCfg)
-	if err != nil {
-		return fmt.Errorf("dial %s: %w", authAddr, err)
+	var resp struct {
+		Flushed uint32 `json:"flushed"`
 	}
-	defer c.Close()
-
-	n, err := c.CacheFlush(ctx, args)
-	if err != nil {
-		return err
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return fmt.Errorf("auth cache flush: %w", err)
 	}
 	if len(args) == 0 {
-		fmt.Printf("%d cache entries flushed (full)\n", n)
+		fmt.Printf("%d cache entries flushed (full)\n", resp.Flushed)
 	} else {
-		fmt.Printf("%d cache entries flushed matching: %v\n", n, args)
+		fmt.Printf("%d cache entries flushed matching: %v\n", resp.Flushed, args)
 	}
 	return nil
-}
-
-// buildAuthTLS constructs an mTLS client config from the
-// --auth-cert/--auth-key/--auth-ca flags. Returns nil tls.Config
-// when none of them are set so dev / smoke runs over a plain TCP
-// loopback work without TLS material.
-func buildAuthTLS() (*tls.Config, error) {
-	if authCert == "" && authKey == "" && authCA == "" {
-		return nil, nil
-	}
-	if authCert == "" || authKey == "" || authCA == "" {
-		return nil, fmt.Errorf("--auth-cert, --auth-key, --auth-ca must all be set together")
-	}
-	cert, err := tls.LoadX509KeyPair(authCert, authKey)
-	if err != nil {
-		return nil, fmt.Errorf("load client cert: %w", err)
-	}
-	caPEM, err := os.ReadFile(authCA)
-	if err != nil {
-		return nil, fmt.Errorf("read CA: %w", err)
-	}
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(caPEM) {
-		return nil, fmt.Errorf("CA %q contains no certificates", authCA)
-	}
-	// The internal certificates name the service, not the address dialled
-	// (localhost, a pod IP): without a ServerName Go refuses the handshake, so
-	// no auth command reached a master listener under internal mTLS.
-	if tlsServerName == "" {
-		return nil, fmt.Errorf("--tls-server-name is required with --auth-cert: the internal certificate's name, e.g. yarilo-internal")
-	}
-	return &tls.Config{
-		Certificates: []tls.Certificate{cert},
-		RootCAs:      pool,
-		ServerName:   tlsServerName,
-		MinVersion:   tls.VersionTLS12,
-	}, nil
 }
 
 func printAuthUsage() {
@@ -181,14 +132,9 @@ Commands:
   scram-verifier [--mech sha256|sha1] [--iterations N] [--password X]
                                  derive a {SCRAM-SHA-256} (default) or {SCRAM-SHA-1} verifier blob for the SQL password column
 
-Auth-plane flags:
-  --auth-addr  yarilo-auth master socket (env: YARILO_AUTH_ADDR, default: localhost:9102)
-  --auth-cert  mTLS client cert (env: YARILO_AUTH_CERT)
-  --auth-key   mTLS client key  (env: YARILO_AUTH_KEY)
-  --auth-ca    CA bundle that signs the server cert (env: YARILO_AUTH_CA)
-  --tls-server-name  name in the server cert, required with mTLS (env: YARILO_ADMIN_TLS_SERVER_NAME, e.g. yarilo-internal)
 
-When --auth-cert/--auth-key/--auth-ca are unset, the connection is plain TCP (dev / smoke only).`)
+The cache commands go through yarilo-backend-api, which passes them to
+yarilo-auth: the same URL, token and TLS flags as the backend plane.`)
 }
 
 func printAuthCacheUsage() {

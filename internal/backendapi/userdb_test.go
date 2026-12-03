@@ -46,9 +46,9 @@ func (s *stubIteratorUserdb) Iterate() ([]string, error) {
 // the supplied stub and returns a connected authclient.Client. The
 // listener and client both teardown via t.Cleanup so each test
 // starts with a fresh wire.
-func spawnAuthMaster(t *testing.T, userdb protocol.Userdb) *authclient.Client {
+func spawnAuthMaster(t *testing.T, userdb protocol.Userdb, opts ...protocol.MasterServerOption) *authclient.Client {
 	t.Helper()
-	srv := protocol.NewMasterServer(userdb)
+	srv := protocol.NewMasterServer(userdb, opts...)
 
 	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
