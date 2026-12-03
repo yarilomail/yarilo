@@ -286,3 +286,38 @@ func TestRcptTokensRetiredInOneRequest(t *testing.T) {
 		t.Errorf("RSET with nothing pending sent a CONSUME: %d in all", n)
 	}
 }
+
+// A transaction's tokens go in CONSUMEs of at most consumeChunk each, every
+// token retired, so no line outgrows the internal line limit (#2796).
+func TestRcptTokensRetiredInChunks(t *testing.T) {
+	old := consumeChunk
+	consumeChunk = 2
+	t.Cleanup(func() { consumeChunk = old })
+	st := newTokenStand(t)
+	var toks []string
+	c := st.dial(t)
+	c.cmd("MAIL FROM:<a@ext.test>")
+	for i := range 5 {
+		u := fmt.Sprintf("c%d@example.com", i)
+		tok := st.issue(t, u, "s")
+		toks = append(toks, tok)
+		if r := c.rcpt(u, tok); code(r) != "250" {
+			t.Fatal(r)
+		}
+	}
+	c.cmd("RSET")
+	for i, tok := range toks {
+		if st.live(tok) {
+			t.Errorf("token %d live", i)
+		}
+	}
+	consumes := st.sent("CONSUME")
+	if len(consumes) != 3 {
+		t.Errorf("CONSUME sent %d times, want 3 (2+2+1): %q", len(consumes), consumes)
+	}
+	for _, l := range consumes {
+		if n := len(strings.Fields(l)) - 2; n > 2 {
+			t.Errorf("a CONSUME carried %d tokens, over the chunk of 2", n)
+		}
+	}
+}

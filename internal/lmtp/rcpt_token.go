@@ -190,15 +190,24 @@ func (t *rcptTokens) send(toks map[string]string) {
 		}
 		return
 	}
-	gone, err := t.pre.RetireRecipients(list)
-	if err != nil {
-		slog.Warn("lmtp: recipient tokens not retired", "recipients", len(list), "err", err)
-		return
-	}
-	for _, i := range gone {
-		slog.Warn("lmtp: recipient token not retired", "rcpt", rcpts[i], "err", "already retired or expired")
+	// In requests of at most consumeChunk tokens: one line must stay under
+	// the internal line limit whatever the transaction's size (#2796).
+	for start := 0; start < len(list); start += consumeChunk {
+		end := min(start+consumeChunk, len(list))
+		gone, err := t.pre.RetireRecipients(list[start:end])
+		if err != nil {
+			slog.Warn("lmtp: recipient tokens not retired", "recipients", end-start, "err", err)
+			continue
+		}
+		for _, i := range gone {
+			slog.Warn("lmtp: recipient token not retired", "rcpt", rcpts[start+i], "err", "already retired or expired")
+		}
 	}
 }
+
+// consumeChunk is the most tokens one CONSUME carries: 1000 tokens are ~65 KB,
+// far under lineio.MaxInternal (1 MiB). A var so a test can make it small.
+var consumeChunk = 1000
 
 // close retires what is left and stops the idle timer.
 func (t *rcptTokens) close() {
