@@ -113,6 +113,7 @@ func (t *indexTx) Commit() (mailbox.TxResult, error) {
 				slog.Warn("fileindex: the maildir stamp was not carried", "folder", fs.folder, "err", cerr)
 			}
 		}
+		t.idx.compactLogIfNeeded(fs)
 		return nil
 	})
 	if err != nil {

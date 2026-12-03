@@ -1809,7 +1809,13 @@ func (u *userIndex) writeFlags(folderID uint64, uid uint32, flags, keywords []st
 		if werr != nil {
 			return werr
 		}
-		return fs.appendMutLog(recs...)
+		if err := fs.appendMutLog(recs...); err != nil {
+			return err
+		}
+		// Every write checks the thresholds, not only appends: a folder
+		// written only by flag changes grew its log without bound (#2791).
+		u.compactLogIfNeeded(fs)
+		return nil
 	})
 }
 
@@ -2042,6 +2048,7 @@ func (u *userIndex) ExpungeMessage(folderID uint64, uid uint32) error {
 		// After the folder's write: a miss marks the folder by a base rewrite.
 		u.trackExpungedGUID(fs, uid)
 		gone = fs.cacheGone
+		u.compactLogIfNeeded(fs)
 		return nil
 	}); err != nil {
 		return err
