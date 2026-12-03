@@ -52,6 +52,8 @@ func (o *Ops) DeleteFolder(box mailbox.Box, acl FolderACL, rel, name string) err
 		}
 	}
 	o.EmitListIn(box, locks.EventMailboxDelete, name)
+	o.markDropped(box, rel)
+	o.FlushCounts()
 	return nil
 }
 
@@ -67,6 +69,8 @@ func (o *Ops) RenameFolder(box mailbox.Box, acl FolderACL, oldRel, newRel, oldNa
 		}
 	}
 	o.EmitListIn(box, locks.EventMailboxRename, oldName+RenameSeparator+newName)
+	o.markRenamed(box)
+	o.FlushCounts()
 	return nil
 }
 

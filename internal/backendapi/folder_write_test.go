@@ -1,11 +1,14 @@
 package backendapi
 
 import (
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/yarilomail/yarilo/v2/internal/storage/foldercounts"
 	"github.com/yarilomail/yarilo/v2/internal/storage/index/file"
 	"github.com/yarilomail/yarilo/v2/internal/userstate/folders"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
@@ -380,5 +383,36 @@ func TestFolderRename_MovesTheIndexWithTheFolder(t *testing.T) {
 	}
 	if _, err := os.Stat(dirOf("Work")); !os.IsNotExist(err) {
 		t.Errorf("the index directory stayed under the old name: %v", err)
+	}
+}
+
+// An admin write that changes counts outside mailops drops the user's count
+// summary, so the delivery counts from the indexes until rows return (#2812).
+func TestFolderDelete_DropsTheCountSummary(t *testing.T) {
+	ts, root := storageTestServer(t)
+	const user = "alice@example.com"
+	doJSON(t, ts, http.MethodPost, "/api/backend/folder/create", "",
+		map[string]any{"user": user, "folder": "Temp"})
+	// The store root is where the account's INBOX keeps cur/ and new/.
+	var store string
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() && d.Name() == "cur" && store == "" && !strings.Contains(filepath.Base(filepath.Dir(p)), ".") {
+			store = filepath.Dir(p)
+		}
+		return nil
+	})
+	if store == "" {
+		t.Fatal("no store root found")
+	}
+	summary := filepath.Join(store, foldercounts.FileName)
+	if err := os.WriteFile(summary, []byte(`{"Temp":{"v":1,"m":1,"h":1}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := doJSON(t, ts, http.MethodPost, "/api/backend/folder/delete", "",
+		map[string]any{"user": user, "folder": "Temp"}); status != 200 {
+		t.Fatalf("delete status=%d", status)
+	}
+	if _, err := os.Stat(summary); !os.IsNotExist(err) {
+		t.Fatalf("the summary survived an admin delete: %v", err)
 	}
 }

@@ -77,8 +77,12 @@ func (o *Ops) recordThread(guid [16]byte, raw []byte, folderEv *locks.Event) {
 	user := o.user.Username
 	owner := locks.Owner(user, o.user.LockID())
 	wrote := false
+	ran := false
 	rec := func(context.Context) (err error) {
+		ran = true
 		_, wrote, err = o.cfg.Threads.RecordNew(user, path, mailbox.FormatObjectID(guid), raw)
+		// The count summary rides on this hold: no lock request of its own.
+		o.writeCounts()
 		return err
 	}
 	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), o.cfg.Protocol+"-threads"), threadLockTimeout)
@@ -95,6 +99,8 @@ func (o *Ops) recordThread(guid [16]byte, raw []byte, folderEv *locks.Event) {
 			return &locks.Event{Resource: locks.ThreadsKey(user), Type: locks.EventThreads}
 		}
 		err = withThreadLockEvents(ctx, o.cfg.Locker, user, owner, folderEv, after, rec)
+		// Waited out without the hold: the save's rows get one more try only.
+		o.threadLockMissed = !ran
 	} else {
 		err = rec(ctx)
 	}

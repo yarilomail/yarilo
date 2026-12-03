@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/internal/storage/foldercounts"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 	"github.com/yarilomail/yarilo/v2/pkg/quota"
 )
@@ -56,6 +57,9 @@ type Quota struct {
 
 	overStatusChecked bool
 	loginAt           time.Time
+	// uncounted are the folders the last delivery count took from their
+	// index, whole: their rows are written with the delivery's (#2812).
+	uncounted map[string]bool
 }
 
 func newQuota(cfg QuotaConfig, box mailbox.Box, user *mailbox.UserInfo, delivery bool) *Quota {
@@ -238,8 +242,21 @@ func (q *Quota) countFilled(folders []string, lim quota.Limits) quota.Usage {
 		return quota.CountUsage(q.box, folders, lim)
 	}
 	var u quota.Usage
+	// A folder with a row in the account's summary is taken from it; the
+	// others are counted from their index as before (#2812).
+	rows := foldercounts.Read(storeRoot(q.box))
+	fromRows := 0
+	defer func() { foldercounts.Counted(fromRows, len(folders)-fromRows) }()
 	for _, name := range folders {
 		_, ignore := lim.EffectiveLimits(name)
+		if r, ok := rows[name]; ok {
+			fromRows++
+			if !ignore {
+				u.StorageBytes += int64(r.VSize)
+				u.Messages += int64(r.Messages)
+			}
+			continue
+		}
 		if !ignore {
 			quota.MetricFoldersOpened.Inc()
 		}
@@ -264,6 +281,8 @@ func (q *Quota) countFilled(folders []string, lim quota.Limits) quota.Usage {
 				}
 			}
 		}
+		// The row is written with the delivery's, if the folder is whole then.
+		addMark(&q.uncounted, name)
 		if ignore {
 			continue
 		}

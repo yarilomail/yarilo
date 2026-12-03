@@ -36,6 +36,8 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/mdbox"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxbase"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxbuild"
+	"github.com/yarilomail/yarilo/v2/internal/storage/mailops"
+	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
@@ -166,6 +168,12 @@ func main() {
 		MailTmpl:  *flagMailTmpl,
 		Crypt:     crypt,
 	}
+	if lcfg, lerr := guidConfig(*flagLocksConf); lerr == nil {
+		if opts.Locker, err = guidLocker(lcfg); err != nil {
+			slog.Error("locks client", "err", err)
+			os.Exit(1)
+		}
+	}
 	slog.Info("destination layout", "driver", opts.Driver, "root", resolver.Root,
 		"home_template", resolver.HomeTemplate, "index_path", resolver.DefaultIndexDir,
 		"mail_path", resolver.DefaultMailPath)
@@ -252,6 +260,9 @@ type importOpts struct {
 	// Crypt opens a source body the reference encrypted, before the save
 	// would refuse it as planted, and seals the destination.
 	Crypt *mailcrypt.Layer
+	// Locker serializes the drop of a user's count summary with the
+	// services' writers; nil without a locks_client config.
+	Locker locks.Locker
 }
 
 // userInfoFor builds the destination account exactly as a session would see it.
@@ -292,6 +303,15 @@ func migrateUser(walker sourceWalker, srcRoot string, boxBE mailbox.MailboxBacke
 	if err := box.Init(); err != nil {
 		return 0, 0, fmt.Errorf("migrate: init %s: %w", user, err)
 	}
+	// The import writes the index directly, past the count summary's writers:
+	// the summary goes, and deliveries count from the index until rows return.
+	defer func() {
+		if r := mbox.StoreRoot(); r != "" {
+			if err := mailops.DropSummary(o.Locker, user, r); err != nil {
+				slog.Warn("migrate: folder count summary not dropped", "user", user, "err", err)
+			}
+		}
+	}()
 
 	createdFolders := map[string]bool{"INBOX": true}
 	folders := map[string]*mailbox.Folder{}

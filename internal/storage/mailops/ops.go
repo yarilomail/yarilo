@@ -51,6 +51,12 @@ type Ops struct {
 	box   mailbox.Box
 	user  *mailbox.UserInfo
 	Quota *Quota
+	// own and foreign are the count summary rows due at the command's end:
+	// the user's own, and other owners' by their box (#2812).
+	own     *countMarks
+	foreign map[mailbox.Box]*countMarks
+	// threadLockMissed is set by a thread record that waited out a busy lock.
+	threadLockMissed bool
 }
 
 // New opens a session for an interactive protocol; delivery uses NewDelivery.
@@ -72,13 +78,14 @@ func (o *Ops) Committed(f *mailbox.Folder, ev locks.EventType, uid, vsize uint32
 
 // CommittedIn is Committed for a change in box, whose store names the event.
 func (o *Ops) CommittedIn(box mailbox.Box, f *mailbox.Folder, ev locks.EventType, uid, vsize uint32, guid [16]byte) {
-	o.committedQuiet(f, ev, vsize, uid, guid)
+	o.committedQuiet(box, f, ev, vsize, uid, guid)
 	o.EmitMessageIn(box, f.Name, ev, uid)
 }
 
 // committedQuiet is CommittedIn without the event, for a caller that sends it
 // with its next request to the lock service (#2787).
-func (o *Ops) committedQuiet(f *mailbox.Folder, ev locks.EventType, vsize, uid uint32, guid [16]byte) {
+func (o *Ops) committedQuiet(box mailbox.Box, f *mailbox.Folder, ev locks.EventType, vsize, uid uint32, guid [16]byte) {
+	o.markCounted(box, f.Name, ev)
 	if ev == locks.EventDelivered || ev == locks.EventExpunged {
 		o.ftsNotify(f, ev == locks.EventExpunged, uid, guid)
 		d, n := int64(vsize), int64(1)

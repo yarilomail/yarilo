@@ -30,9 +30,9 @@ const folderEventTimeout = time.Second
 // them, leaving no orphan ACL state behind.
 func (s *Server) registerFolderWriteRoutes() {
 	s.mux.Handle("POST /api/backend/folder/create", s.middleware(s.handleFolderCreate))
-	s.mux.Handle("POST /api/backend/folder/delete", s.middleware(s.handleFolderDelete))
-	s.mux.Handle("POST /api/backend/folder/rename", s.middleware(s.handleFolderRename))
-	s.mux.Handle("POST /api/backend/folder/expunge", s.middleware(s.handleFolderExpunge))
+	s.mux.Handle("POST /api/backend/folder/delete", s.middleware(s.dropsCounts(s.handleFolderDelete)))
+	s.mux.Handle("POST /api/backend/folder/rename", s.middleware(s.dropsCounts(s.handleFolderRename)))
+	s.mux.Handle("POST /api/backend/folder/expunge", s.middleware(s.dropsCounts(s.handleFolderExpunge)))
 }
 
 // folderCreateRequest is decoded by handleFolderCreate. SpecialUse is optional;

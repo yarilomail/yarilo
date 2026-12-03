@@ -222,3 +222,11 @@ func KeepsFlagsInNames(box UserMailbox) bool {
 	}
 	return false
 }
+
+// StoreRoot passes the store's root on where it names one (#2812).
+func (v *validatingUser) StoreRoot() string {
+	if r, ok := v.inner.(interface{ StoreRoot() string }); ok {
+		return r.StoreRoot()
+	}
+	return ""
+}

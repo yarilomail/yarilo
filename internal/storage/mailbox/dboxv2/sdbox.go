@@ -1131,3 +1131,7 @@ func (u *userMailbox) ensureFolder(path string) error {
 	_ = u.bumpFolders(nil)
 	return nil
 }
+
+// StoreRoot is where the account's store keeps its own files: the folder list
+// stamp (#2773) and the count summary (#2812).
+func (u *userMailbox) StoreRoot() string { return u.home }

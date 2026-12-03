@@ -14,7 +14,7 @@ import (
 
 func (s *Server) registerQuotaRoutes() {
 	s.mux.Handle("GET /api/backend/quota/show", s.middleware(s.handleQuotaShow))
-	s.mux.Handle("POST /api/backend/quota/recalc", s.middleware(s.handleQuotaRecalc))
+	s.mux.Handle("POST /api/backend/quota/recalc", s.middleware(s.dropsCounts(s.handleQuotaRecalc)))
 	s.mux.Handle("GET /api/backend/quota/clone/list", s.middleware(s.handleQuotaCloneList))
 	s.mux.Handle("GET /api/backend/quota/clone/get", s.middleware(s.handleQuotaCloneGet))
 }

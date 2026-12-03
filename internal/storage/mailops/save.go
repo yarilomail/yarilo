@@ -128,8 +128,17 @@ func (o *Ops) Save(box mailbox.Box, folder string, f *mailbox.Folder, req SaveRe
 		"save_ms", tIndex.Sub(tSave).Milliseconds(), "index_ms", time.Since(tIndex).Milliseconds())
 	// The folder's event goes with the thread record's lock request, which
 	// follows it: one request to the lock service fewer (#2787).
-	o.committedQuiet(f, locks.EventDelivered, UsageDelta(m), m.UID, m.GUID)
+	o.committedQuiet(box, f, locks.EventDelivered, UsageDelta(m), m.UID, m.GUID)
 	o.recordThread(m.GUID, head.buf, o.messageEvent(box, f.Name, locks.EventDelivered, m.UID))
+	// Written inside the thread record's lock hold when it took one. A save
+	// whose record waited out a busy lock tries once more; any other waits as
+	// every writer does.
+	if o.threadLockMissed {
+		o.threadLockMissed = false
+		o.flushCountsNoWait()
+	} else {
+		o.FlushCounts()
+	}
 	return Saved{Meta: m, Folder: f, Filename: name}, nil
 }
 
