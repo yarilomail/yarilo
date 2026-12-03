@@ -211,6 +211,12 @@ func TestConsumesOnOneConnectionRunAtOnce(t *testing.T) {
 			t.Errorf("CONSUME reply %q", f)
 		}
 	}
+	// A duration is observed after its reply is written, so the last one may
+	// land just after the last reply is read.
+	deadline := time.Now().Add(2 * time.Second)
+	for histCount(t, requestSeconds, "CONSUME", "ok")-before < uint64(len(toks)) && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
 	if d := histCount(t, requestSeconds, "CONSUME", "ok") - before; d != uint64(len(toks)) {
 		t.Errorf("CONSUME durations observed %d, want %d", d, len(toks))
 	}
