@@ -140,11 +140,27 @@ func (c *Cache) Lookup(key, password string) (*CacheEntry, bool) {
 		c.observeSize()
 		return nil, false
 	}
+	if !c.readable(e.Result == ResultOK) {
+		c.misses++
+		cacheLookups.WithLabelValues("miss").Inc()
+		return nil, false
+	}
 	c.lru.MoveToFront(el)
 	c.hits++
 	cacheLookups.WithLabelValues("hit").Inc()
 	c.observeSize()
 	return e, true
+}
+
+// readable reports whether an entry of that kind may answer: a lifetime of 0
+// neither stores nor reads it. An entry written under an earlier, longer
+// lifetime is still in a shared cache after the setting goes to 0, and must
+// not answer then (#2789).
+func (c *Cache) readable(positive bool) bool {
+	if positive {
+		return c.ttl > 0
+	}
+	return c.negTTL > 0
 }
 
 // observeSize publishes the fill gauges. Called with c.mu held.

@@ -160,6 +160,10 @@ func (c *Cache) redisLookup(key, password string) (*CacheEntry, bool) {
 		cacheLookups.WithLabelValues("expired").Inc()
 		return nil, false
 	}
+	if !c.readable(Result(e.Result) == ResultOK) {
+		cacheLookups.WithLabelValues("miss").Inc()
+		return nil, false
+	}
 	if len(e.MAC) == 0 || !hmac.Equal(e.MAC, c.macPassword(password)) {
 		cacheLookups.WithLabelValues("pwd_mismatch").Inc()
 		return nil, false
@@ -214,7 +218,7 @@ func (c *Cache) redisLookupUserdb(key string, useExpired bool) (*UserInfo, bool)
 }
 
 func (c *Cache) redisUserdbFrom(e *redisEntry, ok, useExpired bool) (*UserInfo, bool) {
-	if !ok || e.MAC != nil {
+	if !ok || e.MAC != nil || !c.readable(e.Found) {
 		cacheLookups.WithLabelValues("userdb_miss").Inc()
 		return nil, false
 	}

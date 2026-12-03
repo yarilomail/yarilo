@@ -48,6 +48,10 @@ func (c *Cache) lookupUserdbEntry(key string, useExpired bool) (ui *UserInfo, hi
 		cacheLookups.WithLabelValues("userdb_expired").Inc()
 		return nil, false
 	}
+	if !c.readable(e.ui != nil) {
+		cacheLookups.WithLabelValues("userdb_miss").Inc()
+		return nil, false
+	}
 	c.lru.MoveToFront(el)
 	cacheLookups.WithLabelValues("userdb_hit").Inc()
 	if e.ui == nil {
