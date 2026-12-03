@@ -127,9 +127,9 @@ spec:
               value: {{ include "yarilo.logLevel" (dict "name" $p.component "root" $root) | quote }}
             - name: TELEMETRY_LISTEN
               value: {{ printf ":%d" (int $p.telemetry) | quote }}
-            {{- include "yarilo.adminBackendEnv" $root | nindent 12 }}
+            {{- include "yarilo.adminBackendEnvUncertified" $root | nindent 12 }}
             {{- if $root.Values.components.director.enabled }}
-            {{- include "yarilo.adminDirectorEnv" $root | nindent 12 }}
+            {{- include "yarilo.adminDirectorEnvUncertified" $root | nindent 12 }}
             {{- end }}
             {{- include "yarilo.dbEnv" $root | nindent 12 }}
             {{- if has $p.name (list "submission" "jmap") }}
