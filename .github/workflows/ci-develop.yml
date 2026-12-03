@@ -73,7 +73,9 @@ jobs:
     ## Pushes only. A pull_request event now reaches this workflow, and without
     ## this a PR would publish a dev image from its own head -- a candidate tag
     ## naming a commit that is not on the branch.
-    if: github.event_name != 'pull_request'
+    ## Not for a push that changes no image input: a merge of stand scripts
+    ## alone published a new dev tag of the same code (2.4.9-dev.2275, 2276).
+    if: github.event_name != 'pull_request' && needs.gate.outputs.image != 'false'
     needs: [gate]
     runs-on: [self-hosted, linux]
     ## Three bounded pushes of each of the two tags are an hour at worst;
