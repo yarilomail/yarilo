@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/internal/storage/foldercounts"
 	fileindex "github.com/yarilomail/yarilo/v2/internal/storage/index/file"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxbase"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailops"
@@ -78,9 +79,19 @@ func TestADeliveryReadsTheIndexOnceAFolder(t *testing.T) {
 				if folders < 1+extra {
 					t.Fatalf("%d folders, want at least %d", folders, 1+extra)
 				}
-				want := uint64(folders + 1 + alignReads[d.name])
+				// The count reads every folder without a row in the account's
+				// summary (#2812): here the ones the deliveries wrote are taken
+				// from it.
+				rows := 0
+				if r, ok := check.(interface{ StoreRoot() string }); ok {
+					rows = len(foldercounts.Read(r.StoreRoot()))
+				}
+				if rows < 1 {
+					t.Fatalf("the deliveries wrote no count summary row")
+				}
+				want := uint64(folders - rows + 1 + alignReads[d.name])
 				if reads != want {
-					t.Errorf("one delivery into %d folders read the index %d times, want %d", folders, reads, want)
+					t.Errorf("one delivery into %d folders, %d of them in the summary, read the index %d times, want %d", folders, rows, reads, want)
 				}
 			})
 		}

@@ -36,6 +36,7 @@ type Moved struct {
 // MoveIn puts each message into the destination: relocated within one store,
 // copied between stores. It stops at the first failure and answers what landed.
 func (o *Ops) MoveIn(req MoveRequest) ([]Moved, error) {
+	defer o.FlushCounts()
 	var out []Moved
 	var before mailbox.DirTimes
 	timer, timed := mailbox.Driver(req.Src.Store()).(mailbox.DirTimer)
@@ -105,6 +106,7 @@ func (o *Ops) moveCopy(req MoveRequest, m *mailbox.MessageMeta) (Moved, error) {
 // ExpungeMoved expunges the sources through tx, the transaction they were read
 // in (#1805), and answers the uids another session changed meanwhile.
 func (o *Ops) ExpungeMoved(req MoveRequest, tx mailbox.BoxTx, moved []Moved) map[uint32]bool {
+	defer o.FlushCounts()
 	if bf, ok := mailbox.Driver(req.Src.Store()).(mailbox.BodyFirstExpunger); ok && bf.ExpungesBodyFirst() && copiedBodies(moved) {
 		var kept map[uint32]bool
 		herr := req.Src.HoldFolder(req.SrcName, "move", func() error {

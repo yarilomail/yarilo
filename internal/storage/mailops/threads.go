@@ -79,6 +79,8 @@ func (o *Ops) recordThread(guid [16]byte, raw []byte, folderEv *locks.Event) {
 	wrote := false
 	rec := func(context.Context) (err error) {
 		_, wrote, err = o.cfg.Threads.RecordNew(user, path, mailbox.FormatObjectID(guid), raw)
+		// The count summary rides on this hold: no lock request of its own.
+		o.writeCounts()
 		return err
 	}
 	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), o.cfg.Protocol+"-threads"), threadLockTimeout)

@@ -31,6 +31,7 @@ import (
 	"strings"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
+	"github.com/yarilomail/yarilo/v2/internal/storage/foldercounts"
 	indexfile "github.com/yarilomail/yarilo/v2/internal/storage/index/file"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/dboxv2"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/mdbox"
@@ -292,6 +293,15 @@ func migrateUser(walker sourceWalker, srcRoot string, boxBE mailbox.MailboxBacke
 	if err := box.Init(); err != nil {
 		return 0, 0, fmt.Errorf("migrate: init %s: %w", user, err)
 	}
+	// The import writes the index directly, past the count summary's writers:
+	// the summary goes, and deliveries count from the index until rows return.
+	defer func() {
+		if r := mbox.StoreRoot(); r != "" {
+			if err := foldercounts.Drop(r); err != nil {
+				slog.Warn("migrate: folder count summary not dropped", "user", user, "err", err)
+			}
+		}
+	}()
 
 	createdFolders := map[string]bool{"INBOX": true}
 	folders := map[string]*mailbox.Folder{}

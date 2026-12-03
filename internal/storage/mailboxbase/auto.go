@@ -75,3 +75,11 @@ func (b *Box) FolderExists(name string) (bool, error) {
 	b.makeConfigured(name)
 	return b.store.FolderExists(name)
 }
+
+// StoreRoot is the store's root, "" where it names none (#2812).
+func (b *Box) StoreRoot() string {
+	if r, ok := b.store.(interface{ StoreRoot() string }); ok {
+		return r.StoreRoot()
+	}
+	return ""
+}

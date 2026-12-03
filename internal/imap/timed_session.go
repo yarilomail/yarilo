@@ -42,6 +42,10 @@ func (t *timedSession) observe(command string, start time.Time) {
 	metricCommandSeconds.WithLabelValues(command, driver).Observe(time.Since(start).Seconds())
 	// A cached IMAP4rev1 answer ends with its command: ENABLE may come next.
 	t.s.rev2Asked = false
+	// The count summary rows a command's writes marked, once per command (#2812).
+	if t.s.ops != nil {
+		t.s.ops.FlushCounts()
+	}
 }
 
 // classify turns a store failure into the answer a client can act on, and says

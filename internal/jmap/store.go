@@ -189,6 +189,10 @@ func (l *lazyStore) get() (*userHandle, error) {
 
 func (l *lazyStore) close() {
 	if l.handle != nil {
+		// The count summary rows the request's writes marked, once (#2812).
+		if l.handle.ops != nil {
+			l.handle.ops.FlushCounts()
+		}
 		l.handle.close()
 	}
 }
