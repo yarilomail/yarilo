@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/redis/go-redis/v9"
+
 	"github.com/yarilomail/yarilo/v2/internal/auth/oauth2"
 	"github.com/yarilomail/yarilo/v2/internal/auth/passdbs"
 	"github.com/yarilomail/yarilo/v2/internal/auth/policy"
@@ -110,19 +112,28 @@ func main() {
 		combinedUserdb = protocol.UserdbChain(userdbs)
 	}
 
-	authCache := protocol.NewCache(
-		cfg.Auth.Cache.CacheSizeBytes(),
-		time.Duration(cfg.Auth.Cache.TTLSeconds)*time.Second,
-		time.Duration(cfg.Auth.Cache.NegativeTTLSeconds)*time.Second,
-	)
+	tokenStore, tokenRedis, tokenClose := buildTokenStore(cfg.Auth.Token, cfg.General.StartupDialRetries)
+	defer tokenClose()
+
+	// auth.cache.driver (#2789): memory is this process's cache, redis one
+	// cache for every replica in the token store's Redis. cache_size 0 turns
+	// either off.
+	cacheTTL := time.Duration(cfg.Auth.Cache.TTLSeconds) * time.Second
+	cacheNegTTL := time.Duration(cfg.Auth.Cache.NegativeTTLSeconds) * time.Second
+	var authCache *protocol.Cache
+	switch {
+	case cfg.Auth.Cache.CacheSizeBytes() <= 0:
+	case cfg.Auth.Cache.Driver == "redis":
+		authCache = protocol.NewRedisCache(tokenRedis, cfg.Auth.Cache.KeyPrefix, []byte(cfg.Auth.Cache.DigestKey), cacheTTL, cacheNegTTL)
+		slog.Info("auth: cache driver=redis", "key_prefix", cfg.Auth.Cache.KeyPrefix)
+	default:
+		authCache = protocol.NewCache(cfg.Auth.Cache.CacheSizeBytes(), cacheTTL, cacheNegTTL)
+	}
 
 	// Telemetry starts after the cache exists so the liveness watchdog can
 	// probe it: a wedged cache mutex is exactly the "up but cannot
 	// authenticate" state no other probe catches.
 	tel := startTelemetry(cfg.Telemetry, authCache)
-
-	tokenStore, tokenClose := buildTokenStore(cfg.Auth.Token, cfg.General.StartupDialRetries)
-	defer tokenClose()
 
 	srvOpts := []protocol.ServerOption{
 		protocol.WithUsernameFormat(cfg.Auth.UsernameFormat),
@@ -353,7 +364,7 @@ func authLivenessCheck(cache *protocol.Cache, gate *telemetry.Gate) telemetry.Li
 
 // buildTokenStore creates the appropriate TokenStore based on config and returns
 // it along with a cleanup function. The caller must invoke cleanup on exit.
-func buildTokenStore(cfg config.AuthTokenConfig, dialRetries int) (protocol.TokenStore, func()) {
+func buildTokenStore(cfg config.AuthTokenConfig, dialRetries int) (protocol.TokenStore, redis.UniversalClient, func()) {
 	ttl := time.Duration(cfg.TTLSeconds) * time.Second
 	if cfg.Backend == "redis" {
 		// Address present and parsable: CheckRole("yarilo-auth") at start.
@@ -372,11 +383,11 @@ func buildTokenStore(cfg config.AuthTokenConfig, dialRetries int) (protocol.Toke
 			os.Exit(1)
 		}
 		slog.Info("auth: token store backend=redis", "addr", cfg.RedisAddr)
-		return authtoken.NewRedis(rdb, ttl, authtoken.WithKeyPrefix(cfg.KeyPrefix)), func() { rdb.Close() }
+		return authtoken.NewRedis(rdb, ttl, authtoken.WithKeyPrefix(cfg.KeyPrefix)), rdb, func() { rdb.Close() }
 	}
 	slog.Info("auth: token store backend=memory")
 	s := authtoken.New(ttl)
-	return s, s.Close
+	return s, nil, s.Close
 }
 
 // policyConfig is the policy client's configuration from yarilo.yaml.

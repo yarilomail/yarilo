@@ -274,7 +274,7 @@ func (s *MasterServer) handleUser(conn net.Conn, fields []string) string {
 			v.Service = svc
 		}
 	}
-	ui, err := LookupUserdb(s.userdb, username, v)
+	ui, err := lookupUserdbCached(s.cache, s.userdb, username, v)
 	if err != nil {
 		fmt.Fprintf(conn, "FAIL\t%s\treason=%s\n", id, escapeReason(err.Error()))
 		return "error"
@@ -330,15 +330,16 @@ func (s *MasterServer) handleCacheFlush(conn net.Conn, fields []string) {
 		fmt.Fprintf(conn, "FAIL\t%s\treason=no cache configured\n", id)
 		return
 	}
-	var n uint32
-	if len(fields) <= 2 {
-		n = s.cache.Clear()
-	} else {
-		masks := make([]string, 0, len(fields)-2)
-		for _, m := range fields[2:] {
-			masks = append(masks, canonicalUser(s.usernameFormat, m))
-		}
-		n = s.cache.ClearByUserMask(masks)
+	var masks []string
+	for _, m := range fields[min(len(fields), 2):] {
+		masks = append(masks, canonicalUser(s.usernameFormat, m))
+	}
+	n, err := s.cache.Flush(masks)
+	if err != nil {
+		// Not OK: a flush that stopped part way must not read as done.
+		slog.Warn("auth: cache flush incomplete", "removed", n, "err", err)
+		fmt.Fprintf(conn, "FAIL\t%s\treason=%s\n", id, escapeReason(err.Error()))
+		return
 	}
 	fmt.Fprintf(conn, "OK\t%s\t%d\n", id, n)
 }

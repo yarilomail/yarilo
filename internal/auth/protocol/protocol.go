@@ -1678,7 +1678,23 @@ func (s *Server) handleVerify(conn net.Conn, fields []string) string {
 		fmt.Fprintf(conn, "FAIL\t%s\treason=not-configured\n", id)
 		return "error"
 	}
-	username, sessionID, service, ok := s.tokenStore.Validate(tok)
+	// On the redis cache driver a delivery's recipient record is read with
+	// its token, one round trip to the same Redis (#2789).
+	var pre *userdbPrefetch
+	var username, sessionID, service string
+	var ok bool
+	if ta, isAlong := s.tokenStore.(tokenAlong); isAlong && withUserdb && claimedUser != "" && s.cache != nil && s.cache.rds != nil && s.userdb != nil {
+		key := userdbCacheKey(s.userdb, claimedUser, sqlvars.Vars{Service: userdbService})
+		var raw []byte
+		var rawOK bool
+		username, sessionID, service, ok, raw, rawOK = ta.ValidateAlong(tok, s.cache.rds.recordKey(key))
+		pre = &userdbPrefetch{}
+		if rawOK {
+			pre.entry, pre.ok = decodeRedisEntry(raw)
+		}
+	} else {
+		username, sessionID, service, ok = s.tokenStore.Validate(tok)
+	}
 	if !ok {
 		slog.Info("auth: verify failed: invalid token", "id", id)
 		fmt.Fprintf(conn, "FAIL\t%s\n", id)
@@ -1699,17 +1715,17 @@ func (s *Server) handleVerify(conn net.Conn, fields []string) string {
 		fmt.Fprintf(conn, "OK\t%s\tuser=%s\tsession=%s\tservice=%s\n", id, username, sessionID, service)
 		return "ok"
 	}
-	return s.verifyUserdb(conn, id, username, sessionID, service, userdbService)
+	return s.verifyUserdb(conn, id, username, sessionID, service, userdbService, pre)
 }
 
 // verifyUserdb answers a VERIFY whose token held and which asked for the
 // user's userdb record too.
-func (s *Server) verifyUserdb(conn net.Conn, id, username, sessionID, service, userdbService string) string {
+func (s *Server) verifyUserdb(conn net.Conn, id, username, sessionID, service, userdbService string, pre *userdbPrefetch) string {
 	if s.userdb == nil {
 		fmt.Fprintf(conn, "FAIL\t%s\treason=userdb: not configured\n", id)
 		return "userdb_error"
 	}
-	ui, err := LookupUserdb(s.userdb, username, sqlvars.Vars{Service: userdbService})
+	ui, err := lookupUserdbCachedWith(s.cache, s.userdb, username, sqlvars.Vars{Service: userdbService}, pre)
 	if err != nil {
 		slog.Warn("auth: verify: userdb lookup failed", "user", username, "err", err)
 		fmt.Fprintf(conn, "FAIL\t%s\treason=%s\n", id, escapeReason("userdb: "+err.Error()))
