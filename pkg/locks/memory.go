@@ -176,6 +176,19 @@ func (b *MemoryBackend) Release(_ context.Context, lockID string) error {
 	return nil
 }
 
+// AcquireEmit implements Backend.
+func (b *MemoryBackend) AcquireEmit(ctx context.Context, resource, owner, site string, ttl time.Duration, evs []Event) (string, Holder, error) {
+	b.PublishAll(ctx, evs)
+	return b.Acquire(ctx, resource, owner, site, "", ttl)
+}
+
+// ReleaseEmit implements Backend.
+func (b *MemoryBackend) ReleaseEmit(ctx context.Context, lockID string, evs []Event) error {
+	err := b.Release(ctx, lockID)
+	b.PublishAll(ctx, evs)
+	return err
+}
+
 // releaseFromIndexLocked removes l from whichever secondary index
 // (byRes or sharedRes) tracks its kind. Caller holds b.mu.
 func (b *MemoryBackend) releaseFromIndexLocked(l *memLock) {

@@ -59,7 +59,7 @@ func TestRecordingAThreadEmits(t *testing.T) {
 	key := locks.ThreadsKey(user.Username)
 	for _, st := range steps {
 		before := rec.Count(key, locks.EventThreads)
-		o.recordThread([16]byte{st.guid}, raw)
+		o.recordThread([16]byte{st.guid}, raw, nil)
 		if got := rec.Count(key, locks.EventThreads) - before; got != map[bool]int{true: 1}[st.emits] {
 			t.Errorf("%s emitted %d, want emits=%v", st.name, got, st.emits)
 		}
@@ -93,7 +93,7 @@ func TestASaveDoesNotWaitForTheMerge(t *testing.T) {
 	raw := []byte("Message-ID: <a@x>\r\nSubject: s\r\n\r\n")
 	returned := make(chan struct{})
 	go func() {
-		a.recordThread([16]byte{1}, raw)
+		a.recordThread([16]byte{1}, raw, nil)
 		close(returned)
 	}()
 	<-started // the merge runs, held by the seam until the save is back
@@ -102,7 +102,7 @@ func TestASaveDoesNotWaitForTheMerge(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the save waited for the merge it triggered")
 	}
-	b.recordThread([16]byte{2}, raw)
+	b.recordThread([16]byte{2}, raw, nil)
 	close(release)
 	<-finished
 	select {
@@ -110,7 +110,7 @@ func TestASaveDoesNotWaitForTheMerge(t *testing.T) {
 		t.Error("a second merge ran while one was in flight")
 	default:
 	}
-	b.recordThread([16]byte{3}, raw)
+	b.recordThread([16]byte{3}, raw, nil)
 	<-started
 	<-finished
 	if _, err := os.Stat(threads.PathFor(b.user) + threads.BaseSuffix); err != nil {

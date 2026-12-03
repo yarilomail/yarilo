@@ -181,6 +181,16 @@ type Backend interface {
 	// exist anymore (expired or already released).
 	Release(ctx context.Context, lockID string) error
 
+	// AcquireEmit publishes evs, then tries the exclusive lock as Acquire
+	// does, in one exchange with the store: the events go out whatever the
+	// lock answers (#2787).
+	AcquireEmit(ctx context.Context, resource, owner, site string, ttl time.Duration, evs []Event) (lockID string, current Holder, err error)
+
+	// ReleaseEmit releases as Release does, then publishes evs, in one
+	// exchange with the store. The events go out even when the lock had
+	// already expired (ErrNotFound).
+	ReleaseEmit(ctx context.Context, lockID string, evs []Event) error
+
 	// Renew extends the TTL. Returns ErrExpired if the lock no longer exists.
 	Renew(ctx context.Context, lockID string, ttl time.Duration) error
 

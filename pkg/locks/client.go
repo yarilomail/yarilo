@@ -458,13 +458,28 @@ func isTransport(err error) bool {
 
 // Lock implements Locker.
 func (c *Client) Lock(ctx context.Context, resource, owner string, ttl time.Duration) (Lock, error) {
+	return c.lock(ctx, resource, owner, ttl, nil)
+}
+
+// LockEmit is Lock with ev published first, in the same request: the event
+// goes out whatever the lock answers, ErrBusy included (#2787).
+func (c *Client) LockEmit(ctx context.Context, resource, owner string, ttl time.Duration, ev Event) (Lock, error) {
+	return c.lock(ctx, resource, owner, ttl, &ev)
+}
+
+func (c *Client) lock(ctx context.Context, resource, owner string, ttl time.Duration, ev *Event) (Lock, error) {
 	owner = CheckOwner(owner)
 	ttlStr, err := formatTTL(ttl)
 	if err != nil {
 		return Lock{}, err
 	}
+	cmd := []string{cmdLock, resource, owner, ttlStr, CheckSite(ctx)}
+	if ev != nil {
+		cmd = append(cmd, ev.Resource, string(ev.Type), ev.Payload)
+		cmd[0] = cmdLockEmit
+	}
 	expires := time.Now().Add(ttl)
-	resp, gen, err := c.roundtripGen(ctx, cmdLock, resource, owner, ttlStr, CheckSite(ctx))
+	resp, gen, err := c.roundtripGen(ctx, cmd...)
 	if err != nil {
 		return Lock{}, err
 	}
@@ -534,8 +549,22 @@ func (c *Client) LockShared(ctx context.Context, resource, owner string, ttl tim
 // server answers: a release that fails is still given up, and the server ends
 // the lock by its TTL (#2509).
 func (c *Client) Unlock(ctx context.Context, lockID string) error {
+	return c.unlock(ctx, lockID, nil)
+}
+
+// UnlockEmit is Unlock with ev published after the release, in the same
+// request; it goes out even when the lock had expired (#2787).
+func (c *Client) UnlockEmit(ctx context.Context, lockID string, ev Event) error {
+	return c.unlock(ctx, lockID, &ev)
+}
+
+func (c *Client) unlock(ctx context.Context, lockID string, ev *Event) error {
 	c.dropHoldByID(lockID)
-	resp, err := c.roundtrip(ctx, cmdUnlock, lockID)
+	cmd := []string{cmdUnlock, lockID}
+	if ev != nil {
+		cmd = []string{cmdUnlockEmit, lockID, ev.Resource, string(ev.Type), ev.Payload}
+	}
+	resp, err := c.roundtrip(ctx, cmd...)
 	if err != nil {
 		return err
 	}
@@ -909,7 +938,34 @@ func WithLockWaiting(ctx context.Context, l Locker, resource, owner string, ttl,
 	return withLock(ctx, l, resource, owner, ttl, renewEvery, waitLimit, fn)
 }
 
+// EventCarrier is a Locker whose lock and release requests can carry an event
+// (#2787); the lock service's Client is one.
+type EventCarrier interface {
+	LockEmit(ctx context.Context, resource, owner string, ttl time.Duration, ev Event) (Lock, error)
+	UnlockEmit(ctx context.Context, lockID string, ev Event) error
+}
+
+var _ EventCarrier = (*Client)(nil)
+
+// WithLockEvents is WithLock carrying events: before, when not nil, is
+// published ahead of the lock in the same request, whatever the lock answers;
+// after, called once fn has run, names the event the release carries, or nil.
+// A Locker that is not an EventCarrier sends them as requests of their own,
+// in the same order.
+func WithLockEvents(ctx context.Context, l Locker, resource, owner string, ttl, renewEvery time.Duration, before *Event, after func() *Event, fn func(context.Context) error) error {
+	return withLockEvents(ctx, l, resource, owner, ttl, renewEvery, 0, before, after, fn)
+}
+
+// WithLockWaitingEvents is WithLockWaiting whose release carries after's event.
+func WithLockWaitingEvents(ctx context.Context, l Locker, resource, owner string, ttl, renewEvery, waitLimit time.Duration, after func() *Event, fn func(context.Context) error) error {
+	return withLockEvents(ctx, l, resource, owner, ttl, renewEvery, waitLimit, nil, after, fn)
+}
+
 func withLock(ctx context.Context, l Locker, resource, owner string, ttl, renewEvery, waitLimit time.Duration, fn func(context.Context) error) error {
+	return withLockEvents(ctx, l, resource, owner, ttl, renewEvery, waitLimit, nil, nil, fn)
+}
+
+func withLockEvents(ctx context.Context, l Locker, resource, owner string, ttl, renewEvery, waitLimit time.Duration, before *Event, after func() *Event, fn func(context.Context) error) error {
 	if renewEvery <= 0 || renewEvery >= ttl {
 		return fmt.Errorf("locks/withlock: renewEvery %v must be in (0, ttl=%v)", renewEvery, ttl)
 	}
@@ -917,11 +973,20 @@ func withLock(ctx context.Context, l Locker, resource, owner string, ttl, renewE
 	_ = CheckSite(ctx)
 	var lock Lock
 	var err error
-	if waitLimit > 0 {
+	c, isClient := l.(*Client)
+	carrier, carries := l.(EventCarrier)
+	if before != nil && (waitLimit > 0 || !carries) {
+		_ = l.Emit(ctx, before.Resource, before.Type, before.Payload)
+		before = nil
+	}
+	switch {
+	case waitLimit > 0:
 		waitCtx, waitCancel := context.WithTimeout(ctx, waitLimit)
 		lock, err = Acquire(waitCtx, l, resource, owner, ttl)
 		waitCancel()
-	} else {
+	case before != nil:
+		lock, err = carrier.LockEmit(ctx, resource, owner, ttl, *before)
+	default:
 		lock, err = l.Lock(ctx, resource, owner, ttl)
 	}
 	if err != nil {
@@ -932,7 +997,7 @@ func withLock(ctx context.Context, l Locker, resource, owner string, ttl, renewE
 	// A service that restarted with fresh state grants the resource again at
 	// once; the hold ends when the client learns it, not at the next renew.
 	var lost <-chan struct{}
-	if c, ok := l.(*Client); ok {
+	if isClient {
 		lost = c.lostSince(lock.Generation)
 	}
 	renewErr := make(chan error, 1)
@@ -970,7 +1035,19 @@ func withLock(ctx context.Context, l Locker, resource, owner string, ttl, renewE
 	<-renewDone
 	// Try to release; ignore NotFound (TTL already reclaimed).
 	releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	_ = l.Unlock(releaseCtx, lock.ID)
+	var ev *Event
+	if after != nil {
+		ev = after()
+	}
+	switch {
+	case ev != nil && carries:
+		_ = carrier.UnlockEmit(releaseCtx, lock.ID, *ev)
+	case ev != nil:
+		_ = l.Unlock(releaseCtx, lock.ID)
+		_ = l.Emit(releaseCtx, ev.Resource, ev.Type, ev.Payload)
+	default:
+		_ = l.Unlock(releaseCtx, lock.ID)
+	}
 	releaseCancel()
 	select {
 	case rerr := <-renewErr:
