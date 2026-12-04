@@ -2001,7 +2001,7 @@ func (m *Membership) applyEnvelope(kind string, payload []string, origin string,
 		if m.srv.backendRemoved(hostIP(payload[1])) {
 			return // a placement on a backend that left (#2255)
 		}
-		if from := m.srv.domainDir.Merge(domain, payload[1], seq, payload[3]); from != "" {
+		if from := m.srv.domainDir.Merge(domain, payload[1], seq, payload[3], origin); from != "" {
 			m.srv.kickDomainSessions(domain, from)
 		}
 	case "USER-KICKED":

@@ -6,8 +6,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // apiDomainMove places a domain on another backend of its tag and ends its
@@ -52,4 +54,24 @@ func (s *Server) apiDomainMove(w http.ResponseWriter, r *http.Request) {
 	slog.Info("director API: moving a domain", "domain", domain, "from", cur.Host, "to", toHost)
 	s.moveDomain(domain, cur.Host, toHost)
 	apiJSON(w, map[string]string{"status": "ok", "from": cur.Host, "to": toHost, "moved": "true"})
+}
+
+// apiDomainList answers with this director's live domain placements and the
+// director that answered, since each director holds its own copy (#2822).
+func (s *Server) apiDomainList(w http.ResponseWriter, _ *http.Request) {
+	type entry struct {
+		Domain    string `json:"domain"`
+		Backend   string `json:"backend"`
+		ExpiresIn int64  `json:"expires_in_s"`
+		Seq       uint64 `json:"seq"`
+		By        string `json:"by"`
+	}
+	now := time.Now()
+	list := s.domainDir.List()
+	out := make([]entry, len(list))
+	for i, e := range list {
+		out[i] = entry{e.Domain, e.Host, int64(e.ExpiresAt.Sub(now).Seconds()), e.AssignSeq, e.AssignBy}
+	}
+	name, _ := os.Hostname()
+	apiJSON(w, map[string]any{"director": name, "address": s.membership.self.String(), "domains": out})
 }
