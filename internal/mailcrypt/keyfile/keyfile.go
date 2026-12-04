@@ -1,0 +1,277 @@
+// Package keyfile reads and writes MAILCRYPT's key files (§14.2): a folder's
+// keys in the folder's own directory, beside its mail, and the user's key in
+// the account's store root. Every private key in them is wrapped: a folder key
+// to the user's key, the user key to the server key. Nothing here takes a
+// lock; the caller holds the owner's thread lock for every rewrite (§14.3).
+package keyfile
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+
+	"filippo.io/age"
+)
+
+const (
+	// FolderFile holds a folder's keys, in the folder's directory.
+	FolderFile = "yarilo-crypt-keys"
+	// UserFile holds the user's key, in the account's store root.
+	UserFile = "yarilo-crypt-user"
+)
+
+// Key types (§14.1, storage.mail_crypt.key_type).
+const (
+	X25519 = "x25519"
+	Hybrid = "hybrid"
+)
+
+// Folder is the content of FolderFile.
+type Folder struct {
+	Version int `json:"v"`
+	// Active is the key new mail of the folder is sealed to.
+	Active string      `json:"active"`
+	Keys   []FolderKey `json:"keys"`
+}
+
+// FolderKey is one key of a folder: its public half, and its private half
+// wrapped to the user's key.
+type FolderKey struct {
+	ID      string `json:"id"`
+	Public  string `json:"public"`
+	Private string `json:"private"`
+}
+
+// User is the content of UserFile.
+type User struct {
+	Version int `json:"v"`
+	// Protection says what wraps Private: "server" (the server key); under
+	// "none" Private is empty, the key being kept off the mail volume.
+	Protection string `json:"protection"`
+	Public     string `json:"public"`
+	Private    string `json:"private,omitempty"`
+}
+
+// ActiveKey is the key new mail is sealed to, nil when there is none.
+func (f *Folder) ActiveKey() *FolderKey {
+	if f == nil {
+		return nil
+	}
+	for i := range f.Keys {
+		if f.Keys[i].ID == f.Active {
+			return &f.Keys[i]
+		}
+	}
+	return nil
+}
+
+// Recipient is the key's public half.
+func (k *FolderKey) Recipient() (age.Recipient, error) { return parseRecipient(k.Public) }
+
+// Identity unwraps the key's private half with the user's key.
+func (k *FolderKey) Identity(user age.Identity) (age.Identity, error) {
+	return unwrapIdentity(k.Private, user)
+}
+
+// NewIdentity makes a key of keyType, the identity and its recipient string.
+func NewIdentity(keyType string) (age.Identity, string, error) {
+	switch keyType {
+	case X25519, "":
+		id, err := age.GenerateX25519Identity()
+		if err != nil {
+			return nil, "", err
+		}
+		return id, id.Recipient().String(), nil
+	case Hybrid:
+		id, err := age.GenerateHybridIdentity()
+		if err != nil {
+			return nil, "", err
+		}
+		return id, id.Recipient().String(), nil
+	}
+	return nil, "", fmt.Errorf("keyfile: key type %q is neither x25519 nor hybrid", keyType)
+}
+
+// NewFolderKey makes a folder key of keyType with its private half wrapped to
+// the user's key, and returns its identity for the caller's cache.
+func NewFolderKey(keyType string, user age.Recipient) (FolderKey, age.Identity, error) {
+	id, pub, err := NewIdentity(keyType)
+	if err != nil {
+		return FolderKey{}, nil, err
+	}
+	priv, err := WrapIdentity(id, user)
+	if err != nil {
+		return FolderKey{}, nil, err
+	}
+	var raw [8]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return FolderKey{}, nil, err
+	}
+	return FolderKey{ID: hex.EncodeToString(raw[:]), Public: pub, Private: priv}, id, nil
+}
+
+// WrapIdentity seals an identity's text form to to, base64 for the JSON.
+func WrapIdentity(id age.Identity, to age.Recipient) (string, error) {
+	s, ok := id.(fmt.Stringer)
+	if !ok {
+		return "", fmt.Errorf("keyfile: identity %T has no text form", id)
+	}
+	var buf bytes.Buffer
+	w, err := age.Encrypt(&buf, to)
+	if err != nil {
+		return "", err
+	}
+	if _, err := io.WriteString(w, s.String()); err != nil {
+		return "", err
+	}
+	if err := w.Close(); err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(buf.Bytes()), nil
+}
+
+func unwrapIdentity(wrapped string, with age.Identity) (age.Identity, error) {
+	raw, err := base64.StdEncoding.DecodeString(wrapped)
+	if err != nil {
+		return nil, fmt.Errorf("keyfile: wrapped key: %w", err)
+	}
+	r, err := age.Decrypt(bytes.NewReader(raw), with)
+	if err != nil {
+		return nil, fmt.Errorf("keyfile: unwrap: %w", err)
+	}
+	text, err := io.ReadAll(r)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := age.ParseIdentities(bytes.NewReader(text))
+	if err != nil || len(ids) != 1 {
+		return nil, fmt.Errorf("keyfile: unwrapped key does not parse")
+	}
+	return ids[0], nil
+}
+
+func parseRecipient(s string) (age.Recipient, error) {
+	rs, err := age.ParseRecipients(bytes.NewReader([]byte(s)))
+	if err != nil || len(rs) != 1 {
+		return nil, fmt.Errorf("keyfile: public key %q does not parse", s)
+	}
+	return rs[0], nil
+}
+
+// UserRecipient is the user key's public half.
+func (u *User) Recipient() (age.Recipient, error) { return parseRecipient(u.Public) }
+
+// Identity unwraps the user key with the server key (protection "server").
+func (u *User) Identity(server []age.Identity) (age.Identity, error) {
+	if u.Protection != "server" {
+		return nil, fmt.Errorf("keyfile: user key protection %q is not unwrapped by the server key", u.Protection)
+	}
+	raw, err := base64.StdEncoding.DecodeString(u.Private)
+	if err != nil {
+		return nil, fmt.Errorf("keyfile: wrapped user key: %w", err)
+	}
+	r, err := age.Decrypt(bytes.NewReader(raw), server...)
+	if err != nil {
+		return nil, fmt.Errorf("keyfile: unwrap user key: %w", err)
+	}
+	text, err := io.ReadAll(r)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := age.ParseIdentities(bytes.NewReader(text))
+	if err != nil || len(ids) != 1 {
+		return nil, errors.New("keyfile: unwrapped user key does not parse")
+	}
+	return ids[0], nil
+}
+
+// ReadFolder reads dir's FolderFile; a folder without one answers nil.
+func ReadFolder(dir string) (*Folder, error) {
+	var f Folder
+	ok, err := readJSON(filepath.Join(dir, FolderFile), &f)
+	if !ok || err != nil {
+		return nil, err
+	}
+	return &f, nil
+}
+
+// ReadUser reads root's UserFile; an account without one answers nil.
+func ReadUser(root string) (*User, error) {
+	var u User
+	ok, err := readJSON(filepath.Join(root, UserFile), &u)
+	if !ok || err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+// WriteFolder replaces dir's FolderFile durably.
+func WriteFolder(dir string, f *Folder) error {
+	f.Version = 1
+	return writeJSON(dir, FolderFile, f)
+}
+
+// WriteUser replaces root's UserFile durably.
+func WriteUser(root string, u *User) error {
+	u.Version = 1
+	return writeJSON(root, UserFile, u)
+}
+
+func readJSON(path string, v any) (bool, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := json.Unmarshal(data, v); err != nil {
+		return false, fmt.Errorf("keyfile: %s: %w", path, err)
+	}
+	return true, nil
+}
+
+// writeJSON is the durability order of §14.3: write aside, fsync, rename into
+// place, fsync the directory. A key the caller then seals to is on disk
+// before the first body sealed to it.
+func writeJSON(dir, name string, v any) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, "."+name+".*")
+	if err != nil {
+		return err
+	}
+	clean := func(e error) error {
+		_ = tmp.Close()
+		_ = os.Remove(tmp.Name())
+		return e
+	}
+	if _, err := tmp.Write(data); err != nil {
+		return clean(err)
+	}
+	if err := tmp.Sync(); err != nil {
+		return clean(err)
+	}
+	if err := tmp.Close(); err != nil {
+		return clean(err)
+	}
+	if err := os.Rename(tmp.Name(), filepath.Join(dir, name)); err != nil {
+		_ = os.Remove(tmp.Name())
+		return err
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
