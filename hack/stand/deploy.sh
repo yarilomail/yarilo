@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # The stand's one rollout step, sourced by every script that deploys a tag.
 #
 #   stand_deploy <out-dir> <tag> <chart-dir> [helm args...]

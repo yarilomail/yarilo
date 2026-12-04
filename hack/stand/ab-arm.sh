@@ -394,7 +394,7 @@ if ! [ -s "$OUT/image-$ARM.txt" ]; then
   echo "ab-arm: no backend reported a running image" >&2
   exit 1
 fi
-wrong=$(grep -v ":$TAG[[:space:]]" "$OUT/image-$ARM.txt" | grep -v ":$TAG$" || true)
+wrong=$(grep -v ":${TAG}[[:space:]]" "$OUT/image-$ARM.txt" | grep -v ":$TAG$" || true)
 if [ -n "$wrong" ]; then
   echo "ab-arm: not every backend runs $TAG:" >&2
   printf '%s\n' "$wrong" >&2
