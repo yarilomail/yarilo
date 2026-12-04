@@ -63,7 +63,9 @@ Commands:
         a tag proves only "was once here", not "is lost").
         After a lost index volume, which takes the map with it, it is
         the run that files the mail back: records the map lost are
-        entered again and re-filed by their tag.
+        entered again and re-filed by their tag. Those folders take a
+        new UIDVALIDITY: their UIDs went with the index, so clients
+        resynchronise them.
 
   rebuild-guid-store <user> [--namespace NS]
         Write the per-user GUID store (yarilo.guid.index) from the folder

@@ -35,8 +35,8 @@ const (
 	intentOpen openIntent = iota
 	intentCreate
 	// intentRebuild is the storage-wide rebuild's open: a lost index is
-	// taken as empty, with the folder's known UIDVALIDITY, since the rebuild
-	// files its records back.
+	// taken as empty, under a new UIDVALIDITY, since the rebuild files its
+	// records back under new UIDs.
 	intentRebuild
 )
 
@@ -282,10 +282,15 @@ func (u *userIndex) loadOrInitMissing(fs *folderState, uidValidity uint32) error
 			case converted:
 				return nil
 			}
-			if fs.intent != intentRebuild {
-				if err := u.refuseIfIndexLost(fs); err != nil {
-					return err
-				}
+			if fs.intent == intentRebuild {
+				// The UIDs went with the index: the records filed back get new
+				// ones, so the folder must look new to a client that cached the
+				// old ones (RFC 3501 §2.3.1.1). Recorded for the next loss.
+				v := u.newFolderUIDValidity(fs.folder, uint32(time.Now().Unix()))
+				return fs.createFresh(v, u.newFolderGUID(), false)
+			}
+			if err := u.refuseIfIndexLost(fs); err != nil {
+				return err
 			}
 			// Known to the identity record, the folder had an index that is
 			// gone: not a first open.

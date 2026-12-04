@@ -135,8 +135,10 @@ func (u *userMailbox) RebuildStorage(box mailbox.Box, idx mailbox.UserIndex, res
 		// Phase 1: reset each folder to the records whose map_uid is still on
 		// disk. A folder whose index is lost opens empty here: a session's open
 		// refuses it, naming this rebuild as the remedy (#2827).
+		// Only under restore-orphans: without it nothing would be filed back,
+		// and an empty folder would stand where the refusal stood.
 		open := box.Folder
-		if lo, ok := idx.(mailbox.LostIndexOpener); ok {
+		if lo, ok := idx.(mailbox.LostIndexOpener); ok && restoreOrphans {
 			open = func(name string, _ uint32) (*mailbox.Folder, error) { return lo.OpenFolderForRebuild(name) }
 		}
 		for _, fe := range folders {
