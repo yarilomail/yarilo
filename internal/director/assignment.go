@@ -2,6 +2,7 @@ package director
 
 import (
 	"fmt"
+	"log/slog"
 	"net"
 	"sort"
 	"strconv"
@@ -200,9 +201,10 @@ func (s *Server) pickBackend(user, tag, reqProto string) *ring.Backend {
 	return &best
 }
 
-// recordDomain writes and propagates a domain's placement, and only when it
-// moved or is new: every login of a placed domain would otherwise originate a
-// ring update saying what the ring already knows.
+// recordDomain writes and propagates a domain's placement when it is new or
+// moved. A placement that stands is kept: extended here, and spread again
+// when the ring last heard it half an expiry ago, so the peers keep a domain
+// that is used only through this director (#2822).
 func (s *Server) recordDomain(user, addr string) {
 	if s.assignmentPolicy() != policyDomain {
 		return
@@ -211,13 +213,27 @@ func (s *Server) recordDomain(user, addr string) {
 	if domain == "" {
 		return
 	}
-	if e := s.domainDir.Get(domain); e != nil && e.Host == addr {
-		s.domainDir.Touch(domain)
+	if s.keepDomain(domain, addr) {
 		return
 	}
 	seq, by := s.domainDir.Set(domain, addr)
 	s.membership.originate("DOMAIN-ASSIGN", fmt.Sprintf("%s\t%s\t%d\t%s",
 		proto.TabEscape(domain), addr, seq, by))
+}
+
+// keepDomain extends the domain's placement on addr, spreading it again when
+// it is due; false when the domain is not placed there.
+func (s *Server) keepDomain(domain, addr string) bool {
+	e, respread := s.domainDir.Keep(domain, addr)
+	if e == nil {
+		return false
+	}
+	if respread {
+		slog.Debug("director: domain placement spread again", "domain", domain, "backend", addr)
+		s.membership.originate("DOMAIN-ASSIGN", fmt.Sprintf("%s\t%s\t%d\t%s",
+			proto.TabEscape(domain), addr, e.AssignSeq, e.AssignBy))
+	}
+	return true
 }
 
 // assignAndPin resolves an UNPINNED user via the policy, records the pin, and

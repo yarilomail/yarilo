@@ -1,7 +1,9 @@
 package director
 
 import (
+	"log/slog"
 	"net"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +18,11 @@ type DomainEntry struct {
 	ExpiresAt time.Time
 	AssignSeq uint64
 	AssignBy  string
+	// spreadAt is when the ring last heard this placement from anyone: set by
+	// a local placement, a merge and a re-spread. A director re-spreads a
+	// placement in use once it is half an expiry old, so every peer keeps it
+	// while any director sees the domain used (#2822).
+	spreadAt time.Time
 }
 
 func (e *DomainEntry) newer(o *DomainEntry) bool {
@@ -79,7 +86,7 @@ func (d *DomainDir) Get(domain string) *DomainEntry {
 		return nil
 	}
 	if time.Now().After(e.ExpiresAt) {
-		d.dropLocked(domain, e)
+		d.dropLocked(domain, e, "expired")
 		return nil
 	}
 	return e
@@ -94,37 +101,58 @@ func (d *DomainDir) Set(domain, host string) (seq uint64, by string) {
 	if cur := d.byName[domain]; cur != nil {
 		d.releaseLocked(cur.Host)
 	}
+	now := time.Now()
 	e := &DomainEntry{
 		Domain:    domain,
 		Host:      host,
-		ExpiresAt: time.Now().Add(d.expire),
+		ExpiresAt: now.Add(d.expire),
 		AssignSeq: d.tick(),
 		AssignBy:  d.self,
+		spreadAt:  now,
 	}
 	d.byName[domain] = e
 	d.creditLocked(host)
+	slog.Debug("director: domain placed", "domain", domain, "backend", host, "seq", e.AssignSeq)
 	return e.AssignSeq, e.AssignBy
 }
 
 // Merge applies a placement that arrived from a peer, under the same order.
 // Returns the previous host when the merge moved the domain, so the caller
 // kicks the sessions it left behind.
-func (d *DomainDir) Merge(domain, host string, seq uint64, by string) (movedFrom string) {
+//
+// The same placement again (a re-spread) extends the entry's life. An expired
+// entry is gone, so it neither blocks the placement that arrives nor moves it.
+// from is the peer the line came from, for the log.
+func (d *DomainDir) Merge(domain, host string, seq uint64, by, from string) (movedFrom string) {
 	d.observe(seq)
 	domain = strings.ToLower(domain)
+	now := time.Now()
 	incoming := &DomainEntry{
 		Domain:    domain,
 		Host:      host,
-		ExpiresAt: time.Now().Add(d.expire),
+		ExpiresAt: now.Add(d.expire),
 		AssignSeq: seq,
 		AssignBy:  by,
+		spreadAt:  now,
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	cur := d.byName[domain]
-	if cur != nil && !incoming.newer(cur) {
+	if cur != nil && now.After(cur.ExpiresAt) {
+		d.dropLocked(domain, cur, "expired")
+		cur = nil
+	}
+	if cur != nil && cur.AssignSeq == seq && cur.AssignBy == by {
+		cur.ExpiresAt, cur.spreadAt = incoming.ExpiresAt, now
+		slog.Debug("director: domain placement renewed by a peer", "domain", domain, "backend", host, "peer", from)
 		return ""
 	}
+	if cur != nil && !incoming.newer(cur) {
+		slog.Debug("director: domain placement from a peer is older, kept ours", "domain", domain,
+			"backend", host, "ours", cur.Host, "peer", from)
+		return ""
+	}
+	slog.Debug("director: domain placement taken from a peer", "domain", domain, "backend", host, "seq", seq, "peer", from)
 	old := ""
 	if cur != nil {
 		d.releaseLocked(cur.Host)
@@ -151,13 +179,56 @@ func (d *DomainDir) Touch(domain string) bool {
 	return true
 }
 
+// Keep extends a live placement on host and reports whether it is due to be
+// spread again: the ring last heard it half an expiry ago or more. It returns
+// nil when the domain is not placed, or is placed on another host.
+func (d *DomainDir) Keep(domain, host string) (e *DomainEntry, respread bool) {
+	domain = strings.ToLower(domain)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	cur := d.byName[domain]
+	now := time.Now()
+	if cur == nil {
+		return nil, false
+	}
+	if now.After(cur.ExpiresAt) {
+		d.dropLocked(domain, cur, "expired")
+		return nil, false
+	}
+	if cur.Host != host {
+		return nil, false
+	}
+	cur.ExpiresAt = now.Add(d.expire)
+	if now.Sub(cur.spreadAt) >= d.expire/2 {
+		cur.spreadAt = now
+		respread = true
+	}
+	out := *cur
+	return &out, respread
+}
+
+// List is every live placement, sorted by domain.
+func (d *DomainDir) List() []DomainEntry {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	now := time.Now()
+	out := make([]DomainEntry, 0, len(d.byName))
+	for _, e := range d.byName {
+		if now.Before(e.ExpiresAt) {
+			out = append(out, *e)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Domain < out[j].Domain })
+	return out
+}
+
 // Delete forgets a domain and releases its credit.
 func (d *DomainDir) Delete(domain string) {
 	domain = strings.ToLower(domain)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if e := d.byName[domain]; e != nil {
-		d.dropLocked(domain, e)
+		d.dropLocked(domain, e, "its backend left")
 	}
 }
 
@@ -169,7 +240,7 @@ func (d *DomainDir) DeleteByBackend(ip string) int {
 	n := 0
 	for name, e := range d.byName {
 		if hostIP(e.Host) == ip {
-			d.dropLocked(name, e)
+			d.dropLocked(name, e, "its backend was removed")
 			n++
 		}
 	}
@@ -223,9 +294,10 @@ func (d *DomainDir) releaseLocked(host string) {
 	}
 }
 
-func (d *DomainDir) dropLocked(domain string, e *DomainEntry) {
+func (d *DomainDir) dropLocked(domain string, e *DomainEntry, why string) {
 	d.releaseLocked(e.Host)
 	delete(d.byName, domain)
+	slog.Debug("director: domain placement dropped", "domain", domain, "backend", e.Host, "why", why)
 }
 
 // hostIP is the address half of "ip:port"; the session counts are keyed by it.

@@ -11,6 +11,35 @@ import (
 )
 
 // humanBackends renders a {"backends":[...]} response as an aligned table.
+// humanDomains prints one director's placements under the name of the
+// director that answered: each holds its own copy (#2822).
+func humanDomains(data []byte) error {
+	var r struct {
+		Director string `json:"director"`
+		Address  string `json:"address"`
+		Domains  []struct {
+			Domain    string `json:"domain"`
+			Backend   string `json:"backend"`
+			ExpiresIn int64  `json:"expires_in_s"`
+			Seq       uint64 `json:"seq"`
+			By        string `json:"by"`
+		} `json:"domains"`
+	}
+	if err := json.Unmarshal(data, &r); err != nil {
+		return err
+	}
+	fmt.Printf("director %s (%s)\n", r.Director, r.Address)
+	if len(r.Domains) == 0 {
+		fmt.Println("no domains placed")
+		return nil
+	}
+	fmt.Printf("%-32s %-24s %-10s %s\n", "DOMAIN", "BACKEND", "EXPIRES", "PLACED BY")
+	for _, d := range r.Domains {
+		fmt.Printf("%-32s %-24s %-10s %s #%d\n", d.Domain, d.Backend, fmt.Sprintf("%ds", d.ExpiresIn), d.By, d.Seq)
+	}
+	return nil
+}
+
 func humanBackends(data []byte) error {
 	var r struct {
 		Backends []struct {
@@ -346,8 +375,12 @@ func dispatchDomains(args []string) error {
 		printDomainsUsage()
 		return nil
 	}
+	if args[0] == "list" {
+		data, err := apiGet("/api/director/domains")
+		return printOutput(data, err, humanDomains)
+	}
 	if args[0] != "move" {
-		return fmt.Errorf("unknown domains command %q - available: move", args[0])
+		return fmt.Errorf("unknown domains command %q - available: list, move", args[0])
 	}
 	if len(args) < 3 {
 		return fmt.Errorf("usage: director domains move <domain> <backend-ip>")
@@ -438,6 +471,7 @@ Commands:
 
   users move USER --backend IP:PORT   Force-move user to backend
   users kick USER                     Kick user (disconnect all sessions)
+  domains list                        This director's domain placements, and which director answered
   domains move DOMAIN BACKEND-IP      Move a domain to a backend of its tag (assignment_policy: domain)
 
   ring status                         Ring topology of the queried replica: neighbors, link state, seq
@@ -469,6 +503,7 @@ func printUsersUsage() {
 func printDomainsUsage() {
 	fmt.Println(`yarctl director domains <command>
 
+  list                                This director's domain placements, and which director answered
   move DOMAIN BACKEND-IP              Move a domain to a backend of its tag (assignment_policy: domain)`)
 }
 
