@@ -537,7 +537,16 @@ func (u *userMailbox) SaveReceived(folder string, r io.Reader, _ uint32, _ int64
 		return "", 0, noGUID, fmt.Errorf("mdbox/save: folder key: %w", err)
 	}
 	var stored bytes.Buffer
-	if err := view.Seal(&stored, bytes.NewReader(body)); err != nil {
+	// A body sealed for this folder already (a re-wrapped header, §14.5) is
+	// kept as it is when its plaintext is the CRLF form stored here; one with
+	// bare LFs is sealed again from the normalized body.
+	sealErr := error(nil)
+	if sb := mailcrypt.SealedOf(r); sb != nil && sb.LFNoCR == 0 && sb.Size == int64(len(body)) {
+		sealErr = view.WriteSealed(&stored, sb)
+	} else {
+		sealErr = view.Seal(&stored, bytes.NewReader(body))
+	}
+	if err := sealErr; err != nil {
 		return "", 0, noGUID, fmt.Errorf("mdbox/save: %w", err)
 	}
 	body = stored.Bytes()

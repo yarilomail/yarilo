@@ -54,6 +54,16 @@ type Layer struct {
 	// noKey is a folder view of a folder without a key yet: Seal refuses
 	// rather than write plaintext.
 	noKey bool
+	// base is the layer a view was taken from, nil for the layer itself.
+	base *Layer
+}
+
+// Base is the layer a view was taken from, the layer itself when it is one.
+func (l *Layer) Base() *Layer {
+	if l != nil && l.base != nil {
+		return l.base
+	}
+	return l
 }
 
 // New returns a Layer; a nil *Layer behaves as New(Options{}). The
@@ -78,6 +88,10 @@ func Keyless() *Layer { return &Layer{keyless: true} }
 func (l *Layer) ForDriver(driver string) *Layer {
 	return &Layer{o: l.opts(), driver: driver, keyless: l != nil && l.keyless, noKey: l != nil && l.noKey}
 }
+
+// HasKey reports whether a view can seal: false for a folder or user view
+// whose key is not made yet, and for the layer itself under folder keys.
+func (l *Layer) HasKey() bool { return l == nil || !l.noKey }
 
 // FolderKeys reports whether the layer seals each folder to its own key.
 func (l *Layer) FolderKeys() bool { return l != nil && l.o.Ring != nil }
@@ -124,7 +138,7 @@ func (l *Layer) ForUser(ref FolderRef) (*Layer, error) {
 	}
 	o := l.o
 	o.Recipients = nil
-	v := &Layer{driver: l.driver}
+	v := &Layer{driver: l.driver, base: l.Base()}
 	if rcpt == nil {
 		v.noKey = true
 	} else {
@@ -153,7 +167,7 @@ func (l *Layer) For(ref FolderRef) (*Layer, error) {
 	}
 	o := l.o
 	o.Recipients = nil
-	v := &Layer{driver: l.driver}
+	v := &Layer{driver: l.driver, base: l.Base()}
 	if k := f.ActiveKey(); k != nil {
 		r, err := k.Recipient()
 		if err != nil {

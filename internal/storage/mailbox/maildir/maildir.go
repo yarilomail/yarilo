@@ -1039,7 +1039,21 @@ func (u *userMailbox) Save(folder string, r io.Reader, uid uint32, _ int64, flag
 		os.Remove(tmpPath)
 		return "", 0, noGUID, fmt.Errorf("maildir: folder key: %w", err)
 	}
-	if err := view.Seal(f, io.TeeReader(r, sc)); err != nil {
+	var serr error
+	if sb := mailcrypt.SealedOf(r); sb != nil {
+		// Sealed for this folder already (a re-wrapped header, §14.5): the
+		// plaintext is counted for the sizes and the sealed bytes are kept.
+		if _, serr = io.Copy(io.Discard, io.TeeReader(r, sc)); serr == nil {
+			if int64(sc.phys) != sb.Size {
+				serr = fmt.Errorf("maildir: sealed body of %d bytes for a plaintext of %d", sb.Size, sc.phys)
+			} else {
+				serr = view.WriteSealed(f, sb)
+			}
+		}
+	} else {
+		serr = view.Seal(f, io.TeeReader(r, sc))
+	}
+	if err := serr; err != nil {
 		f.Close()
 		os.Remove(tmpPath)
 		if errors.Is(err, mailcrypt.ErrPlanted) {

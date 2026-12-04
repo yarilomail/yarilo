@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
+
 	"github.com/emersion/go-message"
 
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailops"
@@ -117,19 +119,56 @@ func (s *Server) importOne(ctx context.Context, h *userHandle, e importEmail) (m
 	if e.ReceivedAt != nil {
 		received = *e.ReceivedAt
 	}
-	return h.storeEmail(raw, targets, flags, custom, received)
+	from, sealed, err := s.uploadedSealed(ctx, h, e.BlobID)
+	if err != nil {
+		return nil, &jmapcore.SetError{Type: jmapcore.SetErrForbidden, Description: err.Error()}
+	}
+	return h.storeEmail(raw, targets, flags, custom, received, from, sealed)
+}
+
+// uploadedSealed is an uploaded blob's sealed bytes and the user's view that
+// opens them, under folder keys; nil otherwise, or for a blob that is not an
+// upload. An import re-wraps them into each folder (MAILCRYPT §14.5).
+func (s *Server) uploadedSealed(ctx context.Context, h *userHandle, blobID string) (*mailcrypt.Layer, []byte, error) {
+	up, ok := parseUploadID(blobID, s.uploadMax())
+	if !ok || !s.opts.Storage.Crypt.FolderKeys() {
+		return nil, nil, nil
+	}
+	st, err := h.uploads(s.opts.Storage.Locker, s.opts.UploadTTL, s.opts.Storage.Crypt)
+	if err != nil {
+		return nil, nil, err
+	}
+	sealed, err := st.sealed(ctx, up)
+	if err != nil || sealed == nil {
+		return nil, nil, err
+	}
+	return st.crypt, sealed, nil
 }
 
 // storeEmail saves raw into every target as one Email: the first save names
 // it, the rest keep its GUID (RFC 8474). It answers the created Email.
-func (h *userHandle) storeEmail(raw []byte, targets []importTarget, flags, custom []string, received time.Time) (map[string]any, *jmapcore.SetError) {
+//
+// Under folder keys, a blob sealed to the user's key (from, sealed) has its
+// header re-wrapped to each target folder's key, the payload as it is: a
+// message wrapped only to the user's key may not stay in a folder, where a
+// sharee could not open it (MAILCRYPT §14.5).
+func (h *userHandle) storeEmail(raw []byte, targets []importTarget, flags, custom []string, received time.Time,
+	from *mailcrypt.Layer, sealed []byte) (map[string]any, *jmapcore.SetError) {
 	var guid [16]byte
 	var size int64
 	for _, t := range targets {
-		saved, err := h.ops.Save(h.mbox, t.name, t.folder, mailops.SaveRequest{
+		req := mailops.SaveRequest{
 			Body: bytes.NewReader(raw), Size: int64(len(raw)), Flags: flags, Keywords: custom,
 			Received: received, GUID: guid,
-		})
+		}
+		if sealed != nil {
+			s, err := h.rewrapInto(t.name, from, sealed, raw)
+			if err != nil {
+				return nil, &jmapcore.SetError{Type: jmapcore.SetErrForbidden, Description: err.Error()}
+			}
+			req.Sealed = s
+		}
+		saved, err := h.ops.Save(h.mbox, t.name, t.folder, req)
 		var refused *mailops.RefusedError
 		switch {
 		case errors.As(err, &refused):
@@ -216,4 +255,21 @@ func (s *Server) readBlob(ctx context.Context, h *userHandle, blobID string) ([]
 		return nil, errNoBlob
 	}
 	return []byte(body), nil
+}
+
+// rewrapInto makes folder's key when it has none, then re-wraps sealed from
+// the user's view to the folder's.
+func (h *userHandle) rewrapInto(folder string, from *mailcrypt.Layer, sealed, raw []byte) (*mailcrypt.Sealed, error) {
+	if err := h.ops.EnsureFolderKey(h.mbox, folder); err != nil {
+		return nil, err
+	}
+	dir, ok := h.mbox.(interface{ CryptFolderDir(string) string })
+	if !ok {
+		return nil, errors.New("jmap: the store names no folder key directory")
+	}
+	to, err := from.Base().For(mailcrypt.FolderRef{User: h.info.Username, Root: storeRootOf(h.mbox), Dir: dir.CryptFolderDir(folder)})
+	if err != nil {
+		return nil, err
+	}
+	return mailcrypt.Rewrap(from, to, sealed, raw)
 }

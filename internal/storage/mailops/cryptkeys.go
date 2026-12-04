@@ -28,6 +28,12 @@ func (o *Ops) ensureFolderKey(box mailbox.Box, folder string) error {
 	return o.underKeyLock(box, func() error { return c.EnsureFolderKey(folder) })
 }
 
+// EnsureFolderKey makes folder's key now, for a caller that seals for the
+// folder itself before its save: a re-wrap into it (§14.5).
+func (o *Ops) EnsureFolderKey(box mailbox.Box, folder string) error {
+	return o.ensureFolderKey(box, folder)
+}
+
 // EnsureUserKey makes the account's own key, for what belongs to no folder
 // (JMAP uploads), under the owner's thread lock.
 func (o *Ops) EnsureUserKey(box mailbox.Box) error {
