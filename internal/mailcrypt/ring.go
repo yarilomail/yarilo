@@ -50,24 +50,15 @@ type RingOptions struct {
 	Store UserKeyStore
 }
 
-// userKeyTTL is how long an unwrapped user key is kept for other logins
-// (§14.6); a session holding one keeps its own copy.
-const userKeyTTL = 60 * time.Second
-
 // Ring holds folder keys: the key files as last read, by directory, and the
-// keys unwrapped from them. Safe for concurrent use.
+// keys unwrapped from them, each for ringCacheTTL and at most ringCacheSize
+// of each (§14.10). Safe for concurrent use.
 type Ring struct {
 	o RingOptions
 
 	mu      sync.Mutex
-	users   map[string]userEntry   // by store root
-	folders map[string]folderEntry // by folder directory
-}
-
-type userEntry struct {
-	id   age.Identity
-	at   time.Time
-	rcpt age.Recipient
+	users   *ringCache[age.Identity] // by store root
+	folders *ringCache[folderEntry]  // by folder directory
 }
 
 type folderEntry struct {
@@ -79,7 +70,12 @@ type folderEntry struct {
 
 // NewRing returns a ring for o.
 func NewRing(o RingOptions) *Ring {
-	return &Ring{o: o, users: map[string]userEntry{}, folders: map[string]folderEntry{}}
+	return newRingWith(o, ringCacheSize, ringCacheTTL, time.Now)
+}
+
+func newRingWith(o RingOptions, limit int, ttl time.Duration, now func() time.Time) *Ring {
+	return &Ring{o: o, users: newRingCache[age.Identity](limit, ttl, now),
+		folders: newRingCache[folderEntry](limit, ttl, now)}
 }
 
 // folder reads ref's key file, again only when its size or mtime moved.
@@ -87,7 +83,7 @@ func (r *Ring) folder(dir string) (*keyfile.Folder, error) {
 	st, err := os.Stat(filepath.Join(dir, keyfile.FolderFile))
 	if errors.Is(err, os.ErrNotExist) {
 		r.mu.Lock()
-		delete(r.folders, dir)
+		r.folders.remove(dir)
 		r.mu.Unlock()
 		return nil, nil
 	}
@@ -95,7 +91,7 @@ func (r *Ring) folder(dir string) (*keyfile.Folder, error) {
 		return nil, err
 	}
 	r.mu.Lock()
-	e, ok := r.folders[dir]
+	e, ok := r.folders.get(dir)
 	r.mu.Unlock()
 	if ok && e.mtime.Equal(st.ModTime()) && e.size == st.Size() {
 		return e.f, nil
@@ -105,7 +101,7 @@ func (r *Ring) folder(dir string) (*keyfile.Folder, error) {
 		return nil, err
 	}
 	r.mu.Lock()
-	r.folders[dir] = folderEntry{mtime: st.ModTime(), size: st.Size(), f: f, ids: map[string]age.Identity{}}
+	r.folders.put(dir, folderEntry{mtime: st.ModTime(), size: st.Size(), f: f, ids: map[string]age.Identity{}})
 	r.mu.Unlock()
 	return f, nil
 }
@@ -113,12 +109,12 @@ func (r *Ring) folder(dir string) (*keyfile.Folder, error) {
 // userIdentity unwraps the user's key, from the cache while it is fresh.
 func (r *Ring) userIdentity(ref FolderRef) (age.Identity, error) {
 	r.mu.Lock()
-	e, ok := r.users[ref.Root]
+	id, ok := r.users.get(ref.Root)
 	r.mu.Unlock()
-	if ok && time.Since(e.at) < userKeyTTL {
-		return e.id, nil
+	if ok {
+		return id, nil
 	}
-	id, rcpt, err := r.loadUser(ref)
+	id, _, err := r.loadUser(ref)
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +122,7 @@ func (r *Ring) userIdentity(ref FolderRef) (age.Identity, error) {
 		return nil, fmt.Errorf("mailcrypt: %s has no user key", ref.User)
 	}
 	r.mu.Lock()
-	r.users[ref.Root] = userEntry{id: id, rcpt: rcpt, at: time.Now()}
+	r.users.put(ref.Root, id)
 	r.mu.Unlock()
 	return id, nil
 }
@@ -195,7 +191,7 @@ func (r *Ring) EnsureFolderKey(ref FolderRef) error {
 	if err := keyfile.WriteFolder(ref.Dir, f); err != nil {
 		return err
 	}
-	metricFolderKeysMade.Inc()
+	metricKeysGenerated.WithLabelValues("folder").Inc()
 	return nil
 }
 
@@ -236,6 +232,7 @@ func (r *Ring) makeUser(ref FolderRef) (age.Recipient, error) {
 			return nil, err
 		}
 	}
+	metricKeysGenerated.WithLabelValues("user").Inc()
 	return recipientOf(id), nil
 }
 
@@ -252,14 +249,17 @@ func (r *Ring) folderIdentities(ref FolderRef, f *keyfile.Folder) ([]age.Identit
 	for i := range f.Keys {
 		k := &f.Keys[i]
 		r.mu.Lock()
-		id := r.folders[ref.Dir].ids[k.ID]
+		var id age.Identity
+		if e, ok := r.folders.get(ref.Dir); ok {
+			id = e.ids[k.ID]
+		}
 		r.mu.Unlock()
 		if id == nil {
 			if id, err = k.Identity(user); err != nil {
 				return nil, err
 			}
 			r.mu.Lock()
-			if e, ok := r.folders[ref.Dir]; ok {
+			if e, ok := r.folders.get(ref.Dir); ok {
 				e.ids[k.ID] = id
 			}
 			r.mu.Unlock()

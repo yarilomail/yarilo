@@ -3,14 +3,17 @@ package mailcrypt
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"filippo.io/age"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/keyfile"
 )
@@ -82,10 +85,18 @@ func TestFolderViews(t *testing.T) {
 			if err := v.Seal(io.Discard, strings.NewReader("x")); !errors.Is(err, ErrNoFolderKey) {
 				t.Fatalf("a keyless folder sealed: %v", err)
 			}
+			folders0 := testutil.ToFloat64(metricKeysGenerated.WithLabelValues("folder"))
+			users0 := testutil.ToFloat64(metricKeysGenerated.WithLabelValues("user"))
 			for _, ref := range []FolderRef{inbox, work, inbox} { // the second inbox call makes nothing
 				if err := base.EnsureFolderKey(ref); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if d := testutil.ToFloat64(metricKeysGenerated.WithLabelValues("folder")) - folders0; d != 2 {
+				t.Fatalf("%v folder keys counted, want 2", d)
+			}
+			if d := testutil.ToFloat64(metricKeysGenerated.WithLabelValues("user")) - users0; d != 1 {
+				t.Fatalf("%v user keys counted, want 1", d)
 			}
 			f, _ := keyfile.ReadFolder(inbox.Dir)
 			if f == nil || len(f.Keys) != 1 {
@@ -174,5 +185,59 @@ func TestTheBaseLayerRefusesUnderFolderKeys(t *testing.T) {
 	}
 	if got, err := openView(v, buf.Bytes()); err != nil || got != "upload" {
 		t.Fatalf("the upload does not open with the user's key: %q %v", got, err)
+	}
+}
+
+// The ring lets go of what it unwrapped: an entry is gone ringCacheTTL after
+// it was put, and neither map holds more than its bound, however many users
+// and folders pass through (§14.10).
+func TestTheRingLetsGo(t *testing.T) {
+	server, _ := age.GenerateX25519Identity()
+	now := time.Unix(1_800_000_000, 0)
+	const limit = 3
+	ring := newRingWith(RingOptions{KeyType: keyfile.X25519, UserKey: "server",
+		ServerRecipient: server.Recipient(), ServerIdentities: []age.Identity{server}},
+		limit, time.Minute, func() time.Time { return now })
+	l := New(Options{Ring: ring})
+
+	open := func(user string) FolderRef {
+		t.Helper()
+		root := t.TempDir()
+		ref := FolderRef{User: user, Root: root, Dir: filepath.Join(root, "INBOX")}
+		if err := l.EnsureFolderKey(ref); err != nil {
+			t.Fatal(err)
+		}
+		v, err := l.For(ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := openView(v, sealOpen(t, v, "m")); err != nil || got != "m" {
+			t.Fatalf("%s: %q %v", user, got, err)
+		}
+		return ref
+	}
+	first := open("u0@x")
+	for i := 1; i < 10; i++ {
+		open(fmt.Sprintf("u%d@x", i))
+		if ring.users.len() > limit || ring.folders.len() > limit {
+			t.Fatalf("after %d users the ring holds %d user keys and %d folders, bound %d",
+				i+1, ring.users.len(), ring.folders.len(), limit)
+		}
+	}
+	if _, ok := ring.users.get(first.Root); ok {
+		t.Fatal("the first user's key is still held past the bound")
+	}
+
+	last := open("late@x")
+	now = now.Add(time.Minute)
+	if _, ok := ring.users.get(last.Root); ok {
+		t.Fatal("a user key is held a minute after it was unwrapped")
+	}
+	if _, ok := ring.folders.get(last.Dir); ok {
+		t.Fatal("a folder's keys are held a minute after they were unwrapped")
+	}
+	open("next@x")
+	if n := ring.users.len(); n != 1 {
+		t.Fatalf("%d user keys held after the others expired, want the one just put", n)
 	}
 }
