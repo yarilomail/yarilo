@@ -77,7 +77,10 @@ func (c *keyCache) put(id [32]byte, key []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
-	if _, ok := c.entries[id]; ok {
+	// A fresh entry stays; an expired one is replaced, or every later read
+	// would unwrap again until something else pushed it out. Its order item
+	// is expired too, so the loop below drops it with what came before it.
+	if e, ok := c.entries[id]; ok && now.Before(e.expires) {
 		return
 	}
 	for len(c.order) > 0 {
