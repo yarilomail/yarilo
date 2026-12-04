@@ -103,4 +103,5 @@ for d in $(kube get pods -o name | grep director | grep -v ring); do
   p "ring status at ${d#pod/}: rc=$? saved ring-${d#pod/}.json"
 done
 p "valkey master at the end=$(master) (start $M0)"
+stand_round_end || p "round void: containerd restarted"
 p "done"

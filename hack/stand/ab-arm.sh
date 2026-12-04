@@ -981,4 +981,5 @@ awk -v asked="$asked" -v answered="$answered" '
 # What the next arm must find if it carries this state over.
 message_inventory > "$OUT/messages-last-arm.txt"
 echo "-- this arm ends on $(cat "$OUT/messages-last-arm.txt")" | tee "$OUT/messages-$ARM-end.txt"
+stand_round_end || exit 1
 echo "== arm $ARM done"
