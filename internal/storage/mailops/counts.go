@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
@@ -111,7 +112,7 @@ func (o *Ops) flushCountsNoWait() { o.flushCounts(false) }
 
 func (o *Ops) flushCounts(wait bool) {
 	if !o.own.empty() || o.Quota != nil && len(o.Quota.uncounted) > 0 {
-		if !o.underLockMode(o.box, wait, o.writeCounts) {
+		if !o.underLockMode(o.box, wait, countsFlush, o.writeCounts) {
 			o.stashOwn()
 		}
 	}
@@ -121,7 +122,7 @@ func (o *Ops) flushCounts(wait bool) {
 		if m.empty() {
 			continue
 		}
-		o.underLock(box, func() { dropMarks(o.cfg.Protocol, storeRoot(box), m) })
+		o.underLock(box, countsDrop, func() { dropMarks(o.cfg.Protocol, storeRoot(box), m) })
 	}
 }
 
@@ -162,17 +163,20 @@ func takePending(dir string) map[string]bool {
 
 // underLock runs fn under the thread lock of box's owner, waiting as a thread
 // record does; without a locker, as in a single process, it runs fn alone.
-func (o *Ops) underLock(box mailbox.Box, fn func()) { o.underLockMode(box, true, fn) }
+func (o *Ops) underLock(box mailbox.Box, caller string, fn func()) {
+	o.underLockMode(box, true, caller, fn)
+}
 
 // underLockMode is underLock with one try when wait is false; it reports
-// whether fn ran.
-func (o *Ops) underLockMode(box mailbox.Box, wait bool, fn func()) bool {
+// whether fn ran. The wait for the lock and fn under it are observed apart,
+// labelled by caller (#2823).
+func (o *Ops) underLockMode(box mailbox.Box, wait bool, caller string, fn func()) bool {
 	owner := ""
 	if box != nil {
 		owner = box.Username()
 	}
 	if o.cfg.Locker == nil || owner == "" {
-		fn()
+		timeCountsWrite(caller, fn)
 		return true
 	}
 	lockID := "counts"
@@ -181,8 +185,10 @@ func (o *Ops) underLockMode(box mailbox.Box, wait bool, fn func()) bool {
 	}
 	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), o.cfg.Protocol+"-counts"), threadLockTimeout)
 	defer cancel()
+	start := time.Now()
 	run := func(context.Context) error {
-		fn()
+		metricCountsWrite.WithLabelValues("lock_wait", caller).Observe(time.Since(start).Seconds())
+		timeCountsWrite(caller, fn)
 		return nil
 	}
 	var err error
@@ -317,6 +323,29 @@ func SummaryMismatches(box mailbox.Box) []string {
 		}
 	}
 	return out
+}
+
+// The callers of a summary write, as metricCountsWrite labels them.
+const (
+	countsFlush      = "flush"       // the session's marks, at a command's end
+	countsDrop       = "drop"        // marks on another owner's folders
+	countsThreadHold = "thread_hold" // a save's rows, inside its thread record
+)
+
+// metricCountsWrite is how long writing the folder count summary takes, by
+// part: the wait for the owner's thread lock, and the write under it (#2823).
+// A write inside a thread record's hold has no wait of its own.
+var metricCountsWrite = promauto.NewHistogramVec(prometheus.HistogramOpts{
+	Name:    "mailbox_folder_count_write_seconds",
+	Help:    "Folder count summary write: lock_wait for the owner's thread lock, write for the work under it; by caller.",
+	Buckets: prometheus.ExponentialBuckets(0.0001, 3, 12), // 0.1 ms … ~18 s
+}, []string{"part", "caller"})
+
+// timeCountsWrite runs fn and observes it as the write part.
+func timeCountsWrite(caller string, fn func()) {
+	start := time.Now()
+	fn()
+	metricCountsWrite.WithLabelValues("write", caller).Observe(time.Since(start).Seconds())
 }
 
 var metricCountsPending = promauto.NewCounter(prometheus.CounterOpts{
