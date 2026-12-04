@@ -40,6 +40,8 @@ type StateBackend interface {
 	// SessionDisconnect removes a session and frees its limit slot. Idempotent:
 	// a duplicate call must not drive the counter negative.
 	SessionDisconnect(id, user, ip string)
+	// SessionTTL is how long a session lives without a renewal.
+	SessionTTL() time.Duration
 	// SessionTouch renews a session's liveness. Returns false when the session
 	// is unknown (already reaped) so the caller can re-register.
 	SessionTouch(id string) (known bool)
@@ -263,6 +265,8 @@ func (b *memoryBackend) SessionDisconnect(id, user, ip string) {
 		all.Release(user, "")
 	}
 }
+
+func (b *memoryBackend) SessionTTL() time.Duration { return b.sessionTTL }
 
 func (b *memoryBackend) SessionTouch(id string) bool {
 	b.mu.Lock()
@@ -718,6 +722,8 @@ func (b *redisBackend) SessionDisconnect(id, user, ip string) {
 		redisErrors.WithLabelValues("disconnect").Inc()
 	}
 }
+
+func (b *redisBackend) SessionTTL() time.Duration { return b.sessionTTL }
 
 func (b *redisBackend) SessionTouch(id string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), redisOpTimeout)

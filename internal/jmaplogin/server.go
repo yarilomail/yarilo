@@ -89,6 +89,10 @@ type Options struct {
 type ConnAccountant interface {
 	ConnectLimits(id, user, ip, service string, l warden.UserLimits) error
 	Disconnect(id, user, ip, service string) error
+	// Heartbeat and SessionTTL keep an accounted connection's session alive
+	// for as long as the connection lives (#2820).
+	Heartbeat(id string) (known bool, err error)
+	SessionTTL() time.Duration
 }
 
 // Router resolves a user to the backend that owns their state.
@@ -138,6 +142,8 @@ type connState struct {
 	// never authenticated, and such a connection is never accounted: brute
 	// force on it is yarilo-auth's penalty to handle, not a connection count.
 	user string
+	// renewal keeps the session of user alive; nil while nothing is accounted.
+	renewal *warden.Renewal
 	// conn is what a kick closes.
 	conn net.Conn
 }
@@ -405,6 +411,8 @@ func (s *Server) account(st *connState, login Login, ip string) error {
 		st.id = newSessionID()
 	}
 	if st.user != "" {
+		st.renewal.Stop()
+		st.renewal = nil
 		if err := s.opts.Warden.Disconnect(st.id, st.user, st.ip, service); err != nil {
 			slog.Warn("jmap-login: warden disconnect failed", "user", st.user, "err", err)
 		}
@@ -423,6 +431,11 @@ func (s *Server) account(st *connState, login Login, ip string) error {
 		// A warden blip must not lock everyone out; the count is approximate
 		// until it recovers.
 		slog.Warn("jmap-login: warden unreachable, allowing", "user", username, "err", err)
+	default:
+		id, w := st.id, s.opts.Warden
+		st.renewal = warden.Renew(w.SessionTTL(),
+			func() (bool, error) { return w.Heartbeat(id) },
+			func() error { return w.ConnectLimits(id, username, ip, service, login.Limits) })
 	}
 	st.user = username
 	st.ip = ip
@@ -494,9 +507,11 @@ func (s *Server) releaseConn(st *connState) {
 		return
 	}
 	st.mu.Lock()
-	user, id, ip := st.user, st.id, st.ip
-	st.user = ""
+	user, id, ip, renewal := st.user, st.id, st.ip, st.renewal
+	st.user, st.renewal = "", nil
 	st.mu.Unlock()
+	// No renewal may follow the DISCONNECT, or it would outlive the session.
+	renewal.Stop()
 	if user == "" {
 		return
 	}

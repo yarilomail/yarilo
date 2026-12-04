@@ -215,6 +215,9 @@ type session struct {
 	wardenMu   sync.Mutex
 	wardenConn *warden.Conn
 	wardenErr  error // sticky dial failure
+	// renewals keep each recipient's session alive through a long
+	// transaction (#2820), by warden id; guarded by wardenMu.
+	renewals map[string]*warden.Renewal
 
 	// authCl is the yarilo-auth master client, dialled lazily.
 	authMu  sync.Mutex
@@ -432,10 +435,41 @@ func (s *session) wardenConnect(user string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("lmtplogin/warden: connect: %w", err)
 	}
+	if s.renewals == nil {
+		s.renewals = map[string]*warden.Renewal{}
+	}
+	// The first renewal comes a third of the TTL in, so a delivery that ends
+	// sooner pays only for a timer.
+	s.renewals[id] = warden.Renew(s.wardenConn.SessionTTL(),
+		func() (bool, error) {
+			return s.wardenCall(func(c *warden.Conn) (bool, error) { return c.Heartbeat(id) })
+		},
+		func() error {
+			_, err := s.wardenCall(func(c *warden.Conn) (bool, error) { return true, c.Connect(id, user, s.peerIP, "lmtp") })
+			return err
+		})
 	return id, nil
 }
 
+// wardenCall runs fn on the session's warden connection under wardenMu; the
+// connection serves one request at a time.
+func (s *session) wardenCall(fn func(*warden.Conn) (bool, error)) (bool, error) {
+	s.wardenMu.Lock()
+	defer s.wardenMu.Unlock()
+	if s.wardenConn == nil {
+		return false, errors.New("lmtplogin/warden: connection closed")
+	}
+	return fn(s.wardenConn)
+}
+
 func (s *session) wardenDisconnect(id, user string) {
+	s.wardenMu.Lock()
+	renewal := s.renewals[id]
+	delete(s.renewals, id)
+	s.wardenMu.Unlock()
+	// Stopped outside wardenMu, which a running renewal holds for its round
+	// trip; no renewal may follow the DISCONNECT.
+	renewal.Stop()
 	s.wardenMu.Lock()
 	defer s.wardenMu.Unlock()
 	if s.wardenConn == nil {

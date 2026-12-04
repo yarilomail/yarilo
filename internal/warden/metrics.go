@@ -117,6 +117,15 @@ var (
 		Name:      "reconcile_adjustments_total",
 		Help:      "Connection-counter leaks corrected by reconciliation.",
 	})
+
+	// renewals counts a login proxy's session renewals by result (#2820):
+	// reregistered is a session the warden had lost and took again.
+	renewals = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "yarilo",
+		Subsystem: "warden",
+		Name:      "session_renewals_total",
+		Help:      "Session renewals a login proxy sent, by result: ok, reregistered, reregister_failed, error.",
+	}, []string{"result"})
 )
 
 func observeRequest(verb, result string, start time.Time) {
