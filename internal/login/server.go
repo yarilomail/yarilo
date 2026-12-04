@@ -791,8 +791,8 @@ func (s *Server) handleConn(conn net.Conn) {
 			wardenStart := time.Now()
 			ap := s.wardenClient()
 			svc := wardenService(s.opts.Protocol)
-			cerr := ap.ConnectLimits(sessID, authUser, clientIP, svc, warden.UserLimits{
-				UserIP: authResult.MaxUserIPConnections, User: authResult.MaxUserConnections})
+			limits := warden.UserLimits{UserIP: authResult.MaxUserIPConnections, User: authResult.MaxUserConnections}
+			cerr := ap.ConnectLimits(sessID, authUser, clientIP, svc, limits)
 			s.observePhase(phaseWardenConnect, wardenStart)
 			switch {
 			case errors.Is(cerr, warden.ErrTooManyConns):
@@ -818,23 +818,19 @@ func (s *Server) handleConn(conn net.Conn) {
 						log.Debug("login: warden backend push", "err", berr)
 					}
 				}
-				hbCtx, hbCancel := context.WithCancel(context.Background())
-				hbDone := make(chan struct{})
-				go func() {
-					defer close(hbDone)
-					interval := warden.DefaultSessionTTL / 3
-					if err := ap.HeartbeatLoop(hbCtx, sessID, interval, nil); err != nil {
-						log.Debug("login: warden heartbeat loop", "err", err)
-					}
-				}()
-				// Only the registration is released; the pool outlives it. Held in
-				// a closure so either owner can run it exactly once (#896).
-				releaseWarden = func() {
-					hbCancel()
-					<-hbDone
-					if err := ap.Disconnect(sessID, authUser, clientIP, svc); err != nil {
-						log.Debug("login: warden disconnect", "err", err)
-					}
+			}
+			// Renewed whether or not the CONNECT got through: a session let in
+			// while the warden was unreachable is registered by its first
+			// renewal after the warden is back (#2820).
+			renewal := warden.Renew(ap.SessionTTL(),
+				func() (bool, error) { return ap.Heartbeat(sessID) },
+				func() error { return ap.ConnectLimits(sessID, authUser, clientIP, svc, limits) })
+			// Only the registration is released; the pool outlives it. Held in
+			// a closure so either owner can run it exactly once (#896).
+			releaseWarden = func() {
+				renewal.Stop()
+				if err := ap.Disconnect(sessID, authUser, clientIP, svc); err != nil {
+					log.Debug("login: warden disconnect", "err", err)
 				}
 			}
 		}
