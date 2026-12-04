@@ -1149,6 +1149,27 @@ func (u *userMailbox) StoreRoot() string { return u.home }
 // folder's directory, mailboxes/<name>, beside its dbox-Mails (MAILCRYPT §14.2).
 func (u *userMailbox) CryptFolderDir(folder string) string { return u.folderDir(folder) }
 
+// cryptRef names where folder's keys live, for the crypt layer.
+func (u *userMailbox) cryptRef(folder string) mailcrypt.FolderRef {
+	return mailcrypt.FolderRef{User: u.username, Root: u.StoreRoot(), Dir: u.CryptFolderDir(folder)}
+}
+
+// NeedsFolderKey reports, without a lock, that folder has no key yet under
+// keys: folder (MAILCRYPT §14.3).
+func (u *userMailbox) NeedsFolderKey(folder string) bool {
+	return u.b.crypt.NeedsFolderKey(u.cryptRef(folder))
+}
+
+// EnsureFolderKey makes folder's key; the caller holds the owner's thread lock.
+func (u *userMailbox) EnsureFolderKey(folder string) error {
+	return u.b.crypt.EnsureFolderKey(u.cryptRef(folder))
+}
+
+// EnsureUserKey makes the user's key; the caller holds the owner's thread lock.
+func (u *userMailbox) EnsureUserKey() error {
+	return u.b.crypt.EnsureUserKey(u.cryptRef("INBOX"))
+}
+
 // crypt is the crypt layer's view of the folder whose keys are in dir.
 func (u *userMailbox) crypt(dir string) (*mailcrypt.Layer, error) {
 	return u.b.crypt.For(mailcrypt.FolderRef{User: u.username, Root: u.StoreRoot(), Dir: dir})

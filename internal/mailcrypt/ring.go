@@ -171,6 +171,9 @@ func (r *Ring) EnsureFolderKey(ref FolderRef) error {
 	if f.ActiveKey() != nil {
 		return nil
 	}
+	if err := os.MkdirAll(ref.Dir, 0o700); err != nil {
+		return err
+	}
 	_, userRcpt, err := r.loadUser(ref)
 	if err != nil {
 		return err
@@ -194,6 +197,17 @@ func (r *Ring) EnsureFolderKey(ref FolderRef) error {
 	}
 	metricFolderKeysMade.Inc()
 	return nil
+}
+
+// EnsureUserKey makes the user's key when there is none; the caller holds the
+// owner's thread lock, so two first uses make one key.
+func (r *Ring) EnsureUserKey(ref FolderRef) error {
+	_, rcpt, err := r.loadUser(ref)
+	if err != nil || rcpt != nil {
+		return err
+	}
+	_, err = r.makeUser(ref)
+	return err
 }
 
 // makeUser makes the user's key and keeps it where user_key says.

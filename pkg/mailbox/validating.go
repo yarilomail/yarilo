@@ -223,6 +223,47 @@ func KeepsFlagsInNames(box UserMailbox) bool {
 	return false
 }
 
+// cryptKeys is what a store under keys: folder offers mailops (MAILCRYPT
+// §14.3).
+type cryptKeys interface {
+	NeedsFolderKey(folder string) bool
+	EnsureFolderKey(folder string) error
+	EnsureUserKey() error
+}
+
+// CryptFolderDir passes on where the store keeps a folder's keys.
+func (v *validatingUser) CryptFolderDir(folder string) string {
+	if c, ok := v.inner.(interface{ CryptFolderDir(string) string }); ok {
+		return c.CryptFolderDir(folder)
+	}
+	return ""
+}
+
+// NeedsFolderKey passes the store's answer on; a store without folder keys
+// needs none.
+func (v *validatingUser) NeedsFolderKey(folder string) bool {
+	if c, ok := v.inner.(cryptKeys); ok {
+		return c.NeedsFolderKey(folder)
+	}
+	return false
+}
+
+// EnsureFolderKey passes the call on.
+func (v *validatingUser) EnsureFolderKey(folder string) error {
+	if c, ok := v.inner.(cryptKeys); ok {
+		return c.EnsureFolderKey(folder)
+	}
+	return nil
+}
+
+// EnsureUserKey passes the call on.
+func (v *validatingUser) EnsureUserKey() error {
+	if c, ok := v.inner.(cryptKeys); ok {
+		return c.EnsureUserKey()
+	}
+	return nil
+}
+
 // StoreRoot passes the store's root on where it names one (#2812).
 func (v *validatingUser) StoreRoot() string {
 	if r, ok := v.inner.(interface{ StoreRoot() string }); ok {

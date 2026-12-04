@@ -144,3 +144,35 @@ func TestGlobalKeysViewIsTheLayer(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Under folder keys the layer itself never seals: a caller that skipped the
+// folder's view is refused rather than written plaintext.
+func TestTheBaseLayerRefusesUnderFolderKeys(t *testing.T) {
+	server, _ := age.GenerateX25519Identity()
+	l := New(Options{Ring: NewRing(RingOptions{UserKey: "server", ServerRecipient: server.Recipient(),
+		ServerIdentities: []age.Identity{server}})}).ForDriver("maildir")
+	if err := l.Seal(io.Discard, strings.NewReader("x")); !errors.Is(err, ErrNoFolderKey) {
+		t.Fatalf("seal on the layer itself: %v", err)
+	}
+	if err := l.Encrypt(io.Discard, strings.NewReader("x")); !errors.Is(err, ErrNoFolderKey) {
+		t.Fatalf("encrypt on the layer itself: %v", err)
+	}
+	ref := FolderRef{User: "u", Root: t.TempDir()}
+	if v, _ := l.ForUser(ref); v.Encrypt(io.Discard, strings.NewReader("x")) == nil {
+		t.Fatal("an upload sealed before the user had a key")
+	}
+	if err := l.EnsureUserKey(ref); err != nil {
+		t.Fatal(err)
+	}
+	v, err := l.ForUser(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := v.Encrypt(&buf, strings.NewReader("upload")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := openView(v, buf.Bytes()); err != nil || got != "upload" {
+		t.Fatalf("the upload does not open with the user's key: %q %v", got, err)
+	}
+}

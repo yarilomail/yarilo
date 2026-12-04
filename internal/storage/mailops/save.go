@@ -71,6 +71,10 @@ func (o *Ops) Save(box mailbox.Box, folder string, f *mailbox.Folder, req SaveRe
 			return Saved{}, fmt.Errorf("mailops/save open: %w", err)
 		}
 	}
+	// Under keys: folder the folder's key exists before the body is sealed.
+	if err := o.ensureFolderKey(box, folder); err != nil {
+		return Saved{Folder: f}, fmt.Errorf("mailops/save: %w", err)
+	}
 	tSave := time.Now()
 	// The store copies to EOF without checking the count, so a short body
 	// would be kept truncated and answered as stored (#1129).
