@@ -26,8 +26,13 @@ tmpSizeLimit: "320Mi"
 ## while rotating); reference-format PEM keys under any other name, listed in
 ## storage.mail_crypt.reference_keys. Empty mounts nothing. Create it with ESO
 ## from Vault, as the other keys.
+## userKeySecretName: the server key pair that wraps the user keys under
+## keys: folder with user_key: server, an existing Secret mounted read-only at
+## /etc/yarilo/mail-crypt-server in the same containers. Keys "public" and
+## "private" (one identity per line while rotating). Empty mounts nothing.
 mailCrypt:
   secretName: ""
+  userKeySecretName: ""
 
 image:
   ## Docker Hub keeps every release tag; GHCR is the pruned CI working set, and
