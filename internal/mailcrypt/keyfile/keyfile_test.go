@@ -97,7 +97,11 @@ func TestKeyFilesMissingAndNoLeftovers(t *testing.T) {
 // next rewrite; its name has no leading dot, which maildir would take for a
 // subfolder, and IsKeyFile knows it.
 func TestALeftoverTempFileGoesAtTheNextRewrite(t *testing.T) {
-	dir := t.TempDir()
+	// A folder name a glob would read as a pattern.
+	dir := filepath.Join(t.TempDir(), "[Gmail]*?")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	left := filepath.Join(dir, FolderFile+TempPrefix+"123")
 	if err := os.WriteFile(left, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)

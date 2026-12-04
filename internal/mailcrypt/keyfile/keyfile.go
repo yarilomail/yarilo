@@ -264,9 +264,12 @@ func writeJSON(dir, name string, v any) error {
 	if err != nil {
 		return err
 	}
-	if stale, _ := filepath.Glob(filepath.Join(dir, name+TempPrefix+"*")); len(stale) > 0 {
-		for _, p := range stale {
-			_ = os.Remove(p)
+	// By name, not a glob: a folder named [Gmail] would read as a pattern.
+	if ents, err := os.ReadDir(dir); err == nil {
+		for _, e := range ents {
+			if strings.HasPrefix(e.Name(), name+TempPrefix) {
+				_ = os.Remove(filepath.Join(dir, e.Name()))
+			}
 		}
 	}
 	tmp, err := os.CreateTemp(dir, name+TempPrefix+"*")
