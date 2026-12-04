@@ -75,8 +75,14 @@ type uploadStore struct {
 	ttl              time.Duration
 	// crypt seals blobs that land on the mail volume. A sealed blob is named
 	// <id>.age: a blob is any bytes, an age file among them, so its first
-	// bytes cannot tell the two apart.
+	// bytes cannot tell the two apart. Under folder keys it is the user's
+	// view: a blob belongs to no folder yet (MAILCRYPT §14.5).
 	crypt *mailcrypt.Layer
+	// ensureKey makes the user's key under the owner's lock, for the first
+	// upload of a user who has none; nil outside folder keys.
+	ensureKey func() error
+	base      *mailcrypt.Layer
+	ref       mailcrypt.FolderRef
 }
 
 const sealedSuffix = ".age"
@@ -86,14 +92,66 @@ func (h *userHandle) uploads(locker locks.Locker, ttl time.Duration, crypt *mail
 	if root == "" {
 		return nil, fmt.Errorf("jmap: no control root for %s", h.info.Username)
 	}
-	return &uploadStore{
+	st := &uploadStore{
 		dir:    filepath.Join(root, "jmap-blobs", "tmp"),
 		user:   h.info.Username,
 		owner:  locks.Owner(h.info.Username, h.info.LockID()),
 		locker: locker,
 		ttl:    ttl,
 		crypt:  crypt,
-	}, nil
+		base:   crypt,
+	}
+	if crypt.FolderKeys() {
+		st.ref = mailcrypt.FolderRef{User: h.info.Username, Root: storeRootOf(h.mbox)}
+		if h.ops != nil {
+			st.ensureKey = func() error { return h.ops.EnsureUserKey(h.mbox) }
+		}
+		v, err := crypt.ForUser(st.ref)
+		if err != nil {
+			return nil, err
+		}
+		st.crypt = v
+	}
+	return st, nil
+}
+
+func storeRootOf(b mailbox.Box) string {
+	if r, ok := b.(interface{ StoreRoot() string }); ok {
+		return r.StoreRoot()
+	}
+	return ""
+}
+
+// sealer is the view new blobs are sealed with: under folder keys the user's,
+// made first under the owner's lock when the user has none, and two first
+// uploads at once make one key (§14.3).
+func (st *uploadStore) sealer() (*mailcrypt.Layer, error) {
+	if st.crypt.HasKey() || st.ensureKey == nil {
+		return st.crypt, nil
+	}
+	if err := st.ensureKey(); err != nil {
+		return nil, err
+	}
+	v, err := st.base.ForUser(st.ref)
+	if err != nil {
+		return nil, err
+	}
+	st.crypt = v
+	return v, nil
+}
+
+// sealed is a blob's stored bytes as they are, for a re-wrap into a folder;
+// nil when the blob was not sealed.
+func (st *uploadStore) sealed(ctx context.Context, id uploadID) ([]byte, error) {
+	var out []byte
+	err := st.locked(ctx, func() error {
+		b, err := os.ReadFile(filepath.Join(st.dir, id.String()) + sealedSuffix)
+		if err == nil {
+			out = b
+		}
+		return nil
+	})
+	return out, err
 }
 
 func (st *uploadStore) locked(ctx context.Context, fn func() error) error {
@@ -121,7 +179,10 @@ func (st *uploadStore) put(ctx context.Context, r io.Reader, max int64) (uploadI
 	// is told and the sweep and the quota count by.
 	hash := sha256.New()
 	counted := &countWriter{w: hash}
-	err = st.crypt.Encrypt(f, io.TeeReader(io.LimitReader(r, max+1), counted))
+	sealer, err := st.sealer()
+	if err == nil {
+		err = sealer.Encrypt(f, io.TeeReader(io.LimitReader(r, max+1), counted))
+	}
 	n := counted.n
 	if err == nil {
 		err = f.Sync()

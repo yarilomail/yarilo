@@ -120,6 +120,29 @@ func TestKeyCacheExpiresAndEvicts(t *testing.T) {
 	}
 }
 
+// An expired key is unwrapped once and kept again: later reads within its new
+// lifetime are hits, and the old put's leftover does not push out the new one.
+func TestKeyCacheUnwrapsAnExpiredKeyOnce(t *testing.T) {
+	l, ci, kc := hybridLayer(t)
+	now := time.Unix(1_000_000, 0)
+	kc.now = func() time.Time { return now }
+	kc.limit = 2
+	a, b := sealed(t, l, []byte("a")), sealed(t, l, []byte("b"))
+	open(t, l, a)
+	now = now.Add(cacheTTL)
+	for i := 0; i < 3; i++ {
+		open(t, l, a)
+	}
+	if got := ci.n.Load(); got != 2 {
+		t.Fatalf("unwraps %d after the key expired and was read three times, want 2", got)
+	}
+	open(t, l, b) // the cache is full again; a's first put is the oldest item
+	open(t, l, a)
+	if got := ci.n.Load(); got != 3 {
+		t.Fatalf("unwraps %d: the leftover of a's first put pushed out its new entry", got)
+	}
+}
+
 // TestKeyCacheRotationAndWrongKey: during a rotation both identities open
 // through one cache; a body for neither is still ErrNoKey.
 func TestKeyCacheRotationAndWrongKey(t *testing.T) {

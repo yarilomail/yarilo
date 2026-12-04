@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/dict"
+
 	"github.com/yarilomail/yarilo/v2/internal/quotawarn"
 	"github.com/yarilomail/yarilo/v2/internal/storage/search"
 	"github.com/yarilomail/yarilo/v2/internal/userstate/threads"
@@ -32,6 +34,9 @@ type Config struct {
 	Threads *threads.Recorder
 	// ThreadTimer, when set, observes each thread record, lock included.
 	ThreadTimer func(time.Duration)
+	// MetadataDict holds the folders' METADATA attributes, which a folder
+	// delete removes; nil leaves them to nothing.
+	MetadataDict dict.Dict
 }
 
 // QuotaConfig is the site-wide quota wiring.

@@ -13,6 +13,10 @@ import (
 )
 
 var (
+	metricKeysGenerated = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "mailbox_crypt_keys_generated_total",
+		Help: "Keys made under keys: folder, by kind: a folder's at its first save, a user's at its first folder key or upload.",
+	}, []string{"kind"})
 	metricSealed = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "mailbox_crypt_sealed_total",
 		Help: "Message bodies encrypted on save, by driver.",

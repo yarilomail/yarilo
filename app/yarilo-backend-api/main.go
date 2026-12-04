@@ -93,6 +93,8 @@ func main() {
 	}
 
 	dicts := openDicts(cfg.Dicts)
+	// user_key: none keeps user keys in the METADATA dict (MAILCRYPT §14.4).
+	mailboxbuild.SetMetadataDict(dicts["metadata"])
 	defer func() {
 		for name, d := range dicts {
 			if err := d.Close(); err != nil {

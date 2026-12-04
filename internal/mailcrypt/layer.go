@@ -36,6 +36,9 @@ type Options struct {
 	ReferenceKeys []*ecdh.PrivateKey
 	// Cache holds decrypted reference-format bodies; nil streams them.
 	Cache *Cache
+	// Ring holds folder keys under keys: folder; nil is keys: global, where
+	// every folder's view is the layer itself.
+	Ring *Ring
 
 	// ids are Identities as configured, outside the key cache: Probe asks
 	// which one opens a stanza, which the cache does not answer.
@@ -48,6 +51,19 @@ type Layer struct {
 	o       Options
 	driver  string // the metrics' driver label
 	keyless bool   // Keyless: no keys read, no body saved
+	// noKey is a folder view of a folder without a key yet: Seal refuses
+	// rather than write plaintext.
+	noKey bool
+	// base is the layer a view was taken from, nil for the layer itself.
+	base *Layer
+}
+
+// Base is the layer a view was taken from, the layer itself when it is one.
+func (l *Layer) Base() *Layer {
+	if l != nil && l.base != nil {
+		return l.base
+	}
+	return l
 }
 
 // New returns a Layer; a nil *Layer behaves as New(Options{}). The
@@ -57,7 +73,9 @@ func New(o Options) *Layer {
 		o.ids = o.Identities
 		o.Identities = []age.Identity{newKeyCache(o.Identities, keyCacheSize, cacheTTL)}
 	}
-	return &Layer{o: o}
+	// Under folder keys only a view seals: a caller that skipped For or
+	// ForUser is refused, never written plaintext.
+	return &Layer{o: o, noKey: o.Ring != nil}
 }
 
 // Keyless is the layer of a process that reads sizes and never a body: it
@@ -68,7 +86,106 @@ func Keyless() *Layer { return &Layer{keyless: true} }
 
 // ForDriver is the same layer counting its metrics under driver.
 func (l *Layer) ForDriver(driver string) *Layer {
-	return &Layer{o: l.opts(), driver: driver, keyless: l != nil && l.keyless}
+	return &Layer{o: l.opts(), driver: driver, keyless: l != nil && l.keyless, noKey: l != nil && l.noKey}
+}
+
+// HasKey reports whether a view can seal: false for a folder or user view
+// whose key is not made yet, and for the layer itself under folder keys.
+func (l *Layer) HasKey() bool { return l == nil || !l.noKey }
+
+// FolderKeys reports whether the layer seals each folder to its own key.
+func (l *Layer) FolderKeys() bool { return l != nil && l.o.Ring != nil }
+
+// EnsureFolderKey makes ref's key when it has none; the caller holds the
+// owner's thread lock. Under global keys it does nothing.
+func (l *Layer) EnsureFolderKey(ref FolderRef) error {
+	if !l.FolderKeys() || l.keyless {
+		return nil
+	}
+	return l.o.Ring.EnsureFolderKey(ref)
+}
+
+// NeedsFolderKey reports, without a lock, whether ref's folder has no key yet:
+// the caller then takes the owner's thread lock and calls EnsureFolderKey.
+func (l *Layer) NeedsFolderKey(ref FolderRef) bool {
+	if !l.FolderKeys() || l.keyless {
+		return false
+	}
+	f, err := l.o.Ring.folder(ref.Dir)
+	return err == nil && f.ActiveKey() == nil
+}
+
+// EnsureUserKey makes the user's key when there is none; the caller holds the
+// owner's thread lock. Under global keys it does nothing.
+func (l *Layer) EnsureUserKey(ref FolderRef) error {
+	if !l.FolderKeys() || l.keyless {
+		return nil
+	}
+	return l.o.Ring.EnsureUserKey(ref)
+}
+
+// ForUser is the view for what belongs to the account and to no folder: JMAP
+// uploads. Under folder keys it seals to the user's key, which must exist
+// (EnsureUserKey under the owner's lock), and opens with it and the global
+// identities; under global keys it is the layer itself.
+func (l *Layer) ForUser(ref FolderRef) (*Layer, error) {
+	if !l.FolderKeys() || l.keyless {
+		return l, nil
+	}
+	_, rcpt, err := l.o.Ring.loadUser(ref)
+	if err != nil {
+		return nil, err
+	}
+	o := l.o
+	o.Recipients = nil
+	v := &Layer{driver: l.driver, base: l.Base()}
+	if rcpt == nil {
+		v.noKey = true
+	} else {
+		o.Recipients = []age.Recipient{rcpt}
+		id, err := l.o.Ring.userIdentity(ref)
+		if err != nil {
+			return nil, err
+		}
+		o.Identities = append([]age.Identity{id}, l.o.Identities...)
+	}
+	v.o = o
+	return v, nil
+}
+
+// For is the layer's view of one folder (§14.1). Under global keys it is the
+// layer itself. Under folder keys it seals to the folder's active key, opens
+// with every key of the folder and the global identities (mail sealed before
+// the move to folder keys), and refuses a seal while the folder has no key.
+func (l *Layer) For(ref FolderRef) (*Layer, error) {
+	if !l.FolderKeys() || l.keyless {
+		return l, nil
+	}
+	f, err := l.o.Ring.folder(ref.Dir)
+	if err != nil {
+		return nil, err
+	}
+	o := l.o
+	o.Recipients = nil
+	v := &Layer{driver: l.driver, base: l.Base()}
+	if k := f.ActiveKey(); k != nil {
+		r, err := k.Recipient()
+		if err != nil {
+			return nil, err
+		}
+		o.Recipients = []age.Recipient{r}
+	} else {
+		v.noKey = true
+	}
+	ids, err := l.o.Ring.folderIdentities(ref, f)
+	if err != nil {
+		return nil, err
+	}
+	if len(ids) > 0 {
+		o.Identities = append(append([]age.Identity(nil), ids...), l.o.Identities...)
+	}
+	v.o = o
+	return v, nil
 }
 
 func (l *Layer) driverName() string {
@@ -109,6 +226,9 @@ func (l *Layer) Seal(dst io.Writer, src io.Reader) error {
 	if l != nil && l.keyless {
 		return l.countFailure("seal", ErrKeyless)
 	}
+	if l != nil && l.noKey {
+		return l.countFailure("seal", ErrNoFolderKey)
+	}
 	start := time.Now()
 	br, err := Guard(src)
 	if err != nil {
@@ -132,6 +252,9 @@ func (l *Layer) Seal(dst io.Writer, src io.Reader) error {
 func (l *Layer) Encrypt(dst io.Writer, src io.Reader) error {
 	if l != nil && l.keyless {
 		return ErrKeyless
+	}
+	if l != nil && l.noKey {
+		return ErrNoFolderKey
 	}
 	if !l.Writes() {
 		_, err := io.Copy(dst, src)

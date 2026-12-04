@@ -2,6 +2,7 @@ package mailops
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -39,7 +40,12 @@ func TestTheSummaryWriteIsObservedInItsParts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Released 300 ms after the flush asks for the lock, not after the save
+	// starts: what the save does before its flush is no part of the wait.
+	asked := make(chan struct{})
+	o.cfg.Locker = &firstAsk{Locker: o.cfg.Locker, resource: locks.ThreadsKey("waits@example.com"), asked: asked}
 	go func() {
+		<-asked
 		time.Sleep(300 * time.Millisecond)
 		_ = holder.Unlock(ctx, held.ID)
 	}()
@@ -60,4 +66,19 @@ func TestTheSummaryWriteIsObservedInItsParts(t *testing.T) {
 	if n, _ := countsWrite(t, "write", countsThreadHold); n <= holdN {
 		t.Error("write/thread_hold: no sample for the save's rows inside its thread record")
 	}
+}
+
+// firstAsk closes asked at the first request for resource.
+type firstAsk struct {
+	locks.Locker
+	resource string
+	once     sync.Once
+	asked    chan struct{}
+}
+
+func (f *firstAsk) Lock(ctx context.Context, resource, owner string, ttl time.Duration) (locks.Lock, error) {
+	if resource == f.resource {
+		f.once.Do(func() { close(f.asked) })
+	}
+	return f.Locker.Lock(ctx, resource, owner, ttl)
 }

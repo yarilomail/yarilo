@@ -153,8 +153,17 @@ func main() {
 		os.Exit(1)
 	}
 	// Indexing follows fts_autoindex whether or not search is on, as for IMAP.
+	// Folder deletes remove their attributes, and user_key: none keeps user
+	// keys in it (MAILCRYPT §14.4).
+	metadataDict, err := backend.BuildDict(cfg, "metadata")
+	if err != nil {
+		slog.Error("dicts.metadata", "err", err)
+		os.Exit(1)
+	}
+	mailboxbuild.SetMetadataDict(metadataDict)
 	store.Ops = mailops.Config{
-		FTS: ftsClient, FTSAutoindex: cfg.FTS.Autoindex, FTSMaxRecent: cfg.FTS.AutoindexMaxRecentMsgs,
+		MetadataDict: metadataDict,
+		FTS:          ftsClient, FTSAutoindex: cfg.FTS.Autoindex, FTSMaxRecent: cfg.FTS.AutoindexMaxRecentMsgs,
 		Quota: mailops.QuotaConfig{
 			Engine: cfg.Quota.Enabled, Policy: cfg.Quota.QuotaPolicy(),
 			MailSize: quota.ParseSize(cfg.Quota.MailSize), Warner: warner, Clone: clone,

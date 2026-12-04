@@ -54,6 +54,7 @@ func (s *session) mailopsConfig() mailops.Config {
 		ThreadTimer:  func(d time.Duration) { metricThreadRecordSeconds.Observe(d.Seconds()) },
 		Protocol:     "imap",
 		Locker:       o.Locker,
+		MetadataDict: o.MetadataDict,
 		FTS:          o.FTS.Client,
 		FTSAutoindex: o.FTS.Autoindex,
 		FTSMaxRecent: o.FTS.MaxRecent,

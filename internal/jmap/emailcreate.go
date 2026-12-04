@@ -164,7 +164,8 @@ func (s *Server) emailCreate(ctx context.Context, h *userHandle, raw json.RawMes
 	if e.ReceivedAt != nil {
 		received = *e.ReceivedAt
 	}
-	return h.storeEmail(msg, targets, flags, custom, received)
+	// A new body, composed here, sealed afresh with each folder's key.
+	return h.storeEmail(msg, targets, flags, custom, received, nil, nil)
 }
 
 // bodyTree turns bodyStructure, or textBody/htmlBody/attachments, into the

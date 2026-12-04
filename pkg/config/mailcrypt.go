@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
+	filedict "github.com/yarilomail/yarilo/v2/pkg/dict/file"
 )
 
 // MailCryptKeys is what storage.mail_crypt names, for mailcrypt.LoadKeys.
@@ -15,6 +16,12 @@ func (s StorageConfig) MailCryptKeys() mailcrypt.KeyFiles {
 		PublicKey:     s.MailCrypt.PublicKey,
 		PrivateKeys:   s.MailCrypt.PrivateKeys,
 		ReferenceKeys: s.MailCrypt.ReferenceKeys,
+
+		Keys:              s.MailCrypt.Keys,
+		KeyType:           s.MailCrypt.KeyType,
+		UserKey:           s.MailCrypt.UserKey,
+		ServerPublicKey:   s.MailCrypt.ServerPublicKey,
+		ServerPrivateKeys: s.MailCrypt.ServerPrivateKeys,
 	}
 }
 
@@ -27,6 +34,9 @@ func checkMailCrypt(s StorageConfig) error {
 	case "off", "age", "":
 	default:
 		return fmt.Errorf("config: storage.mail_crypt.write: %q is neither off nor age", s.MailCrypt.Write)
+	}
+	if err := checkFolderKeys(s.MailCrypt); err != nil {
+		return err
 	}
 	if _, err := resolveSize("storage.mail_crypt.reference_cache_size", s.MailCrypt.ReferenceCacheSize); err != nil {
 		return err
@@ -65,4 +75,76 @@ func staticPrefix(loc string) string {
 		return ""
 	}
 	return filepath.Clean(loc)
+}
+
+// checkFolderKeys refuses at load what §14.1 and §14.4 rule out: folder keys
+// beside a global public key that new mail would also be sealed to, and an
+// unknown key type or user key protection.
+func checkFolderKeys(m MailCryptConfig) error {
+	switch m.Keys {
+	case "global", "":
+		return nil
+	case "folder":
+	default:
+		return fmt.Errorf("config: storage.mail_crypt.keys: %q is neither global nor folder", m.Keys)
+	}
+	if m.Write != "age" {
+		return fmt.Errorf("config: storage.mail_crypt.keys: folder needs write: age")
+	}
+	// New mail seals to its folder's key; a global public key would also be
+	// sealed to (§14.1, reviewer 2026-12-04). private_keys stays, to read mail
+	// sealed before the move to folder keys.
+	if m.PublicKey != "" {
+		return fmt.Errorf("config: storage.mail_crypt.keys: folder with public_key %q: new mail would be sealed to the global key too; set public_key to \"\"", m.PublicKey)
+	}
+	switch m.KeyType {
+	case "x25519", "hybrid", "":
+	default:
+		return fmt.Errorf("config: storage.mail_crypt.key_type: %q is neither x25519 nor hybrid", m.KeyType)
+	}
+	switch m.UserKey {
+	case "server", "":
+		if m.ServerPublicKey == "" || m.ServerPrivateKeys == "" {
+			return fmt.Errorf("config: storage.mail_crypt.user_key: server needs server_public_key and server_private_keys")
+		}
+	case "none":
+	default:
+		return fmt.Errorf("config: storage.mail_crypt.user_key: %q is neither server nor none", m.UserKey)
+	}
+	return nil
+}
+
+// checkUserKeyStore refuses at load a user_key: none that §14.4 rules out: no
+// METADATA dict to keep the user keys in, which would fail only at the first
+// save, and a file dict on the mail volume, which would put the unwrapped
+// user key beside the mail it opens.
+func checkUserKeyStore(cfg *Config) error {
+	m := cfg.Storage.MailCrypt
+	if m.Keys != "folder" || m.UserKey != "none" {
+		return nil
+	}
+	dc, ok := cfg.Dicts["metadata"]
+	if !ok {
+		return fmt.Errorf("config: storage.mail_crypt.user_key: none keeps the user keys in dicts.metadata, and there is none")
+	}
+	if dc.Driver != filedict.DriverName {
+		return nil
+	}
+	path, _ := dc.Settings["path"].(string)
+	if strings.Contains(path, "%h") {
+		return fmt.Errorf("config: storage.mail_crypt.user_key: none with dicts.metadata at %q, in the user's home: the user key would lie on the mail volume", path)
+	}
+	s := cfg.Storage
+	locations := map[string]string{
+		"maildir_root": s.MaildirRoot, "mail_home": s.MailHome, "mail_path": s.MailPath,
+		"mail_inbox_path": s.MailInboxPath, "mail_index_path": s.MailIndexPath,
+		"mail_control_path": s.MailControlPath, "mail_alt_path": s.MailAltPath,
+	}
+	dir := staticPrefix(path)
+	for name, loc := range locations {
+		if root := staticPrefix(loc); root != "" && dir != "" && mailcrypt.Under(dir, root) {
+			return fmt.Errorf("config: storage.mail_crypt.user_key: none with dicts.metadata at %q, under storage.%s (%s): the user key would lie on the mail volume", path, name, loc)
+		}
+	}
+	return nil
 }

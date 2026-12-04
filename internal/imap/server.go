@@ -17,6 +17,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
+
 	imaplib "github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapserver"
 	"github.com/emersion/go-message/textproto"
@@ -3826,10 +3828,19 @@ func (s *session) Copy(numSet imaplib.NumSet, dest string) (*imaplib.CopyData, e
 		if readErr != nil {
 			return nil, fmt.Errorf("imap/copy read: %w", readErr)
 		}
+		// Under folder keys a copy between one user's folders re-wraps the
+		// stored body's header for the destination (MAILCRYPT §14.5).
+		var sealed *mailcrypt.Sealed
+		if m.VirtualBacking == 0 || !s.isVirtualSelected() {
+			var sealErr error
+			if sealed, sealErr = s.ops.SealedCopy(s.folderMailbox(), s.folder.Name, m, data, destH.mailbox(), destRel); sealErr != nil {
+				return nil, fmt.Errorf("imap/copy re-wrap: %w", sealErr)
+			}
+		}
 		// RFC 8474 §5.1: the copy keeps the source's EMAILID.
 		saved, saveErr := s.ops.Save(destH.mailbox(), destRel, destFolder, mailops.SaveRequest{
 			Body: bytes.NewReader(data), Size: int64(len(data)), Flags: m.Flags, Keywords: m.Keywords,
-			Received: m.InternalDate, GUID: m.GUID, QuotaChecked: true,
+			Received: m.InternalDate, GUID: m.GUID, QuotaChecked: true, Sealed: sealed,
 		})
 		if saveErr != nil {
 			return nil, fmt.Errorf("imap/copy: %w", saveErr)

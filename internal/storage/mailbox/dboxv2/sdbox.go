@@ -384,6 +384,7 @@ func (u *userMailbox) SaveReceived(folder string, r io.Reader, _ uint32, _ int64
 		return "", 0, noGUID, fmt.Errorf("sdbox/save: mkdir: %w", mailboxmetrics.ClassifyWrite(driverName, folder, err))
 	}
 
+	sealedIn := mailcrypt.SealedOf(r) // before Guard wraps the reader
 	r, err := mailcrypt.Guard(r)
 	if err != nil {
 		return "", 0, noGUID, fmt.Errorf("sdbox/save: %w", err)
@@ -394,11 +395,24 @@ func (u *userMailbox) SaveReceived(folder string, r io.Reader, _ uint32, _ int64
 	}
 	physSize := uint32(len(body))
 	virtSize := physSize
+	view, err := u.crypt(u.CryptFolderDir(folder))
+	if err != nil {
+		return "", 0, noGUID, fmt.Errorf("sdbox/save: folder key: %w", err)
+	}
 	var stored bytes.Buffer
-	if err := u.b.crypt.Seal(&stored, bytes.NewReader(body)); err != nil {
+	// A body sealed for this folder already (a re-wrapped header, §14.5) is
+	// kept as it is when its plaintext is the CRLF form stored here; one with
+	// bare LFs is sealed again from the normalized body.
+	sealErr := error(nil)
+	if sb := sealedIn; sb != nil && sb.LFNoCR == 0 && sb.Size == int64(len(body)) {
+		sealErr = view.WriteSealed(&stored, sb)
+	} else {
+		sealErr = view.Seal(&stored, bytes.NewReader(body))
+	}
+	if err := sealErr; err != nil {
 		return "", 0, noGUID, fmt.Errorf("sdbox/save: %w", err)
 	}
-	sealed := u.b.crypt.Writes()
+	sealed := view.Writes()
 	body = stored.Bytes()
 
 	if guid == noGUID {
@@ -574,13 +588,18 @@ func (u *userMailbox) Fetch(folder, filename string, _ bool) (io.ReadCloser, err
 }
 
 func (u *userMailbox) fetchPath(path string) (io.ReadCloser, error) {
+	// path is <folder dir>/dbox-Mails/<file>: the view of that folder.
+	view, err := u.crypt(filepath.Dir(filepath.Dir(path)))
+	if err != nil {
+		return nil, fmt.Errorf("sdbox/fetch %s: folder key: %w", path, err)
+	}
 	f, sec, err := openBody(path)
 	if err != nil {
 		return nil, err
 	}
 	// Our own sealed body is CRLF already and is read in place, by chunk.
 	if bodyKind(sec) == mailcrypt.Age {
-		o, err := u.b.crypt.Open(sec, f)
+		o, err := view.Open(sec, f)
 		if err != nil {
 			return nil, fmt.Errorf("sdbox/fetch %s: %w", path, err)
 		}
@@ -592,7 +611,7 @@ func (u *userMailbox) fetchPath(path string) (io.ReadCloser, error) {
 		return nil, corruptRead("read body", path, err)
 	}
 	_ = f.Close()
-	o, err := u.b.crypt.Open(bytes.NewReader(bodyBytes), nil)
+	o, err := view.Open(bytes.NewReader(bodyBytes), nil)
 	if err != nil {
 		return nil, fmt.Errorf("sdbox/fetch %s: %w", path, err)
 	}
@@ -1135,3 +1154,33 @@ func (u *userMailbox) ensureFolder(path string) error {
 // StoreRoot is where the account's store keeps its own files: the folder list
 // stamp (#2773) and the count summary (#2812).
 func (u *userMailbox) StoreRoot() string { return u.home }
+
+// CryptFolderDir is where a folder's keys live under keys: folder: the
+// folder's directory, mailboxes/<name>, beside its dbox-Mails (MAILCRYPT §14.2).
+func (u *userMailbox) CryptFolderDir(folder string) string { return u.folderDir(folder) }
+
+// cryptRef names where folder's keys live, for the crypt layer.
+func (u *userMailbox) cryptRef(folder string) mailcrypt.FolderRef {
+	return mailcrypt.FolderRef{User: u.username, Root: u.StoreRoot(), Dir: u.CryptFolderDir(folder)}
+}
+
+// NeedsFolderKey reports, without a lock, that folder has no key yet under
+// keys: folder (MAILCRYPT §14.3).
+func (u *userMailbox) NeedsFolderKey(folder string) bool {
+	return u.b.crypt.NeedsFolderKey(u.cryptRef(folder))
+}
+
+// EnsureFolderKey makes folder's key; the caller holds the owner's thread lock.
+func (u *userMailbox) EnsureFolderKey(folder string) error {
+	return u.b.crypt.EnsureFolderKey(u.cryptRef(folder))
+}
+
+// EnsureUserKey makes the user's key; the caller holds the owner's thread lock.
+func (u *userMailbox) EnsureUserKey() error {
+	return u.b.crypt.EnsureUserKey(u.cryptRef("INBOX"))
+}
+
+// crypt is the crypt layer's view of the folder whose keys are in dir.
+func (u *userMailbox) crypt(dir string) (*mailcrypt.Layer, error) {
+	return u.b.crypt.For(mailcrypt.FolderRef{User: u.username, Root: u.StoreRoot(), Dir: dir})
+}

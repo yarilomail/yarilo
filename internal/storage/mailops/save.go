@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
+
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
@@ -24,6 +26,10 @@ type SaveRequest struct {
 	GUID [16]byte
 	// QuotaChecked is a save whose batch the caller checked with CheckBatch.
 	QuotaChecked bool
+	// Sealed is Body already sealed for the destination folder by
+	// mailcrypt.Rewrap (MAILCRYPT §14.5); Body stays the plaintext, which the
+	// store counts and checks as for any save.
+	Sealed *mailcrypt.Sealed
 }
 
 // Saved is what a save settled.
@@ -71,6 +77,10 @@ func (o *Ops) Save(box mailbox.Box, folder string, f *mailbox.Folder, req SaveRe
 			return Saved{}, fmt.Errorf("mailops/save open: %w", err)
 		}
 	}
+	// Under keys: folder the folder's key exists before the body is sealed.
+	if err := o.ensureFolderKey(box, folder); err != nil {
+		return Saved{Folder: f}, fmt.Errorf("mailops/save: %w", err)
+	}
 	tSave := time.Now()
 	// The store copies to EOF without checking the count, so a short body
 	// would be kept truncated and answered as stored (#1129).
@@ -80,6 +90,10 @@ func (o *Ops) Save(box mailbox.Box, folder string, f *mailbox.Folder, req SaveRe
 	if o.cfg.Threads != nil {
 		counted.r = io.TeeReader(req.Body, &head)
 	}
+	var body io.Reader = counted
+	if req.Sealed != nil {
+		body = mailcrypt.WithSealed(counted, req.Sealed)
+	}
 	received := req.Received
 	var name string
 	var vsize uint32
@@ -87,9 +101,9 @@ func (o *Ops) Save(box mailbox.Box, folder string, f *mailbox.Folder, req SaveRe
 	var err error
 	if received.IsZero() {
 		received = time.Now()
-		name, vsize, guid, err = box.Save(folder, counted, 0, req.Size, req.Flags, req.Keywords, req.GUID)
+		name, vsize, guid, err = box.Save(folder, body, 0, req.Size, req.Flags, req.Keywords, req.GUID)
 	} else {
-		name, vsize, guid, err = box.SaveReceived(folder, counted, 0, req.Size, req.Flags, req.Keywords, req.GUID, received)
+		name, vsize, guid, err = box.SaveReceived(folder, body, 0, req.Size, req.Flags, req.Keywords, req.GUID, received)
 	}
 	if err != nil {
 		return Saved{Folder: f}, fmt.Errorf("mailops/save: %w", err)

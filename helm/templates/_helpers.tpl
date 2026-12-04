@@ -865,6 +865,11 @@ container that runs it: yarilo-lmtp and yarilo-imap.
   mountPath: /etc/yarilo/mail-crypt
   readOnly: true
 {{- end }}
+{{- if .Values.mailCrypt.userKeySecretName }}
+- name: mail-crypt-server
+  mountPath: /etc/yarilo/mail-crypt-server
+  readOnly: true
+{{- end }}
 {{- end -}}
 
 {{- define "yarilo.mailCryptVolume" -}}
@@ -872,6 +877,12 @@ container that runs it: yarilo-lmtp and yarilo-imap.
 - name: mail-crypt
   secret:
     secretName: {{ .Values.mailCrypt.secretName }}
+    defaultMode: 0400
+{{- end }}
+{{- if .Values.mailCrypt.userKeySecretName }}
+- name: mail-crypt-server
+  secret:
+    secretName: {{ .Values.mailCrypt.userKeySecretName }}
     defaultMode: 0400
 {{- end }}
 {{- end -}}

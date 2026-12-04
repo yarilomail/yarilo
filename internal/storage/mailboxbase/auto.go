@@ -76,6 +76,38 @@ func (b *Box) FolderExists(name string) (bool, error) {
 	return b.store.FolderExists(name)
 }
 
+// CryptFolderDir passes on where the store keeps a folder's keys.
+func (b *Box) CryptFolderDir(folder string) string {
+	if c, ok := b.store.(interface{ CryptFolderDir(string) string }); ok {
+		return c.CryptFolderDir(folder)
+	}
+	return ""
+}
+
+// NeedsFolderKey passes the store's answer on (MAILCRYPT §14.3).
+func (b *Box) NeedsFolderKey(folder string) bool {
+	if c, ok := b.store.(interface{ NeedsFolderKey(string) bool }); ok {
+		return c.NeedsFolderKey(folder)
+	}
+	return false
+}
+
+// EnsureFolderKey passes the call on; the caller holds the owner's lock.
+func (b *Box) EnsureFolderKey(folder string) error {
+	if c, ok := b.store.(interface{ EnsureFolderKey(string) error }); ok {
+		return c.EnsureFolderKey(folder)
+	}
+	return nil
+}
+
+// EnsureUserKey passes the call on; the caller holds the owner's lock.
+func (b *Box) EnsureUserKey() error {
+	if c, ok := b.store.(interface{ EnsureUserKey() error }); ok {
+		return c.EnsureUserKey()
+	}
+	return nil
+}
+
 // StoreRoot is the store's root, "" where it names none (#2812).
 func (b *Box) StoreRoot() string {
 	if r, ok := b.store.(interface{ StoreRoot() string }); ok {

@@ -2803,6 +2803,20 @@ type MailCryptConfig struct {
 	// ReferenceCacheSize bounds the decrypted reference bodies kept in
 	// MailTempDir, summed over the process; 0 streams every one.
 	ReferenceCacheSize string `koanf:"reference_cache_size"`
+	// Keys is global (every body sealed to PublicKey) or folder (each folder
+	// seals to its own key, MAILCRYPT §14.1).
+	Keys string `koanf:"keys"`
+	// KeyType is the type of the folder and user keys made: x25519 or hybrid.
+	KeyType string `koanf:"key_type"`
+	// UserKey says what protects a user's key, which wraps their folder keys:
+	// server (ServerPublicKey wraps it) or none (kept in the METADATA dict,
+	// off the mail volume).
+	UserKey string `koanf:"user_key"`
+	// ServerPublicKey wraps new user keys under user_key: server; read only
+	// then.
+	ServerPublicKey string `koanf:"server_public_key"`
+	// ServerPrivateKeys unwrap user keys, several during a rotation.
+	ServerPrivateKeys string `koanf:"server_private_keys"`
 }
 
 // TelemetryConfig is the telemetry section: health, metrics and profiling.
@@ -2954,6 +2968,11 @@ func Defaults() *Config {
 				PublicKey:          "/etc/yarilo/mail-crypt/public",
 				PrivateKeys:        "/etc/yarilo/mail-crypt/private",
 				ReferenceCacheSize: "256M",
+				Keys:               "global",
+				KeyType:            "x25519",
+				UserKey:            "server",
+				ServerPublicKey:    "/etc/yarilo/mail-crypt-server/public",
+				ServerPrivateKeys:  "/etc/yarilo/mail-crypt-server/private",
 			},
 			MailTempDir: "/tmp/yarilo-mail",
 		},
@@ -3500,6 +3519,9 @@ func (cfg *Config) validate() error {
 		return fmt.Errorf("config: storage.storage_lock_method: %w", err)
 	}
 	if err := checkMailCrypt(cfg.Storage); err != nil {
+		return err
+	}
+	if err := checkUserKeyStore(cfg); err != nil {
 		return err
 	}
 	if p := cfg.Storage.MailCachePurgeDeletePercentage; p > 100 {
@@ -4197,7 +4219,7 @@ func (cfg *Config) SubmissionHostname() string {
 // rendered at. Raised in the same commit that starts reading a key the chart
 // did not render before, together with the entry in schemaAdditions below and
 // the bump in values.yaml.
-const minConfigSchema = 37
+const minConfigSchema = 38
 
 // schemaAdditions names what each schema version started rendering, so a
 // warning can say which settings are being defaulted rather than only that a
@@ -4253,6 +4275,8 @@ var schemaAdditions = map[int][]string{
 	35: {"sieve.sieve_from_envelope_recipient"},
 	36: {"storage.mail_index_keep_idle", "storage.mail_index_keep_users", "storage.mail_index_keep_folders"},
 	37: {"auth.cache.driver", "auth.cache.key_prefix", "auth.cache.digest_key"},
+	38: {"storage.mail_crypt.keys", "storage.mail_crypt.key_type", "storage.mail_crypt.user_key",
+		"storage.mail_crypt.server_public_key", "storage.mail_crypt.server_private_keys"},
 }
 
 // warnConfigSchemaSkew says which settings this binary reads that the chart

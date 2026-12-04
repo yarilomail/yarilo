@@ -146,6 +146,8 @@ func New(cfg *config.Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("backend: dicts.metadata: %w", err)
 	}
+	// user_key: none keeps user keys in it (MAILCRYPT §14.4).
+	mailboxbuild.SetMetadataDict(metadataDict)
 	// Owner-discovery registry (#1168); empty name resolves to nil = disabled.
 	sharedDict, err := buildDict(cfg, cfg.ACL.SharedDict)
 	if err != nil {
@@ -1274,6 +1276,10 @@ func buildNamespaces(cfg []config.NamespaceConfig) []imapsvr.NamespaceSpec {
 // IMAP METADATA tolerates a nil dict (the feature degrades to "Metadata
 // storage not configured"); other consumers may require a non-nil
 // result and error out at startup.
+// BuildDict opens the dict cfg names, nil when it names none; for the
+// processes that open their own (yarilo-jmap).
+func BuildDict(cfg *config.Config, name string) (dict.Dict, error) { return buildDict(cfg, name) }
+
 func buildDict(cfg *config.Config, name string) (dict.Dict, error) {
 	dc, ok := cfg.Dicts[name]
 	if !ok {
