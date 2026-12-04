@@ -36,6 +36,9 @@ type Options struct {
 	ReferenceKeys []*ecdh.PrivateKey
 	// Cache holds decrypted reference-format bodies; nil streams them.
 	Cache *Cache
+	// Ring holds folder keys under keys: folder; nil is keys: global, where
+	// every folder's view is the layer itself.
+	Ring *Ring
 
 	// ids are Identities as configured, outside the key cache: Probe asks
 	// which one opens a stanza, which the cache does not answer.
@@ -48,6 +51,9 @@ type Layer struct {
 	o       Options
 	driver  string // the metrics' driver label
 	keyless bool   // Keyless: no keys read, no body saved
+	// noKey is a folder view of a folder without a key yet: Seal refuses
+	// rather than write plaintext.
+	noKey bool
 }
 
 // New returns a Layer; a nil *Layer behaves as New(Options{}). The
@@ -69,6 +75,53 @@ func Keyless() *Layer { return &Layer{keyless: true} }
 // ForDriver is the same layer counting its metrics under driver.
 func (l *Layer) ForDriver(driver string) *Layer {
 	return &Layer{o: l.opts(), driver: driver, keyless: l != nil && l.keyless}
+}
+
+// FolderKeys reports whether the layer seals each folder to its own key.
+func (l *Layer) FolderKeys() bool { return l != nil && l.o.Ring != nil }
+
+// EnsureFolderKey makes ref's key when it has none; the caller holds the
+// owner's thread lock. Under global keys it does nothing.
+func (l *Layer) EnsureFolderKey(ref FolderRef) error {
+	if !l.FolderKeys() || l.keyless {
+		return nil
+	}
+	return l.o.Ring.EnsureFolderKey(ref)
+}
+
+// For is the layer's view of one folder (§14.1). Under global keys it is the
+// layer itself. Under folder keys it seals to the folder's active key, opens
+// with every key of the folder and the global identities (mail sealed before
+// the move to folder keys), and refuses a seal while the folder has no key.
+func (l *Layer) For(ref FolderRef) (*Layer, error) {
+	if !l.FolderKeys() || l.keyless {
+		return l, nil
+	}
+	f, err := l.o.Ring.folder(ref.Dir)
+	if err != nil {
+		return nil, err
+	}
+	o := l.o
+	o.Recipients = nil
+	v := &Layer{driver: l.driver}
+	if k := f.ActiveKey(); k != nil {
+		r, err := k.Recipient()
+		if err != nil {
+			return nil, err
+		}
+		o.Recipients = []age.Recipient{r}
+	} else {
+		v.noKey = true
+	}
+	ids, err := l.o.Ring.folderIdentities(ref, f)
+	if err != nil {
+		return nil, err
+	}
+	if len(ids) > 0 {
+		o.Identities = append(append([]age.Identity(nil), ids...), l.o.Identities...)
+	}
+	v.o = o
+	return v, nil
 }
 
 func (l *Layer) driverName() string {
@@ -108,6 +161,9 @@ func Guard(src io.Reader) (io.Reader, error) {
 func (l *Layer) Seal(dst io.Writer, src io.Reader) error {
 	if l != nil && l.keyless {
 		return l.countFailure("seal", ErrKeyless)
+	}
+	if l != nil && l.noKey {
+		return l.countFailure("seal", ErrNoFolderKey)
 	}
 	start := time.Now()
 	br, err := Guard(src)
