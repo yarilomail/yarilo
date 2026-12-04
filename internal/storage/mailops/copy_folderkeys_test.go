@@ -157,7 +157,9 @@ func TestCopyAndMoveUnderFolderKeys(t *testing.T) {
 			// MOVE, through the copy path, as IMAP does it.
 			moved, err := o.MoveIn(MoveRequest{Src: box, Dst: box, SrcName: "INBOX", DstName: "Work",
 				Msgs: []*mailbox.MessageMeta{src.Meta},
-				Read: func(m *mailbox.MessageMeta) (io.ReadCloser, error) { return box.(*mailboxbase.Box).OpenMessage("INBOX", m) }})
+				Read: func(m *mailbox.MessageMeta) (io.ReadCloser, error) {
+					return box.(*mailboxbase.Box).OpenMessage("INBOX", m)
+				}})
 			if err != nil || len(moved) != 1 {
 				t.Fatalf("move: %v %v", moved, err)
 			}
