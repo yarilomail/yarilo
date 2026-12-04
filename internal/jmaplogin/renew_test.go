@@ -15,8 +15,8 @@ import (
 const shortTTL = 600 * time.Millisecond
 
 // startShortWarden runs a real warden whose sessions expire after shortTTL
-// and whose sweep reaps them as it goes, and a pool dialled to it.
-func startShortWarden(t *testing.T, limits warden.ConnLimits) (*warden.Server, *warden.Pool) {
+// and whose sweep reaps them as it goes, a pool dialled to it and its address.
+func startShortWarden(t *testing.T, limits warden.ConnLimits) (*warden.Server, *warden.Pool, string) {
 	t.Helper()
 	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
@@ -28,7 +28,7 @@ func startShortWarden(t *testing.T, limits warden.ConnLimits) (*warden.Server, *
 	go srv.Serve(ctx, ln) //nolint:errcheck
 	pool := warden.NewPool(ln.Addr().String(), nil, 2, time.Second)
 	t.Cleanup(pool.Close)
-	return srv, pool
+	return srv, pool, ln.Addr().String()
 }
 
 func jmapSessions(srv *warden.Server) int {
@@ -62,7 +62,7 @@ func TestALongJMAPConnectionStaysCounted(t *testing.T) {
 		{name: "per user", auth: fakeAuth{users: map[string]string{"u1": "pw"}, userLimits: map[string]int{"u1": one}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv, pool := startShortWarden(t, tc.limits)
+			srv, pool, _ := startShortWarden(t, tc.limits)
 			base := startProxy(t, Options{Warden: pool, Auth: tc.auth})
 
 			held := keepAliveClient()

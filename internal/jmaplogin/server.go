@@ -429,14 +429,14 @@ func (s *Server) account(st *connState, login Login, ip string) error {
 		return err
 	case err != nil:
 		// A warden blip must not lock everyone out; the count is approximate
-		// until it recovers.
+		// until it recovers, when the renewal finds the session unknown and
+		// registers it.
 		slog.Warn("jmap-login: warden unreachable, allowing", "user", username, "err", err)
-	default:
-		id, w := st.id, s.opts.Warden
-		st.renewal = warden.Renew(w.SessionTTL(),
-			func() (bool, error) { return w.Heartbeat(id) },
-			func() error { return w.ConnectLimits(id, username, ip, service, login.Limits) })
 	}
+	id, w := st.id, s.opts.Warden
+	st.renewal = warden.Renew(w.SessionTTL(),
+		func() (bool, error) { return w.Heartbeat(id) },
+		func() error { return w.ConnectLimits(id, username, ip, service, login.Limits) })
 	st.user = username
 	st.ip = ip
 	return nil
