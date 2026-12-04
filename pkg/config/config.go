@@ -3521,6 +3521,9 @@ func (cfg *Config) validate() error {
 	if err := checkMailCrypt(cfg.Storage); err != nil {
 		return err
 	}
+	if err := checkUserKeyStore(cfg); err != nil {
+		return err
+	}
 	if p := cfg.Storage.MailCachePurgeDeletePercentage; p > 100 {
 		return fmt.Errorf("config: storage.mail_cache_purge_delete_percentage: %d is more than every message", p)
 	}

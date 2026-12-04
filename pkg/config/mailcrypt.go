@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
+	filedict "github.com/yarilomail/yarilo/v2/pkg/dict/file"
 )
 
 // MailCryptKeys is what storage.mail_crypt names, for mailcrypt.LoadKeys.
@@ -109,6 +110,41 @@ func checkFolderKeys(m MailCryptConfig) error {
 	case "none":
 	default:
 		return fmt.Errorf("config: storage.mail_crypt.user_key: %q is neither server nor none", m.UserKey)
+	}
+	return nil
+}
+
+// checkUserKeyStore refuses at load a user_key: none that §14.4 rules out: no
+// METADATA dict to keep the user keys in, which would fail only at the first
+// save, and a file dict on the mail volume, which would put the unwrapped
+// user key beside the mail it opens.
+func checkUserKeyStore(cfg *Config) error {
+	m := cfg.Storage.MailCrypt
+	if m.Keys != "folder" || m.UserKey != "none" {
+		return nil
+	}
+	dc, ok := cfg.Dicts["metadata"]
+	if !ok {
+		return fmt.Errorf("config: storage.mail_crypt.user_key: none keeps the user keys in dicts.metadata, and there is none")
+	}
+	if dc.Driver != filedict.DriverName {
+		return nil
+	}
+	path, _ := dc.Settings["path"].(string)
+	if strings.Contains(path, "%h") {
+		return fmt.Errorf("config: storage.mail_crypt.user_key: none with dicts.metadata at %q, in the user's home: the user key would lie on the mail volume", path)
+	}
+	s := cfg.Storage
+	locations := map[string]string{
+		"maildir_root": s.MaildirRoot, "mail_home": s.MailHome, "mail_path": s.MailPath,
+		"mail_inbox_path": s.MailInboxPath, "mail_index_path": s.MailIndexPath,
+		"mail_control_path": s.MailControlPath, "mail_alt_path": s.MailAltPath,
+	}
+	dir := staticPrefix(path)
+	for name, loc := range locations {
+		if root := staticPrefix(loc); root != "" && dir != "" && mailcrypt.Under(dir, root) {
+			return fmt.Errorf("config: storage.mail_crypt.user_key: none with dicts.metadata at %q, under storage.%s (%s): the user key would lie on the mail volume", path, name, loc)
+		}
 	}
 	return nil
 }
