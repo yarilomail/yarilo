@@ -154,6 +154,7 @@ type storageRebuildStats struct {
 	FilesNormalised     int    `json:"files_normalised"`
 	Repointed           int    `json:"repointed"`
 	Remapped            int    `json:"remapped"`
+	Reregistered        int    `json:"reregistered"`
 	RebuildCount        uint32 `json:"rebuild_count"`
 	DurationMs          int64  `json:"duration_ms"`
 	Note                string `json:"note"`
@@ -216,6 +217,7 @@ func (s *Server) handleStorageRebuild(w http.ResponseWriter, r *http.Request) {
 		FilesNormalised:     st.FilesNormalised,
 		Repointed:           st.Repointed,
 		Remapped:            st.Remapped,
+		Reregistered:        st.Reregistered,
 		OrphansRestored:     st.OrphansRestored,
 		RebuildCount:        st.RebuildCount,
 		DurationMs:          time.Since(start).Milliseconds(),

@@ -539,7 +539,7 @@ func (u *userIndex) refuseIfIndexLost(fs *folderState) error {
 	}
 	return fmt.Errorf(
 		"fileindex/openfolder: folder %q exists at %s with uidvalidity %d and its index is gone; "+
-			"its messages are in the shared storage and only a storage-wide rebuild can file them back -- "+
+			"its messages are in the shared storage and only a storage-wide rebuild with restore-orphans can file them back -- "+
 			"run it with this user's mailboxes stopped, since a rebuild under live delivery can drop live mail: %w",
 		fs.folder, fs.indexDir, v, mailbox.ErrIndexLost)
 }

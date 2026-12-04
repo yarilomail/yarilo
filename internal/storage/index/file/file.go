@@ -374,6 +374,13 @@ func (h *userHandle) OpenFolder(folder string, uidValidity uint32) (*mailbox.Fol
 func (h *userHandle) CreateFolder(folder string, uidValidity uint32) (*mailbox.Folder, error) {
 	return h.ui.CreateFolder(folder, uidValidity, h.traceID)
 }
+
+// OpenFolderForRebuild satisfies mailbox.LostIndexOpener, on the handle as
+// the rebuild holds it.
+func (h *userHandle) OpenFolderForRebuild(folder string) (*mailbox.Folder, error) {
+	return h.ui.OpenFolderForRebuild(folder, h.traceID)
+}
+
 func (h *userHandle) SaveFolder(f *mailbox.Folder) error { return h.ui.SaveFolder(f) }
 
 // AdoptUIDSpace satisfies mailbox.UIDSpaceAdopter, on the handle as well as the

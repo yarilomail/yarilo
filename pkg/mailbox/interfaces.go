@@ -582,6 +582,7 @@ type StorageRebuildStats struct {
 	FilesNormalised     int    // storage files rewritten to the header size they announce
 	Repointed           int    // map records moved to where their GUID's bytes are
 	Remapped            int    // folder records moved to the map_uid that owns their GUID
+	Reregistered        int    // records the map had lost, entered again so they can be restored (only when restoreOrphans is set)
 	// ExpungedCopies maps folder name → records dropped from that folder's index by
 	// the rebuild, so the operator caller can invalidate their FTS documents
 	// (otherwise ghost entries until the next rescan).
@@ -1057,6 +1058,14 @@ type CacheStamp struct {
 // answering both served the wrong one.
 type FolderCreator interface {
 	CreateFolder(folder string, uidValidity uint32) (*Folder, error)
+}
+
+// LostIndexOpener is an index the storage-wide rebuild opens a folder through
+// when the folder's index is lost: the open a session gets is refused there,
+// naming that rebuild as the remedy, and the rebuild files the records back
+// itself. Only the rebuild calls it, with the user's mailboxes stopped.
+type LostIndexOpener interface {
+	OpenFolderForRebuild(folder string) (*Folder, error)
 }
 
 // ForeignNameAdopter brings a store written by another implementation to this
