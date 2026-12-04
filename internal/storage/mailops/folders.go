@@ -44,6 +44,10 @@ func (o *Ops) DeleteFolder(box mailbox.Box, acl FolderACL, rel, name string) err
 	}
 	if ferr == nil {
 		o.ftsDropFolder(f)
+		// Every attribute of the folder goes with it, by its GUID.
+		if err := DropFolderAttributes(o.cfg.MetadataDict, box.Username(), f.GUID); err != nil {
+			slog.Warn(o.cfg.Protocol+": folder attributes after delete", "folder", name, "err", err)
+		}
 	}
 	// The folder is gone; a stale ACL file must not fail the answer.
 	if acl != nil {

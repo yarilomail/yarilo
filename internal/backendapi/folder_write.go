@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/internal/storage/mailops"
+
 	imaplib "github.com/emersion/go-imap/v2"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailboxcreate"
@@ -179,9 +181,16 @@ func (s *Server) handleFolderDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The identity, read while the folder still has one, names its attributes.
+	f, ferr := bundle.mbox.Folder(req.Folder, 0)
 	if err := bundle.mbox.Delete(req.Folder); err != nil {
 		apiError(w, "delete: "+err.Error(), http.StatusInternalServerError)
 		return
+	}
+	if ferr == nil {
+		if err := mailops.DropFolderAttributes(s.opts.MetadataDict, bundle.info.Username, f.GUID); err != nil {
+			slog.Warn("backendapi/folder: attributes after delete", "user", req.User, "folder", req.Folder, "err", err)
+		}
 	}
 	// Drop the per-folder yarilo-acl file + namespace-wide list entries.
 	// Non-fatal: the mailbox is already gone; warn on ACL-state drift.
