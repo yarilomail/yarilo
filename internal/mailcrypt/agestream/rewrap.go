@@ -28,6 +28,10 @@ var b64 = base64.RawStdEncoding.Strict()
 // ErrNoFileKey is a header none of the given identities opens.
 var ErrNoFileKey = errors.New("agestream: no identity opens the header")
 
+// ErrHeaderMAC is a header whose MAC does not match its file key: a header the
+// library's own read would refuse is not copied either.
+var ErrHeaderMAC = errors.New("agestream: header MAC does not match")
+
 // Rewrap copies an age file from src to dst with its file key wrapped to
 // recipients instead: the header is written anew with its MAC, and the payload
 // (nonce and chunks) is copied byte for byte. The payload is keyed by
@@ -38,13 +42,22 @@ func Rewrap(dst io.Writer, src io.Reader, ids []age.Identity, recipients ...age.
 		return ErrNoRecipient
 	}
 	br := bufio.NewReader(src)
-	stanzas, err := readHeader(br)
+	h, err := readHeader(br)
 	if err != nil {
 		return err
 	}
-	fileKey, err := unwrap(stanzas, ids)
+	fileKey, err := unwrap(h.stanzas, ids)
 	if err != nil {
 		return err
+	}
+	// As age does: the MAC is checked before the file key is used, and before
+	// anything is written.
+	want, err := headerMAC(fileKey, h.upToFooter)
+	if err != nil {
+		return err
+	}
+	if !hmac.Equal(want, h.mac) {
+		return ErrHeaderMAC
 	}
 	var fresh []*age.Stanza
 	for _, r := range recipients {
@@ -99,26 +112,42 @@ func headerMAC(fileKey, upToFooter []byte) ([]byte, error) {
 	return h.Sum(nil), nil
 }
 
-// readHeader reads the header's stanzas and leaves br at the payload. The old
-// MAC is not checked here: unwrapping the file key is the check that matters,
-// and the new header gets its own MAC.
-func readHeader(br *bufio.Reader) ([]*age.Stanza, error) {
+// header is a parsed age header: its stanzas, its bytes up to and including
+// "---" (what the MAC covers) and the MAC.
+type header struct {
+	stanzas    []*age.Stanza
+	upToFooter []byte
+	mac        []byte
+}
+
+// readHeader reads the header and leaves br at the payload. It is as strict as
+// the library's parser: a body line is 64 columns, the last one shorter.
+func readHeader(br *bufio.Reader) (*header, error) {
+	var raw bytes.Buffer
 	line, err := br.ReadString('\n')
 	if err != nil || line != string(Magic) {
 		return nil, fmt.Errorf("agestream/rewrap: not an age file")
 	}
-	var out []*age.Stanza
+	raw.WriteString(line)
+	h := &header{}
 	for {
 		line, err := br.ReadString('\n')
 		if err != nil {
 			return nil, fmt.Errorf("agestream/rewrap: header: %w", err)
 		}
 		if strings.HasPrefix(line, footerPrefix+" ") {
-			return out, nil
+			raw.WriteString(footerPrefix)
+			mac, err := b64.DecodeString(strings.TrimSuffix(line[len(footerPrefix)+1:], "\n"))
+			if err != nil || len(mac) != sha256.Size {
+				return nil, fmt.Errorf("agestream/rewrap: header MAC line")
+			}
+			h.upToFooter, h.mac = raw.Bytes(), mac
+			return h, nil
 		}
 		if !strings.HasPrefix(line, stanzaPrefix) {
 			return nil, fmt.Errorf("agestream/rewrap: header line %q", line)
 		}
+		raw.WriteString(line)
 		f := strings.Fields(strings.TrimSuffix(line[len(stanzaPrefix):], "\n"))
 		if len(f) == 0 {
 			return nil, fmt.Errorf("agestream/rewrap: empty stanza")
@@ -130,7 +159,11 @@ func readHeader(br *bufio.Reader) ([]*age.Stanza, error) {
 			if err != nil {
 				return nil, fmt.Errorf("agestream/rewrap: stanza body: %w", err)
 			}
+			raw.WriteString(bl)
 			bl = strings.TrimSuffix(bl, "\n")
+			if len(bl) > columnsPerLine {
+				return nil, fmt.Errorf("agestream/rewrap: stanza body line of %d columns", len(bl))
+			}
 			body.WriteString(bl)
 			if len(bl) < columnsPerLine {
 				break
@@ -139,7 +172,7 @@ func readHeader(br *bufio.Reader) ([]*age.Stanza, error) {
 		if s.Body, err = b64.DecodeString(body.String()); err != nil {
 			return nil, fmt.Errorf("agestream/rewrap: stanza body: %w", err)
 		}
-		out = append(out, s)
+		h.stanzas = append(h.stanzas, s)
 	}
 }
 

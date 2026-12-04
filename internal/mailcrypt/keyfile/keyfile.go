@@ -16,6 +16,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"filippo.io/age"
 )
@@ -238,15 +239,37 @@ func readJSON(path string, v any) (bool, error) {
 	return true, nil
 }
 
+// TempPrefix starts the name of a key file being written: name + TempPrefix +
+// a random part. Not a leading dot, which maildir reads as a subfolder. A
+// driver's walk skips the key files and these by their names.
+const TempPrefix = ".tmp-"
+
+// IsKeyFile reports whether a directory entry is a key file or one being
+// written, which a driver's walk treats as neither a folder nor a message.
+func IsKeyFile(name string) bool {
+	for _, f := range []string{FolderFile, UserFile} {
+		if name == f || strings.HasPrefix(name, f+TempPrefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // writeJSON is the durability order of §14.3: write aside, fsync, rename into
 // place, fsync the directory. A key the caller then seals to is on disk
-// before the first body sealed to it.
+// before the first body sealed to it. A file left aside by a crash between
+// the write and the rename is removed here, at the next rewrite.
 func writeJSON(dir, name string, v any) error {
 	data, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, "."+name+".*")
+	if stale, _ := filepath.Glob(filepath.Join(dir, name+TempPrefix+"*")); len(stale) > 0 {
+		for _, p := range stale {
+			_ = os.Remove(p)
+		}
+	}
+	tmp, err := os.CreateTemp(dir, name+TempPrefix+"*")
 	if err != nil {
 		return err
 	}

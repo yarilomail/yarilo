@@ -92,3 +92,29 @@ func TestKeyFilesMissingAndNoLeftovers(t *testing.T) {
 		t.Fatalf("directory holds %v, want only %s", ents, FolderFile)
 	}
 }
+
+// A file left aside by a crash between the write and the rename goes at the
+// next rewrite; its name has no leading dot, which maildir would take for a
+// subfolder, and IsKeyFile knows it.
+func TestALeftoverTempFileGoesAtTheNextRewrite(t *testing.T) {
+	dir := t.TempDir()
+	left := filepath.Join(dir, FolderFile+TempPrefix+"123")
+	if err := os.WriteFile(left, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !IsKeyFile(filepath.Base(left)) || !IsKeyFile(FolderFile) || !IsKeyFile(UserFile) || IsKeyFile("cur") {
+		t.Fatal("IsKeyFile does not tell the key files")
+	}
+	if err := WriteFolder(dir, &Folder{Active: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	ents, _ := os.ReadDir(dir)
+	if len(ents) != 1 || ents[0].Name() != FolderFile {
+		t.Fatalf("directory holds %v after the rewrite, want only %s", ents, FolderFile)
+	}
+	for _, e := range ents {
+		if strings.HasPrefix(e.Name(), ".") {
+			t.Fatalf("%s starts with a dot", e.Name())
+		}
+	}
+}

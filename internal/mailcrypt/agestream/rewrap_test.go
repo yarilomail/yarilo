@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 
 	"filippo.io/age"
@@ -93,4 +94,77 @@ func TestRewrapRefusesAForeignHeader(t *testing.T) {
 	if !errors.Is(err, ErrNoFileKey) || out.Len() != 0 {
 		t.Fatalf("err %v, %d bytes written; want ErrNoFileKey and nothing", err, out.Len())
 	}
+}
+
+// A header the library would refuse is not copied: a changed MAC, and a stanza
+// body line longer than 64 columns. Nothing is written in either case, and the
+// long line is refused for its length, not by a later check.
+func TestRewrapRefusesAHeaderTheLibraryRefuses(t *testing.T) {
+	// A recipient of the test's own whose stanza body takes several lines;
+	// the shipped key types write one line, so no case of theirs has a full
+	// line to lengthen.
+	var owner age.Identity = padIdentity{}
+	var sealed bytes.Buffer
+	w, _ := NewWriter(&sealed, padRecipient{})
+	w.Write([]byte("body"))
+	w.Close()
+	hdr, _ := age.ExtractHeader(bytes.NewReader(sealed.Bytes()))
+
+	badMAC := append([]byte(nil), sealed.Bytes()...)
+	macAt := bytes.LastIndex(hdr, []byte("--- ")) + 4
+	if badMAC[macAt] == 'A' {
+		badMAC[macAt] = 'B'
+	} else {
+		badMAC[macAt] = 'A'
+	}
+
+	// The stanza's first two 64-column body lines joined into one of 128.
+	lines := bytes.SplitAfter(hdr, []byte("\n"))
+	if len(lines[2]) != 65 || len(lines[3]) != 65 {
+		t.Fatalf("setup: body lines of %d and %d bytes, want two full ones", len(lines[2]), len(lines[3]))
+	}
+	var long []byte
+	long = append(long, lines[0]...)
+	long = append(long, lines[1]...)
+	long = append(long, bytes.TrimSuffix(lines[2], []byte("\n"))...)
+	for _, l := range lines[3:] {
+		long = append(long, l...)
+	}
+	long = append(long, sealed.Bytes()[len(hdr):]...)
+
+	for _, tc := range []struct {
+		name, why string
+		file      []byte
+	}{
+		{"changed MAC", "MAC", badMAC},
+		{"long body line", "columns", long},
+	} {
+		var out bytes.Buffer
+		err := Rewrap(&out, bytes.NewReader(tc.file), []age.Identity{owner}, padRecipient{})
+		if err == nil || out.Len() != 0 || !strings.Contains(err.Error(), tc.why) {
+			t.Errorf("%s: err %v, %d bytes written; want a refusal naming %q and nothing", tc.name, err, out.Len(), tc.why)
+		}
+		if _, err := age.Decrypt(bytes.NewReader(tc.file), owner); err == nil {
+			t.Errorf("%s: the library itself opens it, so the case proves nothing", tc.name)
+		}
+	}
+}
+
+// padRecipient wraps the file key in clear with padding, so its stanza body
+// spans several 64-column lines. A test device only.
+type padRecipient struct{}
+
+func (padRecipient) Wrap(fileKey []byte) ([]*age.Stanza, error) {
+	return []*age.Stanza{{Type: "test-pad", Body: append(append([]byte(nil), fileKey...), make([]byte, 120)...)}}, nil
+}
+
+type padIdentity struct{}
+
+func (padIdentity) Unwrap(stanzas []*age.Stanza) ([]byte, error) {
+	for _, s := range stanzas {
+		if s.Type == "test-pad" && len(s.Body) >= 16 {
+			return s.Body[:16], nil
+		}
+	}
+	return nil, age.ErrIncorrectIdentity
 }
