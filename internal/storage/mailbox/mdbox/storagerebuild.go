@@ -85,6 +85,15 @@ func (u *userMailbox) RebuildStorage(box mailbox.Box, idx mailbox.UserIndex, res
 		if serr != nil {
 			return fmt.Errorf("mdbox/rebuild: refusing to rebuild on an incomplete scan; move or repair the named m.<N> and re-run: %w", serr)
 		}
+		// Records the map lost go back into it, under restore_orphans only, so
+		// that phase 3 can file them home (#2827).
+		if restoreOrphans {
+			n, rerr := registerUnmapped(m, located)
+			if rerr != nil {
+				return rerr
+			}
+			stats.Reregistered = n
+		}
 		scanned := make([]mailbox.ScanRecord, len(located))
 		guidOwner := make(map[[16]byte]uint32, len(located))
 		var moved []mdboxmap.MovedRecord
@@ -123,9 +132,15 @@ func (u *userMailbox) RebuildStorage(box mailbox.Box, idx mailbox.UserIndex, res
 			return fmt.Errorf("mdbox/rebuild: list folders: %w", ferr)
 		}
 
-		// Phase 1: reset each folder to the records whose map_uid is still on disk.
+		// Phase 1: reset each folder to the records whose map_uid is still on
+		// disk. A folder whose index is lost opens empty here: a session's open
+		// refuses it, naming this rebuild as the remedy (#2827).
+		open := box.Folder
+		if lo, ok := idx.(mailbox.LostIndexOpener); ok {
+			open = func(name string, _ uint32) (*mailbox.Folder, error) { return lo.OpenFolderForRebuild(name) }
+		}
 		for _, fe := range folders {
-			f, oerr := box.Folder(fe.Name, 0)
+			f, oerr := open(fe.Name, 0)
 			if oerr != nil {
 				return fmt.Errorf("mdbox/rebuild: open %q: %w", fe.Name, oerr)
 			}
@@ -340,4 +355,44 @@ func (u *userMailbox) resetFolderToPresent(idx mailbox.UserIndex, f *mailbox.Fol
 		return nil, 0, fmt.Errorf("mdbox/rebuild: reset %q: %w", f.Name, err)
 	}
 	return expunged, remapped, nil
+}
+
+// registerUnmapped enters into the map every record it holds no entry for:
+// the map is on the index volume, and a lost index volume takes it along with
+// the folders' indexes. Only a record phase 3 can file home is entered, one
+// carrying its GUID and its folder; and only one copy of a GUID, never a GUID
+// an entry already carries, since a second copy is what a compaction leaves
+// behind it. Each record entered is named by its new entry.
+func registerUnmapped(m *mdboxmap.Map, located []scanRecord) (int, error) {
+	var zero [16]byte
+	owned := map[[16]byte]bool{}
+	for _, r := range located {
+		if r.entry.UID != 0 && r.scan.GUID != zero {
+			owned[r.scan.GUID] = true
+		}
+	}
+	var idx []int
+	var layouts []mdboxmap.RecordLayout
+	for i, r := range located {
+		if r.entry.UID != 0 || r.scan.GUID == zero || r.scan.OrigMailbox == "" || owned[r.scan.GUID] {
+			continue
+		}
+		owned[r.scan.GUID] = true
+		idx = append(idx, i)
+		layouts = append(layouts, mdboxmap.RecordLayout{
+			FileID: r.fileID, Offset: r.physicalOffset, Size: r.length, GUID: r.scan.GUID})
+	}
+	if len(layouts) == 0 {
+		return 0, nil
+	}
+	uids, err := m.AppendRecords(layouts)
+	if err != nil {
+		return 0, fmt.Errorf("mdbox/rebuild: enter unmapped records: %w", err)
+	}
+	for k, i := range idx {
+		r := &located[i]
+		r.entry = mdboxmap.MapEntry{UID: uids[k], FileID: r.fileID, Offset: r.physicalOffset, Size: r.length, GUID: r.scan.GUID}
+		r.scan.Filename = strconv.FormatUint(uint64(uids[k]), 10)
+	}
+	return len(uids), nil
 }

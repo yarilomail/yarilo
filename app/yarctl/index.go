@@ -61,6 +61,9 @@ Commands:
         --restore-orphans re-files unreferenced messages that carry an
         ORIG_MAILBOX tag back into their home folder (default off, since
         a tag proves only "was once here", not "is lost").
+        After a lost index volume, which takes the map with it, it is
+        the run that files the mail back: records the map lost are
+        entered again and re-filed by their tag.
 
   rebuild-guid-store <user> [--namespace NS]
         Write the per-user GUID store (yarilo.guid.index) from the folder

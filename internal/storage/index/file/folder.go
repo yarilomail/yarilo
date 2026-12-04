@@ -34,6 +34,10 @@ type openIntent int
 const (
 	intentOpen openIntent = iota
 	intentCreate
+	// intentRebuild is the storage-wide rebuild's open: a lost index is
+	// taken as empty, with the folder's known UIDVALIDITY, since the rebuild
+	// files its records back.
+	intentRebuild
 )
 
 // OpenFolder opens or creates the per-folder index; uidValidity applies only to
@@ -46,6 +50,12 @@ func (u *userIndex) OpenFolder(folder string, uidValidity uint32, traceID string
 // implementation's index: a folder being created has no past to adopt.
 func (u *userIndex) CreateFolder(folder string, uidValidity uint32, traceID string) (*mailbox.Folder, error) {
 	return u.openFolder(folder, uidValidity, traceID, intentCreate)
+}
+
+// OpenFolderForRebuild opens folder for the storage-wide rebuild: a lost
+// index opens empty instead of being refused (mailbox.LostIndexOpener).
+func (u *userIndex) OpenFolderForRebuild(folder string, traceID string) (*mailbox.Folder, error) {
+	return u.openFolder(folder, 0, traceID, intentRebuild)
 }
 
 func (u *userIndex) openFolder(folder string, uidValidity uint32, traceID string, intent openIntent) (*mailbox.Folder, error) {
@@ -272,8 +282,10 @@ func (u *userIndex) loadOrInitMissing(fs *folderState, uidValidity uint32) error
 			case converted:
 				return nil
 			}
-			if err := u.refuseIfIndexLost(fs); err != nil {
-				return err
+			if fs.intent != intentRebuild {
+				if err := u.refuseIfIndexLost(fs); err != nil {
+					return err
+				}
 			}
 			// Known to the identity record, the folder had an index that is
 			// gone: not a first open.

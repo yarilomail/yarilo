@@ -3,6 +3,7 @@ package mdbox
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -414,5 +415,76 @@ func TestRebuildAbortsOnIncompleteScan(t *testing.T) {
 	// Nothing was expunged: the good message still resolves.
 	if got := folderCount(t, idx, "INBOX"); got != 1 {
 		t.Errorf("INBOX = %d, want 1 (nothing dropped on abort)", got)
+	}
+}
+
+// The storage-wide rebuild is the remedy the lost-index refusal names, so it
+// must get past that refusal: with the index volume lost, the rebuild opens
+// each folder empty and files the mail back into it (#2827).
+func TestTheRebuildFilesBackMailWhoseIndexIsLost(t *testing.T) {
+	root := t.TempDir()
+	info := &mailbox.UserInfo{Username: "u@x.io", Home: filepath.Join(root, "home"),
+		IndexDir: filepath.Join(root, "index"), Driver: "mdbox"}
+	open := func() (*userMailbox, mailbox.UserIndex) {
+		box := New().OpenUser(info).(*userMailbox)
+		if err := box.Init(); err != nil {
+			t.Fatal(err)
+		}
+		return box, file.New().OpenUser(info)
+	}
+	box, idx := open()
+	deliverMsg(t, box, idx, "INBOX", "Subject: kept\r\n\r\nkept\r\n")
+	idx.Close() //nolint:errcheck
+
+	// A second copy of the record, as a compaction leaves behind it: the
+	// rebuild must enter one of the two, not file the message twice.
+	m1, err := os.ReadFile(box.mfilePath(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(box.mfilePath(2), m1, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(info.IndexDir); err != nil {
+		t.Fatal(err)
+	}
+	box, idx = open()
+	defer idx.Close() //nolint:errcheck
+	if _, err := idx.OpenFolder("INBOX", 0); !errors.Is(err, mailbox.ErrIndexLost) {
+		t.Fatalf("a session's open of the lost folder: %v, want the refusal", err)
+	}
+
+	st, err := box.RebuildStorage(mailboxbase.Open(box, idx), idx, true)
+	if err != nil {
+		t.Fatalf("the rebuild the refusal names: %v", err)
+	}
+	// The map is on the index volume too: the record is entered again, once.
+	if st.Reregistered != 1 || st.OrphansRestored != 1 {
+		t.Fatalf("%+v: want the one record entered again and filed home", st)
+	}
+	if got := folderCount(t, idx, "INBOX"); got != 1 {
+		t.Fatalf("INBOX holds %d messages after the rebuild, want the one saved", got)
+	}
+	f, err := idx.OpenFolder("INBOX", 0)
+	if err != nil {
+		t.Fatalf("a session's open after the rebuild: %v", err)
+	}
+	msgs, _ := idx.GetMessages(f.ID, allMessages)
+	rc, err := box.OpenRecord("INBOX", msgs[0])
+	if err != nil {
+		t.Fatalf("the filed-back message does not open: %v", err)
+	}
+	body, _ := io.ReadAll(rc)
+	rc.Close() //nolint:errcheck
+	if !strings.Contains(string(body), "kept") {
+		t.Fatalf("the filed-back message reads %q", body)
+	}
+
+	// A second run enters nothing again: the record has its entry now.
+	if st, err = box.RebuildStorage(mailboxbase.Open(box, idx), idx, true); err != nil || st.Reregistered != 0 {
+		t.Fatalf("a second rebuild: %+v %v", st, err)
+	}
+	if got := folderCount(t, idx, "INBOX"); got != 1 {
+		t.Fatalf("INBOX holds %d after a second rebuild", got)
 	}
 }
