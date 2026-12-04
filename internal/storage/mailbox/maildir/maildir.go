@@ -1033,7 +1033,13 @@ func (u *userMailbox) Save(folder string, r io.Reader, uid uint32, _ int64, flag
 	}
 	// Counted before sealing: S= and W= are the plaintext's sizes.
 	sc := &sizeCounter{}
-	if err := u.b.crypt.Seal(f, io.TeeReader(r, sc)); err != nil {
+	view, err := u.crypt(folder)
+	if err != nil {
+		f.Close()
+		os.Remove(tmpPath)
+		return "", 0, noGUID, fmt.Errorf("maildir: folder key: %w", err)
+	}
+	if err := view.Seal(f, io.TeeReader(r, sc)); err != nil {
 		f.Close()
 		os.Remove(tmpPath)
 		if errors.Is(err, mailcrypt.ErrPlanted) {
@@ -1180,7 +1186,7 @@ func (u *userMailbox) appendUIDListLocked(folder string, uid uint32, filename st
 		if !found {
 			sizePath = filepath.Join(u.folderPath(folder), "cur", filename)
 		}
-		psize, vsize, merr := measureSizes(u.b.crypt, sizePath)
+		psize, vsize, merr := measureSizes(u.cryptRead(folder), sizePath)
 		if merr == nil {
 			rec.psize, rec.vsize, rec.hasSizes = psize, vsize, true
 		}
@@ -1280,7 +1286,12 @@ func (u *userMailbox) Fetch(folder, filename string, _ bool) (io.ReadCloser, err
 		_ = f.Close()
 		return nil, fmt.Errorf("maildir: fetch %s: %w", filename, err)
 	}
-	o, err := u.b.crypt.Open(fileBody{File: f, size: st.Size()}, f)
+	view, err := u.crypt(folder)
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("maildir: fetch %s: folder key: %w", filename, err)
+	}
+	o, err := view.Open(fileBody{File: f, size: st.Size()}, f)
 	if err != nil {
 		return nil, fmt.Errorf("maildir: fetch %s: %w", filename, err)
 	}
@@ -1575,7 +1586,7 @@ func (u *userMailbox) Scan(folder string) ([]mailbox.ScanRecord, error) {
 					// A name with no W= says nothing about the RFC822 form, and
 					// the index keeps one number: measured here, or the byte
 					// count stands as the message's size for ever (#1962).
-					if _, measured, merr := measureSizes(u.b.crypt, filepath.Join(dir, name)); merr == nil {
+					if _, measured, merr := measureSizes(u.cryptRead(folder), filepath.Join(dir, name)); merr == nil {
 						facts.vsize = measured
 					}
 				}
@@ -1636,7 +1647,7 @@ func (u *userMailbox) scanFile(folder, path, name string, kwNames map[byte]strin
 	if virt == 0 {
 		// As in Scan: a name with no W= says nothing about the RFC822 form,
 		// and the index keeps one number for both (#1962).
-		if _, measured, merr := measureSizes(u.b.crypt, path); merr == nil {
+		if _, measured, merr := measureSizes(u.cryptRead(folder), path); merr == nil {
 			virt = measured
 		}
 	}
@@ -3582,3 +3593,21 @@ func (u *userMailbox) bumpFolders(err error) error {
 // StoreRoot is where the account's store keeps its own files: the folder list
 // stamp (#2773) and the count summary (#2812).
 func (u *userMailbox) StoreRoot() string { return u.mailPath }
+
+// CryptFolderDir is where a folder's keys live under keys: folder: the
+// folder's own directory, beside its mail (MAILCRYPT §14.2).
+func (u *userMailbox) CryptFolderDir(folder string) string { return u.folderPath(folder) }
+
+// crypt is the crypt layer's view of folder.
+func (u *userMailbox) crypt(folder string) (*mailcrypt.Layer, error) {
+	return u.b.crypt.For(mailcrypt.FolderRef{User: u.username, Root: u.StoreRoot(), Dir: u.CryptFolderDir(folder)})
+}
+
+// cryptRead is the view for a measure, which fails on its own when the view
+// cannot be had.
+func (u *userMailbox) cryptRead(folder string) *mailcrypt.Layer {
+	if v, err := u.crypt(folder); err == nil {
+		return v
+	}
+	return u.b.crypt
+}

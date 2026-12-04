@@ -440,7 +440,7 @@ func (u *userMailbox) recordUIDsHeld(folder string, entries []listEntry, seed ui
 			}
 			rec := uidRecord{uid: e.uid, base: base}
 			if !nameCarriesSizes(base) {
-				psize, vsize, merr := measureSizes(u.b.crypt, filepath.Join(u.folderPath(folder), "cur", e.filename))
+				psize, vsize, merr := measureSizes(u.cryptRead(folder), filepath.Join(u.folderPath(folder), "cur", e.filename))
 				if merr == nil {
 					rec.psize, rec.vsize, rec.hasSizes = psize, vsize, true
 				}
