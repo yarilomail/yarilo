@@ -28,6 +28,11 @@ var notSecret = map[string]string{
 	"public_key":                           "a path to a public key",
 	"private_keys":                         "a path to the key file",
 	"reference_keys":                       "paths to the key files",
+	"keys":                                 "mail_crypt.keys: global or folder",
+	"key_type":                             "mail_crypt.key_type: x25519 or hybrid",
+	"user_key":                             "mail_crypt.user_key: server or none",
+	"server_public_key":                    "a path to a public key",
+	"server_private_keys":                  "a path to the key file",
 	"language_tokenizer_generic_algorithm": "a tokenizer setting",
 }
 

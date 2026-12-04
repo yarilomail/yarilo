@@ -28,6 +28,9 @@ func checkMailCrypt(s StorageConfig) error {
 	default:
 		return fmt.Errorf("config: storage.mail_crypt.write: %q is neither off nor age", s.MailCrypt.Write)
 	}
+	if err := checkFolderKeys(s.MailCrypt); err != nil {
+		return err
+	}
 	if _, err := resolveSize("storage.mail_crypt.reference_cache_size", s.MailCrypt.ReferenceCacheSize); err != nil {
 		return err
 	}
@@ -65,4 +68,41 @@ func staticPrefix(loc string) string {
 		return ""
 	}
 	return filepath.Clean(loc)
+}
+
+// checkFolderKeys refuses at load what §14.1 and §14.4 rule out: folder keys
+// beside a global public key that new mail would also be sealed to, and an
+// unknown key type or user key protection.
+func checkFolderKeys(m MailCryptConfig) error {
+	switch m.Keys {
+	case "global", "":
+		return nil
+	case "folder":
+	default:
+		return fmt.Errorf("config: storage.mail_crypt.keys: %q is neither global nor folder", m.Keys)
+	}
+	if m.Write != "age" {
+		return fmt.Errorf("config: storage.mail_crypt.keys: folder needs write: age")
+	}
+	// New mail seals to its folder's key; a global public key would also be
+	// sealed to (§14.1, reviewer 2026-12-04). private_keys stays, to read mail
+	// sealed before the move to folder keys.
+	if m.PublicKey != "" {
+		return fmt.Errorf("config: storage.mail_crypt.keys: folder with public_key %q: new mail would be sealed to the global key too; set public_key to \"\"", m.PublicKey)
+	}
+	switch m.KeyType {
+	case "x25519", "hybrid", "":
+	default:
+		return fmt.Errorf("config: storage.mail_crypt.key_type: %q is neither x25519 nor hybrid", m.KeyType)
+	}
+	switch m.UserKey {
+	case "server", "":
+		if m.ServerPublicKey == "" || m.ServerPrivateKeys == "" {
+			return fmt.Errorf("config: storage.mail_crypt.user_key: server needs server_public_key and server_private_keys")
+		}
+	case "none":
+	default:
+		return fmt.Errorf("config: storage.mail_crypt.user_key: %q is neither server nor none", m.UserKey)
+	}
+	return nil
 }
