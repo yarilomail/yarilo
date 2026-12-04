@@ -304,15 +304,21 @@ func TestEncryptedMailOpensAfterTheIndexIsRebuiltAndLost(t *testing.T) {
 			}
 			rebuildAndRead(box, idx)
 
-			if d.name == "mdbox" {
-				// mdbox files a lost index back only through the storage-wide
-				// rebuild, which the lost-index refusal itself stops today.
-				t.Skip("the index-loss step waits for yarilo#2827")
-			}
 			if err := os.RemoveAll(indexDir); err != nil {
 				t.Fatal(err)
 			}
 			box2, idx2, _ := open()
+			if d.name == "mdbox" {
+				// mdbox files a lost index back through the storage-wide rebuild,
+				// the remedy its lost-index refusal names (#2827).
+				rb, ok := mailbox.Driver(box2.Store()).(mailbox.StorageWideRebuilder)
+				if !ok {
+					t.Fatal("mdbox offers no storage-wide rebuild")
+				}
+				if _, err := rb.RebuildStorage(box2, idx2, true); err != nil {
+					t.Fatalf("storage-wide rebuild: %v", err)
+				}
+			}
 			rebuildAndRead(box2, idx2)
 		})
 	}
