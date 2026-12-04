@@ -179,32 +179,51 @@ func (d *DomainDir) Touch(domain string) bool {
 	return true
 }
 
-// Keep extends a live placement on host and reports whether it is due to be
-// spread again: the ring last heard it half an expiry ago or more. It returns
-// nil when the domain is not placed, or is placed on another host.
-func (d *DomainDir) Keep(domain, host string) (e *DomainEntry, respread bool) {
+// Claim is the outcome of DomainDir.Claim.
+type Claim int
+
+const (
+	// ClaimKept: the domain was placed on host and is extended there.
+	ClaimKept Claim = iota
+	// ClaimPlaced: nobody held the domain, and it is now placed on host.
+	ClaimPlaced
+	// ClaimElsewhere: the domain is placed live on another host and stays.
+	ClaimElsewhere
+)
+
+// Claim keeps the domain on host or places it there when nobody holds it, in
+// one step under the directory's lock: a login can never put a domain back on
+// a host it was moved off between the login's check and its write (#2822).
+// A placement on another host is left alone. respread reports a kept
+// placement the ring last heard half an expiry ago or more; seq and by stamp
+// the placement to spread.
+func (d *DomainDir) Claim(domain, host string) (c Claim, seq uint64, by string, respread bool) {
 	domain = strings.ToLower(domain)
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	cur := d.byName[domain]
 	now := time.Now()
-	if cur == nil {
-		return nil, false
-	}
-	if now.After(cur.ExpiresAt) {
+	cur := d.byName[domain]
+	if cur != nil && now.After(cur.ExpiresAt) {
 		d.dropLocked(domain, cur, "expired")
-		return nil, false
+		cur = nil
 	}
-	if cur.Host != host {
-		return nil, false
+	switch {
+	case cur == nil:
+		e := &DomainEntry{Domain: domain, Host: host, ExpiresAt: now.Add(d.expire),
+			AssignSeq: d.tick(), AssignBy: d.self, spreadAt: now}
+		d.byName[domain] = e
+		d.creditLocked(host)
+		slog.Debug("director: domain placed", "domain", domain, "backend", host, "seq", e.AssignSeq)
+		return ClaimPlaced, e.AssignSeq, e.AssignBy, false
+	case cur.Host != host:
+		return ClaimElsewhere, 0, "", false
 	}
 	cur.ExpiresAt = now.Add(d.expire)
 	if now.Sub(cur.spreadAt) >= d.expire/2 {
 		cur.spreadAt = now
 		respread = true
 	}
-	out := *cur
-	return &out, respread
+	return ClaimKept, cur.AssignSeq, cur.AssignBy, respread
 }
 
 // List is every live placement, sorted by domain.

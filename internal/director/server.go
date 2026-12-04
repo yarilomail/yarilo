@@ -990,11 +990,12 @@ func (s *Server) handleLookup(c *client, fields []string) {
 		host, portStr, splitErr := net.SplitHostPort(e.Host)
 		if splitErr == nil {
 			if existing := s.ring.GetBackend(host); existing != nil && existing.Up {
-				if existing.Tag == tag {
+				// The pin follows the domain (stickyFollowsDomain): keep the
+				// domain on it, or place it there when nobody holds it. A domain
+				// moved since that check is not written back: the login is
+				// assigned afresh below and follows the move (#2822).
+				if existing.Tag == tag && s.recordDomain(user, e.Host) {
 					s.userDir.Set(user, e.Host, false) // refresh TTL
-					// The pin follows the domain (stickyFollowsDomain): keep the
-					// domain on it, or place it there again if it was forgotten.
-					s.recordDomain(user, e.Host)
 					_ = c.WriteLine(fmt.Sprintf("HOST\t%s\t%s\t%s\t%s", id, host, portStr, existing.Tag))
 					observeLookup("sticky", start)
 					return

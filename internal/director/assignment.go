@@ -201,38 +201,33 @@ func (s *Server) pickBackend(user, tag, reqProto string) *ring.Backend {
 	return &best
 }
 
-// recordDomain writes and propagates a domain's placement when it is new or
-// moved. A placement that stands is kept: extended here, and spread again
-// when the ring last heard it half an expiry ago, so the peers keep a domain
-// that is used only through this director (#2822).
-func (s *Server) recordDomain(user, addr string) {
+// recordDomain keeps the user's domain on addr, or places it there when
+// nobody holds it, and spreads the placement when it is new or due: a kept
+// placement is spread again once the ring last heard it half an expiry ago, so
+// the peers keep a domain used only through this director (#2822). It returns
+// false when the domain sits live on another backend; the caller then
+// assigns afresh instead of writing over that placement. Outside domain
+// policy it always answers true.
+func (s *Server) recordDomain(user, addr string) bool {
 	if s.assignmentPolicy() != policyDomain {
-		return
+		return true
 	}
 	domain := DomainOf(user)
 	if domain == "" {
-		return
+		return true
 	}
-	if s.keepDomain(domain, addr) {
-		return
+	c, seq, by, respread := s.domainDir.Claim(domain, addr)
+	switch {
+	case c == ClaimElsewhere:
+		return false
+	case c == ClaimPlaced:
+	case respread:
+		slog.Debug("director: domain placement spread again", "domain", domain, "backend", addr)
+	default:
+		return true
 	}
-	seq, by := s.domainDir.Set(domain, addr)
 	s.membership.originate("DOMAIN-ASSIGN", fmt.Sprintf("%s\t%s\t%d\t%s",
 		proto.TabEscape(domain), addr, seq, by))
-}
-
-// keepDomain extends the domain's placement on addr, spreading it again when
-// it is due; false when the domain is not placed there.
-func (s *Server) keepDomain(domain, addr string) bool {
-	e, respread := s.domainDir.Keep(domain, addr)
-	if e == nil {
-		return false
-	}
-	if respread {
-		slog.Debug("director: domain placement spread again", "domain", domain, "backend", addr)
-		s.membership.originate("DOMAIN-ASSIGN", fmt.Sprintf("%s\t%s\t%d\t%s",
-			proto.TabEscape(domain), addr, e.AssignSeq, e.AssignBy))
-	}
 	return true
 }
 
@@ -243,12 +238,20 @@ func (s *Server) keepDomain(domain, addr string) bool {
 // different pod and split a user's per-user writer (#788). Returns nil when no
 // backend is available.
 func (s *Server) assignAndPin(user, tag, reqProto string) *ring.Backend {
-	b := s.pickBackend(user, tag, reqProto)
-	if b == nil {
-		return nil
+	var b *ring.Backend
+	var addr string
+	// The pick reads the domain's placement and recordDomain claims it; a move
+	// in between makes the claim fail, and the next pick follows the move.
+	for try := 0; ; try++ {
+		b = s.pickBackend(user, tag, reqProto)
+		if b == nil {
+			return nil
+		}
+		addr = net.JoinHostPort(b.IP, strconv.Itoa(b.Port))
+		if s.recordDomain(user, addr) || try == 2 {
+			break
+		}
 	}
-	addr := net.JoinHostPort(b.IP, strconv.Itoa(b.Port))
-	s.recordDomain(user, addr)
 	h := s.userDir.Set(user, addr, false)
 	if seq, by, ok := s.userDir.LastAssign(h); ok {
 		s.membership.originate("USER-ASSIGN", fmt.Sprintf("%d\t%s\t%d\t%s", h, addr, seq, by))

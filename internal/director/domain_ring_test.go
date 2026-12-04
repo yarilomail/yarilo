@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -169,5 +170,50 @@ func TestAMergeRenewsAndAnExpiredEntryDoesNotBlock(t *testing.T) {
 	// one.test has expired by now; List shows only live placements.
 	if got := d.List(); len(got) != 1 || got[0].Domain != "two.test" {
 		t.Errorf("List = %+v, want two.test alone", got)
+	}
+}
+
+// Logins of pinned users racing a move of their domain never put the domain
+// back where it was: after each move every director holds it on the target.
+func TestPinnedLoginsDoNotUndoAMove(t *testing.T) {
+	nodes := startDomainRing(t)
+	users := []string{"u1@one.test", "u2@one.test", "u3@one.test", "u4@one.test"}
+	for i, u := range users {
+		ringLookup(nodes[0], strconv.Itoa(i), u)
+	}
+	waitFor(t, 2*time.Second, func() bool { return onePlacement(placedOn(nodes, "one.test")) })
+
+	hosts := []string{"10.0.0.1:10143", "10.0.0.2:10143"}
+	for round := 0; round < 30; round++ {
+		from := placedOn(nodes, "one.test")[0]
+		to := hosts[0]
+		if from == to {
+			to = hosts[1]
+		}
+		stop := make(chan struct{})
+		var wg sync.WaitGroup
+		for w := 0; w < 4; w++ {
+			wg.Add(1)
+			go func(w int) {
+				defer wg.Done()
+				for i := 0; ; i++ {
+					select {
+					case <-stop:
+						return
+					default:
+					}
+					ringLookup(nodes[0], "r", users[(w+i)%len(users)])
+				}
+			}(w)
+		}
+		time.Sleep(2 * time.Millisecond)
+		nodes[0].moveDomain("one.test", from, to)
+		time.Sleep(5 * time.Millisecond)
+		close(stop)
+		wg.Wait()
+		waitFor(t, 2*time.Second, func() bool {
+			got := placedOn(nodes, "one.test")
+			return onePlacement(got) && got[0] == to
+		})
 	}
 }
