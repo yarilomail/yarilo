@@ -3,6 +3,8 @@ package mailops
 import (
 	"bytes"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -10,6 +12,7 @@ import (
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/keyfile"
+	"github.com/yarilomail/yarilo/v2/internal/storage/idxrebuild"
 	"github.com/yarilomail/yarilo/v2/internal/storage/index/file"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/dboxv2"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/maildir"
@@ -185,6 +188,132 @@ func TestCopyAndMoveUnderFolderKeys(t *testing.T) {
 			if _, err := age.Decrypt(bytes.NewReader(stored(t, other, "INBOX", theirs.Meta)), rig.folderKey(t, box, "INBOX")); err == nil {
 				t.Fatal("the owner's folder key opens the other user's copy")
 			}
+		})
+	}
+}
+
+// A store's walk takes neither a key file nor one being written for a folder
+// or a message; deleting the folder removes both; a temp file a crash left
+// goes at the next rewrite of the key file. Each driver (§14.2, review).
+func TestDriversLeaveTheKeyFilesAlone(t *testing.T) {
+	for _, d := range keyedDrivers {
+		t.Run(d.name, func(t *testing.T) {
+			rig := newKeyedRig(t, d)
+			box, o := rig.open(t, "walk@example.com")
+			if err := o.CreateFolder(box, "Work", "Work"); err != nil {
+				t.Fatal(err)
+			}
+			body := "Subject: w\r\n\r\nw\r\n"
+			if _, err := o.Save(box, "Work", nil, SaveRequest{Body: strings.NewReader(body), Size: int64(len(body))}); err != nil {
+				t.Fatal(err)
+			}
+			dir := cryptDir(t, box, "Work")
+			left := filepath.Join(dir, keyfile.FolderFile+keyfile.TempPrefix+"crash")
+			if err := os.WriteFile(left, []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			store := box.Store()
+
+			folders, err := store.ListFolders()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, f := range folders {
+				if keyfile.IsKeyFile(f.Name) || strings.Contains(f.Name, "yarilo-crypt") {
+					t.Fatalf("the walk took a key file for a folder: %q", f.Name)
+				}
+			}
+			recs, err := store.Scan("Work")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(recs) != 1 {
+				t.Fatalf("the walk found %d messages in Work, want the one saved", len(recs))
+			}
+
+			// The next rewrite of the folder's key file removes the leftover.
+			f, _ := keyfile.ReadFolder(dir)
+			if err := keyfile.WriteFolder(dir, f); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(left); err == nil {
+				t.Fatal("the leftover temp file survived a rewrite of the key file")
+			}
+
+			if err := os.WriteFile(left, []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := o.DeleteFolder(box, nil, "Work", "Work"); err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range []string{filepath.Join(dir, keyfile.FolderFile), left} {
+				if _, err := os.Stat(p); err == nil {
+					t.Fatalf("%s survived the folder's delete", filepath.Base(p))
+				}
+			}
+		})
+	}
+}
+
+// A folder's keys live beside its mail, not in its index: rebuild the index of
+// a folder with encrypted mail and the mail opens; delete the index directory,
+// rebuild from the store alone, and it still opens (§14.2, §14.12).
+func TestEncryptedMailOpensAfterTheIndexIsRebuiltAndLost(t *testing.T) {
+	for _, d := range keyedDrivers {
+		t.Run(d.name, func(t *testing.T) {
+			rig := newKeyedRig(t, d)
+			home, indexDir := t.TempDir(), t.TempDir()
+			info := &mailbox.UserInfo{Username: "idx@example.com", Home: home, IndexDir: indexDir, Driver: d.name,
+				SessionID: "s", QuotaRules: []string{"*:storage=1G"}}
+			open := func() (mailbox.Box, mailbox.UserIndex, *Ops) {
+				store := mailbox.Validating(d.make(rig.layer), mailbox.NameRules{}).OpenUser(info)
+				if err := store.Init(); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = store.Close() })
+				idx := file.New().OpenUser(info)
+				box := mailboxbase.Open(store, idx)
+				return box, idx, New(Config{Protocol: "test", Locker: rig.dial()}, box, info)
+			}
+			body := "Subject: idx\r\nMessage-ID: <idx@x>\r\n\r\nkept beside the mail\r\n"
+			box, idx, o := open()
+			if _, err := o.Save(box, "INBOX", nil, SaveRequest{Body: strings.NewReader(body), Size: int64(len(body))}); err != nil {
+				t.Fatal(err)
+			}
+
+			rebuildAndRead := func(box mailbox.Box, idx mailbox.UserIndex) {
+				t.Helper()
+				f, err := box.Folder("INBOX", 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := idxrebuild.RebuildFolder(box, idx, f); err != nil {
+					t.Fatalf("rebuild: %v", err)
+				}
+				f, err = box.Folder("INBOX", 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				msgs, err := box.Messages(f.ID, mailbox.SeqSet{})
+				if err != nil || len(msgs) != 1 {
+					t.Fatalf("after the rebuild INBOX has %d messages (%v), want one", len(msgs), err)
+				}
+				if got := readBack(t, box, "INBOX", msgs[0]); got != body {
+					t.Fatalf("the mail reads %q after the rebuild", got)
+				}
+			}
+			rebuildAndRead(box, idx)
+
+			if d.name == "mdbox" {
+				// mdbox files a lost index back only through the storage-wide
+				// rebuild, which the lost-index refusal itself stops today.
+				t.Skip("the index-loss step waits for yarilo#2827")
+			}
+			if err := os.RemoveAll(indexDir); err != nil {
+				t.Fatal(err)
+			}
+			box2, idx2, _ := open()
+			rebuildAndRead(box2, idx2)
 		})
 	}
 }
