@@ -146,6 +146,8 @@ func New(cfg *config.Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("backend: dicts.metadata: %w", err)
 	}
+	// user_key: none keeps user keys in it (MAILCRYPT §14.4).
+	mailboxbuild.SetMetadataDict(metadataDict)
 	// Owner-discovery registry (#1168); empty name resolves to nil = disabled.
 	sharedDict, err := buildDict(cfg, cfg.ACL.SharedDict)
 	if err != nil {

@@ -15,6 +15,12 @@ func (s StorageConfig) MailCryptKeys() mailcrypt.KeyFiles {
 		PublicKey:     s.MailCrypt.PublicKey,
 		PrivateKeys:   s.MailCrypt.PrivateKeys,
 		ReferenceKeys: s.MailCrypt.ReferenceKeys,
+
+		Keys:              s.MailCrypt.Keys,
+		KeyType:           s.MailCrypt.KeyType,
+		UserKey:           s.MailCrypt.UserKey,
+		ServerPublicKey:   s.MailCrypt.ServerPublicKey,
+		ServerPrivateKeys: s.MailCrypt.ServerPrivateKeys,
 	}
 }
 

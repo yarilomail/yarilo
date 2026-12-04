@@ -18,15 +18,31 @@ type KeyFiles struct {
 	PublicKey     string   // age recipient(s), read only when Write is "age"
 	PrivateKeys   string   // age identities, read when the file exists
 	ReferenceKeys []string // PEM keys of the reference format, each required
+
+	// Folder keys (§14.1, §14.4): Keys "folder" makes a Ring.
+	Keys              string // "global" (or empty) or "folder"
+	KeyType           string // "x25519" or "hybrid"
+	UserKey           string // "server" or "none"
+	ServerPublicKey   string // wraps new user keys under "server"
+	ServerPrivateKeys string // unwrap user keys under "server"
+	// UserKeyStore keeps user keys under "none"; set by the process that
+	// opens the METADATA dict.
+	UserKeyStore UserKeyStore
 }
 
 // LoadKeys reads the key files into Options; the loader and the store builder
 // call it alike, so a file that fails here fails the start.
 func LoadKeys(k KeyFiles) (Options, error) {
 	var o Options
+	folder := k.Keys == "folder"
 	switch k.Write {
 	case "off", "":
 	case "age":
+		if folder {
+			// New mail seals to its folder's key; the loader refuses a
+			// global public key beside folder keys.
+			break
+		}
 		f, err := os.Open(k.PublicKey)
 		if err != nil {
 			return o, fmt.Errorf("public_key: %w", err)
@@ -60,6 +76,13 @@ func LoadKeys(k KeyFiles) (Options, error) {
 			}
 		}
 	}
+	if folder {
+		ring, err := loadRing(k)
+		if err != nil {
+			return o, err
+		}
+		o.Ring = ring
+	}
 	for _, p := range k.ReferenceKeys {
 		data, err := os.ReadFile(p)
 		if err != nil {
@@ -82,4 +105,35 @@ func Under(dir, root string) bool {
 		return false
 	}
 	return dir == root || strings.HasPrefix(dir, root+"/")
+}
+
+// loadRing reads the server key pair under user_key: server and makes the
+// ring of folder keys.
+func loadRing(k KeyFiles) (*Ring, error) {
+	ro := RingOptions{KeyType: k.KeyType, UserKey: k.UserKey, Store: k.UserKeyStore}
+	if ro.UserKey == "" {
+		ro.UserKey = "server"
+	}
+	if ro.UserKey == "server" {
+		f, err := os.Open(k.ServerPublicKey)
+		if err != nil {
+			return nil, fmt.Errorf("server_public_key: %w", err)
+		}
+		rs, err := age.ParseRecipients(f)
+		_ = f.Close()
+		if err != nil || len(rs) == 0 {
+			return nil, fmt.Errorf("server_public_key %s: no recipient (%v)", k.ServerPublicKey, err)
+		}
+		ro.ServerRecipient = rs[0]
+		g, err := os.Open(k.ServerPrivateKeys)
+		if err != nil {
+			return nil, fmt.Errorf("server_private_keys: %w", err)
+		}
+		ro.ServerIdentities, err = age.ParseIdentities(g)
+		_ = g.Close()
+		if err != nil {
+			return nil, fmt.Errorf("server_private_keys %s: %w", k.ServerPrivateKeys, err)
+		}
+	}
+	return NewRing(ro), nil
 }
