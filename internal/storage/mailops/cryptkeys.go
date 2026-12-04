@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
@@ -67,4 +68,59 @@ func (o *Ops) underKeyLock(box mailbox.Box, fn func() error) error {
 		return fmt.Errorf("mailops: crypt key lock: %w", err)
 	}
 	return ferr
+}
+
+// sealedViews is a store whose bodies can be copied by a re-wrap.
+type sealedViews interface {
+	SealedRecord(folder string, m *mailbox.MessageMeta) ([]byte, error)
+	CryptView(folder string) (*mailcrypt.Layer, error)
+}
+
+// SealedCopy is m's stored body re-wrapped from srcFolder to dstFolder, for a
+// copy between one user's folders under folder keys: a new header for the
+// destination folder's key, the payload as it is (MAILCRYPT §14.5). plain is
+// the body's plaintext, which the caller read, for the sizes. It answers nil
+// where the copy decrypts and seals again: global keys, another user, a body
+// not sealed with age.
+func (o *Ops) SealedCopy(src mailbox.Box, srcFolder string, m *mailbox.MessageMeta, plain []byte, dst mailbox.Box, dstFolder string) (*mailcrypt.Sealed, error) {
+	if src.Username() != dst.Username() {
+		return nil, nil
+	}
+	sd, ok := mailbox.Driver(src.Store()).(sealedViews)
+	if !ok {
+		return nil, nil
+	}
+	dd, ok := mailbox.Driver(dst.Store()).(sealedViews)
+	if !ok {
+		return nil, nil
+	}
+	from, err := sd.CryptView(srcFolder)
+	if err != nil || !from.FolderKeys() {
+		return nil, err
+	}
+	raw, err := sd.SealedRecord(srcFolder, m)
+	if err != nil {
+		return nil, err
+	}
+	if mailcrypt.Classify(raw) != mailcrypt.Age {
+		return nil, nil
+	}
+	if err := o.ensureFolderKey(dst, dstFolder); err != nil {
+		return nil, err
+	}
+	to, err := dd.CryptView(dstFolder)
+	if err != nil {
+		return nil, err
+	}
+	return mailcrypt.Rewrap(from, to, raw, plain)
+}
+
+// folderKeys reports whether box's store seals each folder to its own key.
+func folderKeys(box mailbox.Box, folder string) bool {
+	d, ok := mailbox.Driver(box.Store()).(sealedViews)
+	if !ok {
+		return false
+	}
+	v, err := d.CryptView(folder)
+	return err == nil && v.FolderKeys()
 }

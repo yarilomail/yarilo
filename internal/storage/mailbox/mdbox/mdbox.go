@@ -522,6 +522,7 @@ func (u *userMailbox) SaveReceived(folder string, r io.Reader, _ uint32, _ int64
 		defer func() { <-u.b.writeSem }()
 	}
 	tRead := time.Now()
+	sealedIn := mailcrypt.SealedOf(r) // before Guard wraps the reader
 	r, err := mailcrypt.Guard(r)
 	if err != nil {
 		return "", 0, noGUID, fmt.Errorf("mdbox/save: %w", err)
@@ -541,7 +542,7 @@ func (u *userMailbox) SaveReceived(folder string, r io.Reader, _ uint32, _ int64
 	// kept as it is when its plaintext is the CRLF form stored here; one with
 	// bare LFs is sealed again from the normalized body.
 	sealErr := error(nil)
-	if sb := mailcrypt.SealedOf(r); sb != nil && sb.LFNoCR == 0 && sb.Size == int64(len(body)) {
+	if sb := sealedIn; sb != nil && sb.LFNoCR == 0 && sb.Size == int64(len(body)) {
 		sealErr = view.WriteSealed(&stored, sb)
 	} else {
 		sealErr = view.Seal(&stored, bytes.NewReader(body))
