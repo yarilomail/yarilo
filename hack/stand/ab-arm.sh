@@ -394,7 +394,7 @@ if ! [ -s "$OUT/image-$ARM.txt" ]; then
   echo "ab-arm: no backend reported a running image" >&2
   exit 1
 fi
-wrong=$(grep -v ":$TAG[[:space:]]" "$OUT/image-$ARM.txt" | grep -v ":$TAG$" || true)
+wrong=$(grep -v ":${TAG}[[:space:]]" "$OUT/image-$ARM.txt" | grep -v ":$TAG$" || true)
 if [ -n "$wrong" ]; then
   echo "ab-arm: not every backend runs $TAG:" >&2
   printf '%s\n' "$wrong" >&2
@@ -981,4 +981,5 @@ awk -v asked="$asked" -v answered="$answered" '
 # What the next arm must find if it carries this state over.
 message_inventory > "$OUT/messages-last-arm.txt"
 echo "-- this arm ends on $(cat "$OUT/messages-last-arm.txt")" | tee "$OUT/messages-$ARM-end.txt"
+stand_round_end || exit 1
 echo "== arm $ARM done"

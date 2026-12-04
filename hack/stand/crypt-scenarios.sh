@@ -416,3 +416,4 @@ else
   row FAIL speed "$rates status of $BIG_USER: $total of $BIG messages, fill exit $big_fill: $(grep -m1 "refused after" "$OUT/fill.log" || echo none recorded)"
 fi
 fi
+stand_round_end || row FAIL containerd "containerd restarted during the run (ROUND-VOID)"

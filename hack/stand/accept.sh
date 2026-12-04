@@ -748,6 +748,13 @@ done
 [ "$n" = 0 ] && verdict "no director panic" ok "0 in $(echo $DIRECTORS | wc -w | tr -d ' ') directors" ||
   verdict "no director panic" fail "$n (lines/panic.txt)"
 
+# Last: a run containerd restarted under measured a stand that was not there.
+if stand_round_end > "$OUT/containerd.txt" 2>&1; then
+  verdict "containerd not restarted during the run" ok "$(cat "$OUT/containerd-end.txt" | tr '\n' ' ')"
+else
+  verdict "containerd not restarted during the run" fail "$(cat "$OUT/containerd.txt")"
+fi
+
 echo "== $(date -u +%FT%TZ) $FAILS failed, $SKIPS skipped" | tee -a "$OUT/verdict.txt"
 # Explicit: a bare test as the last command would fire the ERR trap on a
 # failed run and print a line that names no fault.

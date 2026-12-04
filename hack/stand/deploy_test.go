@@ -28,6 +28,9 @@ echo "kubectl $*" >> "` + calls + `"
 case "$*" in
   *"apply -f -"*) cat >> "` + calls + `" ;;
   *"spec.nodeName"*) echo node-1 ;;
+  *"get nodes"*) echo node-1 ;;
+  *"debug node/"*) echo "Creating debugging pod node-debugger-node-1-abcde with container debugger on node node-1." ;;
+  *"logs node-debugger-"*) cat "$(dirname "$0")/invocation" 2>/dev/null || echo 0123456789abcdef0123456789abcdef ;;
   *"component=backend -o json") echo '{"items":[{"metadata":{"name":"yarilo-backend-0","creationTimestamp":"2026-11-19T19:00:00Z"},"status":{"conditions":[{"type":"PodScheduled","lastTransitionTime":"2026-11-19T19:00:14Z"},{"type":"Ready","lastTransitionTime":"2026-11-19T19:00:25Z"}]}}]}' ;;
   *"status.phase"*) echo Succeeded ;;
   *"spec.replicas"*) echo 1 ;;
@@ -46,7 +49,7 @@ func runDeploy(t *testing.T, bin, chart string) error {
 	t.Helper()
 	script := `set -u; NS=sb; KCFG=k; kube() { kubectl -n "$NS" "$@"; }; . ./deploy.sh; stand_deploy "$1" t1 "$2" -f v.yaml`
 	cmd := exec.CommandContext(t.Context(), "bash", "-c", script, "deploy", t.TempDir(), chart)
-	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "STAND_BAND=00:00-00:00", "STAND_ROUND_MINUTES=0")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("%w\n%s", err, out)
 	}
@@ -154,6 +157,75 @@ func TestNoStandScriptNeedsBash4(t *testing.T) {
 			if bash4.MatchString(line) && !strings.HasPrefix(strings.TrimSpace(line), "#") {
 				t.Errorf("%s:%d needs bash 4: %s", f, i+1, strings.TrimSpace(line))
 			}
+		}
+	}
+}
+
+// A round that would run into the update band waits it out before it starts;
+// one that ends before the band, or starts after it, goes at once (#2816 slot).
+func TestARoundDoesNotStartIntoTheUpdateBand(t *testing.T) {
+	for _, tc := range []struct {
+		now  int
+		wait bool
+	}{
+		{now: 60, wait: false},        // 01:00, a 45-minute round ends 01:45
+		{now: 80, wait: true},         // 01:20 ends 02:05, inside the band
+		{now: 130, wait: true},        // 02:10, in the band
+		{now: 160, wait: false},       // 02:40, the band is over
+		{now: 1440 - 10, wait: false}, // 23:50, across midnight, ends 00:35
+	} {
+		script := `first=$1; seen=$(mktemp); . ./deploy.sh
+stand_now_minutes() { if [ -s "$seen" ]; then echo 600; else echo x > "$seen"; echo "$first"; fi; }
+STAND_BAND_POLL=0 stand_band_wait`
+		out, err := exec.CommandContext(t.Context(), "bash", "-c", script, "band", fmt.Sprint(tc.now)).CombinedOutput()
+		if err != nil {
+			t.Fatalf("now %d: %v\n%s", tc.now, err, out)
+		}
+		if waited := strings.Contains(string(out), "waiting before the round"); waited != tc.wait {
+			t.Errorf("minute %d: waited %v, want %v (%s)", tc.now, waited, tc.wait, out)
+		}
+	}
+}
+
+// A round containerd restarted under is void: the step that closes it fails
+// and ROUND-VOID is written beside it. An untouched round closes clean.
+func TestARoundContainerdRestartedUnderIsVoid(t *testing.T) {
+	for _, restarted := range []bool{false, true} {
+		bin, _ := fakeTools(t, "deployed")
+		out := t.TempDir()
+		flip := ""
+		if restarted {
+			flip = `echo fedcba9876543210fedcba9876543210 > "` + filepath.Join(bin, "invocation") + `";`
+		}
+		script := `set -u; NS=sb; KCFG=k; kube() { kubectl -n "$NS" "$@"; }; . ./deploy.sh
+stand_deploy "$1" t1 /charts/x/helm -f v.yaml || exit 3
+` + flip + ` stand_round_end`
+		cmd := exec.CommandContext(t.Context(), "bash", "-c", script, "round", out)
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "STAND_BAND=00:00-00:00", "STAND_ROUND_MINUTES=0")
+		raw, err := cmd.CombinedOutput()
+		_, voidErr := os.Stat(filepath.Join(out, "ROUND-VOID"))
+		if restarted && (err == nil || voidErr != nil) {
+			t.Errorf("a restarted containerd left the round standing: err %v, ROUND-VOID %v\n%s", err, voidErr, raw)
+		}
+		if !restarted && (err != nil || voidErr == nil) {
+			t.Errorf("an untouched round was not closed clean: err %v, ROUND-VOID %v\n%s", err, voidErr, raw)
+		}
+	}
+}
+
+// Every script that deploys closes its last round, so none leaves one
+// unchecked.
+func TestEveryDeployingScriptClosesItsRound(t *testing.T) {
+	for _, f := range scripts(t) {
+		if filepath.Base(f) == "deploy.sh" {
+			continue
+		}
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(raw), "stand_deploy ") && !strings.Contains(string(raw), "stand_round_end") {
+			t.Errorf("%s deploys and never calls stand_round_end", f)
 		}
 	}
 }

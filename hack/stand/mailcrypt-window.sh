@@ -59,5 +59,6 @@ for arm in A1 B1 A2 B2 A3; do
   # A failed check is a finding, not a reason to lose the slot: the arms go on.
   case "$arm" in B*) bash "$HERE/crypt-checks.sh" "$arm" "$OUT" || checks_failed=1 ;; esac
 done
+stand_round_end || exit 1
 echo "== window done at $(date -u +%H:%M:%S)"
 [ "$checks_failed" = 0 ] || { echo "mailcrypt-window: a crypt check failed, see crypt-B*.txt" >&2; exit 1; }

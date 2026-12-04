@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # The stand's one rollout step, sourced by every script that deploys a tag.
 #
 #   stand_deploy <out-dir> <tag> <chart-dir> [helm args...]
@@ -13,6 +14,15 @@
 #    long the new pod waited to be scheduled and to be Ready to
 #    <out-dir>/backend-pending.txt: a StatefulSet stops a pod before it starts
 #    its successor, so part of the gap is the restart, part a wait for CPU.
+# 4. The step opens a round. It does not start one that would run into the
+#    node's update band (STAND_BAND, UTC, default 01:55-02:40, where the node's
+#    apt-daily-upgrade restarts containerd): it waits the band out first. A
+#    round is taken to last STAND_ROUND_MINUTES (45) at most.
+# 5. Each node's containerd invocation goes to <out-dir>/containerd-start.txt.
+#    The round ends at the next stand_deploy or at stand_round_end; if
+#    containerd started again in between, the round is void: ROUND-VOID is
+#    written beside it and the step that closes it fails. Every script that
+#    deploys calls stand_round_end after its last round.
 #
 # Expects NS and a kube() function (kubectl in the namespace); helm takes KCFG,
 # else KUBECONFIG.
@@ -21,6 +31,16 @@ stand_deploy() {
   local out="$1" tag="$2" chart="$3"
   shift 3
   local status
+  if [ -n "${STAND_ROUND_OPEN:-}" ]; then
+    stand_round_end || return 1
+  fi
+  stand_band_wait
+  mkdir -p "$out"
+  stand_containerd_ids > "$out/containerd-start.txt" || {
+    echo "stand_deploy: containerd's invocation on the nodes could not be read; the round would go unchecked" >&2
+    return 1
+  }
+  STAND_ROUND_OPEN=$out
   status=$(helm --kubeconfig="${KCFG:-$KUBECONFIG}" history yarilo -n "$NS" --max 1 -o json 2>/dev/null | sed -n 's/.*"status":"\([a-z-]*\)".*/\1/p')
   case "$status" in
     pending-*)
@@ -178,4 +198,71 @@ for p in json.load(sys.stdin)["items"]:
     for name, cond in (("pending", "PodScheduled"), ("ready", "Ready")):
         out.append("%s=%s" % (name, int((t(c[cond]) - made).total_seconds()) if c.get(cond) else "-"))
     print(" ".join(out))'
+}
+
+# stand_now_minutes prints the minutes since 00:00 UTC.
+stand_now_minutes() {
+  local hm
+  hm=$(date -u +%H:%M)
+  echo $(( 10#${hm%:*} * 60 + 10#${hm#*:} ))
+}
+
+# stand_band_wait returns once a round of STAND_ROUND_MINUTES started now ends
+# before the update band, or the band is over. It waits between rounds, never
+# inside one.
+stand_band_wait() {
+  local band="${STAND_BAND:-01:55-02:40}" len="${STAND_ROUND_MINUTES:-45}"
+  local from=${band%-*} to=${band#*-} start end now
+  start=$(( 10#${from%:*} * 60 + 10#${from#*:} ))
+  end=$(( 10#${to%:*} * 60 + 10#${to#*:} ))
+  while :; do
+    now=$(stand_now_minutes)
+    # A round started now would overlap the band if it starts before the band
+    # ends and ends after the band starts, today or across midnight.
+    if { [ "$now" -lt "$end" ] && [ $((now + len)) -gt "$start" ]; } ||
+       [ $((now + len - 1440)) -gt "$start" ]; then
+      echo "-- update band $band UTC: waiting before the round ($(date -u +%H:%M) UTC)"
+      sleep "${STAND_BAND_POLL:-60}"
+      continue
+    fi
+    return 0
+  done
+}
+
+# stand_containerd_ids prints "<node> <containerd InvocationID>" for every
+# node, read on the node by a debug pod that is removed afterwards.
+stand_containerd_ids() {
+  local node pod id k=(kubectl --kubeconfig="${KCFG:-$KUBECONFIG}" --request-timeout=60s)
+  for node in $("${k[@]}" get nodes -o jsonpath='{.items[*].metadata.name}'); do
+    # Not --attach: it can fall back to logs before the pod has run, and print
+    # nothing. The pod is left to finish, then its log is read.
+    pod=$("${k[@]}" -n default debug "node/$node" --profile=sysadmin --image=alpine:3.24 -- \
+      chroot /host systemctl show -p InvocationID --value snap.microk8s.daemon-containerd 2>&1 |
+      grep -Eo 'node-debugger-[a-z0-9.-]+' | head -1)
+    id=
+    if [ -n "$pod" ]; then
+      "${k[@]}" -n default wait --for=jsonpath='{.status.phase}'=Succeeded "pod/$pod" --timeout=120s > /dev/null 2>&1
+      id=$("${k[@]}" -n default logs "$pod" 2>/dev/null | grep -Eo '^[0-9a-f]{32}$' | head -1)
+      "${k[@]}" -n default delete pod "$pod" --wait=false > /dev/null 2>&1
+    fi
+    [ -n "$id" ] || { echo "stand_containerd_ids: no containerd invocation read on $node" >&2; return 1; }
+    echo "$node $id"
+  done
+}
+
+# stand_round_end closes the open round: containerd must still be the
+# invocation it was when the round started.
+stand_round_end() {
+  local out="${STAND_ROUND_OPEN:-}"
+  [ -n "$out" ] || return 0
+  STAND_ROUND_OPEN=
+  stand_containerd_ids > "$out/containerd-end.txt" || {
+    echo "stand_round_end: containerd could not be read after the round in $out; it is void" | tee "$out/ROUND-VOID" >&2
+    return 1
+  }
+  if ! cmp -s "$out/containerd-start.txt" "$out/containerd-end.txt"; then
+    echo "stand_round_end: containerd restarted during the round in $out; it is void ($(tr '\n' ' ' < "$out/containerd-start.txt")-> $(tr '\n' ' ' < "$out/containerd-end.txt"))" | tee "$out/ROUND-VOID" >&2
+    return 1
+  fi
+  echo "-- containerd not restarted during the round: $(tr '\n' ' ' < "$out/containerd-end.txt")"
 }
