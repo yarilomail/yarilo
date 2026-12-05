@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"log/slog"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
 	authclient "github.com/yarilomail/yarilo/v2/internal/auth/client"
+	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 	"github.com/yarilomail/yarilo/v2/internal/loginproto"
 )
 
@@ -25,6 +27,8 @@ func TestThePasswordReachesTheBackendOnlyInPasswordMode(t *testing.T) {
 		{"another mode", false, preamble{username: "u@x", password: "secret"}, ""},
 		{"a master login", true, preamble{username: "master", authzid: "u@x", password: "master-secret"}, ""},
 		{"a relayed mechanism", true, preamble{username: "u@x", authResult: &authclient.AuthResult{Token: "t"}}, ""},
+		// "u@x*admin": no authzid, and the auth answer names the master.
+		{"a master login by separator", true, preamble{username: "u@x*admin", password: "master-secret"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
@@ -44,7 +48,12 @@ func TestThePasswordReachesTheBackendOnlyInPasswordMode(t *testing.T) {
 			}()
 			s := &Server{opts: testOpts(Options{Protocol: ProtocolIMAP, BackendAddr: ln.Addr().String(), PasswordToBackend: tc.on})}
 			pre := tc.pre
-			_, _, _ = s.openBackendSession(&pre, &authclient.AuthResult{Token: "t"},
+			res := &authclient.AuthResult{Token: "t"}
+			if strings.Contains(tc.pre.username, "*") {
+				res.Userdb = &protocol.AuthResponse{Fields: protocol.NewFields()}
+				res.Userdb.Fields.Set("master_user", "admin")
+			}
+			_, _, _ = s.openBackendSession(&pre, res,
 				"u@x", "", ln.Addr().String(), "192.0.2.1", "sid", time.Now().Add(3*time.Second), slog.Default())
 			select {
 			case p := <-got:

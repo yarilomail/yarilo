@@ -530,8 +530,9 @@ func (s *session) finishAuth(authzid, username, password string) {
 		s.writeErr("authentication failed")
 		return
 	}
-	// A master login carries the master's password, which opens no user key.
-	if authzid == "" || authzid == username {
+	// A master login carries the master's password, which opens no user key;
+	// the auth answer says it is one, whether by authzid or by separator.
+	if m, _ := res.Fields.Get("master_user"); m == "" && (authzid == "" || authzid == username) {
 		s.loginPassword = []byte(password)
 	}
 	s.completeAuthenticated(res)

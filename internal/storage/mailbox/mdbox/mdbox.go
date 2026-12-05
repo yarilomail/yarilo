@@ -17,8 +17,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"filippo.io/age"
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/agestream"
 	"github.com/yarilomail/yarilo/v2/internal/storage/folderstamp"
@@ -215,6 +217,10 @@ func (b *Backend) OpenUser(u *mailbox.UserInfo) mailbox.UserMailbox {
 }
 
 type userMailbox struct {
+	// userKey is the user key this handle's session or request opened under
+	// user_key: password (UnlockUser); nil otherwise. Never shared with
+	// another handle (MAILCRYPT §14.4).
+	userKey     atomic.Pointer[age.Identity]
 	b           *Backend
 	home        string
 	indexRoot   string // INDEX= target; "" means co-locate map index with payload
@@ -1540,7 +1546,11 @@ func (u *userMailbox) CryptFolderDir(folder string) string { return u.folderDir(
 
 // cryptRef names where folder's keys live, for the crypt layer.
 func (u *userMailbox) cryptRef(folder string) mailcrypt.FolderRef {
-	return mailcrypt.FolderRef{User: u.username, Root: u.StoreRoot(), Dir: u.CryptFolderDir(folder)}
+	ref := mailcrypt.FolderRef{User: u.username, Root: u.StoreRoot(), Dir: u.CryptFolderDir(folder)}
+	if k := u.userKey.Load(); k != nil {
+		ref.Key = *k
+	}
+	return ref
 }
 
 // NeedsFolderKey reports, without a lock, that folder has no key yet under
@@ -1559,16 +1569,23 @@ func (u *userMailbox) EnsureUserKey() error {
 	return u.b.crypt.EnsureUserKey(u.cryptRef("INBOX"))
 }
 
-// UnlockUser opens the user's key with the login password and holds it for
-// the session until release (user_key: password); with create a user with no
-// key gets one, and the caller holds the owner's thread lock.
+// ChangeUserPassword re-wraps the user's key from the old login password to
+// the new one (user_key: password); the caller holds the owner's thread lock.
 func (u *userMailbox) ChangeUserPassword(old, new []byte) error {
 	return u.b.crypt.ChangeUserPassword(u.cryptRef("INBOX"), old, new)
 }
 
-// UnlockUser opens the user's key; see the layer.
+// UnlockUser opens the user's key with the login password and keeps it on
+// this handle, which is one session's or one request's, until release
+// (user_key: password; MAILCRYPT §14.4). With create a user with no key gets
+// one, and the caller holds the owner's thread lock.
 func (u *userMailbox) UnlockUser(password []byte, create bool) (release func(), err error) {
-	return u.b.crypt.UnlockUser(u.cryptRef("INBOX"), password, create)
+	id, err := u.b.crypt.UnlockUser(u.cryptRef("INBOX"), password, create)
+	if err != nil || id == nil {
+		return func() {}, err
+	}
+	u.userKey.Store(&id)
+	return func() { u.userKey.Store(nil) }, nil
 }
 
 // crypt is the crypt layer's view of folder.

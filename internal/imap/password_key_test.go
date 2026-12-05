@@ -1,7 +1,9 @@
 package imap_test
 
 import (
+	"io/fs"
 	"net"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -64,5 +66,62 @@ func TestPasswordModeSessions(t *testing.T) {
 	out := c2.cmd(`FETCH 1 (BODY.PEEK[TEXT])`)
 	if !strings.Contains(out, "NO [UNAVAILABLE] message key locked") {
 		t.Fatalf("a locked read:\n%s", out)
+	}
+}
+
+// One process, two sessions of one user: the one that brought the password
+// reads; a master login by separator brings the master's password, makes no
+// key with it, and reads nothing, both while the first session reads and
+// after it ended (MAILCRYPT §14.4).
+func TestTheUserKeyBelongsToTheSession(t *testing.T) {
+	root := t.TempDir()
+	layer := mailcrypt.New(mailcrypt.Options{Ring: mailcrypt.NewRing(mailcrypt.RingOptions{
+		KeyType: keyfile.X25519, UserKey: "password", PasswordDerivations: 2})})
+	srv := imapserver.New(imapserver.Options{
+		Mailbox:   maildir.New(maildir.WithCrypt(layer)),
+		Index:     file.New(),
+		Resolver:  &mailbox.Resolver{Root: root, HomeTemplate: "%d/%n"},
+		AuthRelay: authtest.RelayToMasterBySeparator(t, &stubPassdb{user: "user@test.com", pass: "testpass"}, "admin", "master-pass", "user@test.com"),
+	})
+	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go srv.Serve(ln) //nolint:errcheck
+	t.Cleanup(func() { ln.Close() })
+	addr := ln.Addr().String()
+
+	// A master login first, for a user with no key: it makes none.
+	m0 := dialRaw(t, addr)
+	if out := m0.cmd(`LOGIN "user@test.com*admin" "master-pass"`); !strings.Contains(out, " OK") {
+		t.Fatalf("master login: %s", out)
+	}
+	m0.cmd(`LOGOUT`)
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.Name() == keyfile.UserFile {
+			t.Fatalf("a master login made the user's key, wrapped with the master's password: %s", p)
+		}
+		return nil
+	})
+
+	owner := dialRaw(t, addr)
+	owner.login()
+	appendEnvelopeMsg(t, owner)
+	owner.cmd(`SELECT INBOX`)
+
+	master := dialRaw(t, addr)
+	if out := master.cmd(`LOGIN "user@test.com*admin" "master-pass"`); !strings.Contains(out, " OK") {
+		t.Fatalf("master login: %s", out)
+	}
+	master.cmd(`SELECT INBOX`)
+	if out := owner.cmd(`FETCH 1 (BODY.PEEK[TEXT])`); !strings.Contains(out, "BODY[TEXT] {4}") {
+		t.Fatalf("the owner's session does not read:\n%s", out)
+	}
+	if out := master.cmd(`FETCH 1 (BODY.PEEK[TEXT])`); !strings.Contains(out, "message key locked") {
+		t.Fatalf("a master session read while the owner's was live:\n%s", out)
+	}
+	owner.cmd(`LOGOUT`)
+	if out := master.cmd(`FETCH 1 (BODY.PEEK[TEXT])`); !strings.Contains(out, "message key locked") {
+		t.Fatalf("a master session read after the owner's ended:\n%s", out)
 	}
 }

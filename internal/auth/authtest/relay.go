@@ -58,6 +58,22 @@ func RelayToMaster(t *testing.T, auth protocol.Authenticator, masterUser, master
 	)
 }
 
+// RelayToMasterBySeparator is RelayToMaster with the "user*master" form on, as
+// auth.master_users.auth_master_user_separator turns it on.
+func RelayToMasterBySeparator(t *testing.T, auth protocol.Authenticator, masterUser, masterPass string, targets ...string) *authrelay.Client {
+	t.Helper()
+	known := make(map[string]bool, len(targets))
+	for _, u := range targets {
+		known[u] = true
+	}
+	return relayServing(t, []protocol.Passdb{chainEntry(auth)},
+		protocol.WithMasterUsers(true),
+		protocol.WithMasterUserSeparator("*"),
+		protocol.WithMasterdb([]protocol.Passdb{masterCred{masterUser, masterPass}}),
+		protocol.WithUserdb(targetUserdb{known}),
+	)
+}
+
 // masterCred is a masterdb of one: the real one checks the master's password
 // and nothing about the target, which the userdb lookup decides.
 type masterCred struct{ user, pass string }

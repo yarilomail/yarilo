@@ -1,9 +1,12 @@
 package pop3
 
 import (
+	"io/fs"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/yarilomail/yarilo/v2/internal/auth/authtest"
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/keyfile"
 	fileindex "github.com/yarilomail/yarilo/v2/internal/storage/index/file"
@@ -81,4 +84,24 @@ func TestPasswordModePOP3(t *testing.T) {
 	if got := retr("p"); !strings.Contains(got, "the body") {
 		t.Fatalf("RETR with the password: %s", got)
 	}
+}
+
+// A master login by separator brings the master's password: it makes no
+// user key with it, and reads nothing (MAILCRYPT §14.4).
+func TestAPOP3MasterLoginMakesNoKey(t *testing.T) {
+	home := t.TempDir()
+	o, _ := passwordOpts(t, home, "p")
+	o.AuthRelay = authtest.RelayToMasterBySeparator(t, &mockAuth{users: map[string]string{"u@x": "p"}, home: home},
+		"admin", "master-pass", "u@x")
+	o.Resolver = &mailbox.Resolver{HomeTemplate: home}
+	c, r := newPOP3Session(t, o)
+	login(t, c, r, "u@x*admin", "master-pass")
+	send(t, c, "QUIT")
+	readline(t, r)
+	_ = filepath.WalkDir(home, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.Name() == keyfile.UserFile {
+			t.Fatalf("a master login made the user's key: %s", p)
+		}
+		return nil
+	})
 }

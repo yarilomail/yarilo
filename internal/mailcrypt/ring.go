@@ -1,6 +1,9 @@
 package mailcrypt
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -26,6 +29,9 @@ type FolderRef struct {
 	User string
 	Root string
 	Dir  string
+	// Key is the user key the session or request holds, under user_key:
+	// password: the only way that mode opens anything. Nil elsewhere.
+	Key age.Identity
 }
 
 // UserKeyStore keeps user keys off the mail volume, for user_key: none: the
@@ -63,17 +69,36 @@ type Ring struct {
 	mu      sync.Mutex
 	users   *ringCache[age.Identity] // by store root
 	folders *ringCache[folderEntry]  // by folder directory
-	// held are the user keys sessions hold for their lifetime under
-	// "password", by store root, counted: the cache alone would lock an idle
-	// session out after a minute (§14.4).
-	held map[string]*heldKey
 	// derive bounds the derivations at once under "password".
 	derive chan struct{}
+	// unlocked spares a login the derivation for ringCacheTTL under
+	// "password", read only by Unlock and only for the same password: an
+	// HMAC of it under macKey, a secret of this process, is kept beside the
+	// key. Another login, with another password or none, never gets it.
+	unlocked *ringCache[unlockedKey]
+	macKey   []byte
 }
 
-type heldKey struct {
-	id age.Identity
-	n  int
+type unlockedKey struct {
+	id  age.Identity
+	mac [32]byte
+}
+
+// passwordMAC is what the cache compares a login's password by.
+func (r *Ring) passwordMAC(password []byte) [32]byte {
+	m := hmac.New(sha256.New, r.macKey)
+	m.Write(password)
+	var out [32]byte
+	copy(out[:], m.Sum(nil))
+	return out
+}
+
+// remember keeps id for the next login with this password.
+func (r *Ring) remember(ref FolderRef, id age.Identity, password []byte) {
+	mac := r.passwordMAC(password)
+	r.mu.Lock()
+	r.unlocked.put(ref.Root, unlockedKey{id: id, mac: mac})
+	r.mu.Unlock()
 }
 
 // ErrUserKeyLocked is a user key under "password" that no session of this
@@ -101,9 +126,14 @@ func newRingWith(o RingOptions, limit int, ttl time.Duration, now func() time.Ti
 	if n < 1 {
 		n = 1
 	}
+	secret := make([]byte, 32)
+	if _, err := rand.Read(secret); err != nil {
+		panic("mailcrypt: no randomness for the password cache: " + err.Error())
+	}
 	return &Ring{o: o, users: newRingCache[age.Identity](limit, ttl, now),
+		unlocked: newRingCache[unlockedKey](limit, ttl, now), macKey: secret,
 		folders: newRingCache[folderEntry](limit, ttl, now),
-		held:    map[string]*heldKey{}, derive: make(chan struct{}, n)}
+		derive:  make(chan struct{}, n)}
 }
 
 // folder reads ref's key file, again only when its size or mtime moved.
@@ -136,17 +166,19 @@ func (r *Ring) folder(dir string) (*keyfile.Folder, error) {
 
 // userIdentity unwraps the user's key, from the cache while it is fresh.
 func (r *Ring) userIdentity(ref FolderRef) (age.Identity, error) {
+	// Under "password" the key is the one the session brought, never one
+	// another session left in this process (§14.4).
+	if r.o.UserKey == "password" {
+		if ref.Key != nil {
+			return ref.Key, nil
+		}
+		return nil, ErrUserKeyLocked
+	}
 	r.mu.Lock()
 	id, ok := r.users.get(ref.Root)
-	if h := r.held[ref.Root]; !ok && h != nil {
-		id, ok = h.id, true
-	}
 	r.mu.Unlock()
 	if ok {
 		return id, nil
-	}
-	if r.o.UserKey == "password" {
-		return nil, ErrUserKeyLocked
 	}
 	id, _, err := r.loadUser(ref)
 	if err != nil {
@@ -354,16 +386,16 @@ func (r *Ring) Unlock(ref FolderRef, password []byte, create bool) (age.Identity
 		return r.makeUserWithPassword(ref, password)
 	}
 	r.mu.Lock()
-	id, ok := r.users.get(ref.Root)
+	e, ok := r.unlocked.get(ref.Root)
 	r.mu.Unlock()
-	if ok && sameKey(id, u) {
-		return id, nil
+	if ok && e.mac == r.passwordMAC(password) && sameKey(e.id, u) {
+		return e.id, nil
 	}
 	start := time.Now()
 	r.derive <- struct{}{}
 	metricPasswordWait.Observe(time.Since(start).Seconds())
 	start = time.Now()
-	id, err = u.IdentityWithPassword(password)
+	id, err := u.IdentityWithPassword(password)
 	metricPasswordDerive.Observe(time.Since(start).Seconds())
 	<-r.derive
 	if errors.Is(err, keyfile.ErrWrongPassword) {
@@ -373,9 +405,7 @@ func (r *Ring) Unlock(ref FolderRef, password []byte, create bool) (age.Identity
 	if err != nil {
 		return nil, err
 	}
-	r.mu.Lock()
-	r.users.put(ref.Root, id)
-	r.mu.Unlock()
+	r.remember(ref, id, password)
 	return id, nil
 }
 
@@ -405,34 +435,8 @@ func (r *Ring) makeUserWithPassword(ref FolderRef, password []byte) (age.Identit
 		return nil, err
 	}
 	metricKeysGenerated.WithLabelValues("user").Inc()
-	r.mu.Lock()
-	r.users.put(ref.Root, id)
-	r.mu.Unlock()
+	r.remember(ref, id, password)
 	return id, nil
-}
-
-// Hold keeps id as ref's user key for as long as a session runs, and the
-// returned release lets it go; the key goes when the last session of that
-// account in this process releases it.
-func (r *Ring) Hold(ref FolderRef, id age.Identity) (release func()) {
-	r.mu.Lock()
-	h := r.held[ref.Root]
-	if h == nil {
-		h = &heldKey{id: id}
-		r.held[ref.Root] = h
-	}
-	h.n++
-	r.mu.Unlock()
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			r.mu.Lock()
-			if h.n--; h.n == 0 && r.held[ref.Root] == h {
-				delete(r.held, ref.Root)
-			}
-			r.mu.Unlock()
-		})
-	}
 }
 
 // ErrNoPasswordKey is a user whose key is not wrapped by a password: no key
@@ -471,8 +475,6 @@ func (r *Ring) ChangePassword(ref FolderRef, old, new []byte) error {
 	if err != nil {
 		return err
 	}
-	r.mu.Lock()
-	r.users.put(ref.Root, id)
-	r.mu.Unlock()
+	r.remember(ref, id, new)
 	return nil
 }

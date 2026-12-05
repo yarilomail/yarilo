@@ -1123,8 +1123,10 @@ func (s *Server) openBackendSession(pre *preamble, authResult *authclient.AuthRe
 		Helo:  heloDomain(pre.ehloLine),
 	}
 	// Only the user's own password opens the user's key: a master login
-	// carries the master's, and a relayed mechanism none.
-	if s.opts.PasswordToBackend && pre.authzid == "" && pre.authResult == nil && pre.password != "" {
+	// carries the master's, and a relayed mechanism none. A master login by
+	// separator ("user*master") brings no authzid, so the auth answer says it.
+	if s.opts.PasswordToBackend && pre.authzid == "" && pre.authResult == nil && pre.password != "" &&
+		!masterLogin(authResult) {
 		pre2.Password = []byte(pre.password)
 	}
 	if _, werr := io.WriteString(conn, pre2.Format()); werr != nil {
@@ -1884,4 +1886,14 @@ func forwardedPort(clientIP string, pre *preamble) string {
 		return pre.forwardPort
 	}
 	return ""
+}
+
+// masterLogin reports whether the auth service resolved the login through a
+// master user, whatever form it took: an authzid, or a separator in the name.
+func masterLogin(r *authclient.AuthResult) bool {
+	if r == nil || r.Userdb == nil {
+		return false
+	}
+	m, _ := r.Userdb.Fields.Get("master_user")
+	return m != ""
 }

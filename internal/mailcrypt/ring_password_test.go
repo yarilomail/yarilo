@@ -15,11 +15,12 @@ import (
 // Under user_key: password (MAILCRYPT §14.4):
 //   - nothing is sealed for a user before the first login makes the key;
 //   - the first login makes it, wrapped with its password;
-//   - a session holds the key past the cache's minute, and an idle one still
-//     opens a folder it never touched;
-//   - a second login within the minute derives nothing;
-//   - a wrong password is refused and counted, and changes nothing;
-//   - with no session and the cache cold the key is locked.
+//   - the key opens only through the FolderRef of the session that unlocked
+//     it, at any age: one without it is locked, while the other reads and
+//     after it ended;
+//   - a second login with the same password within the minute derives
+//     nothing; one with another password derives, and a wrong one is
+//     refused and counted.
 func TestPasswordMode(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	ring := newRingWith(RingOptions{KeyType: keyfile.X25519, UserKey: "password"}, 16, time.Minute,
@@ -36,8 +37,8 @@ func TestPasswordMode(t *testing.T) {
 	}
 
 	pw := []byte("the password")
-	release, err := l.UnlockUser(inbox, pw, true)
-	if err != nil {
+	key, err := l.UnlockUser(inbox, pw, true)
+	if err != nil || key == nil {
 		t.Fatalf("first login: %v", err)
 	}
 	u, _ := keyfile.ReadUser(root)
@@ -49,24 +50,25 @@ func TestPasswordMode(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	vi, _ := l.For(inbox)
+	with := func(ref FolderRef) FolderRef { ref.Key = key; return ref }
+	vi, _ := l.For(with(inbox))
 	sealed := sealOpen(t, vi, "mail")
 
-	// The session holds the key past the cache's minute.
+	// The session's own refs open, past any cache's age, a folder it never touched too.
 	now = now.Add(10 * time.Minute)
-	vw, _ := l.For(work)
 	if got, err := openView(vi, sealed); err != nil || got != "mail" {
-		t.Fatalf("a held session after the cache expired: %q %v", got, err)
+		t.Fatalf("the session's own view: %q %v", got, err)
 	}
+	vw, _ := l.For(with(work))
 	if _, err := openView(vw, sealOpen(t, vw, "w")); err != nil {
-		t.Fatalf("a held session opening a folder it never touched: %v", err)
+		t.Fatalf("the session opening a folder it never touched: %v", err)
 	}
 
-	// Released and the cache cold: locked.
-	release()
-	vi2, _ := l.For(inbox)
-	if _, err := openView(vi2, sealed); !errors.Is(err, ErrUserKeyLocked) {
-		t.Fatalf("no session, cache cold: %v", err)
+	// Another session of the same user in this process brought no password:
+	// locked, while the first one reads, and after.
+	bare, _ := l.For(inbox)
+	if _, err := openView(bare, sealed); !errors.Is(err, ErrUserKeyLocked) {
+		t.Fatalf("a session without the password, the other one live: %v", err)
 	}
 
 	// A wrong password is refused, counted, and changes nothing.
@@ -78,25 +80,20 @@ func TestPasswordMode(t *testing.T) {
 		t.Fatalf("%v locked logins counted, want 1", d)
 	}
 
-	// Two logins within the minute derive once.
+	// The same password within the minute derives once; another one derives.
+	now = now.Add(time.Hour)
 	before := histCount(t)
-	r1, err := l.UnlockUser(inbox, pw, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r2, err := l.UnlockUser(inbox, pw, true)
-	if err != nil {
-		t.Fatal(err)
+	for i := 0; i < 2; i++ {
+		if _, err := l.UnlockUser(inbox, pw, false); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if d := histCount(t) - before; d != 1 {
-		t.Fatalf("%d derivations for two logins within the minute, want 1", d)
+		t.Fatalf("%d derivations for two logins with one password within the minute, want 1", d)
 	}
-	r1()
-	vi3, _ := l.For(inbox) // drivers take a view per operation
-	if got, err := openView(vi3, sealed); err != nil || got != "mail" {
-		t.Fatalf("one session left holding: %q %v", got, err)
+	if _, err := l.UnlockUser(inbox, []byte("not it"), false); !errors.Is(err, keyfile.ErrWrongPassword) {
+		t.Fatalf("a login with another password within the minute got the key from the cache: %v", err)
 	}
-	r2()
 }
 
 // No more derivations run at once than password_derivations allows: a login
@@ -106,12 +103,10 @@ func TestPasswordDerivationsAreBounded(t *testing.T) {
 	l := New(Options{Ring: ring})
 	root := t.TempDir()
 	ref := FolderRef{User: "u@x", Root: root, Dir: filepath.Join(root, "INBOX")}
-	release, err := l.UnlockUser(ref, []byte("pw"), true)
-	if err != nil {
+	if _, err := l.UnlockUser(ref, []byte("pw"), true); err != nil {
 		t.Fatal(err)
 	}
-	release()
-	ring.users = newRingCache[ageIdentity](16, time.Minute, time.Now) // cold cache
+	ring.unlocked = newRingCache[unlockedKey](16, time.Minute, time.Now) // cold cache
 
 	ring.derive <- struct{}{} // the one slot is taken
 	done := make(chan error, 1)

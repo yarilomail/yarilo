@@ -1,11 +1,8 @@
 package mailcrypt
 
 import (
-	"filippo.io/age"
 	dto "github.com/prometheus/client_model/go"
 )
-
-type ageIdentity = age.Identity
 
 type dtoMetric struct{ d dto.Metric }
 
