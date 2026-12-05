@@ -1,6 +1,8 @@
 package config
 
 import (
+	"bytes"
+	"log/slog"
 	"strings"
 	"testing"
 )
@@ -99,5 +101,22 @@ func TestPasswordDerivationLimit(t *testing.T) {
 		if got := (MailCryptConfig{PasswordDerivations: tc.set}).PasswordDerivationLimit(tc.gml); got != tc.want {
 			t.Errorf("set %d, GOMEMLIMIT %d: %d, want %d", tc.set, tc.gml, got, tc.want)
 		}
+	}
+}
+
+// A master login under user_key: password is warned about at load, not
+// refused: it is the operator's choice (MAILCRYPT §14.4).
+func TestPasswordModeWarnsOfMasterLogins(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	cfg := &Config{Storage: StorageConfig{MailCrypt: MailCryptConfig{Keys: "folder", UserKey: "password"}}}
+	if err := checkPasswordMode(cfg); err != nil || buf.Len() != 0 {
+		t.Fatalf("no master logins: %v %q", err, buf.String())
+	}
+	cfg.Auth.MasterUsers.Enabled = true
+	if err := checkPasswordMode(cfg); err != nil || !strings.Contains(buf.String(), "master") {
+		t.Fatalf("master logins: %v %q", err, buf.String())
 	}
 }

@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"log/slog"
 	"math"
 	"path/filepath"
 	"runtime/debug"
@@ -169,6 +170,12 @@ func checkPasswordMode(cfg *Config) error {
 	}
 	if len(cfg.Auth.OAuth2) > 0 {
 		return fmt.Errorf("config: storage.mail_crypt.user_key: password with auth.oauth2 configured: an OAuth2 login carries no password, and its user could never read their mail")
+	}
+	// A master login carries the master's password, which opens no user key:
+	// such a session writes, and reads nothing encrypted. An operator's choice,
+	// so said, not refused.
+	if cfg.Auth.MasterUsers.Enabled {
+		slog.Warn("config: storage.mail_crypt.user_key: password with auth.master_users enabled: a master login cannot read the user's encrypted mail")
 	}
 	if m.PasswordDerivations < 0 {
 		return fmt.Errorf("config: storage.mail_crypt.password_derivations: %d, want 0 (sized from the memory limit) or more", m.PasswordDerivations)
