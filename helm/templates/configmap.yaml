@@ -862,6 +862,7 @@ data:
         user_key: {{ $storage.mail_crypt.user_key | quote }}
         server_public_key: {{ $storage.mail_crypt.server_public_key | quote }}
         server_private_keys: {{ $storage.mail_crypt.server_private_keys | quote }}
+        password_derivations: {{ $storage.mail_crypt.password_derivations | default 0 }}
       mail_temp_dir: {{ $storage.mail_temp_dir | quote }}
       {{- if $storage.mail_driver }}
       mail_driver: {{ $storage.mail_driver | quote }}

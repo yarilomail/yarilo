@@ -12,7 +12,7 @@ hostname: ""
 ## the binary compares it against what it needs and says which settings it will
 ## be defaulting silently. The chart version cannot do this job: it does not
 ## move on develop (#1528).
-config_schema_version: 38
+config_schema_version: 39
 
 ## Size limit of the /tmp emptyDir in every pod; empty: none. Past it kubelet
 ## evicts the pod. storage.mail_temp_dir lives there, with its
@@ -258,11 +258,15 @@ storage:
     ## Type of the folder and user keys made: x25519 or hybrid.
     key_type: x25519
     ## What protects a user's key under keys: folder: server (the server key
-    ## pair below wraps it) or none (kept in the METADATA dict, off the mail
-    ## volume).
+    ## pair below wraps it), none (kept in the METADATA dict, off the mail
+    ## volume) or password (wrapped with the login password; see the docs).
     user_key: server
     server_public_key: /etc/yarilo/mail-crypt-server/public
     server_private_keys: /etc/yarilo/mail-crypt-server/private
+    ## Under user_key: password, the scrypt derivations a process runs at
+    ## once, 32 MiB each. 0 sizes it from the container's memory limit: a
+    ## quarter of it over 32 MiB, at least 1.
+    password_derivations: 0
   ## Plaintext a process must spill; never on the mail volume.
   mail_temp_dir: /tmp/yarilo-mail
   mail_driver: maildir

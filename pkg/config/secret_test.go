@@ -9,6 +9,7 @@ import (
 // notSecret names keys whose name sounds secret and whose value is not one.
 var notSecret = map[string]string{
 	"nopassword":                           "a switch",
+	"password_derivations":                 "a count",
 	"passdb_default_password_scheme":       "a scheme name",
 	"password_query":                       "an SQL query; credentials live in dsn",
 	"tokeninfo_url":                        "an endpoint",

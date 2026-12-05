@@ -10,6 +10,7 @@ func TestFolderKeysAreCheckedAtLoad(t *testing.T) {
 	ok := MailCryptConfig{Write: "age", Keys: "folder", KeyType: "x25519", UserKey: "server",
 		ServerPublicKey: "/k/pub", ServerPrivateKeys: "/k/priv", PrivateKeys: "/g/priv"}
 	none := func(m *MailCryptConfig) { m.UserKey = "none"; m.ServerPublicKey = "" }
+	password := func(m *MailCryptConfig) { m.UserKey = "password"; m.PasswordDerivations = 4 }
 	redis := map[string]DictConfig{"metadata": {Driver: "redis"}}
 	fileAt := func(path string) map[string]DictConfig {
 		return map[string]DictConfig{"metadata": {Driver: "file", Settings: map[string]any{"path": path}}}
@@ -27,7 +28,10 @@ func TestFolderKeysAreCheckedAtLoad(t *testing.T) {
 		{"folder without age", func(m *MailCryptConfig) { m.Write = "off" }, "needs write: age", nil},
 		{"folder beside a global public key", func(m *MailCryptConfig) { m.PublicKey = "/g/pub" }, "set public_key", nil},
 		{"an unknown key type", func(m *MailCryptConfig) { m.KeyType = "rsa" }, "neither x25519 nor hybrid", nil},
-		{"an unknown user key", func(m *MailCryptConfig) { m.UserKey = "password" }, "neither server nor none", nil},
+		{"an unknown user key", func(m *MailCryptConfig) { m.UserKey = "token" }, "none of server, none and password", nil},
+		{"password mode", password, "", nil},
+		{"password mode sized from memory", func(m *MailCryptConfig) { password(m); m.PasswordDerivations = 0 }, "", nil},
+		{"password mode with a negative bound", func(m *MailCryptConfig) { password(m); m.PasswordDerivations = -1 }, "password_derivations", nil},
 		{"server without its keys", func(m *MailCryptConfig) { m.ServerPrivateKeys = "" }, "needs server_public_key", nil},
 		{"none without a metadata dict", none, "there is none", map[string]DictConfig{}},
 		{"none with a file dict under the mail root", none, "under storage.maildir_root", fileAt("/var/mail/meta/%u.json")},
@@ -45,11 +49,55 @@ func TestFolderKeysAreCheckedAtLoad(t *testing.T) {
 		if err == nil {
 			err = checkUserKeyStore(cfg)
 		}
+		if err == nil {
+			err = checkPasswordMode(cfg)
+		}
 		switch {
 		case tc.want == "" && err != nil:
 			t.Errorf("%s: refused: %v", tc.name, err)
 		case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
 			t.Errorf("%s: err %v, want one saying %q", tc.name, err, tc.want)
+		}
+	}
+}
+
+// Under user_key: password an OAuth2 login brings no password, so its user
+// could never read their mail: refused at load (MAILCRYPT §14.4).
+func TestPasswordModeRefusesOAuth2(t *testing.T) {
+	m := MailCryptConfig{Write: "age", Keys: "folder", KeyType: "x25519", UserKey: "password", PasswordDerivations: 2}
+	cfg := &Config{Storage: StorageConfig{MailCrypt: m}}
+	if err := checkPasswordMode(cfg); err != nil {
+		t.Fatalf("password mode alone: %v", err)
+	}
+	cfg.Auth.OAuth2 = []OAuth2Entry{{}}
+	if err := checkPasswordMode(cfg); err == nil || !strings.Contains(err.Error(), "auth.oauth2") {
+		t.Fatalf("password mode with OAuth2: %v", err)
+	}
+	m.UserKey = "server"
+	cfg.Storage.MailCrypt = m
+	if err := checkPasswordMode(cfg); err != nil {
+		t.Fatalf("server mode with OAuth2: %v", err)
+	}
+}
+
+// The bound on derivations: as configured, or a quarter of the memory limit
+// over 32 MiB, read back from GOMEMLIMIT (90 % of the limit), at least 1.
+func TestPasswordDerivationLimit(t *testing.T) {
+	mi := int64(1 << 20)
+	for _, tc := range []struct {
+		set  int
+		gml  int64
+		want int
+	}{
+		{3, 0, 3},
+		{0, 0, 1},
+		{0, 1<<63 - 1, 1},
+		{0, 1024 * mi / 10 * 9, 8}, // 1 GiB limit: 256 MiB / 32 MiB
+		{0, 320 * mi / 10 * 9, 2},  // 320 MiB: 80 MiB / 32 MiB
+		{0, 100 * mi / 10 * 9, 1},  // under 128 MiB: at least 1
+	} {
+		if got := (MailCryptConfig{PasswordDerivations: tc.set}).PasswordDerivationLimit(tc.gml); got != tc.want {
+			t.Errorf("set %d, GOMEMLIMIT %d: %d, want %d", tc.set, tc.gml, got, tc.want)
 		}
 	}
 }

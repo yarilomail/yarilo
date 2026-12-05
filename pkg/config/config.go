@@ -2809,9 +2809,15 @@ type MailCryptConfig struct {
 	// KeyType is the type of the folder and user keys made: x25519 or hybrid.
 	KeyType string `koanf:"key_type"`
 	// UserKey says what protects a user's key, which wraps their folder keys:
-	// server (ServerPublicKey wraps it) or none (kept in the METADATA dict,
-	// off the mail volume).
+	// server (ServerPublicKey wraps it), none (kept in the METADATA dict, off
+	// the mail volume) or password (wrapped with a key derived from the login
+	// password).
 	UserKey string `koanf:"user_key"`
+	// PasswordDerivations bounds the scrypt derivations a process runs at
+	// once under user_key: password, 32 MiB each; the others wait. 0 sizes it
+	// from the container's memory limit: a quarter of it over 32 MiB, at
+	// least 1 (see PasswordDerivationLimit).
+	PasswordDerivations int `koanf:"password_derivations"`
 	// ServerPublicKey wraps new user keys under user_key: server; read only
 	// then.
 	ServerPublicKey string `koanf:"server_public_key"`
@@ -2964,15 +2970,16 @@ func Defaults() *Config {
 			// so the default costs nothing there.
 			MailboxListReservedSegments: []string{"cur", "new", "tmp", "dbox-Mails", "fts-flatcurve"},
 			MailCrypt: MailCryptConfig{
-				Write:              "off",
-				PublicKey:          "/etc/yarilo/mail-crypt/public",
-				PrivateKeys:        "/etc/yarilo/mail-crypt/private",
-				ReferenceCacheSize: "256M",
-				Keys:               "global",
-				KeyType:            "x25519",
-				UserKey:            "server",
-				ServerPublicKey:    "/etc/yarilo/mail-crypt-server/public",
-				ServerPrivateKeys:  "/etc/yarilo/mail-crypt-server/private",
+				Write:               "off",
+				PublicKey:           "/etc/yarilo/mail-crypt/public",
+				PrivateKeys:         "/etc/yarilo/mail-crypt/private",
+				ReferenceCacheSize:  "256M",
+				Keys:                "global",
+				KeyType:             "x25519",
+				UserKey:             "server",
+				ServerPublicKey:     "/etc/yarilo/mail-crypt-server/public",
+				ServerPrivateKeys:   "/etc/yarilo/mail-crypt-server/private",
+				PasswordDerivations: 0,
 			},
 			MailTempDir: "/tmp/yarilo-mail",
 		},
@@ -3522,6 +3529,9 @@ func (cfg *Config) validate() error {
 		return err
 	}
 	if err := checkUserKeyStore(cfg); err != nil {
+		return err
+	}
+	if err := checkPasswordMode(cfg); err != nil {
 		return err
 	}
 	if p := cfg.Storage.MailCachePurgeDeletePercentage; p > 100 {
@@ -4219,7 +4229,7 @@ func (cfg *Config) SubmissionHostname() string {
 // rendered at. Raised in the same commit that starts reading a key the chart
 // did not render before, together with the entry in schemaAdditions below and
 // the bump in values.yaml.
-const minConfigSchema = 38
+const minConfigSchema = 39
 
 // schemaAdditions names what each schema version started rendering, so a
 // warning can say which settings are being defaulted rather than only that a
@@ -4275,6 +4285,7 @@ var schemaAdditions = map[int][]string{
 	35: {"sieve.sieve_from_envelope_recipient"},
 	36: {"storage.mail_index_keep_idle", "storage.mail_index_keep_users", "storage.mail_index_keep_folders"},
 	37: {"auth.cache.driver", "auth.cache.key_prefix", "auth.cache.digest_key"},
+	39: {"storage.mail_crypt.password_derivations"},
 	38: {"storage.mail_crypt.keys", "storage.mail_crypt.key_type", "storage.mail_crypt.user_key",
 		"storage.mail_crypt.server_public_key", "storage.mail_crypt.server_private_keys"},
 }

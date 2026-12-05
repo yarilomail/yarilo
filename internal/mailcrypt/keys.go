@@ -20,11 +20,13 @@ type KeyFiles struct {
 	ReferenceKeys []string // PEM keys of the reference format, each required
 
 	// Folder keys (§14.1, §14.4): Keys "folder" makes a Ring.
-	Keys              string // "global" (or empty) or "folder"
-	KeyType           string // "x25519" or "hybrid"
-	UserKey           string // "server" or "none"
-	ServerPublicKey   string // wraps new user keys under "server"
-	ServerPrivateKeys string // unwrap user keys under "server"
+	Keys    string // "global" (or empty) or "folder"
+	KeyType string // "x25519" or "hybrid"
+	UserKey string // "server", "none" or "password"
+	// PasswordDerivations bounds the derivations at once under "password".
+	PasswordDerivations int
+	ServerPublicKey     string // wraps new user keys under "server"
+	ServerPrivateKeys   string // unwrap user keys under "server"
 	// UserKeyStore keeps user keys under "none"; set by the process that
 	// opens the METADATA dict.
 	UserKeyStore UserKeyStore
@@ -110,7 +112,8 @@ func Under(dir, root string) bool {
 // loadRing reads the server key pair under user_key: server and makes the
 // ring of folder keys.
 func loadRing(k KeyFiles) (*Ring, error) {
-	ro := RingOptions{KeyType: k.KeyType, UserKey: k.UserKey, Store: k.UserKeyStore}
+	ro := RingOptions{KeyType: k.KeyType, UserKey: k.UserKey, Store: k.UserKeyStore,
+		PasswordDerivations: k.PasswordDerivations}
 	if ro.UserKey == "" {
 		ro.UserKey = "server"
 	}
