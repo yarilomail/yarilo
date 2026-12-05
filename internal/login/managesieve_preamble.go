@@ -179,7 +179,7 @@ func msHandleAuthenticate(conn net.Conn, rd *bufio.Reader, cleartextOff, sslOff 
 		}
 	}
 
-	if !offersMech(rc, mech) {
+	if refusesMech(rc, mech) {
 		fmt.Fprintf(conn, "NO \"Unsupported mechanism.\"\r\n") //nolint:errcheck
 		return nil, nil
 	}

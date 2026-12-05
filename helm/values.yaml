@@ -105,6 +105,10 @@ login:
   ## up there; past it the client is told the service is unavailable. A userdb
   ## proxy_timeout overrides it per user.
   login_proxy_timeout: 30
+  ## Seconds a connection waits for its greeting while the auth service has
+  ## not answered: the greeting carries the service's mechanism list, so it
+  ## waits for it. Past it the client is told the service is unavailable.
+  login_greeting_timeout: 10
   ## How often (seconds) a login proxy sends the director the full list of
   ## sessions it is running, so a director that missed a SESSION-CLOSE stops
   ## counting a session nobody has. Announcing opens and closes alone leaves a

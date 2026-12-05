@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -47,6 +49,26 @@ func TestMechanismsAreCheckedAtLoad(t *testing.T) {
 			t.Errorf("%s: refused: %v", tc.name, err)
 		case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
 			t.Errorf("%s: %v, want a refusal saying %q", tc.name, err, tc.want)
+		}
+	}
+}
+
+// login_greeting_timeout: 10 s by default, refused at 0 or below (#2830).
+func TestLoginGreetingTimeoutIsLoaded(t *testing.T) {
+	if got := Defaults().Login.LoginGreetingTimeout; got != 10 {
+		t.Fatalf("default %d, want 10", got)
+	}
+	for v, want := range map[string]string{"0": "must be positive", "-1": "must be positive", "5": ""} {
+		p := filepath.Join(t.TempDir(), "y.yaml")
+		if err := os.WriteFile(p, []byte("login:\n  login_greeting_timeout: "+v+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(p)
+		switch {
+		case want == "" && (err != nil || cfg.Login.LoginGreetingTimeout != 5):
+			t.Errorf("%s: %v", v, err)
+		case want != "" && (err == nil || !strings.Contains(err.Error(), want)):
+			t.Errorf("%s: %v, want a refusal", v, err)
 		}
 	}
 }

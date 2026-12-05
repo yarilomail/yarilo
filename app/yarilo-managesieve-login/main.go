@@ -112,7 +112,7 @@ func main() {
 	}
 	var loginServers []*login.Server
 	srv := login.New(login.Options{
-		Mechanisms:          cfg.Auth.Mechanisms,
+		GreetingTimeout:     time.Duration(cfg.Login.LoginGreetingTimeout) * time.Second,
 		Protocol:            login.ProtocolManageSieve,
 		DirectorAddr:        cfg.ManageSieveLoginService.DirectorAddr,
 		DirectorTLS:         intTLS,

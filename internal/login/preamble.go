@@ -315,7 +315,7 @@ func imapCommandLoop(conn net.Conn, rd *bufio.Reader, extTLS *tls.Config, opts O
 				fmt.Fprintf(conn, "%s NO [PRIVACYREQUIRED] %s\r\n", tag, cleartextDisabledMsg) //nolint:errcheck
 				continue
 			}
-			if !offersMech(rc, "PLAIN") {
+			if refusesMech(rc, "PLAIN") {
 				fmt.Fprintf(conn, "%s NO [CANNOT] LOGIN is disabled: PLAIN is not offered\r\n", tag) //nolint:errcheck
 				continue
 			}
@@ -344,7 +344,7 @@ func imapCommandLoop(conn net.Conn, rd *bufio.Reader, extTLS *tls.Config, opts O
 				fmt.Fprintf(conn, "%s NO [PRIVACYREQUIRED] %s\r\n", tag, cleartextDisabledMsg) //nolint:errcheck
 				continue
 			}
-			if !offersMech(rc, fields[2]) {
+			if refusesMech(rc, fields[2]) {
 				fmt.Fprintf(conn, "%s NO Unsupported mechanism\r\n", tag) //nolint:errcheck
 				continue
 			}
@@ -567,7 +567,7 @@ func pop3CommandLoop(conn net.Conn, rd *bufio.Reader, extTLS *tls.Config, opts O
 				fmt.Fprintf(conn, "-ERR [AUTH] %s\r\n", cleartextDisabledMsg) //nolint:errcheck
 				continue
 			}
-			if !offersMech(rc, fields[1]) {
+			if refusesMech(rc, fields[1]) {
 				fmt.Fprintf(conn, "-ERR Unknown authentication mechanism\r\n") //nolint:errcheck
 				continue
 			}
@@ -670,7 +670,7 @@ func pop3CommandLoop(conn net.Conn, rd *bufio.Reader, extTLS *tls.Config, opts O
 			logCleartextRefused(conn, rc.sessionID)
 			fmt.Fprintf(conn, "-ERR [AUTH] %s\r\n", cleartextDisabledMsg) //nolint:errcheck
 		case strings.HasPrefix(upper, "USER "):
-			if !offersMech(rc, "PLAIN") {
+			if refusesMech(rc, "PLAIN") {
 				fmt.Fprintf(conn, "-ERR USER is disabled: PLAIN is not offered\r\n") //nolint:errcheck
 				continue
 			}
@@ -835,7 +835,7 @@ func handleSMTPAuth(conn net.Conn, rd *bufio.Reader, line, ehloLine string, rc r
 		return nil, fmt.Errorf("smtp: malformed AUTH")
 	}
 	mech := strings.ToUpper(fields[1])
-	if !offersMech(rc, mech) {
+	if refusesMech(rc, mech) {
 		fmt.Fprintf(conn, "504 5.7.4 Authentication mechanism not supported\r\n") //nolint:errcheck
 		return nil, fmt.Errorf("smtp: unsupported auth mechanism %q", mech)
 	}

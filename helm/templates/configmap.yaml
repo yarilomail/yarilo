@@ -1371,6 +1371,7 @@ data:
       transient_relogin_cap: {{ .Values.login.transientReloginCap | int64 }}
       session_sync_interval: {{ .Values.login.sessionSyncIntervalSeconds }}
       login_proxy_timeout: {{ .Values.login.login_proxy_timeout | int64 }}
+      login_greeting_timeout: {{ .Values.login.login_greeting_timeout | int64 }}
     sasl_login:
       haproxy_timeout: {{ .Values.components.saslLogin.haproxy_timeout }}
       {{- if .Values.components.saslLogin.enabled }}

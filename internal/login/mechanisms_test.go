@@ -2,16 +2,18 @@ package login
 
 import (
 	"bufio"
+	"bytes"
 	"context"
-	"errors"
+	"log/slog"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/emersion/go-sasl"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 
-	authclient "github.com/yarilomail/yarilo/v2/internal/auth/client"
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 )
 
@@ -203,43 +205,159 @@ func lineWith(s, prefix string) string {
 	return ""
 }
 
-// With the auth service unreachable the proxy's own copy of auth.mechanisms
-// decides: "SCRAM only" offers no PLAIN and no LOGIN in any protocol, and
-// LOGIN and USER are refused, so no password is asked for (#2830).
-func TestTheProxiesKeepTheListWhenTheServiceIsDown(t *testing.T) {
-	down := func() (*authclient.Client, error) { return nil, errors.New("auth service unreachable") }
-	rc := relayContext{dial: down, sessionID: "s1", mechanisms: []string{"SCRAM-SHA-256"}}
+// The greeting waits for the auth service's handshake, in every protocol,
+// for login_greeting_timeout (owner, 2026-12-05; #2830):
+//   - nothing is said while the service is unreachable;
+//   - past the timeout the client gets its protocol's "unavailable" and the
+//     connection ends, with one Info line and a count by protocol;
+//   - a service that answers within it gives the usual greeting, carrying
+//     its list; gone after that, a login gets the usual temporary refusal.
+func TestTheGreetingWaitsForTheAuthService(t *testing.T) {
+	prevPoll := authHandshakePoll
+	authHandshakePoll = 50 * time.Millisecond
+	t.Cleanup(func() { authHandshakePoll = prevPoll })
+	var logs syncBuffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
 
-	c, r := session(t, ProtocolIMAP, rc)
-	greet := readLineT(t, r)
-	if strings.Contains(greet, "AUTH=PLAIN") || strings.Contains(greet, "AUTH=LOGIN") || !strings.Contains(greet, "LOGINDISABLED") {
-		t.Errorf("IMAP greeting %q", greet)
-	}
-	c.Write([]byte("a1 LOGIN u p\r\n")) //nolint:errcheck
-	if l := readLineT(t, r); !strings.Contains(l, "a1 NO [CANNOT]") {
-		t.Errorf("IMAP LOGIN: %q", l)
-	}
+	for _, tc := range []struct {
+		p          Protocol
+		unavail    string // the answer past the timeout
+		greetEnd   string // the line that ends the greeting
+		trigger    string // what makes the list visible, if not the greeting
+		listLine   string
+		want, gone string
+		login      string // a login sent after the service is gone
+		temporary  string
+	}{
+		{ProtocolIMAP, "* BYE [UNAVAILABLE]", "* OK", "", "* OK", "AUTH=PLAIN", "AUTH=LOGIN", "a1 LOGIN u p\r\n", "UNAVAILABLE"},
+		{ProtocolPOP3, "-ERR [SYS/TEMP]", "+OK", "CAPA\r\n", "SASL", "PLAIN", "LOGIN", "USER u\r\nPASS p\r\n", "-ERR"},
+		{ProtocolSubmission, "421 4.3.2", "220", "EHLO c.example\r\n", "250-AUTH", "PLAIN", "LOGIN", "AUTH PLAIN AHUAcA==\r\n", "4"},
+		{ProtocolManageSieve, "BYE (TRYLATER)", "OK", "", `"SASL"`, "PLAIN", "LOGIN", "AUTHENTICATE \"PLAIN\" \"AHUAcA==\"\r\n", "NO"},
+	} {
+		t.Run(string(tc.p), func(t *testing.T) {
+			// Unreachable for the whole timeout: "unavailable", then the end.
+			logs.Reset()
+			before := testutil.ToFloat64(metricAuthWaitRefused.WithLabelValues(string(tc.p), "timeout"))
+			s := &Server{opts: testOpts(Options{Protocol: tc.p, AuthAddr: reservedDeadAddr(t),
+				GreetingTimeout: 400 * time.Millisecond}), sessions: make(map[string][]*liveSession)}
+			srv, cli := pipePair(t)
+			go s.handleConn(srv)
+			_ = cli.SetReadDeadline(time.Now().Add(3 * time.Second))
+			r := bufio.NewReader(cli)
+			start := time.Now()
+			line, err := r.ReadString('\n')
+			if err != nil || !strings.HasPrefix(line, tc.unavail) || strings.Contains(line, "PLAIN") {
+				t.Fatalf("past the timeout: %q %v, want %q", line, err, tc.unavail)
+			}
+			if waited := time.Since(start); waited < 300*time.Millisecond {
+				t.Fatalf("answered after %v, before the configured 400 ms", waited)
+			}
+			if _, err := r.ReadString('\n'); err == nil {
+				t.Fatal("the connection stayed open after the answer")
+			}
+			if !strings.Contains(logs.String(), "level=INFO") || !strings.Contains(logs.String(), "no greeting") {
+				t.Fatalf("no Info line: %s", logs.String())
+			}
+			if d := testutil.ToFloat64(metricAuthWaitRefused.WithLabelValues(string(tc.p), "timeout")) - before; d != 1 {
+				t.Fatalf("%v timeouts counted for %s, want 1", d, tc.p)
+			}
 
-	c, r = session(t, ProtocolPOP3, rc)
-	readLineT(t, r)
-	c.Write([]byte("CAPA\r\n")) //nolint:errcheck
-	if capa := readUntilJoined(t, r, "."); strings.Contains(capa, "PLAIN") || strings.Contains(capa, "LOGIN") || strings.Contains(capa, "\nUSER") {
-		t.Errorf("POP3 CAPA:\n%s", capa)
-	}
-	c.Write([]byte("USER u\r\n")) //nolint:errcheck
-	if l := readLineT(t, r); !strings.HasPrefix(l, "-ERR") {
-		t.Errorf("POP3 USER: %q", l)
-	}
+			// The service answers within the timeout: the usual greeting.
+			addr := reservedDeadAddr(t)
+			s = &Server{opts: testOpts(Options{Protocol: tc.p, AuthAddr: addr, BackendAddr: "127.0.0.1:1",
+				GreetingTimeout: 3 * time.Second}), sessions: make(map[string][]*liveSession)}
+			srv, cli = pipePair(t)
+			go s.handleConn(srv)
+			_ = cli.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+			if n, _ := cli.Read(make([]byte, 1)); n != 0 {
+				t.Fatal("a greeting went out with the auth service unreachable")
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			srvAuth := protocol.NewServer([]protocol.Passdb{scramChain{}}, protocol.WithMechanisms([]string{"PLAIN"}))
+			go srvAuth.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+			_ = cli.SetDeadline(time.Now().Add(5 * time.Second))
+			r = bufio.NewReader(cli)
+			text := readUntilJoined(t, r, tc.greetEnd)
+			if tc.trigger != "" {
+				cli.Write([]byte(tc.trigger)) //nolint:errcheck
+				text += "\n" + readUntilJoined(t, r, map[Protocol]string{ProtocolPOP3: ".", ProtocolSubmission: "250 "}[tc.p])
+			}
+			if list := lineWith(text, tc.listLine); !strings.Contains(list, tc.want) || strings.Contains(list, tc.gone) {
+				t.Fatalf("the list %q, want %s and no %s:\n%s", list, tc.want, tc.gone, text)
+			}
 
-	c, r = session(t, ProtocolSubmission, rc)
-	readLineT(t, r)
-	c.Write([]byte("EHLO client.example\r\n")) //nolint:errcheck
-	if ehlo := readUntilJoined(t, r, "250 "); strings.Contains(ehlo, "PLAIN") || strings.Contains(ehlo, "LOGIN") {
-		t.Errorf("submission EHLO:\n%s", ehlo)
+			// The service goes away after the greeting: a temporary refusal.
+			cancel()
+			s.closeAuthClient()
+			cli.Write([]byte(tc.login)) //nolint:errcheck
+			got := readLineT(t, r)
+			if tc.p == ProtocolPOP3 {
+				got = readLineT(t, r) // USER's +OK, then PASS's answer
+			}
+			if !strings.Contains(got, tc.temporary) {
+				t.Fatalf("a login with the service gone: %q, want %q", got, tc.temporary)
+			}
+		})
 	}
+}
 
-	_, r = session(t, ProtocolManageSieve, rc)
-	if g := readUntilJoined(t, r, "OK"); strings.Contains(g, "PLAIN") || strings.Contains(g, "LOGIN") {
-		t.Errorf("ManageSieve greeting:\n%s", g)
+// syncBuffer is a bytes.Buffer safe for the logger's goroutines.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+func (s *syncBuffer) Reset() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.b.Reset()
+}
+
+// Past the bound on connections waiting for the auth handshake a connection
+// is turned away at once with the protocol's temporary refusal, and no
+// mechanism list (#2830).
+func TestTheWaitForTheAuthServiceIsBounded(t *testing.T) {
+	addr := reservedDeadAddr(t)
+	for _, tc := range []struct {
+		p    Protocol
+		want string
+	}{
+		{ProtocolIMAP, "* BYE [UNAVAILABLE]"},
+		{ProtocolPOP3, "-ERR [SYS/TEMP]"},
+		{ProtocolSubmission, "421 4.3.2"},
+		{ProtocolManageSieve, "BYE (TRYLATER)"},
+	} {
+		t.Run(string(tc.p), func(t *testing.T) {
+			s := &Server{opts: testOpts(Options{Protocol: tc.p, AuthAddr: addr, AuthWaitLimit: 1}),
+				sessions: make(map[string][]*liveSession)}
+			first, _ := pipePair(t)
+			go s.handleConn(first)
+			deadline := time.Now().Add(2 * time.Second)
+			for authWaitingTotal.Load() < 1 && time.Now().Before(deadline) {
+				time.Sleep(10 * time.Millisecond)
+			}
+			srv, cli := pipePair(t)
+			go s.handleConn(srv)
+			_ = cli.SetReadDeadline(time.Now().Add(2 * time.Second))
+			line, err := bufio.NewReader(cli).ReadString('\n')
+			if err != nil || !strings.HasPrefix(line, tc.want) || strings.Contains(line, "PLAIN") {
+				t.Fatalf("past the bound: %q %v, want %q", line, err, tc.want)
+			}
+			first.Close() //nolint:errcheck
+		})
 	}
 }

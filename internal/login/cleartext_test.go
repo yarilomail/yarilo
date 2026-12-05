@@ -56,32 +56,32 @@ func base64PLAIN(u, p string) string { return plainB64(u, p) }
 var cleartextCases = []cleartextCase{
 	{name: "IMAP LOGIN", refused: "a1 NO [PRIVACYREQUIRED]",
 		run: func(c net.Conn, rd *bufio.Reader, x *tls.Config, o Options) (*preamble, error) {
-			p, _, _, err := extractIMAPPreamble(c, rd, x, o, relayContext{})
+			p, _, _, err := extractIMAPPreamble(c, rd, x, o, plainService())
 			return p, err
 		},
 		login: []string{"a1 LOGIN alice secret"}, starttls: "s1 STARTTLS", tlsOK: "s1 OK"},
 	{name: "IMAP AUTHENTICATE PLAIN", refused: "a1 NO [PRIVACYREQUIRED]",
 		run: func(c net.Conn, rd *bufio.Reader, x *tls.Config, o Options) (*preamble, error) {
-			p, _, _, err := extractIMAPPreamble(c, rd, x, o, relayContext{})
+			p, _, _, err := extractIMAPPreamble(c, rd, x, o, plainService())
 			return p, err
 		},
 		login: []string{"a1 AUTHENTICATE PLAIN " + imapPLAIN()}, starttls: "s1 STARTTLS", tlsOK: "s1 OK"},
 	{name: "POP3 USER", refused: "-ERR [AUTH]",
 		run: func(c net.Conn, rd *bufio.Reader, x *tls.Config, o Options) (*preamble, error) {
-			p, _, _, err := extractPOP3Preamble(c, rd, x, o, relayContext{})
+			p, _, _, err := extractPOP3Preamble(c, rd, x, o, plainService())
 			return p, err
 		},
 		login: []string{"USER alice", "PASS secret"}, starttls: "STLS", tlsOK: "+OK"},
 	{name: "SMTP AUTH PLAIN", refused: "523 5.7.10",
 		run: func(c net.Conn, rd *bufio.Reader, x *tls.Config, o Options) (*preamble, error) {
-			p, _, _, err := extractSubmissionPreamble(c, rd, x, o, relayContext{})
+			p, _, _, err := extractSubmissionPreamble(c, rd, x, o, plainService())
 			return p, err
 		},
 		before: []string{"EHLO client"}, login: []string{"AUTH PLAIN " + imapPLAIN()},
 		starttls: "STARTTLS", tlsOK: "220 ", afterTLS: []string{"EHLO client"}},
 	{name: "ManageSieve AUTHENTICATE PLAIN", refused: `NO "Cleartext authentication disallowed`,
 		run: func(c net.Conn, rd *bufio.Reader, x *tls.Config, o Options) (*preamble, error) {
-			p, _, _, err := extractManageSievePreamble(c, rd, x, o, relayContext{})
+			p, _, _, err := extractManageSievePreamble(c, rd, x, o, plainService())
 			return p, err
 		},
 		login: []string{`AUTHENTICATE "PLAIN" "` + imapPLAIN() + `"`}, starttls: "STARTTLS", tlsOK: "OK "},
@@ -168,7 +168,7 @@ func TestCleartextLoginOnASecuredLine(t *testing.T) {
 			srv, cli := tc.wrap(s0, c0)
 			done := make(chan *preamble, 1)
 			go func() {
-				p, _, _, _ := extractIMAPPreamble(srv, bufio.NewReader(srv), nil, testOpts(Options{DisablePlainAuth: true}), relayContext{})
+				p, _, _, _ := extractIMAPPreamble(srv, bufio.NewReader(srv), nil, testOpts(Options{DisablePlainAuth: true}), plainService())
 				done <- p
 			}()
 			cli.SetDeadline(time.Now().Add(5 * time.Second)) //nolint:errcheck

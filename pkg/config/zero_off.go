@@ -136,6 +136,7 @@ func requiredKeys(cfg *Config) []intKey {
 		{"auth.policy.timeout_ms", &cfg.Auth.Policy.TimeoutMs},
 		{"auth.token.ttl_seconds", &cfg.Auth.Token.TTLSeconds},
 		{"login.login_proxy_timeout", &cfg.Login.LoginProxyTimeout},
+		{"login.login_greeting_timeout", &cfg.Login.LoginGreetingTimeout},
 		{"director_service.ping_interval", &d.PingInterval},
 		{"director_service.ping_timeout", &d.PingTimeout},
 		{"director_service.seed_poll_idle_interval", &d.SeedPollIdleInterval},

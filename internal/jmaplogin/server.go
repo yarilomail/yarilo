@@ -23,7 +23,6 @@ import (
 
 	proxyproto "github.com/pires/go-proxyproto"
 
-	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 	"github.com/yarilomail/yarilo/v2/internal/warden"
 	"github.com/yarilomail/yarilo/v2/pkg/jmapcore"
 )
@@ -45,9 +44,6 @@ type Options struct {
 	// storage.mail_crypt user_key: password only: the backend opens the
 	// user's key with it (MAILCRYPT §14.4).
 	PasswordToBackend bool
-	// Mechanisms is auth.mechanisms: Basic needs PLAIN listed, Bearer
-	// OAUTHBEARER; nil offers both as before (#2830).
-	Mechanisms []string
 	// DisablePlainAuth refuses Basic and Bearer where login.CleartextRefused says so.
 	DisablePlainAuth bool
 
@@ -303,6 +299,14 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Until the auth service has announced its mechanisms there is nothing to
+	// challenge with: 503, and no WWW-Authenticate composed from a guess
+	// (owner, 2026-12-05; #2830).
+	if !s.authAnswered() {
+		jmapcore.WriteProblem(w, http.StatusServiceUnavailable, "Authentication temporarily unavailable")
+		return
+	}
+
 	var login Login
 	var err error
 	if ticket := s.wsTicket(r); ticket != "" {
@@ -360,10 +364,10 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 func (s *Server) challenge(w http.ResponseWriter, badToken bool) {
 	// Basic is a password login, offered only with PLAIN listed; Bearer is
 	// OAUTHBEARER (auth.mechanisms, #2830).
-	if s.opts.Auth != nil && protocol.Allowed(s.opts.Mechanisms, protocol.MechPlain) {
+	if s.opts.Auth != nil && s.offersBasic() {
 		w.Header().Add("WWW-Authenticate", `Basic realm="jmap"`)
 	}
-	if s.opts.Tokens != nil && s.opts.Tokens.OffersTokens() && protocol.Allowed(s.opts.Mechanisms, protocol.MechOAuthBearer) {
+	if s.opts.Tokens != nil && s.opts.Tokens.OffersTokens() {
 		bearer := `Bearer realm="jmap"`
 		if badToken {
 			bearer += `, error="invalid_token"`
@@ -637,4 +641,22 @@ func proxyPolicy(nets []*net.IPNet) proxyproto.ConnPolicyFunc {
 		}
 		return proxyproto.IGNORE, nil
 	}
+}
+
+// offersBasic reports whether the auth service runs PLAIN, which Basic is;
+// an authenticator that cannot say offers it, as tests' fakes do.
+func (s *Server) offersBasic() bool {
+	if o, ok := s.opts.Auth.(interface{ OffersPasswords() bool }); ok {
+		return o.OffersPasswords()
+	}
+	return true
+}
+
+// authAnswered reports whether the auth service has announced its
+// mechanisms; an authenticator that cannot say has.
+func (s *Server) authAnswered() bool {
+	if a, ok := s.opts.Auth.(interface{ Answered() bool }); ok {
+		return a.Answered()
+	}
+	return true
 }

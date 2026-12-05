@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	proxyproto "github.com/pires/go-proxyproto"
@@ -63,9 +64,13 @@ type Options struct {
 	// storage.mail_crypt user_key: password only: the backend derives the
 	// user's key from it (MAILCRYPT §14.4).
 	PasswordToBackend bool
-	// Mechanisms is auth.mechanisms: the proxy offers what the auth service
-	// announces, and this list alone when the service cannot be reached.
-	Mechanisms []string
+	// AuthWaitLimit bounds the connections waiting for the auth service's
+	// handshake; 0 derives it from the descriptor limit (authWaitLimit).
+	AuthWaitLimit int
+	// GreetingTimeout is login_greeting_timeout: how long a connection waits
+	// for the auth service's handshake before it is told the service is
+	// unavailable.
+	GreetingTimeout time.Duration
 	// Tag restricts director LOOKUP to backends with this tag.
 	// "" means the untagged pool, not "any tag".
 	Tag string
@@ -344,10 +349,12 @@ func encodeSessionPart(n uint64, alphabet string, minLen int) string {
 
 // Server is the login proxy server.
 type Server struct {
-	opts    Options
-	reqID   atomic.Uint64
-	sessSeq atomic.Uint64
-	seed    string // 4 base51 chars, random per Server instance
+	waitLimitOnce sync.Once
+	waitLimit     int64
+	opts          Options
+	reqID         atomic.Uint64
+	sessSeq       atomic.Uint64
+	seed          string // 4 base51 chars, random per Server instance
 
 	sessMu sync.RWMutex
 	// announceMu orders what the director hears: a list can never be built
@@ -552,7 +559,8 @@ type established struct {
 
 func (s *Server) handleConn(conn net.Conn) {
 	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(60 * time.Second)) //nolint:errcheck
+	preAuthDeadline := time.Now().Add(preAuthTimeout)
+	conn.SetDeadline(preAuthDeadline) //nolint:errcheck
 
 	remoteAddr := conn.RemoteAddr().String()
 	// Behind a trusted PROXY header this is the destination it names.
@@ -585,12 +593,21 @@ func (s *Server) handleConn(conn net.Conn) {
 		conn = tlsConn
 	}
 
+	// The greeting offers what the auth service announces, and nothing of the
+	// proxy's own guess: until a handshake exists the client waits (owner,
+	// 2026-12-05; #2830). A connection that never gets one ends on the
+	// pre-auth deadline.
+	if !s.waitForAuthHandshake(conn, preAuthDeadline, log) {
+		s.incResult("auth_unavailable")
+		return
+	}
+
 	rd := bufio.NewReaderSize(conn, 4096)
 
 	// Extract preamble: speak the protocol pre-auth exchange to collect credentials.
 	// authConn/authRd may be TLS-upgraded from the original conn/rd if STARTTLS happened.
 	preambleStart := time.Now()
-	pre, authConn, authRd, err := extractPreamble(conn, rd, s.opts.Protocol, s.opts.StarttlsTLS, s.opts, relayContext{dial: s.authClient, sessionID: sessID, noPenalty: noPenalty, mechanisms: s.opts.Mechanisms})
+	pre, authConn, authRd, err := extractPreamble(conn, rd, s.opts.Protocol, s.opts.StarttlsTLS, s.opts, relayContext{dial: s.authClient, sessionID: sessID, noPenalty: noPenalty})
 	if err != nil {
 		log.Debug("login: preamble", "err", err)
 		s.incResult("preamble_error")
@@ -743,7 +760,7 @@ func (s *Server) handleConn(conn net.Conn) {
 			if _, ok := authConn.(*tls.Conn); !ok {
 				retryExtTLS = s.opts.StarttlsTLS
 			}
-			pre, authConn, authRd, err = continueAuth(authConn, authRd, retryExtTLS, s.opts.Protocol, s.opts, relayContext{dial: s.authClient, sessionID: sessID, noPenalty: noPenalty, mechanisms: s.opts.Mechanisms})
+			pre, authConn, authRd, err = continueAuth(authConn, authRd, retryExtTLS, s.opts.Protocol, s.opts, relayContext{dial: s.authClient, sessionID: sessID, noPenalty: noPenalty})
 			if err != nil {
 				log.Debug("login: preamble retry", "err", err)
 				return outcomeClose, nil
@@ -898,7 +915,7 @@ func (s *Server) handleConn(conn net.Conn) {
 			retryExtTLS = s.opts.StarttlsTLS
 		}
 		var cerr error
-		pre, authConn, authRd, cerr = continueAuth(authConn, authRd, retryExtTLS, s.opts.Protocol, s.opts, relayContext{dial: s.authClient, sessionID: sessID, noPenalty: noPenalty, mechanisms: s.opts.Mechanisms})
+		pre, authConn, authRd, cerr = continueAuth(authConn, authRd, retryExtTLS, s.opts.Protocol, s.opts, relayContext{dial: s.authClient, sessionID: sessID, noPenalty: noPenalty})
 		if cerr != nil {
 			log.Debug("login: transient re-login: client did not retry", "err", cerr)
 			return
@@ -1899,3 +1916,93 @@ func masterLogin(r *authclient.AuthResult) bool {
 	}
 	return protocol.Impersonated(r.Userdb.Fields)
 }
+
+// preAuthTimeout is how long a connection may take to authenticate.
+var preAuthTimeout = 60 * time.Second
+
+// authHandshakePoll is how often a waiting connection asks again.
+var authHandshakePoll = 200 * time.Millisecond
+
+// waitForAuthHandshake holds the greeting until the auth service has
+// announced its mechanisms, for at most login_greeting_timeout. Past it, or
+// past the bound on waiting connections, the client is told the service is
+// unavailable, in its protocol's words, and the connection ends (owner,
+// 2026-12-05; #2830).
+func (s *Server) waitForAuthHandshake(conn net.Conn, deadline time.Time, log *slog.Logger) bool {
+	if cl, err := s.authClient(); err == nil && len(cl.Mechanisms()) > 0 {
+		return true
+	}
+	// A bounded number wait: under a steady arrival rate an outage holds
+	// rate x login_greeting_timeout connections, which a burst can still push
+	// to the process's descriptor limit.
+	if n := authWaitingTotal.Add(1); n > s.authWaitLimit() {
+		authWaitingTotal.Add(-1)
+		metricAuthWaitRefused.WithLabelValues(string(s.opts.Protocol), "bound").Inc()
+		writeAuthUnavailable(conn, s.opts.Protocol)
+		return false
+	}
+	defer authWaitingTotal.Add(-1)
+	start := time.Now()
+	if t := s.greetingTimeout(); start.Add(t).Before(deadline) {
+		deadline = start.Add(t)
+	}
+	for {
+		if cl, err := s.authClient(); err == nil && len(cl.Mechanisms()) > 0 {
+			return true
+		}
+		if time.Now().Add(authHandshakePoll).After(deadline) {
+			metricAuthWaitRefused.WithLabelValues(string(s.opts.Protocol), "timeout").Inc()
+			log.Info("login: no greeting, the auth service did not answer in time",
+				"waited", time.Since(start).Round(time.Millisecond), "auth_addr", s.opts.AuthAddr)
+			writeAuthUnavailable(conn, s.opts.Protocol)
+			return false
+		}
+		time.Sleep(authHandshakePoll)
+	}
+}
+
+// greetingTimeout is login_greeting_timeout, 10 s when unset.
+func (s *Server) greetingTimeout() time.Duration {
+	if s.opts.GreetingTimeout > 0 {
+		return s.opts.GreetingTimeout
+	}
+	return 10 * time.Second
+}
+
+// authWaitLimit bounds the connections waiting for the auth handshake: a
+// quarter of the process's descriptor limit (a waiting connection holds one,
+// a proxied session two), at least 64. Options.AuthWaitLimit overrides it,
+// for tests.
+func (s *Server) authWaitLimit() int64 {
+	if s.opts.AuthWaitLimit > 0 {
+		return int64(s.opts.AuthWaitLimit)
+	}
+	s.waitLimitOnce.Do(func() {
+		s.waitLimit = 64
+		var r syscall.Rlimit
+		if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &r); err == nil && r.Cur/4 > 64 && r.Cur < 1<<40 {
+			s.waitLimit = int64(r.Cur / 4)
+		}
+	})
+	return s.waitLimit
+}
+
+// writeAuthUnavailable tells a client turned away while the auth service is
+// unreachable to come back, as each protocol says it before a greeting.
+func writeAuthUnavailable(conn net.Conn, p Protocol) {
+	const why = "authentication is unavailable, try again later"
+	switch p {
+	case ProtocolIMAP, ProtocolIMAPS:
+		fmt.Fprintf(conn, "* BYE [UNAVAILABLE] %s\r\n", why) //nolint:errcheck
+	case ProtocolPOP3, ProtocolPOP3S:
+		fmt.Fprintf(conn, "-ERR [SYS/TEMP] %s\r\n", why) //nolint:errcheck
+	case ProtocolManageSieve:
+		fmt.Fprintf(conn, "BYE (TRYLATER) %q\r\n", why) //nolint:errcheck
+	default:
+		fmt.Fprintf(conn, "421 4.3.2 %s\r\n", why) //nolint:errcheck
+	}
+}
+
+// authWaitingTotal counts the connections of this process waiting for the
+// auth handshake, over every listener: the descriptor limit is the process's.
+var authWaitingTotal atomic.Int64

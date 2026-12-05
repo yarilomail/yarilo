@@ -28,9 +28,6 @@ type relayContext struct {
 	sessionID string
 	// noPenalty is a peer trusted to forward addresses, see handleConn.
 	noPenalty bool
-	// mechanisms is auth.mechanisms, which this proxy reads from the same
-	// config: with the service unreachable it decides alone (#2830).
-	mechanisms []string
 }
 
 // authOrigin is what the AUTH line says about the client's connection: TLS,
@@ -126,32 +123,42 @@ func relayMechanisms(rc relayContext, conn net.Conn) []string {
 	return out
 }
 
-// offersMech reports whether the service offers mech (by its base name) in
-// its handshake: auth.mechanisms cuts that list, and the proxy offers and
-// accepts nothing beyond it (#2830). With the service unreachable the
-// configured list decides alone; unset, PLAIN and LOGIN stay on offer, as
-// before, and the service refuses at use what it does not offer.
+// offersMech reports whether the auth service's handshake offers mech, by
+// its base name: auth.mechanisms cuts that list, and the proxy offers and
+// accepts nothing beyond it (#2830). The proxy has no list of its own: the
+// greeting waits for the handshake (waitForAuthHandshake), and a service
+// gone after it answers the login with the usual temporary refusal.
 func offersMech(rc relayContext, mech string) bool {
-	mech = protocol.BaseMechanism(mech)
-	unreachable := func() bool {
-		if rc.mechanisms != nil {
-			return protocol.Allowed(rc.mechanisms, mech)
-		}
-		return mech == protocol.MechPlain || mech == protocol.MechLogin
-	}
 	if rc.dial == nil {
-		return unreachable()
+		return false
 	}
 	cl, err := rc.dial()
 	if err != nil {
-		return unreachable()
+		return false
 	}
+	mech = protocol.BaseMechanism(mech)
 	for _, m := range cl.Mechanisms() {
 		if protocol.BaseMechanism(m) == mech {
 			return true
 		}
 	}
 	return false
+}
+
+// refusesMech reports whether a login with mech is refused here as
+// unsupported: only when the service's handshake is in hand and does not
+// offer it. With the service gone after the greeting the login goes on and
+// meets the usual temporary refusal; nothing is decided from a list of the
+// proxy's own.
+func refusesMech(rc relayContext, mech string) bool {
+	if rc.dial == nil {
+		return true
+	}
+	cl, err := rc.dial()
+	if err != nil {
+		return false
+	}
+	return !offersMech(relayContext{dial: func() (*authclient.Client, error) { return cl, nil }}, mech)
 }
 
 // isRelayMech is a mechanism the service runs and the proxy only carries.

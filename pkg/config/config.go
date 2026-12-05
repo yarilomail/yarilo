@@ -1185,6 +1185,11 @@ type LoginConfig struct {
 	// LoginProxyTimeout bounds, in seconds, reaching a backend and bringing the
 	// session up there; a userdb proxy_timeout overrides it. Must be positive.
 	LoginProxyTimeout int `koanf:"login_proxy_timeout"`
+	// LoginGreetingTimeout bounds, in seconds, how long a connection waits
+	// for its greeting while the auth service has not answered; past it the
+	// client is told the service is unavailable. Must be positive (owner,
+	// 2026-12-05; #2830).
+	LoginGreetingTimeout int `koanf:"login_greeting_timeout"`
 }
 
 // SASLLoginConfig configures yarilo-sasl-login: a fronting MTA (Postfix)
@@ -3238,6 +3243,7 @@ func Defaults() *Config {
 	c.Auth.Policy.TimeoutMs = 5000
 	c.Auth.Token.TTLSeconds = 60
 	c.Login.LoginProxyTimeout = 30
+	c.Login.LoginGreetingTimeout = 10
 	c.DirectorService.PingInterval = 30
 	c.DirectorService.PingTimeout = 10
 	c.DirectorService.SeedPollIdleInterval = 2
@@ -4294,7 +4300,7 @@ var schemaAdditions = map[int][]string{
 	35: {"sieve.sieve_from_envelope_recipient"},
 	36: {"storage.mail_index_keep_idle", "storage.mail_index_keep_users", "storage.mail_index_keep_folders"},
 	37: {"auth.cache.driver", "auth.cache.key_prefix", "auth.cache.digest_key"},
-	40: {"auth.mechanisms"},
+	40: {"auth.mechanisms", "login.login_greeting_timeout"},
 	39: {"storage.mail_crypt.password_derivations"},
 	38: {"storage.mail_crypt.keys", "storage.mail_crypt.key_type", "storage.mail_crypt.user_key",
 		"storage.mail_crypt.server_public_key", "storage.mail_crypt.server_private_keys"},
