@@ -21,6 +21,7 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/fts/buildmail"
 	"github.com/yarilomail/yarilo/v2/internal/fts/ftsstore"
 	"github.com/yarilomail/yarilo/v2/internal/fts/language"
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxbase"
 	"github.com/yarilomail/yarilo/v2/pkg/fts"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
@@ -1202,6 +1203,19 @@ func (s *Service) runIndex(j job) error {
 			// outcome: holding a failed message's reservation would shrink the
 			// window for every message after it.
 			fetch.release(int64(m.Size))
+			// A body sealed to a key this process cannot open (user_key:
+			// password) is neither a hole nor corruption: the run stops before
+			// it, the checkpoint stays, and the messages from here on wait for
+			// the key (MAILCRYPT §14.4).
+			if errors.Is(err, mailcrypt.ErrUserKeyLocked) {
+				mailcrypt.CountLocked("fts")
+				slog.Debug("fts: message key locked, indexing stops before it",
+					"job_id", j.id, "user", j.user, "folder", j.mbox.Name, "uid", m.UID)
+				// The read failed before any document was begun: nothing to
+				// roll back.
+				cancelFetch()
+				break
+			}
 			// A read that failed because the message was expunged meanwhile is
 			// an expunge, not a hole or corruption (#2257); the box decides it.
 			gone := errors.Is(err, mailbox.ErrExpunged)

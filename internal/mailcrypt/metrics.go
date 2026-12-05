@@ -31,6 +31,10 @@ var (
 		Name: "mail_crypt_user_key_locked_total",
 		Help: "Logins whose password did not open the user key under user_key: password: reading stays locked for that session.",
 	})
+	metricLocked = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "mailbox_crypt_locked_total",
+		Help: "Bodies a path without the login password could not open under user_key: password, by path.",
+	}, []string{"path"})
 	metricSealed = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "mailbox_crypt_sealed_total",
 		Help: "Message bodies encrypted on save, by driver.",
@@ -165,3 +169,7 @@ func CountReencryptFailed(driver, reason string) {
 
 // CountReencryptNoKey counts one message no configured key opens.
 func CountReencryptNoKey(driver string) { metricReencryptNoKey.WithLabelValues(driver).Inc() }
+
+// CountLocked counts a body path could not open because the user's key is
+// locked (user_key: password); path is fts, backend_api, rebuild or fill.
+func CountLocked(path string) { metricLocked.WithLabelValues(path).Inc() }
