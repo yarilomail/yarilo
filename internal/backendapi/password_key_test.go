@@ -197,7 +197,12 @@ func TestTheUserKeyPasswordRoute(t *testing.T) {
 
 	// A body that is not JSON, holding what could be a password, is refused
 	// without being quoted back.
-	resp, err := http.Post(ts.URL+"/api/backend/crypt/user-key/password", "application/json", strings.NewReader(`{"user":"a","old":"x`+"\x01"+`zzsecret`))
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/api/backend/crypt/user-key/password",
+		strings.NewReader(`{"user":"a","old":"x`+"\x01"+`zzsecret`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
