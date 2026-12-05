@@ -1180,6 +1180,13 @@ func (u *userMailbox) EnsureUserKey() error {
 	return u.b.crypt.EnsureUserKey(u.cryptRef("INBOX"))
 }
 
+// UnlockUser opens the user's key with the login password and holds it for
+// the session until release (user_key: password); with create a user with no
+// key gets one, and the caller holds the owner's thread lock.
+func (u *userMailbox) UnlockUser(password []byte, create bool) (release func(), err error) {
+	return u.b.crypt.UnlockUser(u.cryptRef("INBOX"), password, create)
+}
+
 // crypt is the crypt layer's view of the folder whose keys are in dir.
 func (u *userMailbox) crypt(dir string) (*mailcrypt.Layer, error) {
 	return u.b.crypt.For(mailcrypt.FolderRef{User: u.username, Root: u.StoreRoot(), Dir: dir})

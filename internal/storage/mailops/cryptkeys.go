@@ -2,6 +2,7 @@ package mailops
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
@@ -43,6 +44,31 @@ func (o *Ops) EnsureUserKey(box mailbox.Box) error {
 		return nil
 	}
 	return o.underKeyLock(box, c.EnsureUserKey)
+}
+
+// UnlockUserKey opens the user's key with the login password at the start of
+// a session and holds it until release, under user_key: password (§14.4).
+// The derivation runs without a lock; only a first login, which makes the
+// key, takes the owner's thread lock, under which the key file is read again.
+// keyfile.ErrWrongPassword is a password that does not open the key: the
+// session goes on, writes and delivery work, reading answers locked.
+func (o *Ops) UnlockUserKey(box mailbox.Box, password []byte) (release func(), err error) {
+	u, ok := box.(interface {
+		UnlockUser([]byte, bool) (func(), error)
+	})
+	if !ok || len(password) == 0 {
+		return func() {}, nil
+	}
+	release, err = u.UnlockUser(password, false)
+	if !errors.Is(err, mailcrypt.ErrNoUserKey) {
+		return release, err
+	}
+	err = o.underKeyLock(box, func() error {
+		var uerr error
+		release, uerr = u.UnlockUser(password, true)
+		return uerr
+	})
+	return release, err
 }
 
 // underKeyLock runs fn under the owner's thread lock, the one lock of every

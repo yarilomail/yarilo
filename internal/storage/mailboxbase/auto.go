@@ -108,6 +108,16 @@ func (b *Box) EnsureUserKey() error {
 	return nil
 }
 
+// UnlockUser passes the call on; the caller holds the owner's lock.
+func (b *Box) UnlockUser(password []byte, create bool) (func(), error) {
+	if c, ok := b.store.(interface {
+		UnlockUser([]byte, bool) (func(), error)
+	}); ok {
+		return c.UnlockUser(password, create)
+	}
+	return func() {}, nil
+}
+
 // StoreRoot is the store's root, "" where it names none (#2812).
 func (b *Box) StoreRoot() string {
 	if r, ok := b.store.(interface{ StoreRoot() string }); ok {

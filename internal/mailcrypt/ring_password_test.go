@@ -36,7 +36,7 @@ func TestPasswordMode(t *testing.T) {
 	}
 
 	pw := []byte("the password")
-	release, err := l.UnlockUser(inbox, pw)
+	release, err := l.UnlockUser(inbox, pw, true)
 	if err != nil {
 		t.Fatalf("first login: %v", err)
 	}
@@ -71,7 +71,7 @@ func TestPasswordMode(t *testing.T) {
 
 	// A wrong password is refused, counted, and changes nothing.
 	locked0 := testutil.ToFloat64(metricUserKeyLocked)
-	if _, err := l.UnlockUser(inbox, []byte("wrong")); !errors.Is(err, keyfile.ErrWrongPassword) {
+	if _, err := l.UnlockUser(inbox, []byte("wrong"), true); !errors.Is(err, keyfile.ErrWrongPassword) {
 		t.Fatalf("a wrong password: %v", err)
 	}
 	if d := testutil.ToFloat64(metricUserKeyLocked) - locked0; d != 1 {
@@ -80,11 +80,11 @@ func TestPasswordMode(t *testing.T) {
 
 	// Two logins within the minute derive once.
 	before := histCount(t)
-	r1, err := l.UnlockUser(inbox, pw)
+	r1, err := l.UnlockUser(inbox, pw, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r2, err := l.UnlockUser(inbox, pw)
+	r2, err := l.UnlockUser(inbox, pw, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestPasswordDerivationsAreBounded(t *testing.T) {
 	l := New(Options{Ring: ring})
 	root := t.TempDir()
 	ref := FolderRef{User: "u@x", Root: root, Dir: filepath.Join(root, "INBOX")}
-	release, err := l.UnlockUser(ref, []byte("pw"))
+	release, err := l.UnlockUser(ref, []byte("pw"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestPasswordDerivationsAreBounded(t *testing.T) {
 
 	ring.derive <- struct{}{} // the one slot is taken
 	done := make(chan error, 1)
-	go func() { _, err := ring.Unlock(ref, []byte("pw")); done <- err }()
+	go func() { _, err := ring.Unlock(ref, []byte("pw"), false); done <- err }()
 	select {
 	case err := <-done:
 		t.Fatalf("a derivation ran past the bound: %v", err)

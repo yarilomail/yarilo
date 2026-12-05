@@ -256,6 +256,16 @@ func (v *validatingUser) EnsureFolderKey(folder string) error {
 	return nil
 }
 
+// UnlockUser passes the call on.
+func (v *validatingUser) UnlockUser(password []byte, create bool) (func(), error) {
+	if c, ok := v.inner.(interface {
+		UnlockUser([]byte, bool) (func(), error)
+	}); ok {
+		return c.UnlockUser(password, create)
+	}
+	return func() {}, nil
+}
+
 // EnsureUserKey passes the call on.
 func (v *validatingUser) EnsureUserKey() error {
 	if c, ok := v.inner.(cryptKeys); ok {

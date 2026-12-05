@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/keyfile"
 
 	imaplib "github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapserver"
@@ -486,6 +487,7 @@ func (s *Server) newSession(c *imapserver.Conn) (imapserver.Session, *imapserver
 		}); err != nil {
 			return nil, nil, err
 		}
+		sess.unlockUserKey(pc.TakePassword())
 		return &timedSession{s: sess}, &imapserver.GreetingData{PreAuth: true}, nil
 	}
 	return &timedSession{s: sess}, &imapserver.GreetingData{PreAuth: false}, nil
@@ -534,7 +536,10 @@ type session struct {
 	subs *subs.Store
 
 	limitIP string
-	folder  *mailbox.Folder
+	// keyRelease lets go of the user key this session holds under
+	// user_key: password; nil otherwise.
+	keyRelease func()
+	folder     *mailbox.Folder
 	// readOnly: the folder was opened by EXAMINE, so nothing may change its
 	// state (RFC 9051 §6.3.3). A folder the ACL makes read-only keeps the
 	// per-command rights checks, which answer with NOPERM.
@@ -732,6 +737,9 @@ func (s *session) emitMailboxList(eventType locks.EventType, payload string) {
 }
 
 func (s *session) Close() error {
+	if s.keyRelease != nil {
+		s.keyRelease()
+	}
 	s.cancelRelay()
 	s.cloneFlushFinal()
 	s.stopNotifyWatch()
@@ -790,7 +798,11 @@ func (s *session) Login(username, password string) error {
 		s.delayFailure()
 		return &imaplib.Error{Type: imaplib.StatusResponseTypeNo, Text: "Invalid credentials"}
 	}
-	return s.completeLogin(res)
+	if err := s.completeLogin(res); err != nil {
+		return err
+	}
+	s.unlockUserKey([]byte(password))
+	return nil
 }
 
 // delayFailure sleeps for opts.FailureDelay before an auth failure
@@ -990,7 +1002,14 @@ func (s *session) authenticatePlainSASL(authzid, authid, password string) error 
 		s.delayFailure()
 		return invalid
 	}
-	return s.completeLogin(res)
+	if err := s.completeLogin(res); err != nil {
+		return err
+	}
+	// A master login carries the master's password, which opens no user key.
+	if authzid == "" || authzid == authid {
+		s.unlockUserKey([]byte(password))
+	}
+	return nil
 }
 
 // completeLogin runs the post-auth setup shared by LOGIN and AUTHENTICATE.
@@ -3398,6 +3417,11 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 					)
 				}
 				mark("body["+string(section.Specifier)+"]", ferr)
+				// A body the session cannot open answers the command NO,
+				// rather than an empty response the client takes as the mail.
+				if errors.Is(ferr, mailcrypt.ErrUserKeyLocked) {
+					noteReadErr(m.UID, ferr)
+				}
 				break
 			}
 			var extracted []byte
@@ -3499,6 +3523,9 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 	}
 	if len(seenWrites) > 0 {
 		s.writeFlagsToStorage(seenWrites)
+	}
+	if errors.Is(readErr, mailcrypt.ErrUserKeyLocked) {
+		return errKeyLocked
 	}
 	if readErr != nil {
 		return &imaplib.Error{Type: imaplib.StatusResponseTypeNo,
@@ -4612,3 +4639,29 @@ func applyStoreFlags(current []string, store *imaplib.StoreFlags) []string {
 	}
 	return current
 }
+
+// unlockUserKey opens the user's key with the login password from the
+// preamble under user_key: password, held until Close, and drops the
+// password (MAILCRYPT §14.4). A password that does not open the key leaves
+// the session open: it writes, and reading an encrypted body answers locked.
+func (s *session) unlockUserKey(password []byte) {
+	if len(password) == 0 || s.ops == nil {
+		return
+	}
+	release, err := s.ops.UnlockUserKey(s.mbox, password)
+	clear(password)
+	s.keyRelease = release
+	switch {
+	case errors.Is(err, keyfile.ErrWrongPassword):
+		slog.Info("imap: the login password does not open the user's mail key; reading stays locked",
+			"sid", s.sid, "user", s.username())
+	case err != nil:
+		slog.Warn("imap: the user's mail key was not opened", "sid", s.sid, "user", s.username(), "err", err)
+	}
+}
+
+// errKeyLocked answers a read of a body sealed to the user's key when this
+// session does not hold it: user_key: password and a login that brought no
+// password, or one that does not open the key (MAILCRYPT §14.4).
+var errKeyLocked = &imaplib.Error{Type: imaplib.StatusResponseTypeNo, Code: imaplib.ResponseCodeUnavailable,
+	Text: "message key locked: log in with your password"}

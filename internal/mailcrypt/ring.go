@@ -335,9 +335,10 @@ func stringsReader(s string) *strings.Reader { return strings.NewReader(s) }
 // a session that holds it from then on (Hold). The 60 s cache spares a
 // second login the derivation; otherwise one runs, at most
 // PasswordDerivations at once. A user with no key gets one, wrapped with
-// this password: the caller holds the owner's thread lock. A password that
+// this password when create is set, and then the caller holds the owner's
+// thread lock; without it such a user answers ErrNoUserKey. A password that
 // does not open the key is keyfile.ErrWrongPassword. The password is not kept.
-func (r *Ring) Unlock(ref FolderRef, password []byte) (age.Identity, error) {
+func (r *Ring) Unlock(ref FolderRef, password []byte, create bool) (age.Identity, error) {
 	if r.o.UserKey != "password" {
 		return nil, fmt.Errorf("mailcrypt: user_key %q is not opened by a password", r.o.UserKey)
 	}
@@ -346,6 +347,9 @@ func (r *Ring) Unlock(ref FolderRef, password []byte) (age.Identity, error) {
 		return nil, err
 	}
 	if u == nil {
+		if !create {
+			return nil, ErrNoUserKey
+		}
 		return r.makeUserWithPassword(ref, password)
 	}
 	r.mu.Lock()

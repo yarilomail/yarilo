@@ -134,14 +134,15 @@ func (l *Layer) PasswordMode() bool {
 }
 
 // UnlockUser opens ref's user key with the login password and holds it for
-// the session until release is called (MAILCRYPT §14.4); the caller holds
-// the owner's thread lock, since a first login makes the key. Outside
-// password mode it does nothing.
-func (l *Layer) UnlockUser(ref FolderRef, password []byte) (release func(), err error) {
+// the session until release is called (MAILCRYPT §14.4). With create, a user
+// with no key gets one, and the caller holds the owner's thread lock;
+// without it such a user answers ErrNoUserKey. Outside password mode it does
+// nothing.
+func (l *Layer) UnlockUser(ref FolderRef, password []byte, create bool) (release func(), err error) {
 	if !l.PasswordMode() {
 		return func() {}, nil
 	}
-	id, err := l.o.Ring.Unlock(ref, password)
+	id, err := l.o.Ring.Unlock(ref, password, create)
 	if err != nil {
 		return func() {}, err
 	}
