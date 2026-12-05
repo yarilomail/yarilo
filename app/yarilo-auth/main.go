@@ -143,6 +143,11 @@ func main() {
 		protocol.WithInternalFailureDelay(time.Duration(cfg.Auth.InternalFailureDelayMs) * time.Millisecond),
 		protocol.WithCache(authCache),
 	}
+	// Under user_key: password a login must bring the password that opens the
+	// user's key; SCRAM never does (MAILCRYPT §14.4).
+	if cfg.Storage.MailCrypt.PasswordMode() {
+		srvOpts = append(srvOpts, protocol.WithoutSCRAM())
+	}
 
 	// Auth-penalty: dial the warden service and route Lookup/Update
 	// through it. Startup connection failure is fatal (operator asked for

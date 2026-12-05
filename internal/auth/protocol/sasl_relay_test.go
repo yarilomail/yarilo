@@ -219,6 +219,17 @@ func TestEveryScramMechanismRunsInTheService(t *testing.T) {
 	}
 }
 
+// Under user_key: password no SCRAM exchange runs, even one a client starts
+// without being offered it (MAILCRYPT §14.4).
+func TestNoScramExchangeRunsWithoutSCRAM(t *testing.T) {
+	for _, mech := range []string{MechScramSha256, MechScramSha1} {
+		srv := NewServer(scramChain(t, "alice", "hunter2"), WithoutSCRAM())
+		if line := runSCRAM(t, srv, mech, "alice", "hunter2", nil); strings.HasPrefix(line, "OK\t") {
+			t.Fatalf("%s ran under WithoutSCRAM: %q", mech, line)
+		}
+	}
+}
+
 // A wrong password fails through the same path, and the reply says nothing a
 // probe could tell apart from an unknown user.
 func TestAWrongPasswordFailsTheExchange(t *testing.T) {
@@ -278,15 +289,19 @@ func TestTheServiceAdvertisesWhatTheChainCanServe(t *testing.T) {
 		chain []Passdb
 		want  []string
 		gone  []string
+		opts  []ServerOption
 	}{
 		{"sha256 only", []Passdb{&scramPassdb{username: "alice", creds: creds}},
-			[]string{"SCRAM-SHA-256", "SCRAM-SHA-256-PLUS"}, []string{"SCRAM-SHA-1"}},
+			[]string{"SCRAM-SHA-256", "SCRAM-SHA-256-PLUS"}, []string{"SCRAM-SHA-1"}, nil},
 		{"no scram at all", []Passdb{&stubPassdb{result: ResultNext}},
-			[]string{"PLAIN", "LOGIN"}, []string{"SCRAM-SHA-256", "SCRAM-SHA-1"}},
+			[]string{"PLAIN", "LOGIN"}, []string{"SCRAM-SHA-256", "SCRAM-SHA-1"}, nil},
+		// user_key: password: the chain could serve SCRAM, and it is not offered.
+		{"password mode", []Passdb{&scramPassdb{username: "alice", creds: creds}},
+			[]string{"PLAIN", "LOGIN"}, []string{"SCRAM-SHA-256", "SCRAM-SHA-1"}, []ServerOption{WithoutSCRAM()}},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			srv := NewServer(row.chain)
+			srv := NewServer(row.chain, row.opts...)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			addr := freeAddr(t)
