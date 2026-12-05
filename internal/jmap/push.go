@@ -200,7 +200,7 @@ func typesOfEvent(evt locks.Event) []counters.Type {
 // statesOf answers the current state of each type, by the same functions /get
 // answers with.
 func (s *Server) statesOf(ctx context.Context, user string, types []counters.Type) (map[counters.Type]string, error) {
-	h, err := s.opts.Storage.open(user, "")
+	h, err := s.opts.Storage.open(user, "", nil)
 	if err != nil {
 		return nil, err
 	}

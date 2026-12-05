@@ -79,6 +79,11 @@ func (s *Server) authenticateBasic(r *http.Request, cred, clientIP, peer, sessio
 	if login.User == "" {
 		login.User = username
 	}
+	// Only the user's own password opens the user's key: a master login
+	// resolves to another user and carries the master's.
+	if s.opts.PasswordToBackend && login.User == username {
+		login.Password = []byte(password)
+	}
 	return login, nil
 }
 

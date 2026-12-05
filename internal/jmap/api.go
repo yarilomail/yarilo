@@ -108,7 +108,7 @@ func (s *Server) runRequest(ctx context.Context, path string, body []byte, id id
 	// closes with the request. Opening up front would fail a whole batch on a
 	// dependency the batch may not use - and Core/echo, which exists to
 	// diagnose exactly that, would be the first casualty.
-	lazy := &lazyStore{storage: s.opts.Storage, user: id.user, sessionID: id.sessionID, clientIP: id.clientIP}
+	lazy := &lazyStore{storage: s.opts.Storage, user: id.user, sessionID: id.sessionID, clientIP: id.clientIP, password: id.password}
 	defer lazy.close()
 
 	resp := jmapcore.Execute(ctx, req, s.registry(lazy, jmapcore.AccountID(id.user)), lim)

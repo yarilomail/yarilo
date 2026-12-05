@@ -1,11 +1,14 @@
 package jmap
 
 import (
+	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/keyfile"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxbase"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailops"
 	"github.com/yarilomail/yarilo/v2/internal/userstate/acl"
@@ -79,16 +82,23 @@ type userHandle struct {
 	// folders is the process-wide map of folder identities: a handle lives for
 	// one request, and the folder list carries no GUIDs (#1711).
 	folders *folderIdentities
+
+	// keyRelease lets go of the user key this request holds under user_key:
+	// password; nil otherwise.
+	keyRelease func()
 }
 
 func (h *userHandle) close() {
+	if h.keyRelease != nil {
+		h.keyRelease()
+	}
 	if h.mbox != nil {
 		h.mbox.Close()
 	}
 }
 
 // open resolves the user and opens their handles.
-func (s *Storage) open(username, sessionID string) (*userHandle, error) {
+func (s *Storage) open(username, sessionID string, password []byte) (*userHandle, error) {
 	if s == nil || s.ResolveUser == nil || s.Mailbox == nil || s.Index == nil {
 		return nil, fmt.Errorf("jmap: storage is not wired")
 	}
@@ -125,6 +135,7 @@ func (s *Storage) open(username, sessionID string) (*userHandle, error) {
 	h.subs = subs.New(controlRoot(info), subsFile, username, owner, s.Locker)
 	h.mbox = mailboxbase.Open(h.box, s.Index.OpenUser(info), mailboxbase.WithAuto(s.boxAuto(h)))
 	h.ops = mailops.New(s.mailopsConfig(), h.mbox, info)
+	h.unlockUserKey(password)
 	h.specialUse = specialuse.New(info.Home, username, owner, s.Locker, s.SpecialUseDefaults)
 	h.acl = acl.New(info.Home, info.MailPath, info.Driver, info.Separator, info.StorageEscapeChar, username, owner, acl.Policy{}, s.Locker)
 	return h, nil
@@ -158,6 +169,8 @@ func (s *Storage) mailboxFor(info *mailbox.UserInfo) mailbox.MailboxBackend {
 // and Core/echo - whose whole purpose is to answer when other things do not -
 // must never be the first thing a broken dependency takes out.
 type lazyStore struct {
+	// password opens the user key under user_key: password; see identity.
+	password []byte
 	// sessionID is the login hop's id for this request, and what its locks
 	// announce (#1670).
 	sessionID string
@@ -183,7 +196,7 @@ func (l *lazyStore) get() (*userHandle, error) {
 		l.err = fmt.Errorf("jmap: no mail store configured")
 		return nil, l.err
 	}
-	l.handle, l.err = l.storage.open(l.user, l.sessionID)
+	l.handle, l.err = l.storage.open(l.user, l.sessionID, l.password)
 	return l.handle, l.err
 }
 
@@ -221,4 +234,22 @@ func (s *Storage) mailopsConfig() mailops.Config {
 		cfg.Threads = threads.NewRecorder(s.Threads)
 	}
 	return cfg
+}
+
+// unlockUserKey opens the user's key with the request's password under
+// user_key: password, for this request (MAILCRYPT §14.4). The 60 s cache
+// spares the next request the derivation. A password that does not open the
+// key leaves the request going: writes work, reading answers locked.
+func (h *userHandle) unlockUserKey(password []byte) {
+	if len(password) == 0 || h.ops == nil {
+		return
+	}
+	release, err := h.ops.UnlockUserKey(h.mbox, password)
+	h.keyRelease = release
+	switch {
+	case errors.Is(err, keyfile.ErrWrongPassword):
+		slog.Info("jmap: the login password does not open the user's mail key; reading stays locked", "user", h.user)
+	case err != nil:
+		slog.Warn("jmap: the user's mail key was not opened", "user", h.user, "err", err)
+	}
 }

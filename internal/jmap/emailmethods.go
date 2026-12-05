@@ -3,9 +3,11 @@ package jmap
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"slices"
 
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/pkg/jmapcore"
 )
 
@@ -89,6 +91,10 @@ func (s *Server) emailGet(ctx context.Context, h *userHandle, accountID string, 
 			continue
 		}
 		email, headerFields, err := s.buildEmail(h, ref, req, s.opts.MaxBodyValueBytes, caches)
+		if errors.Is(err, mailcrypt.ErrUserKeyLocked) {
+			// Not absent: answering notFound would have the client drop it.
+			return nil, errKeyLocked
+		}
 		if err != nil {
 			// One unreadable message must not fail the whole call: the client
 			// asked for several and the rest are answerable.
@@ -100,3 +106,9 @@ func (s *Server) emailGet(ctx context.Context, h *userHandle, accountID string, 
 	}
 	return resp, nil
 }
+
+// errKeyLocked answers a read of a body sealed to the user's key when the
+// request brought no password that opens it, under user_key: password
+// (MAILCRYPT §14.4): temporary, ended by a login with the password.
+var errKeyLocked = &jmapcore.MethodError{Type: jmapcore.ErrServerUnavailable,
+	Description: "message key locked: log in with your password"}
