@@ -168,6 +168,11 @@ func checkPasswordMode(cfg *Config) error {
 	if !m.PasswordMode() {
 		return nil
 	}
+	// The login password crosses from the login pods to the backends: never
+	// in clear on the cluster network.
+	if !cfg.InternalTLS.Enabled {
+		return fmt.Errorf("config: storage.mail_crypt.user_key: password with internal_tls disabled: the login password would cross the cluster network in clear")
+	}
 	if len(cfg.Auth.OAuth2) > 0 {
 		return fmt.Errorf("config: storage.mail_crypt.user_key: password with auth.oauth2 configured: an OAuth2 login carries no password, and its user could never read their mail")
 	}

@@ -22,31 +22,35 @@ func TestFolderKeysAreCheckedAtLoad(t *testing.T) {
 		edit  func(*MailCryptConfig)
 		want  string // "" accepts
 		dicts map[string]DictConfig
+		noTLS bool
 	}{
-		{"folder with server keys", func(*MailCryptConfig) {}, "", nil},
-		{"folder under none", func(m *MailCryptConfig) { m.UserKey = "none"; m.ServerPublicKey = "" }, "", nil},
-		{"global as before", func(m *MailCryptConfig) { *m = MailCryptConfig{Write: "age", Keys: "global", PublicKey: "/g/pub"} }, "", nil},
-		{"an unknown keys", func(m *MailCryptConfig) { m.Keys = "user" }, "neither global nor folder", nil},
-		{"folder without age", func(m *MailCryptConfig) { m.Write = "off" }, "needs write: age", nil},
-		{"folder beside a global public key", func(m *MailCryptConfig) { m.PublicKey = "/g/pub" }, "set public_key", nil},
-		{"an unknown key type", func(m *MailCryptConfig) { m.KeyType = "rsa" }, "neither x25519 nor hybrid", nil},
-		{"an unknown user key", func(m *MailCryptConfig) { m.UserKey = "token" }, "none of server, none and password", nil},
-		{"password mode", password, "", nil},
-		{"password mode sized from memory", func(m *MailCryptConfig) { password(m); m.PasswordDerivations = 0 }, "", nil},
-		{"password mode with a negative bound", func(m *MailCryptConfig) { password(m); m.PasswordDerivations = -1 }, "password_derivations", nil},
-		{"server without its keys", func(m *MailCryptConfig) { m.ServerPrivateKeys = "" }, "needs server_public_key", nil},
-		{"none without a metadata dict", none, "there is none", map[string]DictConfig{}},
-		{"none with a file dict under the mail root", none, "under storage.maildir_root", fileAt("/var/mail/meta/%u.json")},
-		{"none with a file dict in the home", none, "in the user's home", fileAt("%h/metadata.json")},
-		{"none with a file dict off the mail volume", none, "", fileAt("/var/lib/yarilo/meta/%u.json")},
-		{"server with no metadata dict", func(*MailCryptConfig) {}, "", map[string]DictConfig{}},
+		{"folder with server keys", func(*MailCryptConfig) {}, "", nil, false},
+		{"folder under none", func(m *MailCryptConfig) { m.UserKey = "none"; m.ServerPublicKey = "" }, "", nil, false},
+		{"global as before", func(m *MailCryptConfig) { *m = MailCryptConfig{Write: "age", Keys: "global", PublicKey: "/g/pub"} }, "", nil, false},
+		{"an unknown keys", func(m *MailCryptConfig) { m.Keys = "user" }, "neither global nor folder", nil, false},
+		{"folder without age", func(m *MailCryptConfig) { m.Write = "off" }, "needs write: age", nil, false},
+		{"folder beside a global public key", func(m *MailCryptConfig) { m.PublicKey = "/g/pub" }, "set public_key", nil, false},
+		{"an unknown key type", func(m *MailCryptConfig) { m.KeyType = "rsa" }, "neither x25519 nor hybrid", nil, false},
+		{"an unknown user key", func(m *MailCryptConfig) { m.UserKey = "token" }, "none of server, none and password", nil, false},
+		{"password mode", password, "", nil, false},
+		{"password mode sized from memory", func(m *MailCryptConfig) { password(m); m.PasswordDerivations = 0 }, "", nil, false},
+		{"password mode with a negative bound", func(m *MailCryptConfig) { password(m); m.PasswordDerivations = -1 }, "password_derivations", nil, false},
+		{"password mode without internal TLS", password, "internal_tls disabled", nil, true},
+		{"server mode without internal TLS", func(*MailCryptConfig) {}, "", nil, true},
+		{"server without its keys", func(m *MailCryptConfig) { m.ServerPrivateKeys = "" }, "needs server_public_key", nil, false},
+		{"none without a metadata dict", none, "there is none", map[string]DictConfig{}, false},
+		{"none with a file dict under the mail root", none, "under storage.maildir_root", fileAt("/var/mail/meta/%u.json"), false},
+		{"none with a file dict in the home", none, "in the user's home", fileAt("%h/metadata.json"), false},
+		{"none with a file dict off the mail volume", none, "", fileAt("/var/lib/yarilo/meta/%u.json"), false},
+		{"server with no metadata dict", func(*MailCryptConfig) {}, "", map[string]DictConfig{}, false},
 	} {
 		m := ok
 		tc.edit(&m)
 		if tc.dicts == nil {
 			tc.dicts = redis
 		}
-		cfg := &Config{Dicts: tc.dicts, Storage: StorageConfig{MailCrypt: m, MaildirRoot: "/var/mail"}}
+		cfg := &Config{Dicts: tc.dicts, Storage: StorageConfig{MailCrypt: m, MaildirRoot: "/var/mail"},
+			InternalTLS: InternalTLSConfig{Enabled: !tc.noTLS}}
 		err := checkFolderKeys(m)
 		if err == nil {
 			err = checkUserKeyStore(cfg)
@@ -67,7 +71,7 @@ func TestFolderKeysAreCheckedAtLoad(t *testing.T) {
 // could never read their mail: refused at load (MAILCRYPT §14.4).
 func TestPasswordModeRefusesOAuth2(t *testing.T) {
 	m := MailCryptConfig{Write: "age", Keys: "folder", KeyType: "x25519", UserKey: "password", PasswordDerivations: 2}
-	cfg := &Config{Storage: StorageConfig{MailCrypt: m}}
+	cfg := &Config{Storage: StorageConfig{MailCrypt: m}, InternalTLS: InternalTLSConfig{Enabled: true}}
 	if err := checkPasswordMode(cfg); err != nil {
 		t.Fatalf("password mode alone: %v", err)
 	}
@@ -111,7 +115,8 @@ func TestPasswordModeWarnsOfMasterLogins(t *testing.T) {
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
 	t.Cleanup(func() { slog.SetDefault(prev) })
-	cfg := &Config{Storage: StorageConfig{MailCrypt: MailCryptConfig{Keys: "folder", UserKey: "password"}}}
+	cfg := &Config{Storage: StorageConfig{MailCrypt: MailCryptConfig{Keys: "folder", UserKey: "password"}},
+		InternalTLS: InternalTLSConfig{Enabled: true}}
 	if err := checkPasswordMode(cfg); err != nil || buf.Len() != 0 {
 		t.Fatalf("no master logins: %v %q", err, buf.String())
 	}
