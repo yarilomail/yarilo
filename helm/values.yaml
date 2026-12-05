@@ -12,7 +12,7 @@ hostname: ""
 ## the binary compares it against what it needs and says which settings it will
 ## be defaulting silently. The chart version cannot do this job: it does not
 ## move on develop (#1528).
-config_schema_version: 39
+config_schema_version: 40
 
 ## Size limit of the /tmp emptyDir in every pod; empty: none. Past it kubelet
 ## evicts the pod. storage.mail_temp_dir lives there, with its
@@ -952,6 +952,11 @@ components:
     ## the whole name, %u keeps it as given; %n, %d and the %L prefix as in
     ## oauth2_username_validation_format.
     auth_username_format: "%Lu"
+    ## mechanisms - the SASL mechanisms offered, the same in every protocol:
+    ## PLAIN, LOGIN, SCRAM-SHA-256, SCRAM-SHA-1, OAUTHBEARER, XOAUTH2 (a -PLUS
+    ## variant follows its base). null offers what the passdb chain can serve;
+    ## e.g. [SCRAM-SHA-256] for SCRAM only. An empty list is refused.
+    mechanisms: null
     failure_delay: 2
     ## internal_failure_delay_ms - separate delay for INTERNAL
     ## failures (passdb backend down, SQL refused). Typically shorter

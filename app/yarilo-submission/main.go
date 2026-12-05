@@ -85,6 +85,7 @@ func main() {
 		HAProxyNets:      haproxyNets,
 		AuthAddr:         authAddr,
 		AuthRelay:        authRelay,
+		Mechanisms:       cfg.Auth.Mechanisms,
 		AuthTLS:          authTLS,
 		DisablePlainAuth: svc.PlainAuthDisabled(),
 		Config:           cfg.Protocol.Submission,

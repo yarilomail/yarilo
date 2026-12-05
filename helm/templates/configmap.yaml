@@ -410,6 +410,10 @@ data:
       auth_max_attempts: {{ .Values.components.auth.auth_max_attempts }}
       auth_username_format: {{ .Values.components.auth.auth_username_format | quote }}
       internal_failure_delay_ms: {{ $auth.internal_failure_delay_ms }}
+      {{- /* Unset offers what the passdb chain can serve; an empty list is refused at load. */}}
+      {{- if kindIs "slice" .Values.components.auth.mechanisms }}
+      mechanisms: {{ .Values.components.auth.mechanisms | toJson }}
+      {{- end }}
       cache:
         # Raw values: an explicit 0 turns caching off. int64 keeps a large TTL
         # out of scientific notation.

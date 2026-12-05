@@ -11,13 +11,19 @@ import (
 	"net"
 	"strconv"
 	"strings"
+
+	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 )
 
 // manageSieveGreeting sends the pre-auth capability block to the client.
 func manageSieveGreeting(conn net.Conn, extTLS *tls.Config, opts Options, rc relayContext) error {
 	var list []string
 	if !cleartextRefused(conn, opts) {
-		list = []string{"PLAIN", "LOGIN"}
+		for _, m := range []string{protocol.MechPlain, protocol.MechLogin} {
+			if offersMech(rc, m) {
+				list = append(list, m)
+			}
+		}
 	}
 	mechs := strings.Join(append(list, offeredRelay(conn, opts, rc)...), " ")
 	if _, err := fmt.Fprintf(conn, "%q %q\r\n", "IMPLEMENTATION", "yarilo ManageSieve"); err != nil {
@@ -173,6 +179,10 @@ func msHandleAuthenticate(conn net.Conn, rd *bufio.Reader, cleartextOff, sslOff 
 		}
 	}
 
+	if !offersMech(rc, mech) {
+		fmt.Fprintf(conn, "NO \"Unsupported mechanism.\"\r\n") //nolint:errcheck
+		return nil, nil
+	}
 	if isRelayMech(mech) {
 		return msHandleRelayed(conn, rd, mech, initResp, rc)
 	}

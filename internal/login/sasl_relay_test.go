@@ -44,6 +44,9 @@ func relayServiceRecording(t *testing.T, mechs []string) (string, *authLines) {
 				defer c.Close() //nolint:errcheck
 				rd := bufio.NewReader(c)
 				fmt.Fprintf(c, "VERSION\t1\t0\n")
+				// As the service announces with auth.mechanisms unset:
+				// PLAIN and LOGIN always, then what the chain can serve.
+				fmt.Fprintf(c, "MECH\tPLAIN\tplaintext\nMECH\tLOGIN\tplaintext\n")
 				for _, m := range mechs {
 					fmt.Fprintf(c, "MECH\t%s\tactive\n", m)
 				}

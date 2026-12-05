@@ -148,6 +148,8 @@ func main() {
 	if cfg.Storage.MailCrypt.PasswordMode() {
 		srvOpts = append(srvOpts, protocol.WithoutSCRAM())
 	}
+	// auth.mechanisms: the one list every surface offers from (#2830).
+	srvOpts = append(srvOpts, protocol.WithMechanisms(cfg.Auth.Mechanisms))
 
 	// Auth-penalty: dial the warden service and route Lookup/Update
 	// through it. Startup connection failure is fatal (operator asked for

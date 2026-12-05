@@ -2089,6 +2089,12 @@ type ShutdownConfig struct {
 type AuthConfig struct {
 	Passdb []PassdbEntry `koanf:"passdb"`
 
+	// Mechanisms are the SASL mechanisms the server offers, by their protocol
+	// names, the same in every protocol; a -PLUS variant follows its base
+	// mechanism. Unset offers what the passdb chain can serve. A login with a
+	// mechanism outside the list is refused as unsupported (owner, 2026-12-05).
+	Mechanisms []string `koanf:"mechanisms"`
+
 	// MasterUsers groups master-user impersonation
 	// settings. Disabled by default - distinct SASL PLAIN authzid
 	// is rejected by every protocol entry point (IMAP, POP3,
@@ -3534,6 +3540,9 @@ func (cfg *Config) validate() error {
 	if err := checkPasswordMode(cfg); err != nil {
 		return err
 	}
+	if err := checkMechanisms(cfg); err != nil {
+		return err
+	}
 	if p := cfg.Storage.MailCachePurgeDeletePercentage; p > 100 {
 		return fmt.Errorf("config: storage.mail_cache_purge_delete_percentage: %d is more than every message", p)
 	}
@@ -4229,7 +4238,7 @@ func (cfg *Config) SubmissionHostname() string {
 // rendered at. Raised in the same commit that starts reading a key the chart
 // did not render before, together with the entry in schemaAdditions below and
 // the bump in values.yaml.
-const minConfigSchema = 39
+const minConfigSchema = 40
 
 // schemaAdditions names what each schema version started rendering, so a
 // warning can say which settings are being defaulted rather than only that a
@@ -4285,6 +4294,7 @@ var schemaAdditions = map[int][]string{
 	35: {"sieve.sieve_from_envelope_recipient"},
 	36: {"storage.mail_index_keep_idle", "storage.mail_index_keep_users", "storage.mail_index_keep_folders"},
 	37: {"auth.cache.driver", "auth.cache.key_prefix", "auth.cache.digest_key"},
+	40: {"auth.mechanisms"},
 	39: {"storage.mail_crypt.password_derivations"},
 	38: {"storage.mail_crypt.keys", "storage.mail_crypt.key_type", "storage.mail_crypt.user_key",
 		"storage.mail_crypt.server_public_key", "storage.mail_crypt.server_private_keys"},

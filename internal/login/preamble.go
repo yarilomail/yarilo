@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	authclient "github.com/yarilomail/yarilo/v2/internal/auth/client"
+	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 	"github.com/yarilomail/yarilo/v2/internal/xclient"
 	"github.com/yarilomail/yarilo/v2/pkg/lineio"
 )
@@ -40,20 +41,29 @@ func smtpPreTLS(upper string) bool {
 // bearer token, which is one.
 func isCleartextMech(m string) bool {
 	m = strings.ToUpper(m)
-	return m == "PLAIN" || m == "LOGIN" || m == "OAUTHBEARER" || m == "XOAUTH2"
+	return m == protocol.MechPlain || m == protocol.MechLogin || m == protocol.MechOAuthBearer || m == protocol.MechXOAuth2
 }
 
 // imapPreAuthCaps returns the IMAP capability string for the pre-auth state.
 // extTLS is non-nil when STARTTLS is available (plain listener).
-func imapPreAuthCaps(extTLS *tls.Config, refused bool, relayed []string) string {
+func imapPreAuthCaps(extTLS *tls.Config, refused bool, relayed []string, rc relayContext) string {
 	caps := "IMAP4rev2 IMAP4rev1 SASL-IR LITERAL+ ID IDLE"
 	if extTLS != nil {
 		caps += " STARTTLS"
 	}
-	if refused {
+	// The LOGIN command is a PLAIN login: without PLAIN on offer it is
+	// disabled, as on an open line (#2830).
+	plain := offersMech(rc, "PLAIN")
+	if refused || !plain {
 		caps += " LOGINDISABLED"
-	} else {
-		caps += " AUTH=PLAIN AUTH=LOGIN"
+	}
+	if !refused {
+		if plain {
+			caps += " AUTH=PLAIN"
+		}
+		if offersMech(rc, "LOGIN") {
+			caps += " AUTH=LOGIN"
+		}
 	}
 	// From the service, because the service runs them: advertising one it
 	// cannot serve is a promise the proxy cannot keep (#1733).
@@ -223,7 +233,7 @@ func extractPreamble(conn net.Conn, rd *bufio.Reader, p Protocol, extTLS *tls.Co
 
 // extractIMAPPreamble sends the greeting then enters the auth command loop.
 func extractIMAPPreamble(conn net.Conn, rd *bufio.Reader, extTLS *tls.Config, opts Options, rc relayContext) (*preamble, net.Conn, *bufio.Reader, error) {
-	caps := imapPreAuthCaps(extTLS, cleartextRefused(conn, opts), offeredRelay(conn, opts, rc))
+	caps := imapPreAuthCaps(extTLS, cleartextRefused(conn, opts), offeredRelay(conn, opts, rc), rc)
 	if _, err := fmt.Fprintf(conn, "* OK [CAPABILITY %s] Yarilo Login ready\r\n", caps); err != nil {
 		return nil, conn, rd, fmt.Errorf("imap: send greeting: %w", err)
 	}
@@ -257,7 +267,7 @@ func imapCommandLoop(conn net.Conn, rd *bufio.Reader, extTLS *tls.Config, opts O
 
 		switch cmd {
 		case "CAPABILITY":
-			c := imapPreAuthCaps(extTLS, cleartextRefused(conn, opts), offeredRelay(conn, opts, rc))
+			c := imapPreAuthCaps(extTLS, cleartextRefused(conn, opts), offeredRelay(conn, opts, rc), rc)
 			fmt.Fprintf(conn, "* CAPABILITY %s\r\n", c)                       //nolint:errcheck
 			fmt.Fprintf(conn, "%s OK [CAPABILITY %s] CAPABILITY\r\n", tag, c) //nolint:errcheck
 		case "ID":
@@ -305,6 +315,10 @@ func imapCommandLoop(conn net.Conn, rd *bufio.Reader, extTLS *tls.Config, opts O
 				fmt.Fprintf(conn, "%s NO [PRIVACYREQUIRED] %s\r\n", tag, cleartextDisabledMsg) //nolint:errcheck
 				continue
 			}
+			if !offersMech(rc, "PLAIN") {
+				fmt.Fprintf(conn, "%s NO [CANNOT] LOGIN is disabled: PLAIN is not offered\r\n", tag) //nolint:errcheck
+				continue
+			}
 			return &preamble{
 				clientID:      clientID,
 				username:      username,
@@ -328,6 +342,10 @@ func imapCommandLoop(conn net.Conn, rd *bufio.Reader, extTLS *tls.Config, opts O
 				logCleartextRefused(conn, rc.sessionID)
 				fmt.Fprintf(conn, "* BAD [ALERT] %s\r\n", cleartextExposedMsg)                 //nolint:errcheck
 				fmt.Fprintf(conn, "%s NO [PRIVACYREQUIRED] %s\r\n", tag, cleartextDisabledMsg) //nolint:errcheck
+				continue
+			}
+			if !offersMech(rc, fields[2]) {
+				fmt.Fprintf(conn, "%s NO Unsupported mechanism\r\n", tag) //nolint:errcheck
 				continue
 			}
 			switch strings.ToUpper(fields[2]) {
@@ -490,8 +508,14 @@ func pop3CommandLoop(conn net.Conn, rd *bufio.Reader, extTLS *tls.Config, opts O
 			}
 			sasl := "SASL"
 			if !cleartextRefused(conn, opts) {
-				capa += "USER\r\n"
-				sasl += " PLAIN LOGIN"
+				// USER/PASS is a PLAIN login (#2830).
+				if offersMech(rc, "PLAIN") {
+					capa += "USER\r\n"
+					sasl += " PLAIN"
+				}
+				if offersMech(rc, "LOGIN") {
+					sasl += " LOGIN"
+				}
 			}
 			for _, mech := range offeredRelay(conn, opts, rc) {
 				sasl += " " + mech
@@ -541,6 +565,10 @@ func pop3CommandLoop(conn net.Conn, rd *bufio.Reader, extTLS *tls.Config, opts O
 			if isCleartextMech(fields[1]) && cleartextRefused(conn, opts) {
 				logCleartextRefused(conn, rc.sessionID)
 				fmt.Fprintf(conn, "-ERR [AUTH] %s\r\n", cleartextDisabledMsg) //nolint:errcheck
+				continue
+			}
+			if !offersMech(rc, fields[1]) {
+				fmt.Fprintf(conn, "-ERR Unknown authentication mechanism\r\n") //nolint:errcheck
 				continue
 			}
 			switch strings.ToUpper(fields[1]) {
@@ -642,6 +670,10 @@ func pop3CommandLoop(conn net.Conn, rd *bufio.Reader, extTLS *tls.Config, opts O
 			logCleartextRefused(conn, rc.sessionID)
 			fmt.Fprintf(conn, "-ERR [AUTH] %s\r\n", cleartextDisabledMsg) //nolint:errcheck
 		case strings.HasPrefix(upper, "USER "):
+			if !offersMech(rc, "PLAIN") {
+				fmt.Fprintf(conn, "-ERR USER is disabled: PLAIN is not offered\r\n") //nolint:errcheck
+				continue
+			}
 			username = strings.TrimSpace(line[5:])
 			fmt.Fprintf(conn, "+OK\r\n") //nolint:errcheck
 		case strings.HasPrefix(upper, "PASS "):
@@ -716,7 +748,11 @@ func smtpAuthLoop(conn net.Conn, rd *bufio.Reader, extTLS *tls.Config, opts Opti
 			}
 			mechs := ""
 			if !cleartextRefused(conn, opts) {
-				mechs = " PLAIN LOGIN"
+				for _, m := range []string{protocol.MechPlain, protocol.MechLogin} {
+					if offersMech(rc, m) {
+						mechs += " " + m
+					}
+				}
 			}
 			for _, mech := range offeredRelay(conn, opts, rc) {
 				mechs += " " + mech
@@ -799,6 +835,10 @@ func handleSMTPAuth(conn net.Conn, rd *bufio.Reader, line, ehloLine string, rc r
 		return nil, fmt.Errorf("smtp: malformed AUTH")
 	}
 	mech := strings.ToUpper(fields[1])
+	if !offersMech(rc, mech) {
+		fmt.Fprintf(conn, "504 5.7.4 Authentication mechanism not supported\r\n") //nolint:errcheck
+		return nil, fmt.Errorf("smtp: unsupported auth mechanism %q", mech)
+	}
 
 	switch mech {
 	case "PLAIN":

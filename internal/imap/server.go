@@ -98,6 +98,9 @@ type Options struct {
 	// AuthRelay carries every credential to yarilo-auth, which runs the
 	// mechanism. Required: a session verifies nothing itself (#1733).
 	AuthRelay *authrelay.Client
+	// Mechanisms is auth.mechanisms: nil offers what the session can run,
+	// a list cuts it, the same in every protocol (#2830).
+	Mechanisms []string
 	// OAuth2Enabled advertises OAUTHBEARER/XOAUTH2. Set when at least one
 	// OAuth provider is configured; otherwise the mechs are never
 	// advertised against a deployment that cannot validate tokens.
@@ -793,6 +796,10 @@ func formatLogoutMsg(format string, vars map[string]string) string {
 
 func (s *session) Login(username, password string) error {
 	slog.Debug("imap: command", "sid", s.sid, "cmd", "Login")
+	// The LOGIN command is a PLAIN login (#2830).
+	if !s.offers(sasl.Plain) {
+		return &imaplib.Error{Type: imaplib.StatusResponseTypeNo, Code: imaplib.ResponseCodeCannot, Text: "LOGIN is disabled: PLAIN is not offered"}
+	}
 	res, err := s.authenticate("", username, password)
 	if err != nil {
 		s.delayFailure()
@@ -824,10 +831,17 @@ func (s *session) delayFailure() {
 // The PLUS variants additionally require TLS 1.3+ for the RFC 9266
 // exporter.
 func (s *session) AuthenticateMechanisms() []string {
-	out := []string{sasl.Plain}
+	var out []string
+	// auth.mechanisms cuts what the service offers, and this list (#2830).
+	if s.offers(sasl.Plain) {
+		out = append(out, sasl.Plain)
+	}
 	if s.srv.opts.OAuth2Enabled {
-		out = append(out, sasl.OAuthBearer)
-		out = append(out, sasl.XOAuth2)
+		for _, m := range []string{sasl.OAuthBearer, sasl.XOAuth2} {
+			if s.offers(m) {
+				out = append(out, m)
+			}
+		}
 	}
 	// The service says which SCRAM mechanisms exist, because it runs them: a
 	// session that answered from its own chain would advertise what it cannot
@@ -862,6 +876,9 @@ func (s *session) relayMechanisms() []string {
 // (the OAuth passdb extracts it from the password field). SCRAM variants
 // route through the lookup interfaces; no plain password is compared.
 func (s *session) Authenticate(mech string) (sasl.Server, error) {
+	if !s.offers(mech) {
+		return nil, &imaplib.Error{Type: imaplib.StatusResponseTypeNo, Text: "SASL mechanism not supported"}
+	}
 	switch mech {
 	case sasl.Plain:
 		return sasl.NewPlainServer(s.authenticatePlainSASL), nil
@@ -4670,3 +4687,7 @@ func (s *session) unlockUserKey(password []byte) {
 // password, or one that does not open the key (MAILCRYPT §14.4).
 var errKeyLocked = &imaplib.Error{Type: imaplib.StatusResponseTypeNo, Code: imaplib.ResponseCodeUnavailable,
 	Text: "message key locked: log in with your password"}
+
+// offers reports whether mech may be offered and run here: auth.mechanisms
+// decides, as it does in the auth service and the login proxies (#2830).
+func (s *session) offers(mech string) bool { return protocol.Allowed(s.srv.opts.Mechanisms, mech) }

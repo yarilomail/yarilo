@@ -12,6 +12,7 @@ import (
 	proxyproto "github.com/pires/go-proxyproto"
 
 	authclient "github.com/yarilomail/yarilo/v2/internal/auth/client"
+	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 	"github.com/yarilomail/yarilo/v2/internal/loginproto"
 	"github.com/yarilomail/yarilo/v2/pkg/lineio"
 )
@@ -122,9 +123,33 @@ func relayMechanisms(rc relayContext, conn net.Conn) []string {
 	return out
 }
 
+// offersMech reports whether the service offers mech (by its base name) in
+// its handshake: auth.mechanisms cuts that list, and the proxy offers and
+// accepts nothing beyond it (#2830). With the service unreachable the proxy
+// keeps PLAIN and LOGIN on offer, as before; the login itself then waits on
+// the service, which refuses what it does not offer.
+func offersMech(rc relayContext, mech string) bool {
+	mech = protocol.BaseMechanism(mech)
+	if rc.dial == nil {
+		return mech == protocol.MechPlain || mech == protocol.MechLogin
+	}
+	cl, err := rc.dial()
+	if err != nil {
+		return mech == protocol.MechPlain || mech == protocol.MechLogin
+	}
+	for _, m := range cl.Mechanisms() {
+		if protocol.BaseMechanism(m) == mech {
+			return true
+		}
+	}
+	return false
+}
+
 // isRelayMech is a mechanism the service runs and the proxy only carries.
 func isRelayMech(mech string) bool {
-	return strings.HasPrefix(mech, "SCRAM-") || mech == "OAUTHBEARER" || mech == "XOAUTH2"
+	base := protocol.BaseMechanism(mech)
+	return base == protocol.MechScramSha256 || base == protocol.MechScramSha1 ||
+		base == protocol.MechOAuthBearer || base == protocol.MechXOAuth2
 }
 
 // advertisedRelay is what may be offered now: an OAuth token is a password,
