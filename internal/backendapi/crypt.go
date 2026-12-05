@@ -166,6 +166,12 @@ func (s *Server) handleCryptStart(kind cryptKind) http.HandlerFunc {
 				apiError(w, "rate: a negative rate means nothing", http.StatusBadRequest)
 				return
 			}
+			// The job opens each body to seal it again, and under user_key:
+			// password nothing here holds the key (MAILCRYPT §14.4).
+			if s.opts.Crypt.PasswordMode() {
+				apiError(w, "reencrypt: password mode: the user's key opens only with the password", http.StatusConflict)
+				return
+			}
 			if req.To == "age" && !s.opts.Crypt.Writes() {
 				apiError(w, "to age: storage.mail_crypt.write is off, there is no key to write to", http.StatusBadRequest)
 				return
