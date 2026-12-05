@@ -1980,8 +1980,8 @@ func (s *Server) authWaitLimit() int64 {
 	s.waitLimitOnce.Do(func() {
 		var nofile uint64
 		var r syscall.Rlimit
-		if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &r); err == nil {
-			nofile = r.Cur
+		if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &r); err == nil && r.Cur > 0 {
+			nofile = uint64(r.Cur) //nolint:unconvert,gosec // int64 on FreeBSD, positive here
 		}
 		s.waitLimit = waitLimitFrom(nofile, debug.SetMemoryLimit(-1))
 	})
