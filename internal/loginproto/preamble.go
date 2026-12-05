@@ -3,13 +3,17 @@
 // POP3/SMTP exchange starts. The backend reads the line, calls yarilo-auth VERIFY,
 // and enters pre-authenticated state.
 //
-// Wire format: YARILO\tADDR=<ip>\tSESSION=<id>\tUSER=<user>\tTOKEN=<tok>[\tHELO=<domain>]\n
+// Wire format: YARILO\tADDR=<ip>\tSESSION=<id>\tUSER=<user>\tTOKEN=<tok>[\tHELO=<domain>][\tPASS=<base64>]\n
 // TAB-delimited, LF-terminated, no CRLF, no xtext encoding (no special characters).
+// PASS, the login password base64-encoded, is sent under user_key: password
+// only, on the internal mTLS channel (MAILCRYPT §14.4).
 package loginproto
 
 import (
 	"bufio"
+	"encoding/base64"
 	"errors"
+	"log/slog"
 	"fmt"
 	"strings"
 
@@ -26,7 +30,20 @@ type Preamble struct {
 	User      string // authenticated username (verified by yarilo-auth)
 	Token     string // one-time session token for yarilo-auth VERIFY
 	Helo      string // EHLO/HELO domain (SMTP submission only)
+	// Password is the login password, under user_key: password only; the
+	// backend derives the user's key from it and drops it.
+	Password []byte
 }
+
+// LogValue keeps the token and the password out of every log line a
+// Preamble reaches.
+func (p Preamble) LogValue() slog.Value {
+	return slog.GroupValue(slog.String("addr", p.Addr), slog.String("session", p.SessionID),
+		slog.String("user", p.User), slog.Bool("password", len(p.Password) > 0))
+}
+
+// String is LogValue's text, for a %v that would otherwise print the fields.
+func (p Preamble) String() string { return p.LogValue().String() }
 
 // Format returns the wire-format preamble line (LF-terminated).
 func (p Preamble) Format() string {
@@ -51,6 +68,10 @@ func (p Preamble) Format() string {
 	if p.Helo != "" {
 		b.WriteString("\tHELO=")
 		b.WriteString(fieldValue(p.Helo))
+	}
+	if len(p.Password) > 0 {
+		b.WriteString("\tPASS=")
+		b.WriteString(base64.StdEncoding.EncodeToString(p.Password))
 	}
 	b.WriteByte('\n')
 	return b.String()
@@ -90,6 +111,12 @@ func ParseLine(line string) (Preamble, error) {
 			p.Token = v
 		case "HELO":
 			p.Helo = v
+		case "PASS":
+			pw, err := base64.StdEncoding.DecodeString(v)
+			if err != nil {
+				return Preamble{}, errors.New("loginproto: PASS does not decode")
+			}
+			p.Password = pw
 		}
 	}
 	return p, nil

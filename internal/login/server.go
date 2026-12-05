@@ -59,6 +59,10 @@ func (p Protocol) Base() string {
 type Options struct {
 	// Protocol is one of the Protocol constants above.
 	Protocol Protocol
+	// PasswordToBackend sends the login password in the preamble, under
+	// storage.mail_crypt user_key: password only: the backend derives the
+	// user's key from it (MAILCRYPT §14.4).
+	PasswordToBackend bool
 	// Tag restricts director LOOKUP to backends with this tag.
 	// "" means the untagged pool, not "any tag".
 	Tag string
@@ -1117,6 +1121,11 @@ func (s *Server) openBackendSession(pre *preamble, authResult *authclient.AuthRe
 		User:  authUser,
 		Token: authResult.Token,
 		Helo:  heloDomain(pre.ehloLine),
+	}
+	// Only the user's own password opens the user's key: a master login
+	// carries the master's, and a relayed mechanism none.
+	if s.opts.PasswordToBackend && pre.authzid == "" && pre.authResult == nil && pre.password != "" {
+		pre2.Password = []byte(pre.password)
 	}
 	if _, werr := io.WriteString(conn, pre2.Format()); werr != nil {
 		return nil, addr, fmt.Errorf("send preamble: %w", werr)

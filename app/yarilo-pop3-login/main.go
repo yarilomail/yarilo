@@ -126,6 +126,7 @@ func main() {
 			os.Exit(1)
 		}
 		srv := login.New(login.Options{
+			PasswordToBackend:   cfg.Storage.MailCrypt.PasswordMode(),
 			Protocol:            login.ProtocolPOP3S,
 			DirectorAddr:        dirAddr,
 			BackendAddr:         cfg.POP3LoginService.BackendAddr,
@@ -179,6 +180,7 @@ func main() {
 			os.Exit(1)
 		}
 		srv := login.New(login.Options{
+			PasswordToBackend:   cfg.Storage.MailCrypt.PasswordMode(),
 			Protocol:            login.ProtocolPOP3,
 			DirectorAddr:        dirAddr,
 			BackendAddr:         cfg.POP3LoginService.BackendAddr,

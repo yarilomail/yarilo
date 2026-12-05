@@ -25,6 +25,11 @@ func (s StorageConfig) MailCryptKeys() mailcrypt.KeyFiles {
 	}
 }
 
+// PasswordMode reports whether user keys are wrapped with the login
+// password (keys: folder, user_key: password): the login pods then pass the
+// password to the backend, and nowhere else (MAILCRYPT §14.4).
+func (m MailCryptConfig) PasswordMode() bool { return m.Keys == "folder" && m.UserKey == "password" }
+
 // checkMailCrypt refuses at load what is wrong in the config itself: an
 // unknown write mode, a cache size that does not parse, a temp directory on
 // the mail volume. Key files are read where a store is built, not here: every
