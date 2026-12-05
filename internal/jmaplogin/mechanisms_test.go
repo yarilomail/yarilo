@@ -6,6 +6,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/yarilomail/yarilo/v2/internal/auth/authtest"
+	authclient "github.com/yarilomail/yarilo/v2/internal/auth/client"
+	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
+	"github.com/yarilomail/yarilo/v2/pkg/jmapcore"
 )
 
 // handshakeAuth is fakeAuth behind an auth service whose handshake says what
@@ -68,5 +74,58 @@ func TestJMAPBasicFollowsTheHandshake(t *testing.T) {
 				t.Fatalf("before a handshake: %d with challenge %q", resp.StatusCode, challenge)
 			}
 		})
+	}
+}
+
+type onlyU1 struct{}
+
+func (onlyU1) Authenticate(u, p, _, _ string) (*protocol.AuthResponse, error) {
+	if u == "u1" && p == "pw" {
+		return &protocol.AuthResponse{Result: protocol.AuthOK, Username: u}, nil
+	}
+	return &protocol.AuthResponse{Result: protocol.AuthFail}, nil
+}
+
+// jmap-login follows a live auth service, not one that answered once: with
+// the service gone a password login is 503 with no challenge while a ticket,
+// checked here, still opens the WebSocket; back with a list without PLAIN,
+// Basic is no longer offered (#2830).
+func TestJMAPFollowsALiveAuthService(t *testing.T) {
+	o := authtest.NewOutage(t, onlyU1{})
+	o.Start([]string{"PLAIN"})
+	cl, err := authclient.Dial(o.Addr, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cl.Close() }) //nolint:errcheck
+	base := startProxy(t, Options{Auth: NewAuthService(cl), WebSocketTicketKey: "test-key", WebSocketTicketTTL: time.Minute})
+	ticket := issueTicket(t, base)
+
+	o.Stop()
+	waitFor(t, func() bool { return len(cl.Mechanisms()) == 0 })
+	if r := send(t, http.MethodGet, base+"/.well-known/jmap", basic("u1", "pw")); r.status != http.StatusServiceUnavailable ||
+		len(r.header.Values("WWW-Authenticate")) != 0 {
+		t.Fatalf("a password login with the service gone: %d, challenge %q", r.status, r.header.Values("WWW-Authenticate"))
+	}
+	if r := send(t, http.MethodGet, base+jmapcore.WebSocketPath+"?ticket="+ticket, ""); r.status != http.StatusOK || r.header.Get("Echo-"+hdrUser) != "u1" {
+		t.Fatalf("a valid ticket with the service gone: %d as %q", r.status, r.header.Get("Echo-"+hdrUser))
+	}
+
+	o.Start([]string{"LOGIN"})
+	waitFor(t, func() bool { return len(cl.Mechanisms()) > 0 })
+	r := send(t, http.MethodGet, base+"/.well-known/jmap", "")
+	if r.status != http.StatusUnauthorized || strings.Contains(strings.Join(r.header.Values("WWW-Authenticate"), ","), "Basic") {
+		t.Fatalf("back without PLAIN: %d, challenge %q", r.status, r.header.Values("WWW-Authenticate"))
+	}
+}
+
+func waitFor(t *testing.T, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(6 * time.Second)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatal("the client did not follow the service")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

@@ -11,7 +11,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1969,22 +1971,45 @@ func (s *Server) greetingTimeout() time.Duration {
 	return 10 * time.Second
 }
 
-// authWaitLimit bounds the connections waiting for the auth handshake: a
-// quarter of the process's descriptor limit (a waiting connection holds one,
-// a proxied session two), at least 64. Options.AuthWaitLimit overrides it,
-// for tests.
+// authWaitLimit bounds the connections waiting for the auth handshake (see
+// waitLimitFrom). Options.AuthWaitLimit overrides it, for tests.
 func (s *Server) authWaitLimit() int64 {
 	if s.opts.AuthWaitLimit > 0 {
 		return int64(s.opts.AuthWaitLimit)
 	}
 	s.waitLimitOnce.Do(func() {
-		s.waitLimit = 64
+		var nofile uint64
 		var r syscall.Rlimit
-		if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &r); err == nil && r.Cur/4 > 64 && r.Cur < 1<<40 {
-			s.waitLimit = int64(r.Cur / 4)
+		if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &r); err == nil {
+			nofile = r.Cur
 		}
+		s.waitLimit = waitLimitFrom(nofile, debug.SetMemoryLimit(-1))
 	})
 	return s.waitLimit
+}
+
+// waitingConnBytes is what one connection waiting for the auth handshake
+// costs: 18 KiB measured after an implicit-TLS handshake (10 KiB heap, 8 KiB
+// goroutine stack; 11 KiB without TLS), doubled for the collector's headroom.
+const waitingConnBytes = 32 << 10
+
+// waitLimitFrom is the lower of two bounds, never under 64 (64 when neither
+// limit is known): a quarter of the
+// descriptor limit (a waiting connection holds one, a proxied session two),
+// and an eighth of the memory limit at waitingConnBytes each. GOMEMLIMIT is
+// 90 % of the container's limit in the chart; unset, only descriptors count.
+func waitLimitFrom(nofile uint64, memLimit int64) int64 {
+	limit := int64(math.MaxInt64)
+	if nofile > 0 && nofile < 1<<40 {
+		limit = int64(nofile / 4)
+	}
+	if memLimit > 0 && memLimit < math.MaxInt64 {
+		limit = min(limit, memLimit/8/waitingConnBytes)
+	}
+	if limit == math.MaxInt64 {
+		return 64 // neither limit known
+	}
+	return max(limit, 64)
 }
 
 // writeAuthUnavailable tells a client turned away while the auth service is

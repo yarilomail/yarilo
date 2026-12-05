@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"math"
 	"net"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"github.com/emersion/go-sasl"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
+	"github.com/yarilomail/yarilo/v2/internal/auth/authtest"
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 )
 
@@ -359,5 +361,107 @@ func TestTheWaitForTheAuthServiceIsBounded(t *testing.T) {
 			}
 			first.Close() //nolint:errcheck
 		})
+	}
+}
+
+type refuseAll struct{}
+
+func (refuseAll) Authenticate(string, string, string, string) (*protocol.AuthResponse, error) {
+	return &protocol.AuthResponse{Result: protocol.AuthFail}, nil
+}
+
+// The wait is for a live auth service, not for one that answered once: a
+// proxy that has greeted clients holds the next greeting when the service
+// goes away, answers "unavailable" past the timeout, and greets with the new
+// list once the service is back with another (#2830).
+func TestTheGreetingFollowsALiveAuthService(t *testing.T) {
+	prevPoll := authHandshakePoll
+	authHandshakePoll = 20 * time.Millisecond
+	t.Cleanup(func() { authHandshakePoll = prevPoll })
+	for _, tc := range []struct {
+		p                 Protocol
+		unavail, greetEnd string
+		trigger, listEnd  string
+		listLine          string
+	}{
+		{ProtocolIMAP, "* BYE [UNAVAILABLE]", "* OK", "", "", "* OK"},
+		{ProtocolPOP3, "-ERR [SYS/TEMP]", "+OK", "CAPA\r\n", ".", "SASL"},
+		{ProtocolSubmission, "421 4.3.2", "220", "EHLO c.example\r\n", "250 ", "250-AUTH"},
+		{ProtocolManageSieve, "BYE (TRYLATER)", "OK", "", "", `"SASL"`},
+	} {
+		t.Run(string(tc.p), func(t *testing.T) {
+			o := authtest.NewOutage(t, refuseAll{})
+			o.Start([]string{"PLAIN"})
+			s := &Server{opts: testOpts(Options{Protocol: tc.p, AuthAddr: o.Addr, BackendAddr: "127.0.0.1:1",
+				GreetingTimeout: 400 * time.Millisecond}), sessions: make(map[string][]*liveSession)}
+			t.Cleanup(s.closeAuthClient)
+			list := func() string {
+				t.Helper()
+				srv, cli := pipePair(t)
+				go s.handleConn(srv)
+				_ = cli.SetDeadline(time.Now().Add(5 * time.Second))
+				r := bufio.NewReader(cli)
+				text := readUntilJoined(t, r, tc.greetEnd)
+				if tc.trigger != "" {
+					cli.Write([]byte(tc.trigger)) //nolint:errcheck
+					text += "\n" + readUntilJoined(t, r, tc.listEnd)
+				}
+				return lineWith(text, tc.listLine)
+			}
+			if l := list(); !strings.Contains(l, "PLAIN") || strings.Contains(l, "LOGIN") {
+				t.Fatalf("first greeting's list: %q", l)
+			}
+
+			o.Stop()
+			time.Sleep(200 * time.Millisecond) // the client reads the close
+			srv, cli := pipePair(t)
+			go s.handleConn(srv)
+			_ = cli.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
+			if n, _ := cli.Read(make([]byte, 1)); n != 0 {
+				t.Fatal("greeted with the auth service gone")
+			}
+			_ = cli.SetReadDeadline(time.Now().Add(3 * time.Second))
+			if line, err := bufio.NewReader(cli).ReadString('\n'); err != nil || !strings.HasPrefix(line, tc.unavail) {
+				t.Fatalf("past the timeout: %q %v, want %q", line, err, tc.unavail)
+			}
+
+			o.Start([]string{"PLAIN", "LOGIN"})
+			deadline := time.Now().Add(6 * time.Second)
+			for {
+				if cl, err := s.authClient(); err == nil && len(cl.Mechanisms()) > 0 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the client did not reconnect")
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			if l := list(); !strings.Contains(l, "LOGIN") {
+				t.Fatalf("back with another list, the greeting says %q", l)
+			}
+		})
+	}
+}
+
+// The bound on waiting connections is the lower of the descriptor and the
+// memory bound: on the stand (65 536 descriptors, 512 MiB, GOMEMLIMIT 90 %)
+// memory decides it, not the 16 384 descriptors would allow (#2830).
+func TestTheWaitBoundCountsMemory(t *testing.T) {
+	const mib = 1 << 20
+	for _, tc := range []struct {
+		name   string
+		nofile uint64
+		mem    int64
+		want   int64
+	}{
+		{"stand", 65536, 512 * mib * 9 / 10, 1843},
+		{"descriptors decide", 1024, 512 * mib * 9 / 10, 256},
+		{"no memory limit", 65536, math.MaxInt64, 16384},
+		{"floor", 100, 8 * mib, 64},
+		{"nothing known", 0, math.MaxInt64, 64},
+	} {
+		if got := waitLimitFrom(tc.nofile, tc.mem); got != tc.want {
+			t.Errorf("%s: %d, want %d", tc.name, got, tc.want)
+		}
 	}
 }

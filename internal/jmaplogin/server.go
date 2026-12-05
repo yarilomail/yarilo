@@ -299,20 +299,20 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Until the auth service has announced its mechanisms there is nothing to
-	// challenge with: 503, and no WWW-Authenticate composed from a guess
-	// (owner, 2026-12-05; #2830).
-	if !s.authAnswered() {
-		jmapcore.WriteProblem(w, http.StatusServiceUnavailable, "Authentication temporarily unavailable")
-		return
-	}
-
 	var login Login
 	var err error
 	if ticket := s.wsTicket(r); ticket != "" {
+		// A ticket was issued to an authenticated request and is checked
+		// here; the auth service has no part in it.
 		login, err = s.tickets.check(ticket, clientIP)
 		dropTicket(r)
 	} else {
+		// Without a live auth service there is nothing to challenge with:
+		// 503, and no WWW-Authenticate composed from a guess (#2830).
+		if !s.authAnswered() {
+			jmapcore.WriteProblem(w, http.StatusServiceUnavailable, "Authentication temporarily unavailable")
+			return
+		}
 		login, err = s.authenticate(r, clientIP, peer, sessionOf(st))
 	}
 	username := login.User
