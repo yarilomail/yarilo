@@ -236,6 +236,7 @@ func (c *Client) Close() error {
 	close(c.done)
 	conn := c.conn
 	c.conn = nil
+	c.mechs = nil
 	pending := c.pending
 	c.pending = make(map[string]chan string)
 	if c.ready != nil {
@@ -645,6 +646,9 @@ func (c *Client) beginReconnect(gen uint64) {
 	c.ready = make(chan struct{})
 	old := c.conn
 	c.conn = nil
+	// The list belongs to the connection: a service that comes back may
+	// announce another one.
+	c.mechs = nil
 	// Requests already on the wire cannot be safely replayed; fail them with
 	// ErrConnLost.
 	inflight := c.pending

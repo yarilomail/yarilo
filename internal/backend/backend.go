@@ -297,6 +297,7 @@ func New(cfg *config.Config) (*Server, error) {
 			UserdbLookup:       ownerUserdbLookup(masterAddr, authTLS, resolver),
 			Threads:            threadCache,
 			AuthRelay:          authRelay,
+			Mechanisms:         cfg.Auth.Mechanisms,
 			ProxyProtocol:      primary.HAProxy,
 			HAProxyTimeout:     haproxyTimeout,
 			HAProxyTrustedNets: haproxyNets,
@@ -368,6 +369,7 @@ func New(cfg *config.Config) (*Server, error) {
 			Index:              idx,
 			Resolver:           resolver,
 			AuthRelay:          authRelay,
+			Mechanisms:         cfg.Auth.Mechanisms,
 			ProxyProtocol:      primary.HAProxy,
 			HAProxyTimeout:     haproxyTimeout,
 			HAProxyTrustedNets: haproxyNets,
@@ -430,6 +432,7 @@ func New(cfg *config.Config) (*Server, error) {
 			TLSConfig:      submissionTLS,
 			Config:         cfg.Protocol.Submission,
 			AuthRelay:      authRelay,
+			Mechanisms:     cfg.Auth.Mechanisms,
 			Proxy:          submissionProxy,
 			FailureDelay:   time.Duration(cfg.Auth.FailureDelaySeconds) * time.Second,
 		})

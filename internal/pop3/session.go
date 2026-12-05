@@ -193,6 +193,10 @@ func (s *session) handleAuth(cmd, arg string) {
 }
 
 func (s *session) cmdUser(arg string) {
+	if !s.offers("PLAIN") {
+		s.writeErr("USER is disabled: PLAIN is not offered")
+		return
+	}
 	if arg == "" {
 		s.writeErr("missing username")
 		return
@@ -219,6 +223,10 @@ func (s *session) cmdSASLAuth(arg string) {
 		return
 	}
 	mech := strings.ToUpper(parts[0])
+	if !s.offers(mech) {
+		s.writeErr("unsupported mechanism")
+		return
+	}
 	switch mech {
 	case "PLAIN":
 		s.handleSASLPlain(parts)
@@ -1272,7 +1280,11 @@ func (s *session) mailopsConfig() mailops.Config {
 
 func (s *session) sendCapa() {
 	s.ok("capability list follows")
-	fmt.Fprintf(s.conn, "TOP\r\nUIDL\r\nUSER\r\nRESP-CODES\r\nPIPELINING\r\nAUTH-RESP-CODE\r\nSASL PLAIN\r\n")
+	fmt.Fprintf(s.conn, "TOP\r\nUIDL\r\nRESP-CODES\r\nPIPELINING\r\nAUTH-RESP-CODE\r\n")
+	// USER/PASS is a PLAIN login; auth.mechanisms decides both (#2830).
+	if s.offers("PLAIN") {
+		fmt.Fprintf(s.conn, "USER\r\nSASL PLAIN\r\n")
+	}
 	if s.srv.opts.EnableLast {
 		fmt.Fprintf(s.conn, "LAST\r\n")
 	}
@@ -1489,3 +1501,7 @@ func (s *session) unlockUserKey() {
 		slog.Warn("pop3: the user's mail key was not opened", "sid", s.sid, "user", s.userInfo.Username, "err", err)
 	}
 }
+
+// offers reports whether mech may be offered and run here: auth.mechanisms
+// decides, as it does in the auth service and the login proxies (#2830).
+func (s *session) offers(mech string) bool { return protocol.Allowed(s.srv.opts.Mechanisms, mech) }

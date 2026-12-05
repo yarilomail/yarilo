@@ -46,6 +46,18 @@ var (
 	// signal: retries alone only say a dependency is flapping, while exhausted
 	// says a client saw it. A rising retries count with exhausted flat means the
 	// budget is doing its job; both rising means the outage outlasts it.
+	metricAuthWaitRefused = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "yarilo",
+		Subsystem: "login",
+		Name:      "auth_wait_refused_total",
+		Help:      "Connections told the service is unavailable instead of a greeting, because the auth service had not answered: by protocol and why (timeout: login_greeting_timeout passed; bound: too many were waiting).",
+	}, []string{"protocol", "reason"})
+	_ = promauto.NewGaugeFunc(prometheus.GaugeOpts{
+		Namespace: "yarilo",
+		Subsystem: "login",
+		Name:      "auth_waiting",
+		Help:      "Connections holding their greeting until the auth service answers, summed over this process's listeners.",
+	}, func() float64 { return float64(authWaitingTotal.Load()) })
 	transientRetries = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "yarilo",
 		Subsystem: "login",

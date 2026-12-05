@@ -302,9 +302,17 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	var login Login
 	var err error
 	if ticket := s.wsTicket(r); ticket != "" {
+		// A ticket was issued to an authenticated request and is checked
+		// here; the auth service has no part in it.
 		login, err = s.tickets.check(ticket, clientIP)
 		dropTicket(r)
 	} else {
+		// Without a live auth service there is nothing to challenge with:
+		// 503, and no WWW-Authenticate composed from a guess (#2830).
+		if !s.authAnswered() {
+			jmapcore.WriteProblem(w, http.StatusServiceUnavailable, "Authentication temporarily unavailable")
+			return
+		}
 		login, err = s.authenticate(r, clientIP, peer, sessionOf(st))
 	}
 	username := login.User
@@ -354,7 +362,9 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 // challenge names the schemes that can succeed (RFC 7235 §4.1); a refused
 // token is invalid_token (RFC 6750 §3).
 func (s *Server) challenge(w http.ResponseWriter, badToken bool) {
-	if s.opts.Auth != nil {
+	// Basic is a password login, offered only with PLAIN listed; Bearer is
+	// OAUTHBEARER (auth.mechanisms, #2830).
+	if s.opts.Auth != nil && s.offersBasic() {
 		w.Header().Add("WWW-Authenticate", `Basic realm="jmap"`)
 	}
 	if s.opts.Tokens != nil && s.opts.Tokens.OffersTokens() {
@@ -631,4 +641,22 @@ func proxyPolicy(nets []*net.IPNet) proxyproto.ConnPolicyFunc {
 		}
 		return proxyproto.IGNORE, nil
 	}
+}
+
+// offersBasic reports whether the auth service runs PLAIN, which Basic is;
+// an authenticator that cannot say offers it, as tests' fakes do.
+func (s *Server) offersBasic() bool {
+	if o, ok := s.opts.Auth.(interface{ OffersPasswords() bool }); ok {
+		return o.OffersPasswords()
+	}
+	return true
+}
+
+// authAnswered reports whether the auth service has announced its
+// mechanisms; an authenticator that cannot say has.
+func (s *Server) authAnswered() bool {
+	if a, ok := s.opts.Auth.(interface{ Answered() bool }); ok {
+		return a.Answered()
+	}
+	return true
 }
