@@ -49,6 +49,7 @@ func CryptLayer(sc config.StorageConfig) *mailcrypt.Layer {
 func buildCryptLayer(sc config.StorageConfig) (*mailcrypt.Layer, error) {
 	k := sc.MailCryptKeys()
 	k.UserKeyStore = metadataUserKeys{}
+	k.Readers = shareReaders
 	o, err := mailcrypt.LoadKeys(k)
 	if err != nil {
 		return nil, fmt.Errorf("storage.mail_crypt.%w", err)

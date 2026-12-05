@@ -836,7 +836,7 @@ type UserMailbox interface {
 	SaveReceived(folder string, r io.Reader, uid uint32, size int64, flags, keywords []string, guid [16]byte, received time.Time) (name string, vsize uint32, outGUID [16]byte, err error)
 	// Move relocates one message between folders keeping its identity: the
 	// returned GUID equals guid (RFC 8474: MOVE must not change EMAILID).
-	// Source and destination lock in name order, so a concurrent A->B / B->A
+	// Source and destination lock in name order, so a concurrent move A to B and B to A
 	// pair cannot deadlock.
 	Move(srcFolder, dstFolder, filename string, guid [16]byte) (newName string, outGUID [16]byte, err error)
 	// Fetch returns a reader for the message body. altTier hints that the

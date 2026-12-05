@@ -27,6 +27,8 @@ func (s StorageConfig) MailCryptKeys() mailcrypt.KeyFiles {
 		ServerPrivateKeys: s.MailCrypt.ServerPrivateKeys,
 
 		PasswordDerivations: s.MailCrypt.PasswordDerivationLimit(debug.SetMemoryLimit(-1)),
+
+		PublicNamespace: s.MailCrypt.PublicNamespace,
 	}
 }
 
@@ -117,7 +119,11 @@ func checkFolderKeys(m MailCryptConfig) error {
 		if m.ServerPublicKey == "" || m.ServerPrivateKeys == "" {
 			return fmt.Errorf("config: storage.mail_crypt.user_key: server needs server_public_key and server_private_keys")
 		}
-	case "none", "password":
+	case "password":
+		if m.Keys == "folder" && m.PublicNamespace != "" && (m.ServerPublicKey == "" || m.ServerPrivateKeys == "") {
+			return fmt.Errorf("config: storage.mail_crypt.user_key: password with the public namespace %q needs storage.mail_crypt.server_public_key and server_private_keys: the server key opens public folders, which have no password", m.PublicNamespace)
+		}
+	case "none":
 	default:
 		return fmt.Errorf("config: storage.mail_crypt.user_key: %q is none of server, none and password", m.UserKey)
 	}

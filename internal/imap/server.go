@@ -72,7 +72,7 @@ type Options struct {
 	// carry a valid YARILO preamble.
 	AuthAddr string
 	AuthTLS  *tls.Config
-	// PreambleTLS terminates internal mTLS on the login->backend data path.
+	// PreambleTLS terminates internal mTLS on the data path from login to backend.
 	PreambleTLS *tls.Config
 	// MasterAddr is the yarilo-auth master-protocol address used for userdb
 	// lookups after token verification.
@@ -3441,7 +3441,7 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 				mark("body["+string(section.Specifier)+"]", ferr)
 				// A body the session cannot open answers the command NO,
 				// rather than an empty response the client takes as the mail.
-				if errors.Is(ferr, mailcrypt.ErrUserKeyLocked) {
+				if errors.Is(ferr, mailcrypt.ErrUserKeyLocked) || errors.Is(ferr, mailcrypt.ErrNoShareCopy) {
 					noteReadErr(m.UID, ferr)
 				}
 				break
@@ -3548,6 +3548,9 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 	}
 	if errors.Is(readErr, mailcrypt.ErrUserKeyLocked) {
 		return errKeyLocked
+	}
+	if errors.Is(readErr, mailcrypt.ErrNoShareCopy) {
+		return errNoShareCopy
 	}
 	if readErr != nil {
 		return &imaplib.Error{Type: imaplib.StatusResponseTypeNo,
@@ -4685,6 +4688,11 @@ func (s *session) unlockUserKey(password []byte) {
 // errKeyLocked answers a read of a body sealed to the user's key when this
 // session does not hold it: user_key: password and a login that brought no
 // password, or one that does not open the key (MAILCRYPT §14.4).
+// errNoShareCopy answers a read of another user's folder the session user
+// has the right to but no copy of the key for (MAILCRYPT §14.7).
+var errNoShareCopy = &imaplib.Error{Type: imaplib.StatusResponseTypeNo, Code: imaplib.ResponseCodeNoPerm,
+	Text: "no copy of this folder's key for you: ask the owner to share the folder again"}
+
 var errKeyLocked = &imaplib.Error{Type: imaplib.StatusResponseTypeNo, Code: imaplib.ResponseCodeUnavailable,
 	Text: "message key locked: log in with your password"}
 

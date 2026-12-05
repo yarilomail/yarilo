@@ -1222,7 +1222,7 @@ func (m *Membership) rightNeighborOf(of Member) (Member, bool) {
 
 // leftNeighbor returns the member whose right-neighbor dial should be
 // arriving at this node - the predecessor in sorted order, wrapping - i.e.
-// the reference's dir->left (#768). N=1 has none. N=2: only the
+// the reference's left neighbour (#768). N=1 has none. N=2: only the
 // lexicographically lower member dials, so only the HIGHER member has a
 // left (the lower one; the lower member's own guard is its dial-out,
 // handled by dialRight).
@@ -2156,8 +2156,8 @@ func (m *Membership) ringPinger(ctx context.Context, conn net.Conn) {
 }
 
 // onLeftConnLost handles the loss of the accepted connection from this
-// node's LEFT neighbor (#768) - the reference monitors both dir->left and
-// dir->right, so a death is always detected by the dead node's immediate
+// node's LEFT neighbor (#768) - the reference monitors both its left and
+// its right neighbour, so a death is always detected by the dead node's immediate
 // neighbors (O(1) probes per node, regardless of ring size) rather than by
 // an all-probes-all sweep. dialRight already owns right-side deaths; this
 // is the symmetric left side, with the same verify-then-declare shape:

@@ -40,6 +40,40 @@ type Folder struct {
 	// Active is the key new mail of the folder is sealed to.
 	Active string      `json:"active"`
 	Keys   []FolderKey `json:"keys"`
+	// Shares are the copies of the folder's keys for those granted the read
+	// right (§14.7).
+	Shares []Share `json:"shares,omitempty"`
+}
+
+// WrapUser is a Share wrapped to the grantee's own user key, the only kind.
+const WrapUser = "user"
+
+// Share is one grantee's copy of one folder key, under user_key: password.
+type Share struct {
+	// Grantee is the user's name.
+	Grantee string `json:"grantee"`
+	Key     string `json:"key"`
+	Wrap    string `json:"wrap"`
+	Private string `json:"private,omitempty"`
+}
+
+// SharesOf are the grantee's copies.
+func (f *Folder) SharesOf(grantee string) []Share {
+	if f == nil {
+		return nil
+	}
+	var out []Share
+	for _, sh := range f.Shares {
+		if sh.Grantee == grantee {
+			out = append(out, sh)
+		}
+	}
+	return out
+}
+
+// UnwrapShare opens a copy with the grantee's user key.
+func UnwrapShare(sh Share, with age.Identity) (age.Identity, error) {
+	return unwrapIdentity(sh.Private, with)
 }
 
 // FolderKey is one key of a folder: its public half, and its private half

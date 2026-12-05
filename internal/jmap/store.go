@@ -11,6 +11,7 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/keyfile"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxbase"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailops"
+	"github.com/yarilomail/yarilo/v2/internal/storage/nsopen"
 	"github.com/yarilomail/yarilo/v2/internal/userstate/acl"
 	"github.com/yarilomail/yarilo/v2/internal/userstate/specialuse"
 	"github.com/yarilomail/yarilo/v2/internal/userstate/subs"
@@ -138,7 +139,25 @@ func (s *Storage) open(username, sessionID string, password []byte) (*userHandle
 	h.unlockUserKey(password)
 	h.specialUse = specialuse.New(info.Home, username, owner, s.Locker, s.SpecialUseDefaults)
 	h.acl = acl.New(info.Home, info.MailPath, info.Driver, info.Separator, info.StorageEscapeChar, username, owner, acl.Policy{}, s.Locker)
+	s.wireKeyShares(h)
 	return h, nil
+}
+
+// wireKeyShares ties the account's folders' key copies to its ACL writes
+// under user_key: password (MAILCRYPT §14.7).
+func (s *Storage) wireKeyShares(h *userHandle) {
+	if ks := h.ops.KeyShares(h.mbox, s.CryptRoot); ks != nil {
+		h.acl.SetKeyShares(ks)
+	}
+}
+
+// CryptRoot is user's own store root, where their user key lives.
+func (s *Storage) CryptRoot(user string) string {
+	info, err := s.ResolveUser(user)
+	if err != nil || info == nil {
+		return ""
+	}
+	return nsopen.StoreRoot(s.mailboxFor(info), info)
 }
 
 // subsFile is the personal namespace's subscription list. JMAP exposes the

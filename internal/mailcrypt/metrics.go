@@ -17,6 +17,10 @@ var (
 		Name: "mailbox_crypt_keys_generated_total",
 		Help: "Keys made under keys: folder, by kind: a folder's at its first save, a user's at its first folder key or upload.",
 	}, []string{"kind"})
+	metricShares = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "mailbox_crypt_shares_total",
+		Help: "Copies of folder keys for grantees (§14.7), by op (grant, revoke, refused, missing: a first save that could not make one; failed: a folder whose copies could not be synced after an ACL write, kind folder) and grantee kind (user, keyless, anyone, group, folder).",
+	}, []string{"op", "kind"})
 	metricPasswordDerive = promauto.NewHistogram(prometheus.HistogramOpts{
 		Name:    "mailbox_crypt_password_derivation_seconds",
 		Help:    "Time of one scrypt derivation of a user key from the login password, under user_key: password.",

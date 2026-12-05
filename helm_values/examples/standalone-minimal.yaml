@@ -13,7 +13,7 @@
 #
 # Install:
 #   kubectl create secret generic yarilo-passwd \
-#       --from-file=passwd=./passwd -n yarilo         # doveadm/CRAM-style passwd
+#       --from-file=passwd=./passwd -n yarilo         # passwd-file format
 #   helm upgrade --install yarilo ./helm -n yarilo -f standalone-minimal.yaml \
 #       --set image.tag=<version>
 # ============================================================================

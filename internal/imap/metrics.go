@@ -109,7 +109,7 @@ func unreadableReason(err error) string {
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, mailbox.ErrExpunged) {
 		return reasonGone
 	}
-	if errors.Is(err, mailcrypt.ErrUserKeyLocked) {
+	if errors.Is(err, mailcrypt.ErrUserKeyLocked) || errors.Is(err, mailcrypt.ErrNoShareCopy) {
 		return reasonLocked
 	}
 	return reasonUnreadable

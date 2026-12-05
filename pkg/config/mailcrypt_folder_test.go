@@ -43,6 +43,12 @@ func TestFolderKeysAreCheckedAtLoad(t *testing.T) {
 		{"none with a file dict in the home", none, "in the user's home", fileAt("%h/metadata.json"), false},
 		{"none with a file dict off the mail volume", none, "", fileAt("/var/lib/yarilo/meta/%u.json"), false},
 		{"server with no metadata dict", func(*MailCryptConfig) {}, "", map[string]DictConfig{}, false},
+		{"password with a public namespace and the server key", func(m *MailCryptConfig) { password(m); m.PublicNamespace = "Public/" }, "", nil, false},
+		{"password with a public namespace, no server key", func(m *MailCryptConfig) {
+			password(m)
+			m.PublicNamespace, m.ServerPrivateKeys = "Public/", ""
+		}, `password with the public namespace "Public/" needs storage.mail_crypt.server_public_key and server_private_keys`, nil, false},
+		{"password without a public namespace or a server key", func(m *MailCryptConfig) { password(m); m.ServerPrivateKeys = "" }, "", nil, false},
 	} {
 		m := ok
 		tc.edit(&m)
@@ -123,5 +129,17 @@ func TestPasswordModeWarnsOfMasterLogins(t *testing.T) {
 	cfg.Auth.MasterUsers.Enabled = true
 	if err := checkPasswordMode(cfg); err != nil || !strings.Contains(buf.String(), "master") {
 		t.Fatalf("master logins: %v %q", err, buf.String())
+	}
+}
+
+// A public namespace is found at load, for the password-mode check
+// (MAILCRYPT §14.7).
+func TestAPublicNamespaceIsFoundAtLoad(t *testing.T) {
+	cfg, err := loadYAML(t, "acl:\n  enabled: true\nnamespaces:\n  - {type: personal, prefix: \"\", separator: \"/\", inbox: true}\n  - {type: shared, prefix: \"Public/\", separator: \"/\", location: \"maildir:/srv/public\"}\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Storage.MailCrypt.PublicNamespace != "Public/" {
+		t.Fatalf("public namespace %q", cfg.Storage.MailCrypt.PublicNamespace)
 	}
 }

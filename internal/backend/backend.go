@@ -200,6 +200,12 @@ func New(cfg *config.Config) (*Server, error) {
 		authTLS = t
 	}
 
+	// The readers of a folder's first key under user_key: password, for
+	// every writer of this process, deliveries included (MAILCRYPT §14.7).
+	if err := mailboxbuild.SetShareReaders(cfg.ACL, mailboxbuild.RootsVia(ownerUserdbLookup(masterAddr, authTLS, resolver), mbox)); err != nil {
+		return nil, fmt.Errorf("backend: acl.global: %w", err)
+	}
+
 	// Per-namespace backends; a virtual one draws on the mail, index, search
 	// and owner lookup built above, so it is assembled after them.
 	nsMailboxes, err := BuildNamespaceMailboxes(cfg.Namespaces, cfg.Storage.MailDriver, cfg.Storage, locker, VirtualDeps{
@@ -230,7 +236,7 @@ func New(cfg *config.Config) (*Server, error) {
 		masterPool = authclient.NewPool(masterAddr, authTLS,
 			cfg.AuthClient.PoolSize, cfg.AuthClient.PoolIdleTimeout())
 	}
-	// login->backend data path, one config per port: each accepts only its own login proxy.
+	// data path from login to backend, one config per port: each accepts only its own login proxy.
 	preambleListeners := []mtls.Listener{mtls.ListenerIMAPBackend, mtls.ListenerPOP3Backend,
 		mtls.ListenerSubmitBackend, mtls.ListenerLMTPBackend, mtls.ListenerSieveBackend}
 	preambleTLS := map[mtls.Listener]*tls.Config{}
