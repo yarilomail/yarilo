@@ -8,8 +8,10 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 )
 
-// scramDrivers are the passdb drivers that can return SCRAM verifiers.
-var scramDrivers = []string{"sqlite", "mysql", "postgres", "passwd-file", "static"}
+// SCRAMDrivers are the passdb drivers that can return SCRAM verifiers; a
+// test in internal/auth/passdbs builds each driver and holds this list to
+// what it can do.
+var SCRAMDrivers = []string{"sqlite", "mysql", "postgres", "passwd-file", "static"}
 
 // checkMechanisms refuses an auth.mechanisms the server could not honour: an
 // unknown name, an empty list, a mechanism nothing can serve, and SCRAM or
@@ -35,7 +37,7 @@ func checkMechanisms(cfg *Config) error {
 	}
 	scram := listed(protocol.MechScramSha256) || listed(protocol.MechScramSha1)
 	oauth := listed(protocol.MechOAuthBearer) || listed(protocol.MechXOAuth2)
-	if scram && !slices.ContainsFunc(cfg.Auth.Passdb, func(e PassdbEntry) bool { return slices.Contains(scramDrivers, e.Driver) }) {
+	if scram && !slices.ContainsFunc(cfg.Auth.Passdb, func(e PassdbEntry) bool { return slices.Contains(SCRAMDrivers, e.Driver) }) {
 		return fmt.Errorf("config: auth.mechanisms: SCRAM is listed and no passdb driver can return SCRAM verifiers")
 	}
 	if oauth && len(cfg.Auth.OAuth2) == 0 {

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 	"github.com/yarilomail/yarilo/v2/internal/login"
 )
 
@@ -35,7 +36,7 @@ func (s *Server) authenticate(r *http.Request, clientIP, peer, sessionID string)
 	switch strings.ToLower(scheme) {
 	case "bearer":
 		// A token is a password to whoever reads it: the cleartext rule is Basic's.
-		if s.opts.Tokens == nil || s.cleartextRefused(r) {
+		if s.opts.Tokens == nil || s.cleartextRefused(r) || !protocol.Allowed(s.opts.Mechanisms, protocol.MechOAuthBearer) {
 			return Login{}, errBadToken
 		}
 		login, err := s.opts.Tokens.AuthenticateToken(cred, service, clientIP, localIPOf(r), sessionID)
@@ -54,7 +55,9 @@ func (s *Server) authenticate(r *http.Request, clientIP, peer, sessionID string)
 }
 
 func (s *Server) authenticateBasic(r *http.Request, cred, clientIP, peer, sessionID string) (Login, error) {
-	if s.opts.Auth == nil {
+	// Basic is a PLAIN login: refused here, before the auth service, when
+	// auth.mechanisms does not list PLAIN (#2830).
+	if s.opts.Auth == nil || !protocol.Allowed(s.opts.Mechanisms, protocol.MechPlain) {
 		return Login{}, errUnauthorized
 	}
 	if s.cleartextRefused(r) {

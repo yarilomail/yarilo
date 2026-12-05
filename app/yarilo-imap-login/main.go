@@ -132,6 +132,7 @@ func main() {
 			os.Exit(1)
 		}
 		srv := login.New(login.Options{
+			Mechanisms:          cfg.Auth.Mechanisms,
 			PasswordToBackend:   cfg.Storage.MailCrypt.PasswordMode(),
 			Protocol:            login.ProtocolIMAPS,
 			DirectorAddr:        dirAddr,
@@ -187,6 +188,7 @@ func main() {
 			os.Exit(1)
 		}
 		srv := login.New(login.Options{
+			Mechanisms:          cfg.Auth.Mechanisms,
 			PasswordToBackend:   cfg.Storage.MailCrypt.PasswordMode(),
 			Protocol:            login.ProtocolIMAP,
 			DirectorAddr:        dirAddr,

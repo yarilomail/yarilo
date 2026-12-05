@@ -63,6 +63,9 @@ type Options struct {
 	// storage.mail_crypt user_key: password only: the backend derives the
 	// user's key from it (MAILCRYPT §14.4).
 	PasswordToBackend bool
+	// Mechanisms is auth.mechanisms: the proxy offers what the auth service
+	// announces, and this list alone when the service cannot be reached.
+	Mechanisms []string
 	// Tag restricts director LOOKUP to backends with this tag.
 	// "" means the untagged pool, not "any tag".
 	Tag string
@@ -587,7 +590,7 @@ func (s *Server) handleConn(conn net.Conn) {
 	// Extract preamble: speak the protocol pre-auth exchange to collect credentials.
 	// authConn/authRd may be TLS-upgraded from the original conn/rd if STARTTLS happened.
 	preambleStart := time.Now()
-	pre, authConn, authRd, err := extractPreamble(conn, rd, s.opts.Protocol, s.opts.StarttlsTLS, s.opts, relayContext{dial: s.authClient, sessionID: sessID, noPenalty: noPenalty})
+	pre, authConn, authRd, err := extractPreamble(conn, rd, s.opts.Protocol, s.opts.StarttlsTLS, s.opts, relayContext{dial: s.authClient, sessionID: sessID, noPenalty: noPenalty, mechanisms: s.opts.Mechanisms})
 	if err != nil {
 		log.Debug("login: preamble", "err", err)
 		s.incResult("preamble_error")
@@ -740,7 +743,7 @@ func (s *Server) handleConn(conn net.Conn) {
 			if _, ok := authConn.(*tls.Conn); !ok {
 				retryExtTLS = s.opts.StarttlsTLS
 			}
-			pre, authConn, authRd, err = continueAuth(authConn, authRd, retryExtTLS, s.opts.Protocol, s.opts, relayContext{dial: s.authClient, sessionID: sessID, noPenalty: noPenalty})
+			pre, authConn, authRd, err = continueAuth(authConn, authRd, retryExtTLS, s.opts.Protocol, s.opts, relayContext{dial: s.authClient, sessionID: sessID, noPenalty: noPenalty, mechanisms: s.opts.Mechanisms})
 			if err != nil {
 				log.Debug("login: preamble retry", "err", err)
 				return outcomeClose, nil
@@ -895,7 +898,7 @@ func (s *Server) handleConn(conn net.Conn) {
 			retryExtTLS = s.opts.StarttlsTLS
 		}
 		var cerr error
-		pre, authConn, authRd, cerr = continueAuth(authConn, authRd, retryExtTLS, s.opts.Protocol, s.opts, relayContext{dial: s.authClient, sessionID: sessID, noPenalty: noPenalty})
+		pre, authConn, authRd, cerr = continueAuth(authConn, authRd, retryExtTLS, s.opts.Protocol, s.opts, relayContext{dial: s.authClient, sessionID: sessID, noPenalty: noPenalty, mechanisms: s.opts.Mechanisms})
 		if cerr != nil {
 			log.Debug("login: transient re-login: client did not retry", "err", cerr)
 			return

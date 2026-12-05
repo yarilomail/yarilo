@@ -23,6 +23,7 @@ import (
 
 	proxyproto "github.com/pires/go-proxyproto"
 
+	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 	"github.com/yarilomail/yarilo/v2/internal/warden"
 	"github.com/yarilomail/yarilo/v2/pkg/jmapcore"
 )
@@ -44,6 +45,9 @@ type Options struct {
 	// storage.mail_crypt user_key: password only: the backend opens the
 	// user's key with it (MAILCRYPT §14.4).
 	PasswordToBackend bool
+	// Mechanisms is auth.mechanisms: Basic needs PLAIN listed, Bearer
+	// OAUTHBEARER; nil offers both as before (#2830).
+	Mechanisms []string
 	// DisablePlainAuth refuses Basic and Bearer where login.CleartextRefused says so.
 	DisablePlainAuth bool
 
@@ -354,10 +358,12 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 // challenge names the schemes that can succeed (RFC 7235 §4.1); a refused
 // token is invalid_token (RFC 6750 §3).
 func (s *Server) challenge(w http.ResponseWriter, badToken bool) {
-	if s.opts.Auth != nil {
+	// Basic is a password login, offered only with PLAIN listed; Bearer is
+	// OAUTHBEARER (auth.mechanisms, #2830).
+	if s.opts.Auth != nil && protocol.Allowed(s.opts.Mechanisms, protocol.MechPlain) {
 		w.Header().Add("WWW-Authenticate", `Basic realm="jmap"`)
 	}
-	if s.opts.Tokens != nil && s.opts.Tokens.OffersTokens() {
+	if s.opts.Tokens != nil && s.opts.Tokens.OffersTokens() && protocol.Allowed(s.opts.Mechanisms, protocol.MechOAuthBearer) {
 		bearer := `Bearer realm="jmap"`
 		if badToken {
 			bearer += `, error="invalid_token"`

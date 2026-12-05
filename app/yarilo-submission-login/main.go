@@ -126,6 +126,7 @@ func main() {
 			os.Exit(1)
 		}
 		srv := login.New(login.Options{
+			Mechanisms:          cfg.Auth.Mechanisms,
 			Protocol:            login.ProtocolSubmissions,
 			DirectorAddr:        dirAddr,
 			BackendAddr:         cfg.SubmissionLoginSvc.BackendAddr,
@@ -182,6 +183,7 @@ func main() {
 			os.Exit(1)
 		}
 		srv := login.New(login.Options{
+			Mechanisms:          cfg.Auth.Mechanisms,
 			Protocol:            login.ProtocolSubmission,
 			DirectorAddr:        dirAddr,
 			BackendAddr:         cfg.SubmissionLoginSvc.BackendAddr,

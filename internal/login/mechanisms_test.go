@@ -3,6 +3,7 @@ package login
 import (
 	"bufio"
 	"context"
+	"errors"
 	"net"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/emersion/go-sasl"
 
+	authclient "github.com/yarilomail/yarilo/v2/internal/auth/client"
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 )
 
@@ -199,4 +201,45 @@ func lineWith(s, prefix string) string {
 		}
 	}
 	return ""
+}
+
+// With the auth service unreachable the proxy's own copy of auth.mechanisms
+// decides: "SCRAM only" offers no PLAIN and no LOGIN in any protocol, and
+// LOGIN and USER are refused, so no password is asked for (#2830).
+func TestTheProxiesKeepTheListWhenTheServiceIsDown(t *testing.T) {
+	down := func() (*authclient.Client, error) { return nil, errors.New("auth service unreachable") }
+	rc := relayContext{dial: down, sessionID: "s1", mechanisms: []string{"SCRAM-SHA-256"}}
+
+	c, r := session(t, ProtocolIMAP, rc)
+	greet := readLineT(t, r)
+	if strings.Contains(greet, "AUTH=PLAIN") || strings.Contains(greet, "AUTH=LOGIN") || !strings.Contains(greet, "LOGINDISABLED") {
+		t.Errorf("IMAP greeting %q", greet)
+	}
+	c.Write([]byte("a1 LOGIN u p\r\n")) //nolint:errcheck
+	if l := readLineT(t, r); !strings.Contains(l, "a1 NO [CANNOT]") {
+		t.Errorf("IMAP LOGIN: %q", l)
+	}
+
+	c, r = session(t, ProtocolPOP3, rc)
+	readLineT(t, r)
+	c.Write([]byte("CAPA\r\n")) //nolint:errcheck
+	if capa := readUntilJoined(t, r, "."); strings.Contains(capa, "PLAIN") || strings.Contains(capa, "LOGIN") || strings.Contains(capa, "\nUSER") {
+		t.Errorf("POP3 CAPA:\n%s", capa)
+	}
+	c.Write([]byte("USER u\r\n")) //nolint:errcheck
+	if l := readLineT(t, r); !strings.HasPrefix(l, "-ERR") {
+		t.Errorf("POP3 USER: %q", l)
+	}
+
+	c, r = session(t, ProtocolSubmission, rc)
+	readLineT(t, r)
+	c.Write([]byte("EHLO client.example\r\n")) //nolint:errcheck
+	if ehlo := readUntilJoined(t, r, "250 "); strings.Contains(ehlo, "PLAIN") || strings.Contains(ehlo, "LOGIN") {
+		t.Errorf("submission EHLO:\n%s", ehlo)
+	}
+
+	_, r = session(t, ProtocolManageSieve, rc)
+	if g := readUntilJoined(t, r, "OK"); strings.Contains(g, "PLAIN") || strings.Contains(g, "LOGIN") {
+		t.Errorf("ManageSieve greeting:\n%s", g)
+	}
 }
