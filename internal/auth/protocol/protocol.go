@@ -729,7 +729,7 @@ func authResultFromChain(r Result) AuthResult {
 // impersonation (Phase AUTH-3).
 type Server struct {
 	// noSCRAM: offer no SCRAM mechanism (WithoutSCRAM).
-	noSCRAM bool
+	noSCRAM             bool
 	passdbs             []Passdb
 	usernameFormat      string
 	userdb              Userdb
