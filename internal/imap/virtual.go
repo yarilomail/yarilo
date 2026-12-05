@@ -160,7 +160,7 @@ func (s *session) readVirtualCopy(m *mailbox.MessageMeta) (io.ReadCloser, error)
 // prepareVirtualFTSSearch catches up each backing folder, then asks once over
 // all of them; the virtual mailbox holds nothing to read and is never indexed.
 func (s *session) prepareVirtualFTSSearch(criteria *imaplib.SearchCriteria, msgs []*mailbox.MessageMeta) (*search.Plan, error) {
-	o := s.srv.opts.FTS.searchOptions()
+	o := s.searchOptions()
 	if !o.Indexed() || s.userInfo == nil || !search.TextOnTop(criteria) {
 		return nil, nil
 	}

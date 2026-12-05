@@ -20,6 +20,13 @@ import (
 // headers for the header conditions and refuses text and body by name rather
 // than answering them from what it can see.
 func (s *Server) filterEvaluator(h *userHandle) filterEvaluator {
+	// user_key: password builds no index: a text condition is answered by
+	// reading the mail in this request, with its own key (owner, 2026-12-05;
+	// MAILCRYPT §14.4).
+	if s.opts.Storage != nil && s.opts.Storage.Crypt.PasswordMode() {
+		slog.Debug("jmap: filter evaluator selected", "evaluator", "scan")
+		return &scanEvaluator{headerEvaluator: headerEvaluator{mbox: h.mbox}}
+	}
 	if s.opts.FTS != nil && s.opts.FTS.Client != nil && s.opts.FTS.Chain != nil {
 		slog.Debug("jmap: filter evaluator selected", "evaluator", "full-text")
 		return s.newFTSEvaluator(h)
@@ -85,6 +92,10 @@ func (s *Server) emailQuery(ctx context.Context, h *userHandle, accountID string
 			}
 			matched = append(matched, queryHit{id: emailID(m), received: m.InternalDate, size: m.Size})
 		}
+	}
+	// A scan that met a message it could not read has no complete answer.
+	if sc, ok := eval.(*scanEvaluator); ok && sc.err != nil {
+		return nil, storeFailure("Email/query scan", accountID, sc.err)
 	}
 	sortEmailHits(matched, req.Sort)
 

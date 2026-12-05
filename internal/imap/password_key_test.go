@@ -1,18 +1,22 @@
 package imap_test
 
 import (
+	"fmt"
 	"io/fs"
 	"net"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yarilomail/yarilo/v2/internal/auth/authtest"
+	"github.com/yarilomail/yarilo/v2/internal/fts/language"
 	imapserver "github.com/yarilomail/yarilo/v2/internal/imap"
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/keyfile"
 	"github.com/yarilomail/yarilo/v2/internal/storage/index/file"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/maildir"
+	"github.com/yarilomail/yarilo/v2/pkg/fts"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
@@ -123,5 +127,59 @@ func TestTheUserKeyBelongsToTheSession(t *testing.T) {
 	owner.cmd(`LOGOUT`)
 	if out := master.cmd(`FETCH 1 (BODY.PEEK[TEXT])`); !strings.Contains(out, "message key locked") {
 		t.Fatalf("a master session read after the owner's ended:\n%s", out)
+	}
+}
+
+// Under user_key: password no index is built (owner, 2026-12-05): SEARCH
+// TEXT and BODY read the mail in the session, with its key, and the answer is
+// complete, whether nothing was indexed or part of the folder was indexed
+// before the mode was turned on (MAILCRYPT §14.4).
+func TestPasswordModeSearchScans(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fake *fakeFTS
+	}{
+		// The indexer never moves: through the index this is "still being
+		// indexed" for ever.
+		{"nothing indexed", &fakeFTS{behind: map[string]bool{"INBOX": true}}},
+		// Indexed through uid 1 before: through the index the answer is uid 1.
+		{"part indexed before", &fakeFTS{lastUID: 1, lookup: fts.Result{Definite: []uint32{1}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			set := language.DefaultSettings()
+			chain, err := language.NewMultiChain([]string{set.Language}, set.Filters, nil, set.TokenMaxLen, set.AddressMaxLen, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			layer := mailcrypt.New(mailcrypt.Options{Ring: mailcrypt.NewRing(mailcrypt.RingOptions{
+				KeyType: keyfile.X25519, UserKey: "password", PasswordDerivations: 2})})
+			srv := imapserver.New(imapserver.Options{
+				Mailbox:   maildir.New(maildir.WithCrypt(layer)),
+				Index:     file.New(),
+				Resolver:  &mailbox.Resolver{Root: t.TempDir(), HomeTemplate: "%d/%n"},
+				AuthRelay: authtest.RelayTo(t, &stubPassdb{user: "user@test.com", pass: "testpass"}),
+				FTS: imapserver.FTSOptions{Client: tc.fake, Chain: chain, AddMissing: "body-search-only",
+					Timeout: 500 * time.Millisecond, FirstIndexGrace: 200 * time.Millisecond, SearchEnabled: true},
+			})
+			ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			go srv.Serve(ln) //nolint:errcheck
+			t.Cleanup(func() { ln.Close() })
+
+			c := dialRaw(t, ln.Addr().String())
+			c.login()
+			for _, body := range []string{"a needle here", "nothing", "another needle"} {
+				c.cmd(fmt.Sprintf("APPEND INBOX {%d+}\r\nSubject: s\r\n\r\n%s", len("Subject: s\r\n\r\n"+body), body))
+			}
+			c.cmd(`SELECT INBOX`)
+			for _, q := range []string{`SEARCH BODY needle`, `SEARCH TEXT needle`} {
+				out := c.cmd(q)
+				if !strings.Contains(out, "* SEARCH 1 3\n") || !strings.Contains(out, " OK") {
+					t.Fatalf("%s:\n%s", q, out)
+				}
+			}
+		})
 	}
 }

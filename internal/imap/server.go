@@ -2847,7 +2847,7 @@ func (s *session) Search(kind imapserver.NumKind, criteria *imaplib.SearchCriter
 	if s.isVirtualSelected() {
 		ftsF, ftsErr = s.prepareVirtualFTSSearch(criteria, msgs)
 	} else if s.userInfo != nil {
-		ftsF, ftsErr = s.srv.opts.FTS.searchOptions().Plan(s.userInfo.Username, search.RefOf(s.folder), criteria, msgs)
+		ftsF, ftsErr = s.searchOptions().Plan(s.userInfo.Username, search.RefOf(s.folder), criteria, msgs)
 	}
 	if ftsErr != nil {
 		return nil, searchError(ftsErr)

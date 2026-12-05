@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"filippo.io/age"
+
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/internal/storage/folderstamp"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/crlf"
@@ -3641,6 +3642,10 @@ func (u *userMailbox) EnsureFolderKey(folder string) error {
 func (u *userMailbox) EnsureUserKey() error {
 	return u.b.crypt.EnsureUserKey(u.cryptRef("INBOX"))
 }
+
+// PasswordMode reports whether user keys open only with the login password:
+// no index is built then, and a search reads the mail (MAILCRYPT §14.4).
+func (u *userMailbox) PasswordMode() bool { return u.b.crypt.PasswordMode() }
 
 // ChangeUserPassword re-wraps the user's key from the old login password to
 // the new one (user_key: password); the caller holds the owner's thread lock.
