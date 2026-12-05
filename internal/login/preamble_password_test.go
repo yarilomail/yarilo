@@ -29,6 +29,8 @@ func TestThePasswordReachesTheBackendOnlyInPasswordMode(t *testing.T) {
 		{"a relayed mechanism", true, preamble{username: "u@x", authResult: &authclient.AuthResult{Token: "t"}}, ""},
 		// "u@x*admin": no authzid, and the auth answer names the master.
 		{"a master login by separator", true, preamble{username: "u@x*admin", password: "master-secret"}, ""},
+		// Their own passdb record says master_user=yes: their own login.
+		{"a user flagged as a master, own login", true, preamble{username: "flagged@x", password: "own-secret"}, "own-secret"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
@@ -49,9 +51,15 @@ func TestThePasswordReachesTheBackendOnlyInPasswordMode(t *testing.T) {
 			s := &Server{opts: testOpts(Options{Protocol: ProtocolIMAP, BackendAddr: ln.Addr().String(), PasswordToBackend: tc.on})}
 			pre := tc.pre
 			res := &authclient.AuthResult{Token: "t"}
-			if strings.Contains(tc.pre.username, "*") {
+			switch {
+			case strings.Contains(tc.pre.username, "*"):
+				// What the service answers a master login with.
 				res.Userdb = &protocol.AuthResponse{Fields: protocol.NewFields()}
 				res.Userdb.Fields.Set("master_user", "admin")
+				res.Userdb.Fields.Set("login_user", "u@x")
+			case strings.HasPrefix(tc.pre.username, "flagged"):
+				res.Userdb = &protocol.AuthResponse{Fields: protocol.NewFields()}
+				res.Userdb.Fields.Set("master_user", "yes")
 			}
 			_, _, _ = s.openBackendSession(&pre, res,
 				"u@x", "", ln.Addr().String(), "192.0.2.1", "sid", time.Now().Add(3*time.Second), slog.Default())

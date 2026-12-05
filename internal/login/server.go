@@ -1894,6 +1894,5 @@ func masterLogin(r *authclient.AuthResult) bool {
 	if r == nil || r.Userdb == nil {
 		return false
 	}
-	m, _ := r.Userdb.Fields.Get("master_user")
-	return m != ""
+	return protocol.Impersonated(r.Userdb.Fields)
 }

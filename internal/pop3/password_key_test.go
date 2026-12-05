@@ -105,3 +105,50 @@ func TestAPOP3MasterLoginMakesNoKey(t *testing.T) {
 		return nil
 	})
 }
+
+// A user whose own passdb record carries master_user=yes logs in to their own
+// mailbox with their own password: not a master login, and RETR reads
+// (MAILCRYPT §14.4).
+func TestAPOP3FlaggedMasterReadsTheirOwnMail(t *testing.T) {
+	home := t.TempDir()
+	o, mb := passwordOpts(t, home, "p")
+	o.AuthRelay = authtest.RelayToFlaggedMaster(t, "u@x", "p")
+	o.Resolver = &mailbox.Resolver{HomeTemplate: home}
+	c, r := newPOP3Session(t, o)
+	login(t, c, r, "u@x", "p")
+	send(t, c, "QUIT")
+	readline(t, r)
+
+	info := &mailbox.UserInfo{Username: "u@x", Home: home, Driver: "maildir"}
+	box, idx := mb.OpenUser(info), fileindex.New().OpenUser(info)
+	if err := box.(interface{ EnsureFolderKey(string) error }).EnsureFolderKey("INBOX"); err != nil {
+		t.Fatalf("the first login made no key: %v", err)
+	}
+	f, err := idx.OpenFolder("INBOX", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := "From: a@b\r\nSubject: own\r\n\r\nthe body\r\n"
+	saved, vsize, guid, err := box.Save("INBOX", strings.NewReader(raw), 0, int64(len(raw)), nil, nil, [16]byte{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mailboxbase.RecordSaved(idx, box, f.ID, "INBOX", saved, &mailbox.MessageMeta{Size: uint32(len(raw)), VSize: vsize, GUID: guid}); err != nil {
+		t.Fatal(err)
+	}
+	box.Close() //nolint:errcheck
+	idx.Close() //nolint:errcheck
+
+	o2, _ := passwordOpts(t, home, "p")
+	o2.AuthRelay = authtest.RelayToFlaggedMaster(t, "u@x", "p")
+	o2.Resolver = &mailbox.Resolver{HomeTemplate: home}
+	c2, r2 := newPOP3Session(t, o2)
+	login(t, c2, r2, "u@x", "p")
+	send(t, c2, "RETR 1")
+	if resp := readline(t, r2); !strings.HasPrefix(resp, "+OK") {
+		t.Fatalf("a flagged master's own RETR: %q", resp)
+	}
+	if body := strings.Join(readUntilDot(t, r2), "|"); !strings.Contains(body, "the body") {
+		t.Fatalf("RETR read %q", body)
+	}
+}

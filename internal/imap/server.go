@@ -803,7 +803,7 @@ func (s *session) Login(username, password string) error {
 	}
 	// A master login by separator ("user*master") carries the master's
 	// password: the auth answer, not the command, says it is one.
-	if m, _ := res.Fields.Get("master_user"); m == "" {
+	if !protocol.Impersonated(res.Fields) {
 		s.unlockUserKey([]byte(password))
 	}
 	return nil
@@ -1011,7 +1011,7 @@ func (s *session) authenticatePlainSASL(authzid, authid, password string) error 
 	}
 	// A master login carries the master's password, which opens no user key;
 	// the auth answer says it is one, whether by authzid or by separator.
-	if m, _ := res.Fields.Get("master_user"); m == "" && (authzid == "" || authzid == authid) {
+	if !protocol.Impersonated(res.Fields) && (authzid == "" || authzid == authid) {
 		s.unlockUserKey([]byte(password))
 	}
 	return nil

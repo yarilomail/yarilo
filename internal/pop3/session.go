@@ -532,7 +532,7 @@ func (s *session) finishAuth(authzid, username, password string) {
 	}
 	// A master login carries the master's password, which opens no user key;
 	// the auth answer says it is one, whether by authzid or by separator.
-	if m, _ := res.Fields.Get("master_user"); m == "" && (authzid == "" || authzid == username) {
+	if !protocol.Impersonated(res.Fields) && (authzid == "" || authzid == username) {
 		s.loginPassword = []byte(password)
 	}
 	s.completeAuthenticated(res)

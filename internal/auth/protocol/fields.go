@@ -235,3 +235,17 @@ func escapeFieldValue(v string) string {
 	}
 	return b.String()
 }
+
+// Impersonated reports whether a login was made through a master user, from
+// what only that path sets: master_user together with login_user, the target
+// the service switched to. master_user alone is also the flag a passdb record
+// carries for a user who may act as a master, and that user logging in to
+// their own mailbox is not impersonating anybody.
+func Impersonated(f *Fields) bool {
+	if f == nil {
+		return false
+	}
+	m, _ := f.Get("master_user")
+	l, _ := f.Get("login_user")
+	return m != "" && l != ""
+}

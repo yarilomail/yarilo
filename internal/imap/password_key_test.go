@@ -183,3 +183,30 @@ func TestPasswordModeSearchScans(t *testing.T) {
 		})
 	}
 }
+
+// A user whose own passdb record carries master_user=yes, the flag that lets
+// them act as a master, logs in to their own mailbox with their own password:
+// that is not a master login, and they read their mail (MAILCRYPT §14.4).
+func TestAFlaggedMasterReadsTheirOwnMail(t *testing.T) {
+	layer := mailcrypt.New(mailcrypt.Options{Ring: mailcrypt.NewRing(mailcrypt.RingOptions{
+		KeyType: keyfile.X25519, UserKey: "password", PasswordDerivations: 2})})
+	srv := imapserver.New(imapserver.Options{
+		Mailbox:   maildir.New(maildir.WithCrypt(layer)),
+		Index:     file.New(),
+		Resolver:  &mailbox.Resolver{Root: t.TempDir(), HomeTemplate: "%d/%n"},
+		AuthRelay: authtest.RelayToFlaggedMaster(t, "user@test.com", "testpass"),
+	})
+	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go srv.Serve(ln) //nolint:errcheck
+	t.Cleanup(func() { ln.Close() })
+	c := dialRaw(t, ln.Addr().String())
+	c.login()
+	appendEnvelopeMsg(t, c)
+	c.cmd(`SELECT INBOX`)
+	if out := c.cmd(`FETCH 1 (BODY.PEEK[TEXT])`); !strings.Contains(out, "BODY[TEXT] {4}") {
+		t.Fatalf("a flagged master does not read their own mail:\n%s", out)
+	}
+}
