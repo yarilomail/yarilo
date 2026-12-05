@@ -13,8 +13,8 @@ import (
 	"bufio"
 	"encoding/base64"
 	"errors"
-	"log/slog"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/yarilomail/yarilo/v2/pkg/lineio"
