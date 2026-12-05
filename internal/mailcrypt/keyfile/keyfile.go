@@ -53,8 +53,10 @@ type FolderKey struct {
 // User is the content of UserFile.
 type User struct {
 	Version int `json:"v"`
-	// Protection says what wraps Private: "server" (the server key); under
-	// "none" Private is empty, the key being kept off the mail volume.
+	// Protection says what wraps Private: "server" (the server key) or
+	// "password" (a key derived from the login password by scrypt, its salt in
+	// Private's header); under "none" Private is empty, the key being kept off
+	// the mail volume.
 	Protection string `json:"protection"`
 	Public     string `json:"public"`
 	Private    string `json:"private,omitempty"`
@@ -191,6 +193,59 @@ func (u *User) Identity(server []age.Identity) (age.Identity, error) {
 		return nil, errors.New("keyfile: unwrapped user key does not parse")
 	}
 	return ids[0], nil
+}
+
+// PasswordWorkFactor is the scrypt cost of a user key under "password":
+// N = 2^15 with r = 8 and p = 1, 32 MiB of memory a derivation (§14.4). A
+// file asking for more is refused, so a planted one cannot make a login
+// derive for minutes.
+const PasswordWorkFactor = 15
+
+// ErrWrongPassword is a password that does not open the user key.
+var ErrWrongPassword = errors.New("keyfile: the password does not open the user key")
+
+// WrapIdentityWithPassword seals an identity's text form under password,
+// through age's scrypt recipient: a fresh 16-byte salt each time.
+func WrapIdentityWithPassword(id age.Identity, password []byte) (string, error) {
+	s, ok := id.(fmt.Stringer)
+	if !ok {
+		return "", fmt.Errorf("keyfile: identity %T has no text form", id)
+	}
+	r, err := age.NewScryptRecipient(string(password))
+	if err != nil {
+		return "", errors.New("keyfile: an empty password wraps nothing")
+	}
+	r.SetWorkFactor(PasswordWorkFactor)
+	var buf bytes.Buffer
+	w, err := age.Encrypt(&buf, r)
+	if err != nil {
+		return "", err
+	}
+	if _, err := io.WriteString(w, s.String()); err != nil {
+		return "", err
+	}
+	if err := w.Close(); err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(buf.Bytes()), nil
+}
+
+// IdentityWithPassword unwraps the user key with the login password
+// (protection "password"); ErrWrongPassword when it does not open it.
+func (u *User) IdentityWithPassword(password []byte) (age.Identity, error) {
+	if u.Protection != "password" {
+		return nil, fmt.Errorf("keyfile: user key protection %q is not unwrapped by a password", u.Protection)
+	}
+	i, err := age.NewScryptIdentity(string(password))
+	if err != nil {
+		return nil, ErrWrongPassword
+	}
+	i.SetMaxWorkFactor(PasswordWorkFactor)
+	id, err := unwrapIdentity(u.Private, i)
+	if errors.Is(err, age.ErrIncorrectIdentity) {
+		return nil, ErrWrongPassword
+	}
+	return id, err
 }
 
 // ReadFolder reads dir's FolderFile; a folder without one answers nil.

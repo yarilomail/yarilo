@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -113,6 +114,9 @@ func (e *exchanges) drop(id string) {
 // scramMechanisms names what the chain's drivers can serve at all: whether a
 // user has a verifier is read during the exchange, not at the handshake.
 func (s *Server) scramMechanisms() []string {
+	if s.noSCRAM {
+		return nil
+	}
 	var out []string
 	if s.chainHasSCRAM(false) {
 		out = append(out, MechScramSha1, MechScramSha1Plus)
@@ -141,6 +145,10 @@ func (s *Server) chainHasSCRAM(sha256 bool) bool {
 // startSCRAM begins a SCRAM conversation. cbData is the channel binding the
 // session holds: it terminates TLS, so the bytes can only come from there.
 func (s *Server) startSCRAM(mech string, cbData []byte, v sqlvars.Vars) (*saslExchange, error) {
+	// A mechanism not offered is not served, whatever the client chose.
+	if !slices.Contains(s.scramMechanisms(), mech) {
+		return nil, fmt.Errorf("mechanism %q is not offered", mech)
+	}
 	chain := &chainAuthenticator{chain: s.passdbs}
 	x := &saslExchange{mech: mech}
 	// The verifier is looked up with the request's values: a protocol rule in

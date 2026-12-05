@@ -1,6 +1,7 @@
 package jmaplogin
 
 import (
+	"encoding/base64"
 	"log/slog"
 	"net"
 	"net/http"
@@ -77,7 +78,7 @@ func newBackendProxy(opts Options) *backendProxy {
 	return &backendProxy{scheme: scheme, localIP: opts.LocalIP, transport: tr}
 }
 
-func (p *backendProxy) serve(w http.ResponseWriter, r *http.Request, backend, username, sessionID, clientIP string) {
+func (p *backendProxy) serve(w http.ResponseWriter, r *http.Request, backend, username, sessionID, clientIP string, password []byte) {
 	target := &url.URL{Scheme: p.scheme, Host: backend}
 	rp := &httputil.ReverseProxy{
 		Transport: p.transport,
@@ -92,6 +93,9 @@ func (p *backendProxy) serve(w http.ResponseWriter, r *http.Request, backend, us
 			pr.Out.Header.Set(hdrUser, username)
 			if p.tickets {
 				pr.Out.Header.Set(hdrTickets, "1")
+			}
+			if len(password) > 0 {
+				pr.Out.Header.Set(jmapcore.HdrPassword, base64.StdEncoding.EncodeToString(password))
 			}
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {

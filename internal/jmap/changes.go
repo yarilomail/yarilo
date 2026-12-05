@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"sort"
 
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/internal/userstate/threads"
 	"github.com/yarilomail/yarilo/v2/pkg/authclient"
 	"github.com/yarilomail/yarilo/v2/pkg/ftsproto"
@@ -243,6 +244,16 @@ func cannotCalculate(why string) *jmapcore.MethodError {
 // serverFail says "something went wrong here", which a client treats as final
 // and reports to its user (#1339).
 func storeFailure(what, accountID string, err error) *jmapcore.MethodError {
+	// A body sealed to a key this request cannot open, under user_key:
+	// password: a state the user ends by logging in with the password, not a
+	// fault (MAILCRYPT §14.4).
+	if errors.Is(err, mailcrypt.ErrUserKeyLocked) {
+		slog.Debug("jmap: "+what+": message key locked", "account", accountID)
+		return &jmapcore.MethodError{
+			Type:        jmapcore.ErrServerUnavailable,
+			Description: "message key locked: log in with your password",
+		}
+	}
 	// Every dependency reached over the network on these paths answers the
 	// same way: being restarted is a wait, not a defect on this server. The
 	// lock service sits under every index read, the auth master under every

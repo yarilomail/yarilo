@@ -9,6 +9,7 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/fts/language"
 	"github.com/yarilomail/yarilo/v2/internal/storage/search"
 	"github.com/yarilomail/yarilo/v2/pkg/ftsproto"
+	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
 // FTSOptions wires full-text search into IMAP sessions. Nil Client disables
@@ -115,4 +116,15 @@ func relevancyScores(raw map[uint32]float64, order []uint32) []uint32 {
 		}
 	}
 	return out
+}
+
+// searchOptions is the session's: under user_key: password no index is built,
+// so every text condition is answered by the sequential scan, which reads the
+// mail with the key this session holds (owner, 2026-12-05; MAILCRYPT §14.4).
+func (s *session) searchOptions() search.Options {
+	o := s.srv.opts.FTS.searchOptions()
+	if pm, ok := mailbox.Driver(s.box).(interface{ PasswordMode() bool }); ok && pm.PasswordMode() {
+		o.Enabled = false
+	}
+	return o
 }

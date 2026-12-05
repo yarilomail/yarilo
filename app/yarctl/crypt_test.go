@@ -312,3 +312,39 @@ func TestCryptAllCountsAnAccountWithoutAHomeApart(t *testing.T) {
 		t.Fatalf("summary %+v", sum)
 	}
 }
+
+// The passwords come from stdin, a line each, and go in the request body:
+// never an argument, and a missing line is refused before anything is sent
+// (MAILCRYPT §14.8).
+func TestUserKeyPasswordReadsStdin(t *testing.T) {
+	var got map[string]string
+	calls := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.URL.Path != "/api/backend/crypt/user-key/password" || r.URL.RawQuery != "" {
+			t.Errorf("request to %s?%s", r.URL.Path, r.URL.RawQuery)
+		}
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		w.Write([]byte(`{"status":"ok"}`)) //nolint:errcheck
+	}))
+	defer ts.Close()
+	oldRoute, oldBackend := routeByUser, backendAPIURL
+	defer func() { routeByUser, backendAPIURL = oldRoute, oldBackend }()
+	routeByUser, backendAPIURL = false, ts.URL
+
+	if err := cryptUserKeyPassword([]string{"u@x"}, strings.NewReader("old pw\nnew pw\n")); err != nil {
+		t.Fatal(err)
+	}
+	if got["user"] != "u@x" || got["old"] != "old pw" || got["new"] != "new pw" {
+		t.Fatalf("the request carried %v", got)
+	}
+	if err := cryptUserKeyPassword([]string{"u@x"}, strings.NewReader("only the old one\n")); err == nil {
+		t.Fatal("a missing new password was sent")
+	}
+	if err := cryptUserKeyPassword([]string{"u@x", "secret"}, strings.NewReader("")); err == nil {
+		t.Fatal("a password as an argument was accepted")
+	}
+	if calls != 1 {
+		t.Fatalf("%d requests, want the one with both passwords", calls)
+	}
+}

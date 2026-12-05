@@ -93,7 +93,7 @@ func TestEmailChangesJudgesTheEmailNotTheCopy(t *testing.T) {
 // rebuildGUIDStore rebuilds the store from every folder, as the admin API does.
 func rebuildGUIDStore(t *testing.T, s *Server) {
 	t.Helper()
-	h, err := s.opts.Storage.open(testUser, "")
+	h, err := s.opts.Storage.open(testUser, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

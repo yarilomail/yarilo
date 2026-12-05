@@ -728,6 +728,8 @@ func authResultFromChain(r Result) AuthResult {
 // optional masterdb chain + separator for master-user
 // impersonation (Phase AUTH-3).
 type Server struct {
+	// noSCRAM: offer no SCRAM mechanism (WithoutSCRAM).
+	noSCRAM             bool
 	passdbs             []Passdb
 	usernameFormat      string
 	userdb              Userdb
@@ -767,6 +769,13 @@ type Server struct {
 const DefaultMaxConcurrentRequests = 256
 
 type ServerOption func(*Server)
+
+// WithoutSCRAM offers no SCRAM mechanism, whatever the passdbs could serve:
+// under storage.mail_crypt user_key: password a SCRAM login brings no
+// password, and its user could never read their mail (MAILCRYPT §14.4).
+func WithoutSCRAM() ServerOption {
+	return func(s *Server) { s.noSCRAM = true }
+}
 
 // WithMaxConcurrentRequests overrides DefaultMaxConcurrentRequests - the number
 // of commands a single connection may process concurrently. Values <= 0 restore

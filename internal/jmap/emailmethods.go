@@ -3,9 +3,11 @@ package jmap
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"slices"
 
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/pkg/jmapcore"
 )
 
@@ -89,6 +91,10 @@ func (s *Server) emailGet(ctx context.Context, h *userHandle, accountID string, 
 			continue
 		}
 		email, headerFields, err := s.buildEmail(h, ref, req, s.opts.MaxBodyValueBytes, caches)
+		if errors.Is(err, mailcrypt.ErrUserKeyLocked) {
+			// Not absent: answering notFound would have the client drop it.
+			return nil, storeFailure("Email/get", accountID, err)
+		}
 		if err != nil {
 			// One unreadable message must not fail the whole call: the client
 			// asked for several and the rest are answerable.

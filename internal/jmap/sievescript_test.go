@@ -469,7 +469,7 @@ func TestSieveScriptStaleViewLosesNothing(t *testing.T) {
 			s, home, st := sieveServer(t, sieve.Quota{})
 			_ = st.SaveScript(ctx, testUser, home, "mine", []byte(keepScript))
 			blob := uploadAs(t, s, testUser, "stop;\n")
-			h, err := s.opts.Storage.open(testUser, "")
+			h, err := s.opts.Storage.open(testUser, "", nil)
 			if err != nil {
 				t.Fatal(err)
 			}

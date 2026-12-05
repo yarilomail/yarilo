@@ -66,6 +66,22 @@ type PreambleConn struct {
 	rcpt *PreambleListener
 	// readsEnded makes every later Read report EOF; see EndReads.
 	readsEnded atomic.Bool
+
+	// password is the login password from the preamble, under user_key:
+	// password only; TakePassword hands it over once.
+	pwMu     sync.Mutex
+	password []byte
+}
+
+// TakePassword hands the preamble's password over once and forgets it: the
+// session derives the user's key from it and drops it (MAILCRYPT §14.4). Nil
+// when the preamble carried none or it was taken.
+func (c *PreambleConn) TakePassword() []byte {
+	c.pwMu.Lock()
+	defer c.pwMu.Unlock()
+	pw := c.password
+	c.password = nil
+	return pw
 }
 
 // RecipientTokens reports whether this connection's recipients each carry
@@ -532,6 +548,7 @@ func (l *PreambleListener) handshake(c net.Conn) (*PreambleConn, error) {
 		SessionID:     sessionID,
 		Service:       service,
 		Helo:          pre.Helo,
+		password:      pre.Password,
 		Home:          home,
 		MailLoc:       mailLoc,
 		Groups:        groups,

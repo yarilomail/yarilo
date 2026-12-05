@@ -2,6 +2,7 @@ package loginproto
 
 import (
 	"bufio"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -88,8 +89,8 @@ func TestParseLine(t *testing.T) {
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
-			if got != tc.want {
-				t.Errorf("ParseLine() = %+v, want %+v", got, tc.want)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("ParseLine() = %#v, want %#v", got, tc.want)
 			}
 		})
 	}
@@ -103,7 +104,7 @@ func TestParse_RoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
-	if got != original {
-		t.Errorf("roundtrip: got %+v, want %+v", got, original)
+	if !reflect.DeepEqual(got, original) {
+		t.Errorf("roundtrip: got %#v, want %#v", got, original)
 	}
 }

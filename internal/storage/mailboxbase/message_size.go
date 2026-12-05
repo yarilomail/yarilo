@@ -2,9 +2,11 @@ package mailboxbase
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
@@ -121,6 +123,12 @@ func FillSizelessUIDs(idx mailbox.UserIndex, box mailbox.UserMailbox, folder *ma
 			continue
 		}
 		_, vsize, serr := MessageSize(box, folder.Name, m)
+		if errors.Is(serr, mailcrypt.ErrUserKeyLocked) {
+			// user_key: password and no key here: the record stays sizeless
+			// and a session that holds the key fills it (MAILCRYPT §14.4).
+			mailcrypt.CountLocked("fill")
+			continue
+		}
 		if serr != nil || vsize == 0 {
 			continue
 		}

@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -36,8 +38,10 @@ func dispatchCrypt(args []string) error {
 		return printOutput(data, err, printCryptKeys)
 	case "keygen":
 		return cryptKeygen(args[1:])
+	case "user-key":
+		return dispatchCryptUserKey(args[1:])
 	default:
-		return fmt.Errorf("unknown crypt command %q - available: status, reencrypt, job, cancel, keys, keygen", args[0])
+		return fmt.Errorf("unknown crypt command %q - available: status, reencrypt, job, cancel, keys, keygen, user-key", args[0])
 	}
 }
 
@@ -77,6 +81,14 @@ Commands:
         The configured keys by their public halves: which one new mail is
         sealed to, public keys no private key opens, reference key
         fingerprints. Never a private key.
+
+  user-key password <user>
+        Under user_key: password, re-wrap the user's key from the old
+        login password to the new one, as a password change must: reads
+        the old password, then the new one, a line each, from stdin, never
+        from the command line. Run it when the password changes, before or
+        with the change in the passdb; a change made any other way locks
+        reading until this runs with the old password.
 
   keygen --type x25519|hybrid --out FILE
         Generate a key pair locally. The private key goes only into FILE,
@@ -353,4 +365,54 @@ func writeKeyFile(path, content string) error {
 		return fmt.Errorf("keygen: %w", err)
 	}
 	return f.Close()
+}
+
+// dispatchCryptUserKey runs the user key commands; the usage text is
+// printCryptUsage's.
+func dispatchCryptUserKey(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: yarctl backend crypt user-key password <user>")
+	}
+	switch args[0] {
+	case "password":
+		return cryptUserKeyPassword(args[1:], os.Stdin)
+	default:
+		return fmt.Errorf("unknown crypt user-key command %q - available: password", args[0])
+	}
+}
+
+// cryptUserKeyPassword sends POST /crypt/user-key/password with the old and
+// the new password read from in, one line each: a password never travels as
+// an argument, where the process list and the shell history would keep it.
+func cryptUserKeyPassword(args []string, in io.Reader) error {
+	if len(args) != 1 || strings.HasPrefix(args[0], "-") {
+		return errors.New("usage: yarctl backend crypt user-key password <user> (the old and the new password on stdin, a line each)")
+	}
+	rd := bufio.NewReader(in)
+	readLine := func(what string) (string, error) {
+		line, err := rd.ReadString('\n')
+		if err != nil && (err != io.EOF || line == "") {
+			return "", fmt.Errorf("read the %s password from stdin: no line", what)
+		}
+		line = strings.TrimRight(line, "\r\n")
+		if line == "" {
+			return "", fmt.Errorf("the %s password is empty", what)
+		}
+		return line, nil
+	}
+	old, err := readLine("old")
+	if err != nil {
+		return err
+	}
+	new, err := readLine("new")
+	if err != nil {
+		return err
+	}
+	data, err := backendAPIPost("/api/backend/crypt/user-key/password", map[string]any{"user": args[0], "old": old, "new": new})
+	if err != nil {
+		return err
+	}
+	_ = data
+	fmt.Printf("%s: the user key now opens with the new password\n", args[0])
+	return nil
 }

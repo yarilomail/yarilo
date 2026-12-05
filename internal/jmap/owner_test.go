@@ -27,7 +27,7 @@ func TestAJMAPRequestNamesItself(t *testing.T) {
 		},
 		Locker: lk,
 	}
-	h, err := st.open("alice@test.com", "4hbQ6j4PCJz1RCkh1Fr")
+	h, err := st.open("alice@test.com", "4hbQ6j4PCJz1RCkh1Fr", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

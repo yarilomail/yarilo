@@ -2,6 +2,7 @@ package mailboxbase
 
 import (
 	"github.com/yarilomail/yarilo/v2/internal/mailboxcreate"
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
@@ -106,6 +107,24 @@ func (b *Box) EnsureUserKey() error {
 		return c.EnsureUserKey()
 	}
 	return nil
+}
+
+// ChangeUserPassword passes the call on; the caller holds the owner's lock.
+func (b *Box) ChangeUserPassword(old, new []byte) error {
+	if c, ok := b.store.(interface{ ChangeUserPassword([]byte, []byte) error }); ok {
+		return c.ChangeUserPassword(old, new)
+	}
+	return mailcrypt.ErrNoPasswordKey
+}
+
+// UnlockUser passes the call on; the caller holds the owner's lock.
+func (b *Box) UnlockUser(password []byte, create bool) (func(), error) {
+	if c, ok := b.store.(interface {
+		UnlockUser([]byte, bool) (func(), error)
+	}); ok {
+		return c.UnlockUser(password, create)
+	}
+	return func() {}, nil
 }
 
 // StoreRoot is the store's root, "" where it names none (#2812).

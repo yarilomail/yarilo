@@ -1,6 +1,9 @@
 package mailcrypt
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +15,7 @@ import (
 	"filippo.io/age"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/keyfile"
+	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
 // ErrNoFolderKey refuses a seal into a folder that has no key yet: the caller
@@ -25,6 +29,9 @@ type FolderRef struct {
 	User string
 	Root string
 	Dir  string
+	// Key is the user key the session or request holds, under user_key:
+	// password: the only way that mode opens anything. Nil elsewhere.
+	Key age.Identity
 }
 
 // UserKeyStore keeps user keys off the mail volume, for user_key: none: the
@@ -40,8 +47,11 @@ type UserKeyStore interface {
 type RingOptions struct {
 	// KeyType of the folder and user keys made: keyfile.X25519 or Hybrid.
 	KeyType string
-	// UserKey is "server" or "none".
+	// UserKey is "server", "none" or "password".
 	UserKey string
+	// PasswordDerivations bounds the scrypt derivations a process runs at
+	// once under "password", 32 MiB each; the others wait. 0 is 1.
+	PasswordDerivations int
 	// ServerRecipient wraps new user keys under "server".
 	ServerRecipient age.Recipient
 	// ServerIdentities unwrap user keys under "server".
@@ -59,7 +69,45 @@ type Ring struct {
 	mu      sync.Mutex
 	users   *ringCache[age.Identity] // by store root
 	folders *ringCache[folderEntry]  // by folder directory
+	// derive bounds the derivations at once under "password".
+	derive chan struct{}
+	// unlocked spares a login the derivation for ringCacheTTL under
+	// "password", read only by Unlock and only for the same password: an
+	// HMAC of it under macKey, a secret of this process, is kept beside the
+	// key. Another login, with another password or none, never gets it.
+	unlocked *ringCache[unlockedKey]
+	macKey   []byte
 }
+
+type unlockedKey struct {
+	id  age.Identity
+	mac [32]byte
+}
+
+// passwordMAC is what the cache compares a login's password by.
+func (r *Ring) passwordMAC(password []byte) [32]byte {
+	m := hmac.New(sha256.New, r.macKey)
+	m.Write(password)
+	var out [32]byte
+	copy(out[:], m.Sum(nil))
+	return out
+}
+
+// remember keeps id for the next login with this password.
+func (r *Ring) remember(ref FolderRef, id age.Identity, password []byte) {
+	mac := r.passwordMAC(password)
+	r.mu.Lock()
+	r.unlocked.put(ref.Root, unlockedKey{id: id, mac: mac})
+	r.mu.Unlock()
+}
+
+// ErrUserKeyLocked is a user key under "password" that no session of this
+// process holds and the cache does not: only the login password opens it.
+var ErrUserKeyLocked = errors.New("mailcrypt: the user's key is locked: password mode")
+
+// ErrNoUserKey is a user with no key under "password": the first login makes
+// it, so nothing can be sealed for the user before then (§14.4).
+var ErrNoUserKey = errors.New("mailcrypt: user has no mail key yet: first login creates it")
 
 type folderEntry struct {
 	mtime time.Time
@@ -74,8 +122,18 @@ func NewRing(o RingOptions) *Ring {
 }
 
 func newRingWith(o RingOptions, limit int, ttl time.Duration, now func() time.Time) *Ring {
+	n := o.PasswordDerivations
+	if n < 1 {
+		n = 1
+	}
+	secret := make([]byte, 32)
+	if _, err := rand.Read(secret); err != nil {
+		panic("mailcrypt: no randomness for the password cache: " + err.Error())
+	}
 	return &Ring{o: o, users: newRingCache[age.Identity](limit, ttl, now),
-		folders: newRingCache[folderEntry](limit, ttl, now)}
+		unlocked: newRingCache[unlockedKey](limit, ttl, now), macKey: secret,
+		folders: newRingCache[folderEntry](limit, ttl, now),
+		derive:  make(chan struct{}, n)}
 }
 
 // folder reads ref's key file, again only when its size or mtime moved.
@@ -108,6 +166,14 @@ func (r *Ring) folder(dir string) (*keyfile.Folder, error) {
 
 // userIdentity unwraps the user's key, from the cache while it is fresh.
 func (r *Ring) userIdentity(ref FolderRef) (age.Identity, error) {
+	// Under "password" the key is the one the session brought, never one
+	// another session left in this process (§14.4).
+	if r.o.UserKey == "password" {
+		if ref.Key != nil {
+			return ref.Key, nil
+		}
+		return nil, ErrUserKeyLocked
+	}
 	r.mu.Lock()
 	id, ok := r.users.get(ref.Root)
 	r.mu.Unlock()
@@ -146,6 +212,12 @@ func (r *Ring) loadUser(ref FolderRef) (age.Identity, age.Recipient, error) {
 	u, err := keyfile.ReadUser(ref.Root)
 	if err != nil || u == nil {
 		return nil, nil, err
+	}
+	if r.o.UserKey == "password" {
+		// The public half is enough to seal; the private one waits for the
+		// password (Unlock).
+		rcpt, err := u.Recipient()
+		return nil, rcpt, err
 	}
 	id, err := u.Identity(r.o.ServerIdentities)
 	if err != nil {
@@ -208,6 +280,9 @@ func (r *Ring) EnsureUserKey(ref FolderRef) error {
 
 // makeUser makes the user's key and keeps it where user_key says.
 func (r *Ring) makeUser(ref FolderRef) (age.Recipient, error) {
+	if r.o.UserKey == "password" {
+		return nil, ErrNoUserKey
+	}
 	id, pub, err := keyfile.NewIdentity(r.o.KeyType)
 	if err != nil {
 		return nil, err
@@ -288,3 +363,118 @@ func recipientOf(id age.Identity) age.Recipient {
 }
 
 func stringsReader(s string) *strings.Reader { return strings.NewReader(s) }
+
+// Unlock opens the user's key with the login password under "password", for
+// a session that holds it from then on (Hold). The 60 s cache spares a
+// second login the derivation; otherwise one runs, at most
+// PasswordDerivations at once. A user with no key gets one, wrapped with
+// this password when create is set, and then the caller holds the owner's
+// thread lock; without it such a user answers ErrNoUserKey. A password that
+// does not open the key is keyfile.ErrWrongPassword. The password is not kept.
+func (r *Ring) Unlock(ref FolderRef, password []byte, create bool) (age.Identity, error) {
+	if r.o.UserKey != "password" {
+		return nil, fmt.Errorf("mailcrypt: user_key %q is not opened by a password", r.o.UserKey)
+	}
+	u, err := keyfile.ReadUser(ref.Root)
+	if err != nil {
+		return nil, err
+	}
+	if u == nil {
+		if !create {
+			return nil, ErrNoUserKey
+		}
+		return r.makeUserWithPassword(ref, password)
+	}
+	r.mu.Lock()
+	e, ok := r.unlocked.get(ref.Root)
+	r.mu.Unlock()
+	if ok && e.mac == r.passwordMAC(password) && sameKey(e.id, u) {
+		return e.id, nil
+	}
+	start := time.Now()
+	r.derive <- struct{}{}
+	metricPasswordWait.Observe(time.Since(start).Seconds())
+	start = time.Now()
+	id, err := u.IdentityWithPassword(password)
+	metricPasswordDerive.Observe(time.Since(start).Seconds())
+	<-r.derive
+	if errors.Is(err, keyfile.ErrWrongPassword) {
+		metricUserKeyLocked.Inc()
+		return nil, err
+	}
+	if err != nil {
+		return nil, err
+	}
+	r.remember(ref, id, password)
+	return id, nil
+}
+
+// sameKey reports whether a cached key is the one the file holds now: a
+// password change through the route rewrites the file, not the key, so this
+// stays true; a key made again would not be.
+func sameKey(id age.Identity, u *keyfile.User) bool {
+	r := recipientOf(id)
+	s, ok := r.(fmt.Stringer)
+	return ok && s.String() == u.Public
+}
+
+// makeUserWithPassword makes the user's key at the first login under
+// "password", wrapped with that login's password.
+func (r *Ring) makeUserWithPassword(ref FolderRef, password []byte) (age.Identity, error) {
+	id, pub, err := keyfile.NewIdentity(r.o.KeyType)
+	if err != nil {
+		return nil, err
+	}
+	r.derive <- struct{}{}
+	wrapped, err := keyfile.WrapIdentityWithPassword(id, password)
+	<-r.derive
+	if err != nil {
+		return nil, err
+	}
+	if err := keyfile.WriteUser(ref.Root, &keyfile.User{Protection: "password", Public: pub, Private: wrapped}); err != nil {
+		return nil, err
+	}
+	metricKeysGenerated.WithLabelValues("user").Inc()
+	r.remember(ref, id, password)
+	return id, nil
+}
+
+// ErrNoPasswordKey is a user whose key is not wrapped by a password: no key
+// yet, or another protection.
+// It is the store's sentinel, so a store that keeps no keys answers the same.
+var ErrNoPasswordKey = mailbox.ErrNoPasswordKey
+
+// ChangePassword re-wraps ref's user key from the old login password to the
+// new one, as the reference's password command does: the key stays, so every
+// folder key and every body keep opening. The caller holds the owner's thread
+// lock, so the file is read again here, under it; it is written aside,
+// fsynced and renamed, and after a failure it still opens with the old
+// password. keyfile.ErrWrongPassword is an old password that does not open
+// it; ErrNoPasswordKey a user with no password-wrapped key.
+func (r *Ring) ChangePassword(ref FolderRef, old, new []byte) error {
+	if r.o.UserKey != "password" {
+		return ErrNoPasswordKey
+	}
+	u, err := keyfile.ReadUser(ref.Root)
+	if err != nil {
+		return err
+	}
+	if u == nil || u.Protection != "password" {
+		return ErrNoPasswordKey
+	}
+	r.derive <- struct{}{}
+	id, err := u.IdentityWithPassword(old)
+	if err == nil {
+		var wrapped string
+		wrapped, err = keyfile.WrapIdentityWithPassword(id, new)
+		if err == nil {
+			err = keyfile.WriteUser(ref.Root, &keyfile.User{Protection: "password", Public: u.Public, Private: wrapped})
+		}
+	}
+	<-r.derive
+	if err != nil {
+		return err
+	}
+	r.remember(ref, id, new)
+	return nil
+}

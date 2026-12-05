@@ -8,6 +8,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
@@ -90,9 +91,13 @@ var metricUnreadable = promauto.NewCounterVec(prometheus.CounterOpts{
 //
 // reasonUnreadable: the file is there and could not be served. This is the one
 // that matters, and the one that counted nothing during #1525.
+// reasonLocked: the body is sealed to a key this session cannot open, under
+// user_key: password without the login password (MAILCRYPT §14.4). A state
+// the user can end by logging in with the password, not a fault.
 const (
 	reasonGone       = "gone"
 	reasonUnreadable = "unreadable"
+	reasonLocked     = "locked"
 )
 
 // unreadableReason classifies a driver read error.
@@ -104,6 +109,9 @@ func unreadableReason(err error) string {
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, mailbox.ErrExpunged) {
 		return reasonGone
 	}
+	if errors.Is(err, mailcrypt.ErrUserKeyLocked) {
+		return reasonLocked
+	}
 	return reasonUnreadable
 }
 
@@ -112,7 +120,7 @@ func unreadableReason(err error) string {
 // (FETCH sends NIL, SEARCH marks the result lossy, SORT puts it first); a
 // message that is there and cannot be read is WARN.
 func unreadableLevel(reason string) slog.Level {
-	if reason == reasonGone {
+	if reason == reasonGone || reason == reasonLocked {
 		return slog.LevelDebug
 	}
 	return slog.LevelWarn
@@ -122,7 +130,7 @@ func unreadableLevel(reason string) slog.Level {
 // every message it could not read was expunged under it.
 func unreadableLevelOf(byReason map[string]int) slog.Level {
 	for reason, n := range byReason {
-		if n > 0 && reason != reasonGone {
+		if n > 0 && reason != reasonGone && reason != reasonLocked {
 			return slog.LevelWarn
 		}
 	}

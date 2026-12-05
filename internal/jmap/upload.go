@@ -306,7 +306,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request, id identit
 		writeLimit(w, "maxSizeUpload")
 		return
 	}
-	h, err := s.opts.Storage.open(id.user, id.sessionID)
+	h, err := s.opts.Storage.open(id.user, id.sessionID, id.password)
 	if err != nil {
 		slog.Warn("jmap: upload store open failed", "user", id.user, "err", err)
 		jmapcore.WriteProblem(w, http.StatusServiceUnavailable, "Mail store unavailable")

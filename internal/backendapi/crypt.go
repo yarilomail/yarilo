@@ -38,6 +38,7 @@ func (s *Server) registerCryptRoutes() {
 	s.mux.Handle("POST /api/backend/crypt/reencrypt", s.middleware(s.handleCryptStart(cryptReencrypt)))
 	s.mux.Handle("GET /api/backend/crypt/job", s.middleware(s.handleCryptJob))
 	s.mux.Handle("DELETE /api/backend/crypt/job", s.middleware(s.handleCryptCancel))
+	s.mux.Handle("POST /api/backend/crypt/user-key/password", s.middleware(s.handleUserKeyPassword))
 }
 
 func (s *Server) handleCryptKeys(w http.ResponseWriter, _ *http.Request) {
@@ -164,6 +165,12 @@ func (s *Server) handleCryptStart(kind cryptKind) http.HandlerFunc {
 			}
 			if req.Rate < 0 {
 				apiError(w, "rate: a negative rate means nothing", http.StatusBadRequest)
+				return
+			}
+			// The job opens each body to seal it again, and under user_key:
+			// password nothing here holds the key (MAILCRYPT §14.4).
+			if s.opts.Crypt.PasswordMode() {
+				apiError(w, "reencrypt: password mode: the user's key opens only with the password", http.StatusConflict)
 				return
 			}
 			if req.To == "age" && !s.opts.Crypt.Writes() {

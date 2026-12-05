@@ -40,6 +40,10 @@ type Options struct {
 
 	Auth   PasswordAuthenticator
 	Tokens TokenAuthenticator
+	// PasswordToBackend hands a Basic login's password to the backend, under
+	// storage.mail_crypt user_key: password only: the backend opens the
+	// user's key with it (MAILCRYPT §14.4).
+	PasswordToBackend bool
 	// DisablePlainAuth refuses Basic and Bearer where login.CleartextRefused says so.
 	DisablePlainAuth bool
 
@@ -113,6 +117,9 @@ type PasswordAuthenticator interface {
 type Login struct {
 	User   string
 	Limits warden.UserLimits
+	// Password is the Basic login's password, kept for the backend under
+	// user_key: password only (Options.PasswordToBackend).
+	Password []byte
 }
 
 // TokenAuthenticator verifies a Bearer token in the auth service, returning the
@@ -341,7 +348,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, eventSourcePath) {
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	}
-	s.proxy.serve(w, r, backend, username, sessionOf(st), clientIP)
+	s.proxy.serve(w, r, backend, username, sessionOf(st), clientIP, login.Password)
 }
 
 // challenge names the schemes that can succeed (RFC 7235 §4.1); a refused

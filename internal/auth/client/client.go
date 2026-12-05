@@ -832,6 +832,16 @@ func parseAuthResponse(line string) (*AuthResult, error) {
 				res.AllowNets = f[len("allow_nets="):]
 			case strings.HasPrefix(f, "token="):
 				res.Token = f[len("token="):]
+			case strings.HasPrefix(f, "master_user="), strings.HasPrefix(f, "login_user="):
+				// Who logged in through a master user, and as whom: the audit
+				// line names them, and under user_key: password such a login
+				// brings the master's password, which must not open the user's
+				// key (protocol.Impersonated reads the two together).
+				if res.Userdb.Fields == nil {
+					res.Userdb.Fields = protocol.NewFields()
+				}
+				k, v, _ := strings.Cut(f, "=")
+				res.Userdb.Fields.Set(k, v)
 			default:
 				// A dropped field sends the session to the global mail
 				// location, not to this user's own (#1890).

@@ -2,7 +2,10 @@ package config
 
 import (
 	"fmt"
+	"log/slog"
+	"math"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
@@ -22,8 +25,15 @@ func (s StorageConfig) MailCryptKeys() mailcrypt.KeyFiles {
 		UserKey:           s.MailCrypt.UserKey,
 		ServerPublicKey:   s.MailCrypt.ServerPublicKey,
 		ServerPrivateKeys: s.MailCrypt.ServerPrivateKeys,
+
+		PasswordDerivations: s.MailCrypt.PasswordDerivationLimit(debug.SetMemoryLimit(-1)),
 	}
 }
+
+// PasswordMode reports whether user keys are wrapped with the login
+// password (keys: folder, user_key: password): the login pods then pass the
+// password to the backend, and nowhere else (MAILCRYPT §14.4).
+func (m MailCryptConfig) PasswordMode() bool { return m.Keys == "folder" && m.UserKey == "password" }
 
 // checkMailCrypt refuses at load what is wrong in the config itself: an
 // unknown write mode, a cache size that does not parse, a temp directory on
@@ -107,9 +117,9 @@ func checkFolderKeys(m MailCryptConfig) error {
 		if m.ServerPublicKey == "" || m.ServerPrivateKeys == "" {
 			return fmt.Errorf("config: storage.mail_crypt.user_key: server needs server_public_key and server_private_keys")
 		}
-	case "none":
+	case "none", "password":
 	default:
-		return fmt.Errorf("config: storage.mail_crypt.user_key: %q is neither server nor none", m.UserKey)
+		return fmt.Errorf("config: storage.mail_crypt.user_key: %q is none of server, none and password", m.UserKey)
 	}
 	return nil
 }
@@ -147,4 +157,57 @@ func checkUserKeyStore(cfg *Config) error {
 		}
 	}
 	return nil
+}
+
+// checkPasswordMode refuses at load what user_key: password rules out
+// (§14.4): OAuth2, whose users bring a token and never the password that
+// opens their key, so they could never read their mail; and a bound on
+// derivations below one.
+func checkPasswordMode(cfg *Config) error {
+	m := cfg.Storage.MailCrypt
+	if !m.PasswordMode() {
+		return nil
+	}
+	// The login password crosses from the login pods to the backends: never
+	// in clear on the cluster network.
+	if !cfg.InternalTLS.Enabled {
+		return fmt.Errorf("config: storage.mail_crypt.user_key: password with internal_tls disabled: the login password would cross the cluster network in clear")
+	}
+	if len(cfg.Auth.OAuth2) > 0 {
+		return fmt.Errorf("config: storage.mail_crypt.user_key: password with auth.oauth2 configured: an OAuth2 login carries no password, and its user could never read their mail")
+	}
+	// A master login carries the master's password, which opens no user key:
+	// such a session writes, and reads nothing encrypted. An operator's choice,
+	// so said, not refused.
+	if cfg.Auth.MasterUsers.Enabled {
+		slog.Warn("config: storage.mail_crypt.user_key: password with auth.master_users enabled: a master login cannot read the user's encrypted mail")
+	}
+	if m.PasswordDerivations < 0 {
+		return fmt.Errorf("config: storage.mail_crypt.password_derivations: %d, want 0 (sized from the memory limit) or more", m.PasswordDerivations)
+	}
+	return nil
+}
+
+// derivationBytes is what one scrypt derivation at N = 2^15, r = 8 takes.
+const derivationBytes = 32 << 20
+
+// PasswordDerivationLimit is the bound on derivations at once: the configured
+// value, or with 0 a quarter of the container's memory limit over 32 MiB, at
+// least 1. The limit is read from GOMEMLIMIT, which the chart sets to 90 % of
+// it in every container; without one the bound is 1.
+func (m MailCryptConfig) PasswordDerivationLimit(gomemlimit int64) int {
+	if m.PasswordDerivations > 0 {
+		return m.PasswordDerivations
+	}
+	if gomemlimit <= 0 || gomemlimit == math.MaxInt64 {
+		return 1
+	}
+	// GOMEMLIMIT is 90 % of the limit, rounded down by the chart: back to
+	// the limit, rounded up to a whole MiB.
+	const mib = 1 << 20
+	limit := (gomemlimit/9*10 + mib - 1) / mib * mib
+	if n := int(limit / 4 / derivationBytes); n > 1 {
+		return n
+	}
+	return 1
 }

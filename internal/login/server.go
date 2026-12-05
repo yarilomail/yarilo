@@ -59,6 +59,10 @@ func (p Protocol) Base() string {
 type Options struct {
 	// Protocol is one of the Protocol constants above.
 	Protocol Protocol
+	// PasswordToBackend sends the login password in the preamble, under
+	// storage.mail_crypt user_key: password only: the backend derives the
+	// user's key from it (MAILCRYPT §14.4).
+	PasswordToBackend bool
 	// Tag restricts director LOOKUP to backends with this tag.
 	// "" means the untagged pool, not "any tag".
 	Tag string
@@ -1118,6 +1122,13 @@ func (s *Server) openBackendSession(pre *preamble, authResult *authclient.AuthRe
 		Token: authResult.Token,
 		Helo:  heloDomain(pre.ehloLine),
 	}
+	// Only the user's own password opens the user's key: a master login
+	// carries the master's, and a relayed mechanism none. A master login by
+	// separator ("user*master") brings no authzid, so the auth answer says it.
+	if s.opts.PasswordToBackend && pre.authzid == "" && pre.authResult == nil && pre.password != "" &&
+		!masterLogin(authResult) {
+		pre2.Password = []byte(pre.password)
+	}
 	if _, werr := io.WriteString(conn, pre2.Format()); werr != nil {
 		return nil, addr, fmt.Errorf("send preamble: %w", werr)
 	}
@@ -1875,4 +1886,13 @@ func forwardedPort(clientIP string, pre *preamble) string {
 		return pre.forwardPort
 	}
 	return ""
+}
+
+// masterLogin reports whether the auth service resolved the login through a
+// master user, whatever form it took: an authzid, or a separator in the name.
+func masterLogin(r *authclient.AuthResult) bool {
+	if r == nil || r.Userdb == nil {
+		return false
+	}
+	return protocol.Impersonated(r.Userdb.Fields)
 }
