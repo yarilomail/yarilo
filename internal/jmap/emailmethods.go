@@ -93,7 +93,7 @@ func (s *Server) emailGet(ctx context.Context, h *userHandle, accountID string, 
 		email, headerFields, err := s.buildEmail(h, ref, req, s.opts.MaxBodyValueBytes, caches)
 		if errors.Is(err, mailcrypt.ErrUserKeyLocked) {
 			// Not absent: answering notFound would have the client drop it.
-			return nil, errKeyLocked
+			return nil, storeFailure("Email/get", accountID, err)
 		}
 		if err != nil {
 			// One unreadable message must not fail the whole call: the client
@@ -106,9 +106,3 @@ func (s *Server) emailGet(ctx context.Context, h *userHandle, accountID string, 
 	}
 	return resp, nil
 }
-
-// errKeyLocked answers a read of a body sealed to the user's key when the
-// request brought no password that opens it, under user_key: password
-// (MAILCRYPT §14.4): temporary, ended by a login with the password.
-var errKeyLocked = &jmapcore.MethodError{Type: jmapcore.ErrServerUnavailable,
-	Description: "message key locked: log in with your password"}
