@@ -26,6 +26,8 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/auth/oauth2"
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 	"github.com/yarilomail/yarilo/v2/internal/loginproto"
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/keyfile"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxbase"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailops"
 	"github.com/yarilomail/yarilo/v2/pkg/lineio"
@@ -48,6 +50,10 @@ const (
 )
 
 type session struct {
+	// loginPassword is the password a login brought, kept only until the
+	// user key is opened (user_key: password); keyRelease lets that key go.
+	loginPassword      []byte
+	keyRelease         func()
 	srv                *Server
 	conn               net.Conn
 	br                 *bufio.Reader
@@ -110,6 +116,7 @@ func (s *Server) newSession(conn net.Conn) *session {
 		sess.preAuthMailPath = pc.MailPath
 		sess.preAuthInboxPath = pc.InboxPath
 		sess.sid = pc.SessionID
+		sess.loginPassword = pc.TakePassword()
 		sess.state = statePreAuth
 	}
 	return sess
@@ -523,6 +530,10 @@ func (s *session) finishAuth(authzid, username, password string) {
 		s.writeErr("authentication failed")
 		return
 	}
+	// A master login carries the master's password, which opens no user key.
+	if authzid == "" || authzid == username {
+		s.loginPassword = []byte(password)
+	}
 	s.completeAuthenticated(res)
 }
 
@@ -631,6 +642,7 @@ func (s *session) setupSession(res *protocol.AuthResponse) bool {
 
 	s.userInfo = userInfo
 	s.box = mailboxbase.Open(box, idx)
+	s.unlockUserKey()
 
 	if err := s.loadMailbox(); err != nil {
 		// The whole login is rolled back, the session lock included: a retry on
@@ -956,6 +968,11 @@ func (s *session) cmdRetr(arg string) {
 	}
 	m := s.msgs[idx]
 	rc, err := s.fetchINBOX(m)
+	if errors.Is(err, mailcrypt.ErrUserKeyLocked) {
+		// RFC 3206: a state the user ends by logging in with the password.
+		s.writeErr("[SYS/TEMP] message key locked: log in with your password")
+		return
+	}
 	if err != nil {
 		slog.Error("pop3: fetch", "uid", m.UID, "err", err)
 		s.writeErr("unable to fetch message")
@@ -1020,6 +1037,11 @@ func (s *session) cmdTop(arg string) {
 	}
 	m := s.msgs[idx]
 	rc, err := s.fetchINBOX(m)
+	if errors.Is(err, mailcrypt.ErrUserKeyLocked) {
+		// RFC 3206: a state the user ends by logging in with the password.
+		s.writeErr("[SYS/TEMP] message key locked: log in with your password")
+		return
+	}
 	if err != nil {
 		s.writeErr("unable to fetch message")
 		return
@@ -1284,6 +1306,10 @@ func (s *session) parseMsgNum(arg string) (int, bool) {
 }
 
 func (s *session) releaseLock() {
+	if s.keyRelease != nil {
+		s.keyRelease()
+		s.keyRelease = nil
+	}
 	if s.sessionLockFile != "" {
 		os.Remove(s.sessionLockFile) //nolint:errcheck
 		s.sessionLockFile = ""
@@ -1437,5 +1463,28 @@ func writeDotLines(w io.Writer, data []byte) {
 		}
 		w.Write(line)           //nolint:errcheck
 		w.Write([]byte("\r\n")) //nolint:errcheck
+	}
+}
+
+// unlockUserKey opens the user's key with the login password under
+// user_key: password, held until the session ends, and drops the password
+// (MAILCRYPT §14.4). A password that does not open the key leaves the session
+// open: RETR of an encrypted message answers -ERR [SYS/TEMP] message key
+// locked.
+func (s *session) unlockUserKey() {
+	pw := s.loginPassword
+	s.loginPassword = nil
+	if len(pw) == 0 {
+		return
+	}
+	release, err := mailops.New(s.mailopsConfig(), s.box, s.userInfo).UnlockUserKey(s.box, pw)
+	clear(pw)
+	s.keyRelease = release
+	switch {
+	case errors.Is(err, keyfile.ErrWrongPassword):
+		slog.Info("pop3: the login password does not open the user's mail key; reading stays locked",
+			"sid", s.sid, "user", s.userInfo.Username)
+	case err != nil:
+		slog.Warn("pop3: the user's mail key was not opened", "sid", s.sid, "user", s.userInfo.Username, "err", err)
 	}
 }
