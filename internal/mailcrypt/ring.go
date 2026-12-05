@@ -40,8 +40,11 @@ type UserKeyStore interface {
 type RingOptions struct {
 	// KeyType of the folder and user keys made: keyfile.X25519 or Hybrid.
 	KeyType string
-	// UserKey is "server" or "none".
+	// UserKey is "server", "none" or "password".
 	UserKey string
+	// PasswordDerivations bounds the scrypt derivations a process runs at
+	// once under "password", 32 MiB each; the others wait. 0 is 1.
+	PasswordDerivations int
 	// ServerRecipient wraps new user keys under "server".
 	ServerRecipient age.Recipient
 	// ServerIdentities unwrap user keys under "server".
@@ -59,7 +62,26 @@ type Ring struct {
 	mu      sync.Mutex
 	users   *ringCache[age.Identity] // by store root
 	folders *ringCache[folderEntry]  // by folder directory
+	// held are the user keys sessions hold for their lifetime under
+	// "password", by store root, counted: the cache alone would lock an idle
+	// session out after a minute (§14.4).
+	held map[string]*heldKey
+	// derive bounds the derivations at once under "password".
+	derive chan struct{}
 }
+
+type heldKey struct {
+	id age.Identity
+	n  int
+}
+
+// ErrUserKeyLocked is a user key under "password" that no session of this
+// process holds and the cache does not: only the login password opens it.
+var ErrUserKeyLocked = errors.New("mailcrypt: the user's key is locked: password mode")
+
+// ErrNoUserKey is a user with no key under "password": the first login makes
+// it, so nothing can be sealed for the user before then (§14.4).
+var ErrNoUserKey = errors.New("mailcrypt: user has no mail key yet: first login creates it")
 
 type folderEntry struct {
 	mtime time.Time
@@ -74,8 +96,13 @@ func NewRing(o RingOptions) *Ring {
 }
 
 func newRingWith(o RingOptions, limit int, ttl time.Duration, now func() time.Time) *Ring {
+	n := o.PasswordDerivations
+	if n < 1 {
+		n = 1
+	}
 	return &Ring{o: o, users: newRingCache[age.Identity](limit, ttl, now),
-		folders: newRingCache[folderEntry](limit, ttl, now)}
+		folders: newRingCache[folderEntry](limit, ttl, now),
+		held:    map[string]*heldKey{}, derive: make(chan struct{}, n)}
 }
 
 // folder reads ref's key file, again only when its size or mtime moved.
@@ -110,9 +137,15 @@ func (r *Ring) folder(dir string) (*keyfile.Folder, error) {
 func (r *Ring) userIdentity(ref FolderRef) (age.Identity, error) {
 	r.mu.Lock()
 	id, ok := r.users.get(ref.Root)
+	if h := r.held[ref.Root]; !ok && h != nil {
+		id, ok = h.id, true
+	}
 	r.mu.Unlock()
 	if ok {
 		return id, nil
+	}
+	if r.o.UserKey == "password" {
+		return nil, ErrUserKeyLocked
 	}
 	id, _, err := r.loadUser(ref)
 	if err != nil {
@@ -146,6 +179,12 @@ func (r *Ring) loadUser(ref FolderRef) (age.Identity, age.Recipient, error) {
 	u, err := keyfile.ReadUser(ref.Root)
 	if err != nil || u == nil {
 		return nil, nil, err
+	}
+	if r.o.UserKey == "password" {
+		// The public half is enough to seal; the private one waits for the
+		// password (Unlock).
+		rcpt, err := u.Recipient()
+		return nil, rcpt, err
 	}
 	id, err := u.Identity(r.o.ServerIdentities)
 	if err != nil {
@@ -208,6 +247,9 @@ func (r *Ring) EnsureUserKey(ref FolderRef) error {
 
 // makeUser makes the user's key and keeps it where user_key says.
 func (r *Ring) makeUser(ref FolderRef) (age.Recipient, error) {
+	if r.o.UserKey == "password" {
+		return nil, ErrNoUserKey
+	}
 	id, pub, err := keyfile.NewIdentity(r.o.KeyType)
 	if err != nil {
 		return nil, err
@@ -288,3 +330,102 @@ func recipientOf(id age.Identity) age.Recipient {
 }
 
 func stringsReader(s string) *strings.Reader { return strings.NewReader(s) }
+
+// Unlock opens the user's key with the login password under "password", for
+// a session that holds it from then on (Hold). The 60 s cache spares a
+// second login the derivation; otherwise one runs, at most
+// PasswordDerivations at once. A user with no key gets one, wrapped with
+// this password: the caller holds the owner's thread lock. A password that
+// does not open the key is keyfile.ErrWrongPassword. The password is not kept.
+func (r *Ring) Unlock(ref FolderRef, password []byte) (age.Identity, error) {
+	if r.o.UserKey != "password" {
+		return nil, fmt.Errorf("mailcrypt: user_key %q is not opened by a password", r.o.UserKey)
+	}
+	u, err := keyfile.ReadUser(ref.Root)
+	if err != nil {
+		return nil, err
+	}
+	if u == nil {
+		return r.makeUserWithPassword(ref, password)
+	}
+	r.mu.Lock()
+	id, ok := r.users.get(ref.Root)
+	r.mu.Unlock()
+	if ok && sameKey(id, u) {
+		return id, nil
+	}
+	start := time.Now()
+	r.derive <- struct{}{}
+	metricPasswordWait.Observe(time.Since(start).Seconds())
+	start = time.Now()
+	id, err = u.IdentityWithPassword(password)
+	metricPasswordDerive.Observe(time.Since(start).Seconds())
+	<-r.derive
+	if errors.Is(err, keyfile.ErrWrongPassword) {
+		metricUserKeyLocked.Inc()
+		return nil, err
+	}
+	if err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	r.users.put(ref.Root, id)
+	r.mu.Unlock()
+	return id, nil
+}
+
+// sameKey reports whether a cached key is the one the file holds now: a
+// password change through the route rewrites the file, not the key, so this
+// stays true; a key made again would not be.
+func sameKey(id age.Identity, u *keyfile.User) bool {
+	r := recipientOf(id)
+	s, ok := r.(fmt.Stringer)
+	return ok && s.String() == u.Public
+}
+
+// makeUserWithPassword makes the user's key at the first login under
+// "password", wrapped with that login's password.
+func (r *Ring) makeUserWithPassword(ref FolderRef, password []byte) (age.Identity, error) {
+	id, pub, err := keyfile.NewIdentity(r.o.KeyType)
+	if err != nil {
+		return nil, err
+	}
+	r.derive <- struct{}{}
+	wrapped, err := keyfile.WrapIdentityWithPassword(id, password)
+	<-r.derive
+	if err != nil {
+		return nil, err
+	}
+	if err := keyfile.WriteUser(ref.Root, &keyfile.User{Protection: "password", Public: pub, Private: wrapped}); err != nil {
+		return nil, err
+	}
+	metricKeysGenerated.WithLabelValues("user").Inc()
+	r.mu.Lock()
+	r.users.put(ref.Root, id)
+	r.mu.Unlock()
+	return id, nil
+}
+
+// Hold keeps id as ref's user key for as long as a session runs, and the
+// returned release lets it go; the key goes when the last session of that
+// account in this process releases it.
+func (r *Ring) Hold(ref FolderRef, id age.Identity) (release func()) {
+	r.mu.Lock()
+	h := r.held[ref.Root]
+	if h == nil {
+		h = &heldKey{id: id}
+		r.held[ref.Root] = h
+	}
+	h.n++
+	r.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			r.mu.Lock()
+			if h.n--; h.n == 0 && r.held[ref.Root] == h {
+				delete(r.held, ref.Root)
+			}
+			r.mu.Unlock()
+		})
+	}
+}

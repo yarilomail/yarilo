@@ -56,6 +56,10 @@ type Layer struct {
 	noKey bool
 	// base is the layer a view was taken from, nil for the layer itself.
 	base *Layer
+	// locked is a folder view whose user key is locked (password mode, no
+	// session holding it): it seals, and a body only its folder key opens
+	// answers ErrUserKeyLocked.
+	locked bool
 }
 
 // Base is the layer a view was taken from, the layer itself when it is one.
@@ -124,6 +128,26 @@ func (l *Layer) EnsureUserKey(ref FolderRef) error {
 	return l.o.Ring.EnsureUserKey(ref)
 }
 
+// PasswordMode reports whether user keys open only with the login password.
+func (l *Layer) PasswordMode() bool {
+	return l.FolderKeys() && !l.keyless && l.o.Ring.o.UserKey == "password"
+}
+
+// UnlockUser opens ref's user key with the login password and holds it for
+// the session until release is called (MAILCRYPT §14.4); the caller holds
+// the owner's thread lock, since a first login makes the key. Outside
+// password mode it does nothing.
+func (l *Layer) UnlockUser(ref FolderRef, password []byte) (release func(), err error) {
+	if !l.PasswordMode() {
+		return func() {}, nil
+	}
+	id, err := l.o.Ring.Unlock(ref, password)
+	if err != nil {
+		return func() {}, err
+	}
+	return l.o.Ring.Hold(ref, id), nil
+}
+
 // ForUser is the view for what belongs to the account and to no folder: JMAP
 // uploads. Under folder keys it seals to the user's key, which must exist
 // (EnsureUserKey under the owner's lock), and opens with it and the global
@@ -178,6 +202,10 @@ func (l *Layer) For(ref FolderRef) (*Layer, error) {
 		v.noKey = true
 	}
 	ids, err := l.o.Ring.folderIdentities(ref, f)
+	if errors.Is(err, ErrUserKeyLocked) {
+		// Writes go on: sealing needs the folder's public key alone.
+		v.locked, ids, err = true, nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -186,6 +214,14 @@ func (l *Layer) For(ref FolderRef) (*Layer, error) {
 	}
 	v.o = o
 	return v, nil
+}
+
+// lockedOr is ErrUserKeyLocked for a locked view, err otherwise.
+func (l *Layer) lockedOr(err error) error {
+	if l != nil && l.locked {
+		return ErrUserKeyLocked
+	}
+	return err
 }
 
 func (l *Layer) driverName() string {
@@ -300,11 +336,15 @@ func (l *Layer) Open(body Body, closer io.Closer) (Opened, error) {
 		// age refuses an empty identity list with an untyped error, which
 		// would count as a body that does not verify.
 		if len(l.opts().Identities) == 0 {
-			return nil, closeWith(closer, l.countFailure("open", ErrNoKey))
+			return nil, closeWith(closer, l.countFailure("open", l.lockedOr(ErrNoKey)))
 		}
 		ra, size, err := agestream.NewReaderAt(body, body.Size(), l.opts().Identities...)
 		if err != nil {
-			return nil, closeWith(closer, l.countFailure("open", keyErr(err)))
+			kerr := keyErr(err)
+			if errors.Is(kerr, ErrNoKey) {
+				kerr = l.lockedOr(kerr)
+			}
+			return nil, closeWith(closer, l.countFailure("open", kerr))
 		}
 		o = newOpened(ra, size, closer)
 	case Reference:
