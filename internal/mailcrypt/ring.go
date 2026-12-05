@@ -12,6 +12,7 @@ import (
 	"filippo.io/age"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/keyfile"
+	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
 // ErrNoFolderKey refuses a seal into a folder that has no key yet: the caller
@@ -432,4 +433,46 @@ func (r *Ring) Hold(ref FolderRef, id age.Identity) (release func()) {
 			r.mu.Unlock()
 		})
 	}
+}
+
+// ErrNoPasswordKey is a user whose key is not wrapped by a password: no key
+// yet, or another protection.
+// It is the store's sentinel, so a store that keeps no keys answers the same.
+var ErrNoPasswordKey = mailbox.ErrNoPasswordKey
+
+// ChangePassword re-wraps ref's user key from the old login password to the
+// new one, as the reference's password command does: the key stays, so every
+// folder key and every body keep opening. The caller holds the owner's thread
+// lock, so the file is read again here, under it; it is written aside,
+// fsynced and renamed, and after a failure it still opens with the old
+// password. keyfile.ErrWrongPassword is an old password that does not open
+// it; ErrNoPasswordKey a user with no password-wrapped key.
+func (r *Ring) ChangePassword(ref FolderRef, old, new []byte) error {
+	if r.o.UserKey != "password" {
+		return ErrNoPasswordKey
+	}
+	u, err := keyfile.ReadUser(ref.Root)
+	if err != nil {
+		return err
+	}
+	if u == nil || u.Protection != "password" {
+		return ErrNoPasswordKey
+	}
+	r.derive <- struct{}{}
+	id, err := u.IdentityWithPassword(old)
+	if err == nil {
+		var wrapped string
+		wrapped, err = keyfile.WrapIdentityWithPassword(id, new)
+		if err == nil {
+			err = keyfile.WriteUser(ref.Root, &keyfile.User{Protection: "password", Public: u.Public, Private: wrapped})
+		}
+	}
+	<-r.derive
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	r.users.put(ref.Root, id)
+	r.mu.Unlock()
+	return nil
 }

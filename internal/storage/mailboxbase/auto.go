@@ -2,6 +2,7 @@ package mailboxbase
 
 import (
 	"github.com/yarilomail/yarilo/v2/internal/mailboxcreate"
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
@@ -106,6 +107,14 @@ func (b *Box) EnsureUserKey() error {
 		return c.EnsureUserKey()
 	}
 	return nil
+}
+
+// ChangeUserPassword passes the call on; the caller holds the owner's lock.
+func (b *Box) ChangeUserPassword(old, new []byte) error {
+	if c, ok := b.store.(interface{ ChangeUserPassword([]byte, []byte) error }); ok {
+		return c.ChangeUserPassword(old, new)
+	}
+	return mailcrypt.ErrNoPasswordKey
 }
 
 // UnlockUser passes the call on; the caller holds the owner's lock.

@@ -149,6 +149,15 @@ func (l *Layer) UnlockUser(ref FolderRef, password []byte, create bool) (release
 	return l.o.Ring.Hold(ref, id), nil
 }
 
+// ChangeUserPassword re-wraps ref's user key from old to new under user_key:
+// password (Ring.ChangePassword); the caller holds the owner's thread lock.
+func (l *Layer) ChangeUserPassword(ref FolderRef, old, new []byte) error {
+	if !l.PasswordMode() {
+		return ErrNoPasswordKey
+	}
+	return l.o.Ring.ChangePassword(ref, old, new)
+}
+
 // ForUser is the view for what belongs to the account and to no folder: JMAP
 // uploads. Under folder keys it seals to the user's key, which must exist
 // (EnsureUserKey under the owner's lock), and opens with it and the global

@@ -1,6 +1,7 @@
 package mailbox
 
 import (
+	"errors"
 	"io"
 	"time"
 )
@@ -256,6 +257,14 @@ func (v *validatingUser) EnsureFolderKey(folder string) error {
 	return nil
 }
 
+// ChangeUserPassword passes the call on.
+func (v *validatingUser) ChangeUserPassword(old, new []byte) error {
+	if c, ok := v.inner.(interface{ ChangeUserPassword([]byte, []byte) error }); ok {
+		return c.ChangeUserPassword(old, new)
+	}
+	return ErrNoPasswordKey
+}
+
 // UnlockUser passes the call on.
 func (v *validatingUser) UnlockUser(password []byte, create bool) (func(), error) {
 	if c, ok := v.inner.(interface {
@@ -281,3 +290,7 @@ func (v *validatingUser) StoreRoot() string {
 	}
 	return ""
 }
+
+// ErrNoPasswordKey is a user whose key is not wrapped by a password, under
+// storage.mail_crypt user_key: password or a store that keeps no keys.
+var ErrNoPasswordKey = errors.New("mailbox: the user has no key wrapped by a password")

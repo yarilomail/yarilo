@@ -38,6 +38,7 @@ func (s *Server) registerCryptRoutes() {
 	s.mux.Handle("POST /api/backend/crypt/reencrypt", s.middleware(s.handleCryptStart(cryptReencrypt)))
 	s.mux.Handle("GET /api/backend/crypt/job", s.middleware(s.handleCryptJob))
 	s.mux.Handle("DELETE /api/backend/crypt/job", s.middleware(s.handleCryptCancel))
+	s.mux.Handle("POST /api/backend/crypt/user-key/password", s.middleware(s.handleUserKeyPassword))
 }
 
 func (s *Server) handleCryptKeys(w http.ResponseWriter, _ *http.Request) {

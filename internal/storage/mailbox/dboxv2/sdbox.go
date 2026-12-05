@@ -1183,6 +1183,11 @@ func (u *userMailbox) EnsureUserKey() error {
 // UnlockUser opens the user's key with the login password and holds it for
 // the session until release (user_key: password); with create a user with no
 // key gets one, and the caller holds the owner's thread lock.
+func (u *userMailbox) ChangeUserPassword(old, new []byte) error {
+	return u.b.crypt.ChangeUserPassword(u.cryptRef("INBOX"), old, new)
+}
+
+// UnlockUser opens the user's key; see the layer.
 func (u *userMailbox) UnlockUser(password []byte, create bool) (release func(), err error) {
 	return u.b.crypt.UnlockUser(u.cryptRef("INBOX"), password, create)
 }

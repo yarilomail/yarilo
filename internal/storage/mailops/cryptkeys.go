@@ -71,6 +71,17 @@ func (o *Ops) UnlockUserKey(box mailbox.Box, password []byte) (release func(), e
 	return release, err
 }
 
+// ChangeUserKeyPassword re-wraps the user's key from the old login password
+// to the new one under the owner's thread lock, the one lock of every key
+// file rewrite (MAILCRYPT §14.3, §14.8).
+func (o *Ops) ChangeUserKeyPassword(box mailbox.Box, old, new []byte) error {
+	c, ok := box.(interface{ ChangeUserPassword([]byte, []byte) error })
+	if !ok {
+		return mailcrypt.ErrNoPasswordKey
+	}
+	return o.underKeyLock(box, func() error { return c.ChangeUserPassword(old, new) })
+}
+
 // underKeyLock runs fn under the owner's thread lock, the one lock of every
 // key file rewrite (§14.3, reviewer 2026-12-04); without a locker, as in a
 // single process, fn runs alone.
