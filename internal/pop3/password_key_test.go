@@ -152,3 +152,25 @@ func TestAPOP3FlaggedMasterReadsTheirOwnMail(t *testing.T) {
 		t.Fatalf("RETR read %q", body)
 	}
 }
+
+// A backend serving logins itself offers auth.mechanisms: without PLAIN no
+// USER and no SASL PLAIN in CAPA, and USER and AUTH PLAIN are refused (#2830).
+func TestThePOP3BackendOffersAuthMechanisms(t *testing.T) {
+	o := newTestOpts(t, &mockAuth{users: map[string]string{"u@x": "p"}, home: t.TempDir()}, maildir.New(), fileindex.New())
+	o.Mechanisms = []string{"SCRAM-SHA-256"}
+	c, r := newPOP3Session(t, o)
+	send(t, c, "CAPA")
+	readline(t, r)
+	capa := strings.Join(readUntilDot(t, r), "\n")
+	if strings.Contains(capa, "USER") || strings.Contains(capa, "PLAIN") {
+		t.Fatalf("CAPA offers PLAIN outside the list:\n%s", capa)
+	}
+	send(t, c, "USER u@x")
+	if l := readline(t, r); !strings.HasPrefix(l, "-ERR") {
+		t.Fatalf("USER outside the list: %q", l)
+	}
+	send(t, c, "AUTH PLAIN AHVAeABw")
+	if l := readline(t, r); !strings.HasPrefix(l, "-ERR unsupported mechanism") {
+		t.Fatalf("AUTH PLAIN outside the list: %q", l)
+	}
+}

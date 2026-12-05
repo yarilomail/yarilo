@@ -108,7 +108,7 @@ func readLinesUntil(t *testing.T, rd *bufio.Reader, end func(string) bool) strin
 var ruleProtos = []ruleProto{
 	{name: "IMAP",
 		run: func(c net.Conn, rd *bufio.Reader, x *tls.Config, o Options) (*preamble, error) {
-			p, _, _, err := extractIMAPPreamble(c, rd, x, o, relayContext{})
+			p, _, _, err := extractIMAPPreamble(c, rd, x, o, plainService())
 			return p, err
 		},
 		caps: func(t *testing.T, _ net.Conn, rd *bufio.Reader) string {
@@ -119,7 +119,7 @@ var ruleProtos = []ruleProto{
 		hidden: []string{" AUTH=PLAIN", " AUTH=LOGIN"}, shown: []string{" LOGINDISABLED"}},
 	{name: "POP3",
 		run: func(c net.Conn, rd *bufio.Reader, x *tls.Config, o Options) (*preamble, error) {
-			p, _, _, err := extractPOP3Preamble(c, rd, x, o, relayContext{})
+			p, _, _, err := extractPOP3Preamble(c, rd, x, o, plainService())
 			return p, err
 		},
 		caps: func(t *testing.T, cli net.Conn, rd *bufio.Reader) string {
@@ -131,7 +131,7 @@ var ruleProtos = []ruleProto{
 		hidden: []string{"\r\nUSER\r\n", "PLAIN LOGIN"}},
 	{name: "Submission",
 		run: func(c net.Conn, rd *bufio.Reader, x *tls.Config, o Options) (*preamble, error) {
-			p, _, _, err := extractSubmissionPreamble(c, rd, x, o, relayContext{})
+			p, _, _, err := extractSubmissionPreamble(c, rd, x, o, plainService())
 			return p, err
 		},
 		caps: func(t *testing.T, cli net.Conn, rd *bufio.Reader) string {
@@ -143,7 +143,7 @@ var ruleProtos = []ruleProto{
 		hidden: []string{"250-AUTH PLAIN LOGIN"}},
 	{name: "ManageSieve",
 		run: func(c net.Conn, rd *bufio.Reader, x *tls.Config, o Options) (*preamble, error) {
-			p, _, _, err := extractManageSievePreamble(c, rd, x, o, relayContext{})
+			p, _, _, err := extractManageSievePreamble(c, rd, x, o, plainService())
 			return p, err
 		},
 		caps: func(t *testing.T, _ net.Conn, rd *bufio.Reader) string {
@@ -247,7 +247,7 @@ func TestIMAPLoginDisabledUntilSTARTTLS(t *testing.T) {
 	srv, cli := pipePair(t)
 	done := make(chan *preamble, 1)
 	go func() {
-		p, _, _, _ := extractIMAPPreamble(remoteConn{srv}, bufio.NewReader(srv), srvTLS, testOpts(Options{DisablePlainAuth: true}), relayContext{})
+		p, _, _, _ := extractIMAPPreamble(remoteConn{srv}, bufio.NewReader(srv), srvTLS, testOpts(Options{DisablePlainAuth: true}), plainService())
 		done <- p
 	}()
 	cli.SetDeadline(time.Now().Add(5 * time.Second)) //nolint:errcheck

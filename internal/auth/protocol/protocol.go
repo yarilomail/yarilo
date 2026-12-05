@@ -728,6 +728,9 @@ func authResultFromChain(r Result) AuthResult {
 // optional masterdb chain + separator for master-user
 // impersonation (Phase AUTH-3).
 type Server struct {
+	// mechanisms is auth.mechanisms; nil offers what the chain can serve
+	// (WithMechanisms).
+	mechanisms []string
 	// noSCRAM: offer no SCRAM mechanism (WithoutSCRAM).
 	noSCRAM             bool
 	passdbs             []Passdb
@@ -1169,18 +1172,8 @@ func (s *Server) handleConn(conn net.Conn) {
 	// Server → Client handshake. Written before any handler exists, so the
 	// plain conn is safe here.
 	fmt.Fprintf(conn, "VERSION\t%d\t%d\n", majorVer, minorVer)
-	fmt.Fprintf(conn, "MECH\tPLAIN\tplaintext\n")
-	fmt.Fprintf(conn, "MECH\tLOGIN\tplaintext\n")
-	// The list a session advertises is this one: a mechanism it cannot relay is
-	// one a client would meet only after choosing it (#1733).
-	for _, mech := range s.scramMechanisms() {
-		fmt.Fprintf(conn, "MECH\t%s\tactive\n", mech)
-	}
-	// Announced only with a token validator in the chain: a mechanism the
-	// chain cannot check is one a client would meet only after choosing it.
-	if s.oauth2Passdb() != nil {
-		fmt.Fprintf(conn, "MECH\t%s\tplaintext\n", MechOAuthBearer)
-		fmt.Fprintf(conn, "MECH\t%s\tplaintext\n", MechXOAuth2)
+	for _, m := range s.offered() {
+		fmt.Fprintf(conn, "MECH\t%s\t%s\n", m[0], m[1])
 	}
 	fmt.Fprintf(conn, "SPID\t%d\n", s.pid)
 	fmt.Fprintf(conn, "CUID\t%d\n", cuid)
@@ -1320,6 +1313,11 @@ func (s *Server) handleAuth(conn net.Conn, live *exchanges, fields []string, cpi
 	if strings.ContainsRune(service+ripAttr+lipAttr+sessionID, 0) {
 		fmt.Fprintf(conn, "FAIL\t%s\treason=bad-request\n", id)
 		return "bad_request"
+	}
+	// auth.mechanisms: a mechanism the service does not offer is not run.
+	if !s.offers(mech) {
+		fmt.Fprintf(conn, "FAIL\t%s\treason=unsupported-mechanism\n", id)
+		return "unsupported_mechanism"
 	}
 	if isSCRAM(mech) {
 		return s.beginSCRAM(conn, live, id, mech, service, resp, cbind, ripAttr, lipAttr, sessionID, cc)

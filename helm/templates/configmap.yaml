@@ -410,6 +410,10 @@ data:
       auth_max_attempts: {{ .Values.components.auth.auth_max_attempts }}
       auth_username_format: {{ .Values.components.auth.auth_username_format | quote }}
       internal_failure_delay_ms: {{ $auth.internal_failure_delay_ms }}
+      {{- /* Unset offers what the passdb chain can serve; an empty list is refused at load. */}}
+      {{- if kindIs "slice" .Values.components.auth.mechanisms }}
+      mechanisms: {{ .Values.components.auth.mechanisms | toJson }}
+      {{- end }}
       cache:
         # Raw values: an explicit 0 turns caching off. int64 keeps a large TTL
         # out of scientific notation.
@@ -1367,6 +1371,7 @@ data:
       transient_relogin_cap: {{ .Values.login.transientReloginCap | int64 }}
       session_sync_interval: {{ .Values.login.sessionSyncIntervalSeconds }}
       login_proxy_timeout: {{ .Values.login.login_proxy_timeout | int64 }}
+      login_greeting_timeout: {{ .Values.login.login_greeting_timeout | int64 }}
     sasl_login:
       haproxy_timeout: {{ .Values.components.saslLogin.haproxy_timeout }}
       {{- if .Values.components.saslLogin.enabled }}

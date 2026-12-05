@@ -38,7 +38,10 @@ type Options struct {
 	Resolver        *mailbox.Resolver
 	// AuthRelay carries every credential to yarilo-auth, which runs the
 	// mechanism. Required: a session verifies nothing itself (#1733).
-	AuthRelay          *authrelay.Client
+	AuthRelay *authrelay.Client
+	// Mechanisms is auth.mechanisms: nil offers what the session can run, a
+	// list cuts it, the same in every protocol (#2830).
+	Mechanisms         []string
 	ProxyProtocol      bool
 	HAProxyTimeout     time.Duration
 	HAProxyTrustedNets []*net.IPNet

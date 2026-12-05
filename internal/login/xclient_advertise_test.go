@@ -36,7 +36,7 @@ func TestSubmissionAdvertisesXClientOnlyToTrustedPeers(t *testing.T) {
 					return
 				}
 				defer srv.Close()
-				_, _, _, _ = extractSubmissionPreamble(srv, bufio.NewReader(srv), nil, testOpts(c.opts), relayContext{})
+				_, _, _, _ = extractSubmissionPreamble(srv, bufio.NewReader(srv), nil, testOpts(c.opts), plainService())
 			}()
 			cli, err := new(net.Dialer).DialContext(t.Context(), "tcp", l.Addr().String())
 			if err != nil {
