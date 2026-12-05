@@ -18,6 +18,7 @@ import (
 
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 	"github.com/yarilomail/yarilo/v2/internal/loginproto"
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/internal/quotawarn"
 	"github.com/yarilomail/yarilo/v2/internal/sieve"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxbase"
@@ -843,7 +844,13 @@ func (s *session) deliverRcpt(rcpt string, data []byte, status goSmtp.StatusColl
 	}
 	rcptBox.Close() //nolint:errcheck
 	rcptIdx.Close() //nolint:errcheck
-	if deliverErr != nil {
+	switch {
+	case errors.Is(deliverErr, mailcrypt.ErrNoUserKey):
+		// user_key: password and no login yet: nothing to seal to, and the
+		// message is never written in clear (MAILCRYPT §14.4).
+		slog.Info("lmtp: delivery deferred: user has no mail key yet: first login creates it", "rcpt", rcpt)
+		deliverErr = deliveryError(deliverErr, s.opts.Config.VerboseReplies)
+	case deliverErr != nil:
 		slog.Error("lmtp: delivery failed", "rcpt", rcpt, "err", deliverErr)
 		deliverErr = deliveryError(deliverErr, s.opts.Config.VerboseReplies)
 	}
@@ -877,11 +884,19 @@ func (s *session) Logout() error {
 	return nil
 }
 
+// errNoMailKey defers a delivery to a user with no mail key under user_key:
+// password: the first login makes it, and the sender retries.
+var errNoMailKey = &goSmtp.SMTPError{Code: 451, EnhancedCode: goSmtp.EnhancedCode{4, 2, 0},
+	Message: "Mailbox not ready: the user has no mail key until the first login"}
+
 // deliveryError answers a failed delivery. A full volume holds the message at
 // the sender rather than bouncing it: the class is temporary (#1831).
 func deliveryError(err error, verbose bool) error {
 	if errors.Is(err, mailbox.ErrNoSpace) {
 		return &goSmtp.SMTPError{Code: 452, EnhancedCode: goSmtp.EnhancedCode{4, 3, 1}, Message: "Mail system full"}
+	}
+	if errors.Is(err, mailcrypt.ErrNoUserKey) {
+		return errNoMailKey
 	}
 	if verbose {
 		return &goSmtp.SMTPError{Code: 451, EnhancedCode: goSmtp.EnhancedCode{4, 2, 0}, Message: err.Error()}
