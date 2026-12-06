@@ -19,6 +19,8 @@ import (
 	"strings"
 
 	"filippo.io/age"
+
+	"github.com/yarilomail/yarilo/v2/pkg/locks"
 )
 
 const (
@@ -378,6 +380,11 @@ func writeJSON(dir, name string, v any) error {
 	}
 	if err := tmp.Close(); err != nil {
 		return clean(err)
+	}
+	// The lock must still be ours before the write shows (#2835).
+	if err := locks.Check(); err != nil {
+		_ = os.Remove(tmp.Name())
+		return err
 	}
 	if err := os.Rename(tmp.Name(), filepath.Join(dir, name)); err != nil {
 		_ = os.Remove(tmp.Name())

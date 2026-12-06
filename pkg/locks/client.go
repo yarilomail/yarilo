@@ -922,6 +922,12 @@ func acquireBlocking(ctx context.Context, resource string, wrapWaitErr func(erro
 // fn while the lock is held, and releases on exit. The renew cadence should
 // be a small fraction of ttl (typically ttl/3).
 //
+// ctx's deadline bounds the wait for the lock and nothing after it, so a
+// caller cannot hand the hold a deadline meant for the wait (#2835): the
+// renewals run on ctx's values alone, and fn's context drops the deadline.
+// A cancellation of ctx still reaches fn, as a job that is stopped must stop;
+// the hold ends when fn returns or the lock is lost.
+//
 // fn receives a context that is cancelled if renewal fails - callers must
 // honour the context and abort partially-completed writes when it fires.
 //
@@ -933,7 +939,7 @@ func WithLock(ctx context.Context, l Locker, resource, owner string, ttl, renewE
 }
 
 // WithLockWaiting is WithLock for a caller that queues instead of giving up.
-// waitLimit bounds the queueing only; the work that follows runs under ctx.
+// waitLimit bounds the queueing only, as ctx does.
 func WithLockWaiting(ctx context.Context, l Locker, resource, owner string, ttl, renewEvery, waitLimit time.Duration, fn func(context.Context) error) error {
 	return withLock(ctx, l, resource, owner, ttl, renewEvery, waitLimit, fn)
 }
@@ -973,7 +979,6 @@ func withLockEvents(ctx context.Context, l Locker, resource, owner string, ttl, 
 	_ = CheckSite(ctx)
 	var lock Lock
 	var err error
-	c, isClient := l.(*Client)
 	carrier, carries := l.(EventCarrier)
 	if before != nil && (waitLimit > 0 || !carries) {
 		_ = l.Emit(ctx, before.Resource, before.Type, before.Payload)
@@ -992,47 +997,21 @@ func withLockEvents(ctx context.Context, l Locker, resource, owner string, ttl, 
 	if err != nil {
 		return err
 	}
-	workCtx, cancel := context.WithCancel(ctx)
+	// The hold renews on ctx's values, never its deadline (#2835).
+	h := startHold(ctx, l, lock, resource, ttl, renewEvery)
+	workCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancel()
-	// A service that restarted with fresh state grants the resource again at
-	// once; the hold ends when the client learns it, not at the next renew.
-	var lost <-chan struct{}
-	if isClient {
-		lost = c.lostSince(lock.Generation)
-	}
-	renewErr := make(chan error, 1)
-	stop := make(chan struct{})
-	renewDone := make(chan struct{})
-	go func() {
-		defer close(renewDone)
-		t := time.NewTicker(renewEvery)
-		defer t.Stop()
-		for {
-			select {
-			case <-lost:
-				clientHoldsLost.WithLabelValues(resourceClass(resource), "generation").Inc()
-				renewErr <- ErrLost
-				cancel()
-				return
-			case <-t.C:
-				if err := l.Renew(ctx, lock.ID, ttl); err != nil {
-					clientHoldsLost.WithLabelValues(resourceClass(resource), "renew").Inc()
-					renewErr <- err
-					cancel()
-					return
-				}
-			case <-stop:
-				return
-			case <-workCtx.Done():
-				return
-			}
+	// A caller that cancels still stops fn; a deadline that passes does not.
+	stopOnCancel := context.AfterFunc(ctx, func() {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			cancel()
 		}
-	}()
+	})
+	defer stopOnCancel()
+	stopOnLost := context.AfterFunc(lostContext(h), cancel)
+	defer stopOnLost()
 	fnErr := fn(workCtx)
-	close(stop)
-	// A renew in flight lands before the release, or the server answers it
-	// expired and a finished pass reads as a lost hold (#2445).
-	<-renewDone
+	h.stopRenewing()
 	// Try to release; ignore NotFound (TTL already reclaimed).
 	releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	var ev *Event
@@ -1049,10 +1028,8 @@ func withLockEvents(ctx context.Context, l Locker, resource, owner string, ttl, 
 		_ = l.Unlock(releaseCtx, lock.ID)
 	}
 	releaseCancel()
-	select {
-	case rerr := <-renewErr:
-		return fmt.Errorf("locks/withlock: renew failed: %w", rerr)
-	default:
+	if err := h.lostErr(); err != nil {
+		return err
 	}
 	return fnErr
 }

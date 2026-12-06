@@ -14,6 +14,8 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
+
+	"github.com/yarilomail/yarilo/v2/pkg/locks"
 )
 
 // FileName is the summary's name in the account's store root.
@@ -87,6 +89,11 @@ func Update(dir string, set map[string]*Row) error {
 		_ = tmp.Close()
 	}
 	if err == nil {
+		// The lock must still be ours before the write shows (#2835).
+		if err := locks.Check(); err != nil {
+			_ = os.Remove(tmp.Name())
+			return err
+		}
 		err = os.Rename(tmp.Name(), filepath.Join(dir, FileName))
 	}
 	if err != nil {
@@ -99,6 +106,10 @@ func Update(dir string, set map[string]*Row) error {
 // Drop removes dir's summary: a writer outside mailops changed counts it cannot
 // name, so every folder is counted from its index until written again.
 func Drop(dir string) error {
+	// The lock must still be ours before the write shows (#2835).
+	if err := locks.Check(); err != nil {
+		return err
+	}
 	err := os.Remove(filepath.Join(dir, FileName))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil

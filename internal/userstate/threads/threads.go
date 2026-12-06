@@ -54,6 +54,7 @@ import (
 	"time"
 
 	"github.com/yarilomail/yarilo/v2/internal/sortedfile"
+	"github.com/yarilomail/yarilo/v2/pkg/locks"
 )
 
 // FileName is the sidecar's name in the user's control directory.
@@ -405,6 +406,10 @@ func Append(path string, s *State, p Placement) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("threads: mkdir: %w", err)
 	}
+	// The lock must still be ours before the write shows (#2835).
+	if err := locks.Check(); err != nil {
+		return err
+	}
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("threads: open %s: %w", path, err)
@@ -520,6 +525,11 @@ func Compact(path string, s *State) error {
 	if err := f.Close(); err != nil {
 		os.Remove(tmp) //nolint:errcheck
 		return fmt.Errorf("threads: close %s: %w", tmp, err)
+	}
+	// The lock must still be ours before the write shows (#2835).
+	if err := locks.Check(); err != nil {
+		os.Remove(tmp) //nolint:errcheck
+		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		os.Remove(tmp) //nolint:errcheck

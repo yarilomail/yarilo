@@ -1,0 +1,28 @@
+{{- /*
+  Rendered with the ServiceMonitor: the operator that scrapes the pods also
+  evaluates the rule. A lock hold has no upper bound but its holder's life:
+  a hold this old is a long job or a hung writer (#2835).
+*/}}
+{{- if .Values.telemetry.serviceMonitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "yarilo.fullname" . }}
+  namespace: {{ .Values.telemetry.serviceMonitor.namespace | default .Release.Namespace }}
+  labels:
+    {{- include "yarilo.labels" . | nindent 4 }}
+    {{- with .Values.telemetry.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: yarilo-locks
+      rules:
+        - alert: YariloLockHeldTooLong
+          expr: max by (namespace, pod, class) (yarilo_locks_client_hold_oldest_seconds) > 300
+          labels:
+            severity: warning
+          annotations:
+            summary: {{`"Pod {{ $labels.pod }} has held a {{ $labels.class }} lock for {{ $value | humanizeDuration }}"`}}
+            description: {{`"Pod {{ $labels.pod }} in {{ $labels.namespace }} has held a lock of class {{ $labels.class }} for {{ $value | humanizeDuration }}. Either a long job holds it (an index rebuild, a full scan for search, a re-encryption): it shows in this pod's log, let it finish. Or, with no such job in the log, a writer is hung: restart the pod."`}}
+{{- end }}
