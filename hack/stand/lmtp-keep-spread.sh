@@ -43,6 +43,7 @@ HEAP="${YARILO_SPREAD_HEAP:-0}"
 WIDE="reads-wide@d00003.test"
 WIDE_FROM="u149@d00003.test"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/session.sh"
 # shellcheck source=../sandbox/creds.sh
 . "$HERE/../sandbox/creds.sh"
 mkdir -p "$OUT"
@@ -133,7 +134,7 @@ if [ "$WIDE_FOLDERS" -gt 0 ]; then
   script=$(printf 'a LOGIN %s %s\r\n' "$WIDE" "$pass"
     for i in $(seq -w 1 "$WIDE_FOLDERS"); do printf 'c%s CREATE F%s\r\n' "$i" "$i"; done
     printf 'z LOGOUT\r\n')
-  made=$(printf '%s' "$script" | k -n "$NS" exec -i yarilo-backend-0 -c yarilo-imap -- nc -w 30 yarilo-imap-login 143 |
+  made=$(printf '%s' "$script" | YARILO_NS="$NS" stand_session yarilo-backend-0 yarilo-imap yarilo-imap-login 143 300 - |
     tr -d '\r' | grep -c '^c[0-9]* OK' || true)
   [ "$made" -eq "$WIDE_FOLDERS" ] || { echo "lmtp-keep-spread: $made of $WIDE_FOLDERS folders made for $WIDE" >&2; exit 1; }
   state before-wide

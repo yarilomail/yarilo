@@ -16,6 +16,7 @@ LABEL="${1:?label}"
 OUT="${2:?output directory}"
 NS="${YARILO_NS:-yarilo-sb}"
 KCFG="${KUBECONFIG:-$HOME/.kube/config}"
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/session.sh"
 STREAM_POD="${YARILO_PUSH_POD:-}"
 CANDIDATES="${YARILO_PUSH_USERS:-u1@d00001.test u51@d00002.test u101@d00003.test u2@d00001.test u52@d00002.test u102@d00003.test}"
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../sandbox/creds.sh"
@@ -56,8 +57,8 @@ pin() {
   at=$(kube exec "$1" -- yarctl -O json director map --user "$2" 2>/dev/null |
     sed -n 's/.*"backend": *"\([^":]*\).*/\1/p' || true)
   if [ -z "$at" ]; then
-    kube exec yarilo-backend-0 -c yarilo-imap -- sh -c \
-      "printf 'a LOGIN $2 $PASS\r\nb LOGOUT\r\n' | nc -w 15 yarilo-imap-login 143" >> "$LOG" 2>&1 || true
+    YARILO_NS="$NS" stand_session yarilo-backend-0 yarilo-imap yarilo-imap-login 143 60 \
+      "a LOGIN $2 $PASS\r\nb LOGOUT\r\n" >> "$LOG" 2>&1 || true
     at=$(kube exec "$1" -- yarctl -O json director map --user "$2" 2>/dev/null |
       sed -n 's/.*"backend": *"\([^":]*\).*/\1/p' || true)
   fi

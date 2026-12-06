@@ -49,8 +49,10 @@ verdict() { # <name> pass|fail <detail>
   [ "$2" = pass ] || { v=FAIL; failed=1; }
   printf '%s %s: %s\n' "$v" "$1" "$3" | tee -a "$RESULT"
 }
+# The client's side stays open until the last command is answered
+# (docs-internal#390).
 imap_session() {
-  in_pod "printf '$1' | nc -w 15 yarilo-imap-login 143"
+  YARILO_NS="$NS" stand_session "$POD" "${CTR:-yarilo-imap}" yarilo-imap-login 143 120 "$1"
 }
 
 if [ "${CRYPT_CHECKS:-all}" = all ]; then
@@ -156,9 +158,8 @@ want_size="${1:-}" want_whole="${2:-}" s_off="${3:-}" s_len="${4:-}" want_slice=
 home=/var/mail/vhosts/d00002.test/u99@d00002.test/Maildir
 kube exec -i "$POD" -c yarilo-imap -- sh -c "mkdir -p $home/new && cat > $home/new/reference-window.$ARM" < "$VEC/$vec"
 resp="$OUT/reference-$ARM.imap"
-in_pod "
-  uid=\$(printf 'a LOGIN u99@d00002.test $PASSWORD\r\nb SELECT INBOX\r\nc UID SEARCH ALL\r\nd LOGOUT\r\n' | nc -w 15 yarilo-imap-login 143 | tr -d '\r' | sed -n 's/^\* SEARCH.* \([0-9][0-9]*\)\$/\1/p')
-  printf \"a LOGIN u99@d00002.test $PASSWORD\r\nb SELECT INBOX\r\nc UID FETCH \$uid (RFC822.SIZE BODY.PEEK[])\r\nd UID FETCH \$uid (BODY.PEEK[]<$s_off.$s_len>)\r\ne LOGOUT\r\n\" | nc -w 15 yarilo-imap-login 143" > "$resp"
+uid=$(imap_session "a LOGIN u99@d00002.test $PASSWORD\r\nb SELECT INBOX\r\nc UID SEARCH ALL\r\nd LOGOUT\r\n" | tr -d '\r' | sed -n 's/^\* SEARCH.* \([0-9][0-9]*\)$/\1/p')
+imap_session "a LOGIN u99@d00002.test $PASSWORD\r\nb SELECT INBOX\r\nc UID FETCH $uid (RFC822.SIZE BODY.PEEK[])\r\nd UID FETCH $uid (BODY.PEEK[]<$s_off.$s_len>)\r\ne LOGOUT\r\n" > "$resp"
 size=$(tr -d '\r' < "$resp" | sed -n 's/.*RFC822.SIZE \([0-9]*\).*/\1/p' | head -1)
 # The literal starts after "{n}" and its CRLF; the offset is GNU grep's.
 literal_at() { # <marker>

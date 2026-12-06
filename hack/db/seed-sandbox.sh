@@ -31,6 +31,9 @@ PLAIN_HASH=$(kubectl --kubeconfig="$KCFG" exec -n "$DB_NS" "$DB_POD" -- \
 
 echo "Ensuring quota_clone mapped table (quota) exists ..."
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# The client's side of a delivery stays open until the server closes after
+# QUIT (docs-internal#390).
+. "$SCRIPT_DIR/../stand/session.sh"
 QUOTA_OUT=$(mysql_do < "$SCRIPT_DIR/quota-mapped.sql" 2>&1) || {
   echo "$QUOTA_OUT" >&2
   echo "seed: the quota table step failed" >&2
@@ -256,7 +259,7 @@ deliver_filler() {
     printf 'Subject: over-quota filler %s\r\nFrom: <seed@test.invalid>\r\nTo: <%s>\r\n\r\n' "$1" "$OVER_USER"
     awk -v n="$lines" 'BEGIN { for (i = 0; i < n; i++) printf "%s\r\n", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" }'
     printf '.\r\nQUIT\r\n'
-  } | kube exec -i "$BACKEND_POD" -c yarilo-imap -- nc -w 10 "$LMTP_HOST" "$LMTP_PORT" 2>&1
+  } | stand_session "$BACKEND_POD" yarilo-imap "$LMTP_HOST" "$LMTP_PORT" 120 - '' 2>&1
 }
 
 # usage_bytes prints the storage usage as a number, or fails with what yarctl

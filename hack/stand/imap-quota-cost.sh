@@ -29,6 +29,7 @@ FROM_USER="u149@d00003.test"
 WIDE="quota-wide@d00003.test"
 SMALL="quota-small@d00003.test"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/session.sh"
 # shellcheck source=../sandbox/creds.sh
 . "$HERE/../sandbox/creds.sh"
 mkdir -p "$OUT"
@@ -59,8 +60,10 @@ counters() {
     END { printf "%d %.6f %d %.6f %d %d %d\n", an, as, qn, qs, rs, rc, seen }'
 }
 
+# The conversation on stdin; the client's side stays open until its last
+# command is answered (docs-internal#390).
 imap() {
-  k -n "$NS" exec -i yarilo-backend-0 -c yarilo-imap -- nc -w 60 yarilo-imap-login 143 | tr -d '\r'
+  YARILO_NS="$NS" stand_session yarilo-backend-0 yarilo-imap yarilo-imap-login 143 300 - | tr -d '\r'
 }
 
 cleanup() {
