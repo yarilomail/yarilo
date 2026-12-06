@@ -2,6 +2,7 @@ package mailops
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -38,6 +39,8 @@ func (o *Ops) DeleteFolder(box mailbox.Box, acl FolderACL, rel, name string) err
 	f, ferr := mailbox.Counting(box).Folder(rel, 0)
 	if ferr != nil {
 		slog.Warn(o.cfg.Protocol+": folder identity before delete", "folder", name, "err", ferr)
+	} else if err := o.emptyFolder(box, f, rel); err != nil {
+		return err
 	}
 	if err := box.Delete(rel); err != nil {
 		return err
@@ -139,4 +142,40 @@ func (o *Ops) ftsDropFolder(f *mailbox.Folder) {
 			slog.Warn(o.cfg.Protocol+": fts drop folder failed", "user", user, "folder", mbox.Name, "err", err)
 		}
 	}()
+}
+
+// deleteBatch is how many messages one removal of a folder's mail takes: one
+// hold each, so a large folder does not hold its lock for its whole length.
+var deleteBatch = 500
+
+// emptyFolder removes every message of f the way a message is removed
+// (ExpungeMarked), in batches, before the folder itself goes: the body, its
+// reference in a shared storage file, the quota, the full-text index and the
+// events, all as for an expunge (#2838). A message it cannot remove keeps
+// the folder: deleting it would leave that body on disk for good.
+func (o *Ops) emptyFolder(box mailbox.Box, f *mailbox.Folder, rel string) error {
+	for {
+		msgs, err := box.Messages(f.ID, mailbox.SeqSet{})
+		if err != nil {
+			return fmt.Errorf("mailops: delete %s: read its messages: %w", rel, err)
+		}
+		if len(msgs) == 0 {
+			return nil
+		}
+		removedAny := false
+		for start := 0; start < len(msgs); start += deleteBatch {
+			batch := msgs[start:min(start+deleteBatch, len(msgs))]
+			removed, failed, err := o.ExpungeMarked(box, f, rel, batch)
+			if err != nil {
+				return fmt.Errorf("mailops: delete %s: remove its messages: %w", rel, err)
+			}
+			if failed > 0 {
+				return fmt.Errorf("mailops: delete %s: %d of its messages could not be removed, so the folder stays", rel, failed)
+			}
+			removedAny = removedAny || len(removed) > 0
+		}
+		if !removedAny {
+			return fmt.Errorf("mailops: delete %s: its messages are not being removed, so the folder stays", rel)
+		}
+	}
 }

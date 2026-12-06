@@ -108,12 +108,16 @@ smoke_sealed() {
 # smoke_purge compacts the mdbox accounts' storage files: an expunged or
 # rewritten record stays in its m.N file, sealed bytes and all, until a purge,
 # and the disk check reads files. The other storage types answer that they
-# are not mdbox, which is fine.
+# are not mdbox, which is fine: their answer, and kubectl's line about the
+# exit code that comes with it, are left out of the output.
 smoke_purge() {
-  local u
+  local u out
   for u in $SMOKE_USERS; do
-    smoke_kube exec yarilo-backend-0 -c yarilo-backend-api -- yarctl backend mdbox purge "$u" 2>&1 |
-      grep -v -i "not.*mdbox" | sed "s/^/$u purge: /" || true
+    out=$(smoke_kube exec yarilo-backend-0 -c yarilo-backend-api -- yarctl backend mdbox purge "$u" 2>&1) || true
+    if printf '%s\n' "$out" | grep -q -i "not.*mdbox"; then
+      continue
+    fi
+    printf '%s\n' "$out" | sed "s/^/$u purge: /"
   done
 }
 

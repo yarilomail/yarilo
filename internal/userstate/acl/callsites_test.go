@@ -21,7 +21,7 @@ func TestEveryACLStoreKeepsTheKeyCopiesOrOnlyReads(t *testing.T) {
 		"internal/imap/dispatch.go:openHandle":                     true,
 		"internal/backendapi/acl.go:openACLStore":                  true,
 		"internal/backendapi/folder_write.go:materialiseFolderACL": true,
-		"internal/backendapi/folder_write.go:dropFolderACL":        true,
+		"internal/backendapi/folder_write.go:handleFolderDelete":   true,
 		"internal/backendapi/folder_write.go:renameFolderACL":      true,
 		"internal/jmap/store.go:open":                              true,
 	}
