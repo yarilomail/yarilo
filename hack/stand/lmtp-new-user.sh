@@ -42,7 +42,8 @@ flush_cache() {
     awk 'match($0, /"cache":\{[^}]*"driver":"redis"[^}]*\}/) { c = substr($0, RSTART, RLENGTH); if (match(c, /"key_prefix":"[^"]*"/)) print substr(c, RSTART + 14, RLENGTH - 15) }')
   [ -n "$prefix" ] || return 0
   for p in $(k -n "$REDIS_NS" get pods -o name | cut -d/ -f2); do
-    k -n "$REDIS_NS" exec "$p" -c valkey -- sh -c 'REDISCLI_AUTH=$VALKEY_PROBE_PASSWORD valkey-cli --no-auth-warning ROLE' 2>/dev/null | head -1 | grep -qx master || continue
+    role=$(k -n "$REDIS_NS" exec "$p" -c valkey -- sh -c 'REDISCLI_AUTH=$VALKEY_PROBE_PASSWORD valkey-cli --no-auth-warning ROLE' 2>/dev/null) || continue
+    [ "$(sed -n 1p <<< "$role")" = master ] || continue
     k -n "$REDIS_NS" exec "$p" -c valkey -- sh -c "REDISCLI_AUTH=\$VALKEY_PROBE_PASSWORD valkey-cli --no-auth-warning EVAL \"for _, k in ipairs(redis.call('KEYS', ARGV[1])) do redis.call('DEL', k) end; return redis.call('ZREM', ARGV[2], ARGV[3])\" 0 '${prefix}*${USER_NEW}' '${prefix}users' '$USER_NEW'" >/dev/null 2>&1 || true
   done
 }

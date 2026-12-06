@@ -409,7 +409,7 @@ jmap_send() {
   resp=$(jmap_post "$login" "$pass" "{$using,\"methodCalls\":[[\"Email/set\",{\"accountId\":\"$acct\",\"create\":{\"d\":{\"mailboxIds\":{\"$inbox\":true},\"keywords\":{\"\$draft\":true},\"from\":[{\"email\":\"$from\"}],\"to\":[{\"email\":\"$to\"}],\"bcc\":[{\"email\":\"$bcc\"}],\"subject\":\"$marker\",\"textBody\":[{\"partId\":\"1\",\"type\":\"text/plain\"}],\"bodyValues\":{\"1\":{\"value\":\"cross-mailbox check\"}}}}},\"e\"],[\"EmailSubmission/set\",{\"accountId\":\"$acct\",\"create\":{\"s\":{\"identityId\":\"$ident\",\"emailId\":\"#d\"}},\"onSuccessDestroyEmail\":[\"#s\"]},\"s\"]]}" || true)
   echo "$resp" > "$OUT/cross/$marker.jmap"
   draft=$(printf '%s' "$resp" | sed -n 's/.*"created":{"d":{[^}]*"id":"\([^"]*\)".*/\1/p')
-  if printf '%s' "$resp" | grep -q '"undoStatus":"final"' && printf '%s' "$resp" | grep -q "\"destroyed\":\[\"$draft\"\]"; then
+  if grep -q '"undoStatus":"final"' <<< "$resp" && grep -q "\"destroyed\":\[\"$draft\"\]" <<< "$resp"; then
     return 0
   fi
   [ -z "$draft" ] || jmap_post "$login" "$pass" "{$using,\"methodCalls\":[[\"Email/set\",{\"accountId\":\"$acct\",\"destroy\":[\"$draft\"]},\"x\"]]}" > /dev/null || true
@@ -423,7 +423,7 @@ delivered() {
   while :; do
     out=$(imap_session "a LOGIN $user $PASSWORD\r\nb SELECT INBOX\r\nc UID SEARCH RETURN (SAVE ALL) HEADER SUBJECT $marker\r\nd UID SEARCH RETURN (COUNT) HEADER SUBJECT $marker HEADER BCC \"\"\r\ne UID STORE \$ +FLAGS.SILENT (\\\\Deleted)\r\nf UID EXPUNGE \$\r\ng LOGOUT\r\n")
     echo "$out" >> "$OUT/cross/$marker.imap"
-    if echo "$out" | grep -q '^\* ESEARCH (TAG "c") UID ALL'; then
+    if grep -q '^\* ESEARCH (TAG "c") UID ALL' <<< "$out"; then
       echo "$out" | sed -n 's/^\* ESEARCH (TAG "d") UID COUNT \([0-9]*\).*/\1/p'
       return 0
     fi

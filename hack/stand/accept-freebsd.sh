@@ -330,7 +330,7 @@ master_env() {
 }
 menv=$(master_env)
 case "$menv" in *UNREADABLE*) echo "accept-freebsd: master_environment in $CONF is neither a block nor a one-line map" >&2; exit 2 ;; esac
-want_gmp=$(printf '%s\n' "$menv" | sed -n 's/^GOMAXPROCS=//p' | head -1)
+want_gmp=$(sed -n 's/^GOMAXPROCS=//p' <<< "$menv" | sed -n 1p)
 # Unset in master_environment, the supervisor gives the default, 2.
 gmp_from="master_environment"
 [ -z "$want_gmp" ] && { want_gmp=2; gmp_from="the default"; }
@@ -535,7 +535,8 @@ awk '/^[^[:space:]#]/ { in_master = ($0 ~ /^master:/) }
   in_master && /master_components:.*\[/ { gsub(/, *fts *,/, ","); gsub(/\[ *fts *, */, "["); gsub(/, *fts *\]/, "]") }
   in_master && /^[[:space:]]+- *fts[[:space:]]*$/ { next }
   { print }' "$CONF" > "$CONF.nofts" && cat "$CONF.nofts" > "$CONF" && rm -f "$CONF.nofts"
-grep -A30 '^master:' "$CONF" | grep -qw fts && verdict "fts out of master_components" fail "fts still listed" ||
+master_conf=$(grep -A30 '^master:' "$CONF" || true)
+grep -qw fts <<< "$master_conf" && verdict "fts out of master_components" fail "fts still listed" ||
   verdict "fts out of master_components" ok "fts removed"
 service yarilo restart > /dev/null 2>&1 || true
 sleep 5

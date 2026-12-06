@@ -2,10 +2,12 @@ package stand
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A conversation piped into nc closes the client's side once it is written,
@@ -59,5 +61,72 @@ func TestNoStandScriptClosesItsSideBeforeTheAnswer(t *testing.T) {
 				t.Errorf("%s:%d closes its side as soon as the conversation is written: %s", f, i+1, l)
 			}
 		}
+	}
+}
+
+// stubServer stands in for kubectl exec … nc: it answers with STUB_LINES
+// FETCH lines, the tagged answer to LOGOUT and more than a pipe holds after
+// it, and then holds the connection until the client closes its side.
+const stubServer = `#!/usr/bin/env bash
+# A background job's stdin is /dev/null unless the descriptor is kept first.
+exec 3<&0
+cat <&3 > "$STUB_DIR/in" &
+reader=$!
+printf '* OK ready\r\na OK logged in\r\n'
+i=1
+while [ "$i" -le "$STUB_LINES" ]; do
+  printf '* %d FETCH (UID %d BODY[HEADER.FIELDS ("SUBJECT")] {14}\r\nSubject: x %d\r\n\r\n)\r\n' "$i" "$i" "$i"
+  i=$((i + 1))
+done
+printf 'c OK UID FETCH completed\r\n* BYE Logging out\r\nz OK LOGOUT completed\r\n* one more line after the tag\r\n'
+# More after the tag than a pipe holds: a reader that leaves at the match
+# then kills the writer of the rest, which pipefail reports.
+i=1
+while [ "$i" -le 4000 ]; do
+  printf '* trailing line %d after the tag, long enough to fill a pipe\r\n' "$i"
+  i=$((i + 1))
+done
+wait "$reader"
+printf '* closed after the client\r\n'
+`
+
+// stand_session finds the tagged answer to the last command in a reply of
+// more than 20,000 lines where it is not the last line, under the caller's
+// pipefail, closes the client's side at once and returns the whole reply. A
+// pipe into grep -q there read as no match under pipefail and left the
+// session waiting out its limit (docs-internal#391).
+func TestTheSessionHelperFindsTheAnswerInALongReply(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(stubServer), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := `set -Eeuo pipefail
+. ./session.sh
+stand_session pod ctr host 143 30 'a LOGIN u p\r\nb EXAMINE INBOX\r\nc UID FETCH 1:* (UID)\r\nz LOGOUT\r\n'`
+	cmd := exec.Command("bash", "-c", script)
+	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "STUB_DIR="+dir, "STUB_LINES=22000")
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	start := time.Now()
+	out, err := cmd.Output()
+	took := time.Since(start)
+	if err != nil {
+		t.Fatalf("stand_session: %v: %s", err, stderr.String())
+	}
+	if strings.Contains(stderr.String(), "no answer") || took > 15*time.Second {
+		t.Fatalf("the tagged answer was not found: waited %v for a 30 s limit; %s", took, stderr.String())
+	}
+	lines := strings.Count(string(out), "\n")
+	for _, want := range []string{"c OK UID FETCH completed", "z OK LOGOUT completed", "* one more line after the tag", "* closed after the client"} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("the reply (%d lines) lacks %q", lines, want)
+		}
+	}
+	if lines < 4*22000 {
+		t.Errorf("the reply has %d lines, want the whole answer", lines)
+	}
+	sent, err := os.ReadFile(filepath.Join(dir, "in"))
+	if err != nil || !strings.Contains(string(sent), "z LOGOUT\r\n") {
+		t.Errorf("the conversation the server got: %q, %v", sent, err)
 	}
 }

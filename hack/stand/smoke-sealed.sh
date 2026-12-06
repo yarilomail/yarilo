@@ -96,14 +96,17 @@ smoke_unreadable() {
     out=$(smoke_imap "$user" "b EXAMINE \"$f\"\r\nc UID FETCH 1:* (UID BODY.PEEK[HEADER.FIELDS (SUBJECT)])\r\n" 2>"$errf")
     end=$(date -u +%FT%T.%3NZ)
     cat "$errf" >&2
-    if ! printf '%s\n' "$out" | grep -qE '^c (OK|NO|BAD) '; then
+    # A here-string, not a pipe: grep -q leaves at the match and the writer
+    # of a long answer dies of SIGPIPE, which pipefail reads as no tagged
+    # answer (docs-internal#391).
+    if ! grep -qE '^c (OK|NO|BAD) ' <<< "$out"; then
       echo "smoke-sealed: $user $f: the FETCH did not finish ($start to $end); the answer is not counted" >&2
       smoke_evidence "$user" "$f" "$out" "$(cat "$errf")" "$start" "$end"
       rm -f "$errf"
       return 1
     fi
     # The server's own reason, for whoever reports this (#2836).
-    printf '%s\n' "$out" | grep -E '^c NO ' | head -1 >> "${SMOKE_REASON_FILE:-/dev/null}"
+    grep -E '^c NO ' <<< "$out" | sed -n 1p >> "${SMOKE_REASON_FILE:-/dev/null}"
     printf '%s\n' "$out" |
       awk -v f="$f" '/^\* [0-9]+ FETCH \(/ && !/BODY\[/ { if (match($0, /UID [0-9]+/)) print f, substr($0, RSTART + 4, RLENGTH - 4) }'
   done
@@ -157,7 +160,7 @@ smoke_purge() {
   local u out
   for u in $SMOKE_USERS; do
     out=$(smoke_kube exec yarilo-backend-0 -c yarilo-backend-api -- yarctl backend mdbox purge "$u" 2>&1) || true
-    if printf '%s\n' "$out" | grep -q -i "not.*mdbox"; then
+    if grep -q -i "not.*mdbox" <<< "$out"; then
       continue
     fi
     printf '%s\n' "$out" | sed "s/^/$u purge: /"

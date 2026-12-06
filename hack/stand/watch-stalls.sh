@@ -17,7 +17,7 @@ kube() { kubectl --kubeconfig="$KCFG" -n "$NS" "$@"; }
 mkdir -p "$OUT"
 
 while kube get job imaptest >/dev/null 2>&1; do
-  if kube get job imaptest -o jsonpath='{.status.conditions[*].type}' 2>/dev/null | grep -qE 'Complete|Failed'; then
+  if cond=$(kube get job imaptest -o jsonpath='{.status.conditions[*].type}' 2>/dev/null) && grep -qE 'Complete|Failed' <<< "$cond"; then
     exit 0
   fi
   stalls=$(kube logs job/imaptest 2>/dev/null | grep -c 'stalled for' || true)
