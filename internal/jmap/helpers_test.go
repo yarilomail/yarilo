@@ -52,6 +52,12 @@ func storedServerWithMessageAt(t testing.TB, raw string, ceiling uint32) (*Serve
 // seedMessage delivers raw into the user's INBOX as uid 1, flagged \Seen.
 func seedMessage(t testing.TB, info *mailbox.UserInfo, locker *testLocker, raw string) [16]byte {
 	t.Helper()
+	return seedMessageAs(t, info, locker, raw, 1)
+}
+
+// seedMessageAs is seedMessage as uid.
+func seedMessageAs(t testing.TB, info *mailbox.UserInfo, locker *testLocker, raw string, uid uint32) [16]byte {
+	t.Helper()
 	mb := maildir.New()
 	box := mb.OpenUser(info)
 	t.Cleanup(func() { box.Close() }) //nolint:errcheck
@@ -63,7 +69,7 @@ func seedMessage(t testing.TB, info *mailbox.UserInfo, locker *testLocker, raw s
 	ui := idx.OpenUser(info)
 
 	flags := []string{`\Seen`}
-	name, vsize, guid, err := box.Save("INBOX", strings.NewReader(raw), 1, int64(len(raw)), flags, nil, [16]byte{})
+	name, vsize, guid, err := box.Save("INBOX", strings.NewReader(raw), uid, int64(len(raw)), flags, nil, [16]byte{})
 	if err != nil {
 		t.Fatalf("save: %v", err)
 	}
@@ -74,7 +80,7 @@ func seedMessage(t testing.TB, info *mailbox.UserInfo, locker *testLocker, raw s
 	// A real delivery stamps InternalDate; without it the date filters would be
 	// tested against the zero time, which is before every plausible bound.
 	meta := &mailbox.MessageMeta{
-		UID: 1, Size: uint32(len(raw)), VSize: vsize, Flags: flags, GUID: guid,
+		UID: uid, Size: uint32(len(raw)), VSize: vsize, Flags: flags, GUID: guid,
 		InternalDate: time.Now(),
 	}
 	if err := mailboxbase.NameSaved(box, "INBOX", name, meta); err != nil {
@@ -133,4 +139,21 @@ func writeFlagBatch(box mailbox.Box, folderID uint64, batch map[uint32]mailbox.F
 		return nil, cerr
 	}
 	return out.Flags, nil
+}
+
+// goneMailFiles removes the message files: the message is not there any more.
+func goneMailFiles(t *testing.T, home string) {
+	t.Helper()
+	err := filepath.WalkDir(home, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		if strings.Contains(path, "/cur/") || strings.Contains(path, "/new/") {
+			return os.Remove(path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("remove mail files: %v", err)
+	}
 }

@@ -46,3 +46,11 @@ var metricConcurrencyRefused = promauto.NewCounterVec(prometheus.CounterOpts{
 	Name: "jmap_concurrency_refused_total",
 	Help: "Requests refused because the user had the limit of them in progress, by limit: maxConcurrentRequests or maxConcurrentUpload.",
 }, []string{"limit"})
+
+// metricUnreadable counts messages a method answered as not found because it
+// could not read them: reason=unreadable is a message that is there, gone one
+// the store no longer holds.
+var metricUnreadable = promauto.NewCounterVec(prometheus.CounterOpts{
+	Name: "jmap_unreadable_messages_total",
+	Help: "Messages a JMAP method could not read and answered as not found, by method and reason (unreadable: there and not read; gone: no longer in the store).",
+}, []string{"method", "reason"})
