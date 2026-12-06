@@ -48,16 +48,54 @@ smoke_folders() {
     awk '/^\* LIST / { n = $NF; if (n ~ /^".*"$/) n = substr(n, 2, length(n) - 2); print n }'
 }
 
+# SMOKE_EVIDENCE is the directory a cut FETCH leaves its evidence in; the
+# callers set it under their output. Unset, a new directory under /tmp.
+# SMOKE_EVIDENCE_SINCE is how far back the pods' logs go.
+SMOKE_EVIDENCE_SINCE="${SMOKE_EVIDENCE_SINCE:-10m}"
+
+# smoke_evidence keeps what explains a FETCH that had no tagged answer,
+# before the caller exits and anyone restarts a pod (docs-internal#389): the
+# raw answer with its start and end, kubectl's own output, the pods with
+# their age and restarts, the namespace's events, and the last minutes of
+# the logs of every backend, director and imap-login container, with the
+# container before a restart where there was one.
+smoke_evidence() {
+  local user="$1" folder="$2" raw="$3" err="$4" start="$5" end="$6" dir p c
+  dir="${SMOKE_EVIDENCE:-$(mktemp -d /tmp/smoke-evidence.XXXXXX)}/$(date -u +%Y%m%dT%H%M%SZ)-$user-$(printf '%s' "$folder" | tr '/ ' '__')"
+  mkdir -p "$dir/logs"
+  printf 'user=%s folder=%s start=%s end=%s\n' "$user" "$folder" "$start" "$end" > "$dir/fetch-times.txt"
+  printf '%s\n' "$raw" > "$dir/fetch-raw.txt"
+  printf '%s' "$err" > "$dir/fetch-stderr.txt"
+  smoke_kube get pods -o wide > "$dir/pods.txt" 2>&1
+  smoke_kube get events --sort-by=.lastTimestamp > "$dir/events.txt" 2>&1
+  for p in $(smoke_kube get pods -o name 2>/dev/null | grep -E '^pod/yarilo-(backend|director|imap-login)'); do
+    for c in $(smoke_kube get "$p" -o jsonpath='{.spec.containers[*].name}' 2>/dev/null); do
+      smoke_kube logs "$p" -c "$c" --since="$SMOKE_EVIDENCE_SINCE" > "$dir/logs/${p#pod/}.$c.log" 2>&1
+      # A container that restarted: the one before it, where the failure is.
+      smoke_kube logs "$p" -c "$c" --previous > "$dir/logs/${p#pod/}.$c.previous.log" 2>/dev/null ||
+        rm -f "$dir/logs/${p#pod/}.$c.previous.log"
+    done
+  done
+  echo "smoke-sealed: the cut FETCH's answer, the pods, the events and their logs are in $dir" >&2
+}
+
 # smoke_unreadable prints "<folder> <uid>" for each message of user's, in
 # every folder, that the server answers a header FETCH for without the
 # header. EXAMINE: no flag changes. A folder whose FETCH has no tagged answer
-# fails the call: a cut reply never reads as "nothing unreadable".
+# fails the call, with its evidence kept: a cut reply never reads as "nothing
+# unreadable".
 smoke_unreadable() {
-  local user="$1" f out
+  local user="$1" f out errf start end
+  errf=$(mktemp)
   for f in $(smoke_folders "$user"); do
-    out=$(smoke_imap "$user" "b EXAMINE \"$f\"\r\nc UID FETCH 1:* (UID BODY.PEEK[HEADER.FIELDS (SUBJECT)])\r\n")
+    start=$(date -u +%FT%T.%3NZ)
+    out=$(smoke_imap "$user" "b EXAMINE \"$f\"\r\nc UID FETCH 1:* (UID BODY.PEEK[HEADER.FIELDS (SUBJECT)])\r\n" 2>"$errf")
+    end=$(date -u +%FT%T.%3NZ)
+    cat "$errf" >&2
     if ! printf '%s\n' "$out" | grep -qE '^c (OK|NO|BAD) '; then
-      echo "smoke-sealed: $user $f: the FETCH did not finish; the answer is not counted" >&2
+      echo "smoke-sealed: $user $f: the FETCH did not finish ($start to $end); the answer is not counted" >&2
+      smoke_evidence "$user" "$f" "$out" "$(cat "$errf")" "$start" "$end"
+      rm -f "$errf"
       return 1
     fi
     # The server's own reason, for whoever reports this (#2836).
@@ -65,6 +103,7 @@ smoke_unreadable() {
     printf '%s\n' "$out" |
       awk -v f="$f" '/^\* [0-9]+ FETCH \(/ && !/BODY\[/ { if (match($0, /UID [0-9]+/)) print f, substr($0, RSTART + 4, RLENGTH - 4) }'
   done
+  rm -f "$errf"
 }
 
 # smoke_check prints "<user> <count> <the server's first NO line>" per account
