@@ -62,3 +62,49 @@ func TestDestroyingAMailboxReleasesItsMdboxRecords(t *testing.T) {
 		t.Fatalf("purge after destroying a mailbox of 3: %+v", stats)
 	}
 }
+
+// A mailbox that mail keeps reaching while it is destroyed is not destroyed:
+// mailboxHasEmail, and it stays (#2838).
+func TestDestroyingAMailboxMailKeepsReachingIsRefused(t *testing.T) {
+	home := t.TempDir()
+	info := &mailbox.UserInfo{Username: testUser, Home: home, Separator: "/"}
+	locker := &testLocker{}
+	store := mdbox.New().OpenUser(info)
+	if err := store.Init(); err != nil {
+		t.Fatal(err)
+	}
+	box := mailboxbase.Open(store, file.New(file.WithLocker(locker)).OpenUser(info))
+	t.Cleanup(box.Close)
+	o := mailops.New(mailops.Config{Protocol: "test", Locker: locker}, box, info)
+	if err := o.CreateFolder(box, "Busy", "Busy"); err != nil {
+		t.Fatal(err)
+	}
+	mailops.PauseDeleteForTest(func(string) {
+		body := "Subject: more\r\n\r\nmore\r\n"
+		if _, err := o.Save(box, "Busy", nil, mailops.SaveRequest{Body: strings.NewReader(body), Size: int64(len(body))}); err != nil {
+			t.Errorf("save during the destroy: %v", err)
+		}
+	})
+	t.Cleanup(func() { mailops.PauseDeleteForTest(nil) })
+
+	s := New(Options{
+		Trust:  ResolveTrust(false, true, []*net.IPNet{mustCIDR(t, "192.0.2.0/24")}),
+		Limits: testLimits(),
+		Storage: &Storage{
+			Mailbox:     mdbox.New(),
+			Index:       file.New(file.WithLocker(locker)),
+			ResolveUser: func(string) (*mailbox.UserInfo, error) { return info, nil },
+			Locker:      locker,
+		},
+	})
+	id := mailboxIDs(t, s)["Busy"]
+	out := mailboxSetCall(t, s, fmt.Sprintf(`{"accountId":%q,"destroy":[%q],"onDestroyRemoveEmails":true}`, testAccount, id))
+	nd, _ := out["notDestroyed"].(map[string]any)
+	e, _ := nd[id].(map[string]any)
+	if e["type"] != "mailboxHasEmail" {
+		t.Fatalf("destroy of a mailbox mail keeps reaching: %v, want notDestroyed mailboxHasEmail", out)
+	}
+	if ok, _ := store.FolderExists("Busy"); !ok {
+		t.Fatal("the mailbox went with mail in it")
+	}
+}

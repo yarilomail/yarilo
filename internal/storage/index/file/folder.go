@@ -4030,7 +4030,7 @@ var purgeAfterRenameSeam func() error
 // the journal, and no record: a delivery, a uid allocation, a recent claim.
 func headerOnlySite(site string) bool {
 	switch site {
-	case lockSiteAppend, lockSiteAllocateUid, lockSiteClaimRecent, lockSiteRefresh, lockSiteGUIDAppend:
+	case lockSiteAppend, lockSiteAllocateUid, lockSiteClaimRecent, lockSiteRefresh, lockSiteGUIDAppend, lockSiteDeleteFolder:
 		return true
 	}
 	return false

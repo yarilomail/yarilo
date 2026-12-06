@@ -111,3 +111,40 @@ func TestTheAPIDeleteRemovesTheFoldersMail(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// A folder that mail keeps reaching while the API deletes it answers 409,
+// and stays (#2838).
+func TestTheAPIDeleteOfAFolderMailKeepsReachingIsAConflict(t *testing.T) {
+	root := t.TempDir()
+	resolver := &mailbox.Resolver{Root: root, HomeTemplate: "%d/%n"}
+	const user = "alice@example.com"
+	info, _ := resolver.UserInfo(user, "")
+	store := mdbox.New().OpenUser(info)
+	if err := store.Init(); err != nil {
+		t.Fatal(err)
+	}
+	box := mailboxbase.Open(store, file.New().OpenUser(info))
+	t.Cleanup(box.Close)
+	o := mailops.New(mailops.Config{Protocol: "test"}, box, info)
+	if err := o.CreateFolder(box, "Busy", "Busy"); err != nil {
+		t.Fatal(err)
+	}
+	mailops.PauseDeleteForTest(func(string) {
+		body := "Subject: more\r\n\r\nmore\r\n"
+		if _, err := o.Save(box, "Busy", nil, mailops.SaveRequest{Body: strings.NewReader(body), Size: int64(len(body))}); err != nil {
+			t.Errorf("save during the delete: %v", err)
+		}
+	})
+	t.Cleanup(func() { mailops.PauseDeleteForTest(nil) })
+
+	s := New(Options{Mailbox: mdbox.New(), Index: file.New(), Resolver: resolver,
+		Namespaces: []config.NamespaceConfig{{Type: "personal", Prefix: "", Separator: "/", List: "yes", Inbox: true}}})
+	ts := httptest.NewServer(s.Handler())
+	t.Cleanup(ts.Close)
+	if status, body := doJSON(t, ts, http.MethodPost, "/api/backend/folder/delete", "", map[string]any{"user": user, "folder": "Busy"}); status != http.StatusConflict {
+		t.Fatalf("delete of a folder mail keeps reaching: %d %s, want 409", status, body)
+	}
+	if ok, _ := store.FolderExists("Busy"); !ok {
+		t.Fatal("the folder went with mail in it")
+	}
+}

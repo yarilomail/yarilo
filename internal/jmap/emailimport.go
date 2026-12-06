@@ -173,6 +173,10 @@ func (h *userHandle) storeEmail(raw []byte, targets []importTarget, flags, custo
 		switch {
 		case errors.As(err, &refused):
 			return nil, &jmapcore.SetError{Type: jmapcore.SetErrOverQuota, Description: refused.Error()}
+		case errors.Is(err, mailbox.ErrFolderGone):
+			// The mailbox was destroyed while the Email was being saved: it
+			// names a mailbox that is not there (#2838).
+			return nil, &jmapcore.SetError{Type: jmapcore.SetErrInvalidProps, Properties: []string{"mailboxIds"}}
 		case err != nil:
 			return nil, &jmapcore.SetError{Type: jmapcore.SetErrForbidden, Description: err.Error()}
 		}

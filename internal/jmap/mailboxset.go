@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailboxcreate"
+	"github.com/yarilomail/yarilo/v2/internal/storage/mailops"
 	"github.com/yarilomail/yarilo/v2/pkg/jmapcore"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
@@ -308,6 +309,12 @@ func (s *Server) mailboxDestroy(h *userHandle, id, sep string, removeEmails bool
 		}
 	}
 	if err := h.ops.DeleteFolder(h.mbox, h.acl, t.name, t.name); err != nil {
+		var busy *mailops.FolderBusyError
+		if errors.As(err, &busy) {
+			// Mail kept arriving while it was being destroyed: it still has
+			// Email, and a later destroy may succeed (#2838).
+			return &jmapcore.SetError{Type: jmapcore.SetErrMailboxHasEmail, Description: "new mail kept arriving while the mailbox was being destroyed, try again"}
+		}
 		return &jmapcore.SetError{Type: jmapcore.SetErrForbidden, Description: err.Error()}
 	}
 	h.folders.forget(t.folder.GUID)

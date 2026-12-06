@@ -2,8 +2,10 @@ package mailops
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailboxcreate"
@@ -39,10 +41,10 @@ func (o *Ops) DeleteFolder(box mailbox.Box, acl FolderACL, rel, name string) err
 	f, ferr := mailbox.Counting(box).Folder(rel, 0)
 	if ferr != nil {
 		slog.Warn(o.cfg.Protocol+": folder identity before delete", "folder", name, "err", ferr)
-	} else if err := o.emptyFolder(box, f, rel); err != nil {
-		return err
-	}
-	if err := box.Delete(rel); err != nil {
+		if err := box.Delete(rel); err != nil {
+			return err
+		}
+	} else if err := o.emptyAndDelete(box, f, rel); err != nil {
 		return err
 	}
 	if ferr == nil {
@@ -148,34 +150,90 @@ func (o *Ops) ftsDropFolder(f *mailbox.Folder) {
 // hold each, so a large folder does not hold its lock for its whole length.
 var deleteBatch = 500
 
-// emptyFolder removes every message of f the way a message is removed
-// (ExpungeMarked), in batches, before the folder itself goes: the body, its
-// reference in a shared storage file, the quota, the full-text index and the
-// events, all as for an expunge (#2838). A message it cannot remove keeps
-// the folder: deleting it would leave that body on disk for good.
-func (o *Ops) emptyFolder(box mailbox.Box, f *mailbox.Folder, rel string) error {
-	for {
-		msgs, err := box.Messages(f.ID, mailbox.SeqSet{})
-		if err != nil {
-			return fmt.Errorf("mailops: delete %s: read its messages: %w", rel, err)
+// deleteRounds bounds how often a delete empties the folder again when mail
+// arrived after it looked: a folder that mail keeps reaching is refused, not
+// chased for ever (#2838).
+var deleteRounds = 5
+
+// FolderBusyError is a folder that still held mail after deleteRounds rounds
+// of emptying it: mail kept arriving while it was being deleted. The folder
+// stays, with whatever arrived last.
+type FolderBusyError struct {
+	Folder string
+	Rounds int
+}
+
+func (e *FolderBusyError) Error() string {
+	return fmt.Sprintf("mailops: delete %s: mail kept arriving while the folder was being deleted (%d rounds), so it stays; try again", e.Folder, e.Rounds)
+}
+
+// Unwrap makes errors.Is(err, mailbox.ErrFolderNotEmpty) hold.
+func (e *FolderBusyError) Unwrap() error { return mailbox.ErrFolderNotEmpty }
+
+// emptyDeleter is a box that removes a folder only while it holds no message
+// (mailboxbase.Box.DeleteEmpty).
+type emptyDeleter interface {
+	DeleteEmpty(f *mailbox.Folder, name string) error
+}
+
+// deletePause runs between a round's last listing of the folder and its
+// delete, for a test that saves into the folder there.
+var deletePause atomic.Pointer[func(folder string)]
+
+// PauseDeleteForTest makes DeleteFolder call f between a round's last listing
+// of the folder and the delete; nil stops it. Tests only.
+func PauseDeleteForTest(f func(folder string)) {
+	if f == nil {
+		deletePause.Store(nil)
+		return
+	}
+	deletePause.Store(&f)
+}
+
+// emptyAndDelete removes every message of f the way a message is removed
+// (ExpungeMarked), in batches, and then the folder, as the reference does:
+// the messages go, the delete looks again under the hold every save takes
+// and goes back for what arrived meanwhile (#2838). The body, its reference
+// in a shared storage file, the quota, the full-text index and the events
+// all go as for an expunge. A message it cannot remove keeps the folder:
+// deleting it would leave that body on disk for good.
+func (o *Ops) emptyAndDelete(box mailbox.Box, f *mailbox.Folder, rel string) error {
+	del, holds := box.(emptyDeleter)
+	for round := 1; ; round++ {
+		if err := o.removeMessages(box, f, rel); err != nil {
+			return err
 		}
-		if len(msgs) == 0 {
-			return nil
+		if p := deletePause.Load(); p != nil {
+			(*p)(rel)
 		}
-		removedAny := false
-		for start := 0; start < len(msgs); start += deleteBatch {
-			batch := msgs[start:min(start+deleteBatch, len(msgs))]
-			removed, failed, err := o.ExpungeMarked(box, f, rel, batch)
-			if err != nil {
-				return fmt.Errorf("mailops: delete %s: remove its messages: %w", rel, err)
-			}
-			if failed > 0 {
-				return fmt.Errorf("mailops: delete %s: %d of its messages could not be removed, so the folder stays", rel, failed)
-			}
-			removedAny = removedAny || len(removed) > 0
+		if !holds {
+			return box.Delete(rel)
 		}
-		if !removedAny {
-			return fmt.Errorf("mailops: delete %s: its messages are not being removed, so the folder stays", rel)
+		err := del.DeleteEmpty(f, rel)
+		if !errors.Is(err, mailbox.ErrFolderNotEmpty) {
+			return err
+		}
+		if round >= deleteRounds {
+			return &FolderBusyError{Folder: rel, Rounds: round}
 		}
 	}
+}
+
+// removeMessages expunges the messages one listing of f shows, in batches.
+func (o *Ops) removeMessages(box mailbox.Box, f *mailbox.Folder, rel string) error {
+	msgs, err := box.Messages(f.ID, mailbox.SeqSet{})
+	if err != nil {
+		return fmt.Errorf("mailops: delete %s: read its messages: %w", rel, err)
+	}
+	for start := 0; start < len(msgs); start += deleteBatch {
+		batch := msgs[start:min(start+deleteBatch, len(msgs))]
+		_, failed, err := o.ExpungeMarked(box, f, rel, batch)
+		if err != nil {
+			return fmt.Errorf("mailops: delete %s: remove its messages: %w", rel, err)
+		}
+		if failed > 0 {
+			return fmt.Errorf("mailops: delete %s: %d of its messages could not be removed, so the folder stays", rel, failed)
+		}
+	}
+	return nil
 }

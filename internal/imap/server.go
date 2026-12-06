@@ -1417,6 +1417,16 @@ func (s *session) Delete(name string) error {
 		s.Unselect() //nolint:errcheck // it only clears session state
 	}
 	if err := s.ops.DeleteFolder(h.mailbox(), h.folderACL(), rel, name); err != nil {
+		var busy *mailops.FolderBusyError
+		if errors.As(err, &busy) {
+			// Mail kept arriving while it was being deleted: the mailbox is
+			// in use, and a later DELETE may succeed (RFC 5530 INUSE).
+			return &imaplib.Error{
+				Type: imaplib.StatusResponseTypeNo,
+				Code: imaplib.ResponseCodeInUse,
+				Text: "New mail kept arriving while the mailbox was being deleted, try again",
+			}
+		}
 		return nameError(err)
 	}
 	// The command is answered first, then the session ends, as the reference
@@ -2301,6 +2311,11 @@ func (s *session) Append(name string, r imaplib.LiteralReader, opts *imaplib.App
 // appendError answers a refused or failed save. A short literal is the
 // client's fault unless its partial body could not be removed (#1129).
 func (s *session) appendError(err error) error {
+	// The mailbox was deleted while the message was being saved: it is not
+	// there, as for a name that never was (#2838).
+	if errors.Is(err, mailbox.ErrFolderGone) {
+		return tryCreate(err)
+	}
 	var refused *mailops.RefusedError
 	if errors.As(err, &refused) {
 		return s.quotaRefusal(refused)
@@ -3898,6 +3913,9 @@ func (s *session) Copy(numSet imaplib.NumSet, dest string) (*imaplib.CopyData, e
 			Body: bytes.NewReader(data), Size: int64(len(data)), Flags: m.Flags, Keywords: m.Keywords,
 			Received: m.InternalDate, GUID: m.GUID, QuotaChecked: true, Sealed: sealed,
 		})
+		if errors.Is(saveErr, mailbox.ErrFolderGone) {
+			return nil, tryCreate(saveErr)
+		}
 		if saveErr != nil {
 			return nil, fmt.Errorf("imap/copy: %w", saveErr)
 		}
@@ -4277,6 +4295,9 @@ func (s *session) Move(w *imapserver.MoveWriter, numSet imaplib.NumSet, dest str
 		Msgs: selected, Read: s.fetchSelected,
 	}
 	hits, err := s.ops.MoveIn(req)
+	if errors.Is(err, mailbox.ErrFolderGone) {
+		return tryCreate(err)
+	}
 	if err != nil {
 		return fmt.Errorf("imap/move: %w", err)
 	}
@@ -4416,7 +4437,7 @@ func (s *session) ensureFolderHandle(name string) (*nsHandle, string, *mailbox.F
 // CANNOT. Anything else the library reports as an internal server error.
 func tryCreate(err error) error {
 	switch {
-	case errors.Is(err, errFolderNotFound):
+	case errors.Is(err, errFolderNotFound), errors.Is(err, mailbox.ErrFolderGone):
 		return &imaplib.Error{
 			Type: imaplib.StatusResponseTypeNo,
 			Code: imaplib.ResponseCodeTryCreate,

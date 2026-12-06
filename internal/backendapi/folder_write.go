@@ -189,7 +189,13 @@ func (s *Server) handleFolderDelete(w http.ResponseWriter, r *http.Request) {
 	store := s.withKeyShares(nsopen.ACL(bundle.folderHome(), bundle.info, bundle.info.Username,
 		locks.Owner(bundle.info.Username, bundle.info.LockID()), adminACLPolicy, s.opts.Locker), bundle)
 	if err := ops.DeleteFolder(bundle.mbox, store, req.Folder, req.Folder); err != nil {
-		apiError(w, "delete: "+err.Error(), http.StatusInternalServerError)
+		status := http.StatusInternalServerError
+		var busy *mailops.FolderBusyError
+		if errors.As(err, &busy) {
+			// Mail kept arriving while it was being deleted (#2838).
+			status = http.StatusConflict
+		}
+		apiError(w, "delete: "+err.Error(), status)
 		return
 	}
 	apiJSON(w, map[string]string{"status": "ok"})
