@@ -68,6 +68,10 @@ const (
 	recAlias   = "A"
 	// recNext names a full conversation's continuation: N<TAB>full<TAB>next.
 	recNext = "N"
+	// recLeave takes a message out of its conversation: X<TAB>guid<TAB>thread.
+	// Written when the account's last copy of the message is expunged
+	// (#2839); a later G for the same message puts it back.
+	recLeave = "X"
 	// recGen heads a compacted file: C<TAB><generation><TAB><unix-seconds>.
 	//
 	// Compaction rewrites the log, so a position in the old file means nothing
@@ -120,6 +124,10 @@ type State struct {
 	aliasOf map[string]string
 	// next maps a full conversation to the one that continues it.
 	next map[string]string
+	// left holds the messages of the base under a pair that an X took out
+	// since, with the thread they left: the base still lists them. A message
+	// the log placed leaves byGUID instead (#2839).
+	left map[string]string
 }
 
 // Empty is the state of an account whose sidecar does not exist yet -- which
@@ -134,6 +142,7 @@ func Empty() *State {
 		size:      map[string]int{},
 		aliasOf:   map[string]string{},
 		next:      map[string]string{},
+		left:      map[string]string{},
 	}
 }
 
@@ -283,6 +292,9 @@ func (s *State) ThreadOfGUID(guid string) (string, bool) {
 
 func (s *State) threadOfGUID(guid string) (string, bool) {
 	id, ok := s.byGUID[guid]
+	if _, gone := s.left[guid]; gone && !ok {
+		return "", false
+	}
 	if !ok {
 		return s.fromBase(secGUID, guid)
 	}
@@ -429,6 +441,44 @@ func Append(path string, s *State, p Placement) error {
 	return nil
 }
 
+// Leaving is one message taking leave of its conversation.
+type Leaving struct{ GUID, ThreadID string }
+
+// Leave writes an X for each message, in one append, and applies them to s:
+// the account's last copy of each is gone, so none is in a conversation any
+// more (#2839). The caller holds the account's thread lock and decided under
+// it that no copy is left.
+func Leave(path string, s *State, out []Leaving) error {
+	if len(out) == 0 {
+		return nil
+	}
+	var b strings.Builder
+	for _, l := range out {
+		writeRec(&b, recLeave, l.GUID, l.ThreadID)
+	}
+	// The lock must still be ours before the write shows (#2835).
+	if err := locks.Check(); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("threads: open %s: %w", path, err)
+	}
+	if _, err := f.WriteString(b.String()); err != nil {
+		f.Close() //nolint:errcheck
+		return fmt.Errorf("threads: append %s: %w", path, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("threads: close %s: %w", path, err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, l := range out {
+		s.applyLocked(recLeave, l.GUID, l.ThreadID)
+	}
+	return nil
+}
+
 // applyPlacement takes a placement the file already carries into the maps.
 func (s *State) applyPlacement(p Placement) {
 	s.mu.Lock()
@@ -481,17 +531,27 @@ func Compact(path string, s *State) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var recs []string
+	// A conversation whose messages all left has nothing to keep: its
+	// Message-IDs, subjects and continuation go with it (#2839).
+	live := map[string]bool{}
 	for guid, id := range s.byGUID {
 		recs = append(recs, record(recGUID, guid, s.resolve(id)))
+		live[s.resolve(id)] = true
 	}
 	for msg, id := range s.byMessage {
-		recs = append(recs, record(recMessage, msg, s.resolve(id)))
+		if live[s.resolve(id)] {
+			recs = append(recs, record(recMessage, msg, s.resolve(id)))
+		}
 	}
 	for key, id := range s.bySubject {
-		recs = append(recs, record(recSubject, key, s.resolve(id)))
+		if live[s.resolve(id)] {
+			recs = append(recs, record(recSubject, key, s.resolve(id)))
+		}
 	}
 	for full, id := range s.next {
-		recs = append(recs, record(recNext, s.resolve(full), s.resolve(id)))
+		if live[s.resolve(id)] {
+			recs = append(recs, record(recNext, s.resolve(full), s.resolve(id)))
+		}
 	}
 	// Sorted, so two processes compacting the same state produce byte-identical
 	// files -- the same rule the subscriptions file follows.
@@ -676,6 +736,42 @@ func changesSinceLog(path string, since int) (Changes, error) {
 	created := map[string]bool{}
 	updated := map[string]bool{}
 	destroyed := map[string]bool{}
+	// Membership as the log folds it, for a conversation an X empties
+	// (#2839): a message's thread, and each thread's count.
+	threadOf := map[string]string{}
+	count := map[string]int{}
+	aliases := map[string]string{}
+	resolve := func(id string) string {
+		for range 64 {
+			next, ok := aliases[id]
+			if !ok {
+				return id
+			}
+			id = next
+		}
+		return id
+	}
+	member := func(typ, key, val string) (left string) {
+		switch typ {
+		case recGUID:
+			if was, ok := threadOf[key]; ok {
+				count[resolve(was)]--
+			}
+			threadOf[key] = val
+			count[resolve(val)]++
+		case recAlias:
+			aliases[key] = val
+			count[resolve(val)] += count[key]
+			delete(count, key)
+		case recLeave:
+			if was, ok := threadOf[key]; ok {
+				left = resolve(was)
+				count[left]--
+				delete(threadOf, key)
+			}
+		}
+		return left
+	}
 
 	n := 0
 	sc := bufio.NewScanner(f)
@@ -693,6 +789,7 @@ func changesSinceLog(path string, since int) (Changes, error) {
 			}
 			continue
 		}
+		left := member(typ, key, val)
 		if n <= since {
 			if typ == recGUID {
 				known[val] = true
@@ -728,6 +825,22 @@ func changesSinceLog(path string, since int) (Changes, error) {
 				updated[val] = true
 			}
 			known[val] = true
+		case recLeave:
+			// The conversation lost a message; the last one gone ends it.
+			if left == "" {
+				break
+			}
+			switch {
+			case count[left] > 0:
+				if !created[left] {
+					updated[left] = true
+				}
+			case created[left]:
+				delete(created, left)
+			default:
+				delete(updated, left)
+				destroyed[left] = true
+			}
 		}
 	}
 	if err := sc.Err(); err != nil {

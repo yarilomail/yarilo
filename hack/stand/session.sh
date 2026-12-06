@@ -15,7 +15,10 @@
 # is, bytes unchanged. done-regex is the line that answers the last command,
 # matched against the answer as sent, CR included; left out, it is the IMAP
 # tagged answer to the last command's tag. An empty one waits for the server
-# to close, as after a POP3 or LMTP QUIT. The replies go to stdout as the server sent them.
+# to close, as after a POP3 or LMTP QUIT. The replies go to stdout as the
+# server sent them; stderr gets one line, "stand_session: <host>:<port>
+# <seconds>s", how long the conversation took from the first byte sent to the
+# last read.
 # YARILO_NS names the namespace (yarilo-sb), KCFG a kubeconfig when set.
 
 stand_session() {
@@ -32,6 +35,8 @@ stand_session() {
     # The tag's line ends in CR LF on the wire; the CR is matched as sent.
     done_re="^$(tr -d '\r' <"$dir/conv" | awk 'NF { t = $1 } END { print t }') (OK|NO|BAD)( |"$'\r'"?\$)"
   fi
+  local started
+  started=$(stand_session_now)
   mkfifo "$dir/to"
   kubectl ${KCFG:+--kubeconfig="$KCFG"} -n "${YARILO_NS:-yarilo-sb}" exec -i "$pod" -c "$ctr" -- nc "$host" "$port" <"$dir/to" >"$dir/out" 2>&1 &
   conn=$!
@@ -65,4 +70,15 @@ stand_session() {
   wait "$conn" 2>/dev/null || true
   cat "$dir/out"
   rm -rf "$dir"
+  echo "stand_session: $host:$port $(awk -v a="$started" -v b="$(stand_session_now)" 'BEGIN { printf "%.3f", b - a }')s" >&2
+}
+
+# stand_session_now is the time in seconds, with a fraction where the shell
+# has one (bash 5); the bash a Mac ships counts whole seconds.
+stand_session_now() {
+  if [ -n "${EPOCHREALTIME:-}" ]; then
+    echo "${EPOCHREALTIME/,/.}"
+  else
+    date +%s
+  fi
 }

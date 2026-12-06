@@ -103,7 +103,7 @@ func TestTheSessionHelperFindsTheAnswerInALongReply(t *testing.T) {
 	script := `set -Eeuo pipefail
 . ./session.sh
 stand_session pod ctr host 143 30 'a LOGIN u p\r\nb EXAMINE INBOX\r\nc UID FETCH 1:* (UID)\r\nz LOGOUT\r\n'`
-	cmd := exec.Command("bash", "-c", script)
+	cmd := exec.CommandContext(t.Context(), "bash", "-c", script)
 	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "STUB_DIR="+dir, "STUB_LINES=22000")
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
@@ -122,11 +122,40 @@ stand_session pod ctr host 143 30 'a LOGIN u p\r\nb EXAMINE INBOX\r\nc UID FETCH
 			t.Errorf("the reply (%d lines) lacks %q", lines, want)
 		}
 	}
+	if !regexp.MustCompile(`(?m)^stand_session: host:143 [0-9.]+s$`).MatchString(stderr.String()) {
+		t.Errorf("stderr lacks the conversation's time: %q", stderr.String())
+	}
 	if lines < 4*22000 {
 		t.Errorf("the reply has %d lines, want the whole answer", lines)
 	}
 	sent, err := os.ReadFile(filepath.Join(dir, "in"))
 	if err != nil || !strings.Contains(string(sent), "z LOGOUT\r\n") {
 		t.Errorf("the conversation the server got: %q, %v", sent, err)
+	}
+}
+
+// The pre-run check keeps each account's FETCH time, per folder, in
+// SMOKE_TIMES, from the session's own line: every run's report carries it
+// without reading a log.
+func TestThePreRunCheckKeepsEachFetchsTime(t *testing.T) {
+	times := filepath.Join(t.TempDir(), "times")
+	script := `set -Eeuo pipefail
+. ./smoke-sealed.sh
+smoke_folders() { printf 'INBOX\nJunk\n'; }
+stand_session() { printf 'b OK\r\nc OK UID FETCH completed\r\nz OK\r\n'; echo "stand_session: host:143 1.250s" >&2; }
+# As smoke_check calls it: in a condition.
+SMOKE_PASSWORD=x
+if ! found=$(smoke_unreadable u1@d00001.test); then exit 3; fi`
+	cmd := exec.CommandContext(t.Context(), "bash", "-c", script)
+	cmd.Env = append(os.Environ(), "SMOKE_TIMES="+times)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("smoke_unreadable: %v: %s", err, out)
+	}
+	got, err := os.ReadFile(times)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "u1@d00001.test INBOX 1.250s\nu1@d00001.test Junk 1.250s\n"; string(got) != want {
+		t.Fatalf("SMOKE_TIMES: %q, want %q", got, want)
 	}
 }

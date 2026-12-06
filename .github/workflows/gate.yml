@@ -339,27 +339,42 @@ jobs:
       - name: Test the stand scripts
         run: go test ./hack/stand/...
 
+  ## Every shell script a pull request changes, whatever else it changes: the
+  ## scripts' own job runs only when they are all it changes, and a script
+  ## beside code went unchecked (yarilo#2844, #2839).
+  shellcheck:
+    name: Shell scripts
+    if: github.event_name == 'pull_request'
+    runs-on: [self-hosted, linux]
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+
       ## Errors only: the scripts were never held to shellcheck's warnings, and
       ## a gate that starts failing on lines nobody touched helps no one.
       - name: shellcheck the changed scripts
         run: |
+          BASE="${{ github.event.pull_request.base.sha }}"
+          git diff --name-only --diff-filter=d "${BASE}...${GITHUB_SHA}" -- '*.sh' > changed.txt
+          cat changed.txt
+          [ -s changed.txt ] || exit 0
           if ! command -v shellcheck >/dev/null; then
             sudo apt-get update -qq
             sudo apt-get install -y -qq shellcheck
           fi
-          BASE="${{ github.event.pull_request.base.sha }}"
-          git diff --name-only --diff-filter=d "${BASE}...${GITHUB_SHA}" -- 'hack/stand/*.sh' 'hack/sandbox/*.sh' > changed.txt
-          cat changed.txt
-          [ -s changed.txt ] || exit 0
           xargs -r shellcheck -S error -x < changed.txt
 
   record:
     name: Record the gated tree
-    needs: [lint, test, tooling]
+    needs: [lint, test, tooling, shellcheck]
     ## A tree gated by the scripts' own job alone is recorded too, or its
     ## merge would run the full gate on develop.
     if: >-
-      always() && github.event_name == 'pull_request' &&
+      always() && github.event_name == 'pull_request' && needs.shellcheck.result == 'success' &&
       ((needs.lint.result == 'success' && needs.test.result == 'success') ||
        (needs.lint.result == 'skipped' && needs.test.result == 'skipped' && needs.tooling.result == 'success'))
     runs-on: [self-hosted, linux]

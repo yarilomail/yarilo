@@ -91,6 +91,27 @@ func TestEmailChangesJudgesTheEmailNotTheCopy(t *testing.T) {
 }
 
 // rebuildGUIDStore rebuilds the store from every folder, as the admin API does.
+// dropGUIDStore removes the account's GUID store, which nothing then marks
+// whole until a rebuild.
+func dropGUIDStore(t *testing.T, s *Server) {
+	t.Helper()
+	h, err := s.opts.Storage.open(testUser, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	_ = filepath.WalkDir(h.info.Home, func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.HasPrefix(d.Name(), "yarilo.guid.index") {
+			n++
+			return os.Remove(p)
+		}
+		return nil
+	})
+	if n == 0 {
+		t.Fatal("no GUID store to remove")
+	}
+}
+
 func rebuildGUIDStore(t *testing.T, s *Server) {
 	t.Helper()
 	h, err := s.opts.Storage.open(testUser, "", nil)
@@ -116,12 +137,17 @@ func TestEmailChangesWalksOnlyAStoreNotMarkedWhole(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		rebuilt bool
-	}{{"store rebuilt", true}, {"store never rebuilt", false}} {
+	}{{"store rebuilt", true}, {"store not marked whole", false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := storedServer(t)
 			id := inboxEmails(t, s)[0]
 			if tc.rebuilt {
 				rebuildGUIDStore(t, s)
+			} else {
+				// A fresh account's store is whole from its first copy
+				// (#2839): this one is gone, as an upgrade from a build
+				// without it leaves the account.
+				dropGUIDStore(t, s)
 			}
 			since := emailStateOf(t, s)
 			emailSetCall(t, s, fmt.Sprintf(`{"accountId":%q,"destroy":[%q]}`, testAccount, id))

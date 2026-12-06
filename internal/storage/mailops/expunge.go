@@ -14,5 +14,12 @@ func (o *Ops) ExpungeMarked(box mailbox.Box, f *mailbox.Folder, folder string, m
 	for _, m := range removed {
 		o.CommittedIn(box, f, locks.EventExpunged, m.UID, UsageDelta(m), m.GUID)
 	}
+	// The batch's messages whose last copy went leave their conversations:
+	// one hold for the batch (#2839).
+	guids := make([][16]byte, 0, len(removed))
+	for _, m := range removed {
+		guids = append(guids, m.GUID)
+	}
+	o.LeaveConversations(box, guids, false)
 	return removed, failed, err
 }

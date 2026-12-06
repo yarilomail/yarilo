@@ -35,7 +35,7 @@ func TestTheKeyIsKeptUnlessNoPodIsKnownToMountIt(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(stubKubectl), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			cmd := exec.Command("bash", "mailcrypt-keys.sh", "delete")
+			cmd := exec.CommandContext(t.Context(), "bash", "mailcrypt-keys.sh", "delete")
 			cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "STUB_DIR="+dir, "POD_SECRETS="+c.pods)
 			out, err := cmd.CombinedOutput()
 			if err == nil || !strings.Contains(string(out), "Kept.") {

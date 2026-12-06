@@ -1,6 +1,8 @@
 package file
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -63,7 +65,9 @@ func TestTheGUIDStoreCompletenessMark(t *testing.T) {
 		do   func(t *testing.T, ui *userIndex, home string, inbox uint64)
 		want bool
 	}{
-		{"created by a delivery", func(*testing.T, *userIndex, string, uint64) {}, false},
+		// A store made for an account that held no mail misses nothing: it is
+		// whole from its first copy (#2839).
+		{"created by the first delivery of an empty account", func(*testing.T, *userIndex, string, uint64) {}, true},
 		{"rebuilt", func(t *testing.T, ui *userIndex, _ string, inbox uint64) {
 			rebuilt(t, ui, inbox)
 		}, true},
@@ -202,5 +206,31 @@ func TestARebuildStoppedHalfwayLeavesTheStoreIncomplete(t *testing.T) {
 	must(t, err)
 	if got {
 		t.Error("INBOX's mark is cleared and its copy is not in the store, yet the store is called whole")
+	}
+}
+
+// A store made again for an account that already holds mail, as an upgrade
+// from a build without the store leaves it, is not whole until a rebuild: it
+// cannot know what it missed (#2839).
+func TestAStoreMadeForAnAccountWithMailIsNotWhole(t *testing.T) {
+	ui, home, inbox := completeUser(t)
+	deliver(t, ui, inbox, 2)
+	matches, err := filepath.Glob(ui.GUIDStorePath() + "*")
+	must(t, err)
+	if len(matches) == 0 {
+		t.Fatal("no store to remove")
+	}
+	for _, m := range matches {
+		must(t, os.Remove(m))
+	}
+	other, id := instance(t, home)
+	deliver(t, other, id, 3)
+	if _, err := os.Stat(other.GUIDStorePath()); err != nil {
+		t.Fatalf("the delivery made no store: %v", err)
+	}
+	complete, err := other.GUIDStoreComplete([]uint64{id})
+	must(t, err)
+	if complete {
+		t.Fatal("a store made for an account with mail reads whole")
 	}
 }

@@ -204,6 +204,18 @@ func (st *State) applyLocked(typ, key, val string) {
 		}
 		st.byGUID[key] = val
 		st.size[val]++
+		delete(st.left, key)
+	case recLeave:
+		// A message the log placed leaves the log's maps; one of the base's
+		// is remembered, as the base still lists it.
+		if was, ok := st.byGUID[key]; ok {
+			if r := st.resolve(was); st.size[r] > 0 {
+				st.size[r]--
+			}
+			delete(st.byGUID, key)
+		} else {
+			st.left[key] = val
+		}
 	case recNext:
 		st.next[key] = val
 	case recAlias:
@@ -268,6 +280,13 @@ func (s *Store) ThreadOfSubject(key string) (string, bool, error) {
 }
 
 func (s *Store) ThreadOfGUID(guid string) (string, bool, error) {
+	// A base message an X took out is in no conversation, though the base
+	// still lists it (#2839).
+	if _, gone := s.tail.left[guid]; gone {
+		if _, back := s.tail.byGUID[guid]; !back {
+			return "", false, nil
+		}
+	}
 	return s.lookup(func(t *State) map[string]string { return t.byGUID }, secGUID, guid)
 }
 
@@ -324,32 +343,68 @@ func MergeStore(path string, hold func(func() error) error) error {
 	}
 	// Only a value an alias names is rewritten: the rest pass as read, with
 	// nothing allocated a base entry.
-	resolve := func(_, v []byte) ([]byte, bool) {
+	resolve := func(v []byte) []byte {
 		if _, aliased := s.tail.aliasOf[string(v)]; !aliased {
-			return v, true
+			return v
 		}
-		return []byte(s.resolve(string(v))), true
+		return []byte(s.resolve(string(v)))
 	}
+	members, dropped, merr := s.membersUpdates()
+	if merr != nil {
+		w.Abort()
+		return merr
+	}
+	// live is every conversation the new base has members for: a Message-ID,
+	// subject or continuation that names any other names a conversation
+	// whose messages all left, and goes with it, so an account whose mail is
+	// all expunged does not keep growing (#2839). A base from before the
+	// member section is left as it is.
+	var live map[string]bool
+	if !s.noMembers() {
+		live = map[string]bool{}
+		for _, kv := range members {
+			live[string(kv.Key)] = true
+		}
+		updated := map[string]bool{}
+		for _, kv := range members {
+			updated[string(kv.Key)] = true
+		}
+		if err := s.baseThreads(func(t string) {
+			if !updated[t] && !dropped[t] {
+				live[t] = true
+			}
+		}); err != nil {
+			w.Abort()
+			return err
+		}
+	}
+	alive := func(v []byte) bool { return live == nil || live[s.resolve(string(v))] }
 	for _, sec := range []struct {
 		id uint32
 		m  map[string]string
 	}{{secMessage, s.tail.byMessage}, {secSubject, s.tail.bySubject}, {secGUID, s.tail.byGUID}} {
 		kvs := make([]sortedfile.KV, 0, len(sec.m))
 		for k, v := range sec.m {
+			if sec.id != secGUID && !alive([]byte(v)) {
+				continue
+			}
 			kvs = append(kvs, sortedfile.KV{Key: []byte(k), Val: []byte(v)})
 		}
-		if err := sortedfile.MergeSectionMapped(w, s.base, sec.id, sortedfile.SortKVs(kvs), resolve); err != nil {
+		id := sec.id
+		if err := sortedfile.MergeSectionMapped(w, s.base, sec.id, sortedfile.SortKVs(kvs), func(k, v []byte) ([]byte, bool) {
+			if id == secGUID {
+				// A message an X took out leaves the base (#2839).
+				if _, gone := s.tail.left[string(k)]; gone {
+					return nil, false
+				}
+			} else if !alive(v) {
+				return nil, false
+			}
+			return resolve(v), true
+		}); err != nil {
 			w.Abort()
 			return err
 		}
-	}
-	// Members: what the log touched is read from the base by key beforehand,
-	// so the merge holds those threads (each at most threading_max_thread),
-	// not the base; a thread the log merged away drops on the way.
-	members, dropped, merr := s.membersUpdates()
-	if merr != nil {
-		w.Abort()
-		return merr
 	}
 	if err := sortedfile.MergeSectionMapped(w, s.base, secMembers, members, func(k, v []byte) ([]byte, bool) {
 		return v, !dropped[string(k)]
@@ -359,9 +414,17 @@ func MergeStore(path string, hold func(func() error) error) error {
 	}
 	next := make([]sortedfile.KV, 0, len(s.tail.next))
 	for k, v := range s.tail.next {
+		if !alive([]byte(v)) {
+			continue
+		}
 		next = append(next, sortedfile.KV{Key: []byte(k), Val: []byte(v)})
 	}
-	if err := sortedfile.MergeSectionMapped(w, s.base, secNext, sortedfile.SortKVs(next), resolve); err != nil {
+	if err := sortedfile.MergeSectionMapped(w, s.base, secNext, sortedfile.SortKVs(next), func(k, v []byte) ([]byte, bool) {
+		if !alive(v) {
+			return nil, false
+		}
+		return resolve(v), true
+	}); err != nil {
 		w.Abort()
 		return err
 	}
@@ -513,6 +576,9 @@ func changesSincePair(path string, since int) (Changes, error) {
 	created := map[string]bool{}
 	updated := map[string]bool{}
 	destroyed := map[string]bool{}
+	// Conversations an X took a message from after since: their members at
+	// the head say whether they were updated or ended (#2839).
+	leftFrom := map[string]bool{}
 	for _, r := range s.log {
 		n++
 		if n <= since {
@@ -545,6 +611,25 @@ func changesSincePair(path string, since int) (Changes, error) {
 				updated[r.val] = true
 			}
 			known[r.val] = true
+		case recLeave:
+			leftFrom[s.resolve(r.val)] = true
+		}
+	}
+	for t := range leftFrom {
+		members, merr := s.Members(t)
+		if merr != nil {
+			return ch, merr
+		}
+		switch {
+		case len(members) > 0:
+			if !created[t] {
+				updated[t] = true
+			}
+		case created[t]:
+			delete(created, t)
+		default:
+			delete(updated, t)
+			destroyed[t] = true
 		}
 	}
 	ch.Head = n
@@ -615,6 +700,12 @@ func (s *Store) ThreadSize(thread string) (int, error) {
 		}
 		n += len(v) / guidLen
 	}
+	// The base's members an X took out since (#2839).
+	for _, t := range s.tail.left {
+		if s.resolve(t) == thread && n > 0 {
+			n--
+		}
+	}
 	return n, nil
 }
 
@@ -629,7 +720,11 @@ func (s *Store) Members(thread string) ([]string, error) {
 			return nil, err
 		}
 		for i := 0; i+guidLen <= len(v); i += guidLen {
-			out = append(out, string(v[i:i+guidLen]))
+			g := string(v[i : i+guidLen])
+			if _, gone := s.tail.left[g]; gone {
+				continue // taken out by an X since the base (#2839)
+			}
+			out = append(out, g)
 		}
 	}
 	for guid, t := range s.tail.byGUID {
@@ -657,11 +752,21 @@ func (s *Store) membersUpdates() (updates []sortedfile.KV, dropped map[string]bo
 			if len(k) != guidLen {
 				return nil
 			}
+			if _, gone := s.tail.left[string(k)]; gone {
+				return nil
+			}
 			r := s.resolve(string(v))
 			touched[r] = append(touched[r], string(k))
 			return nil
 		}); err != nil {
 			return nil, nil, err
+		}
+	}
+	// A thread a base member left is rewritten without it (#2839).
+	for _, t := range s.tail.left {
+		r := s.resolve(t)
+		if _, ok := touched[r]; !ok {
+			touched[r] = nil
 		}
 	}
 	dropped = map[string]bool{}
@@ -682,11 +787,20 @@ func (s *Store) membersUpdates() (updates []sortedfile.KV, dropped map[string]bo
 			if err != nil {
 				return nil, nil, err
 			}
-			v = append(v, b...)
+			for i := 0; i+guidLen <= len(b); i += guidLen {
+				if _, gone := s.tail.left[string(b[i:i+guidLen])]; !gone {
+					v = append(v, b[i:i+guidLen]...)
+				}
+			}
 		}
 		sort.Strings(fromLog)
 		for _, g := range fromLog {
 			v = append(v, g...)
+		}
+		if len(v) == 0 {
+			// Every member left: the conversation goes from the base (#2839).
+			dropped[thread] = true
+			continue
 		}
 		if len(v)/guidLen > maxStoredMembers {
 			slog.Warn("threads: a conversation longer than one member list holds keeps its first members",
