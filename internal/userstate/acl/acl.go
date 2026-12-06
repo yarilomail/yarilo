@@ -561,15 +561,34 @@ func (s *Store) withLock(folder string, fn func() error) error {
 	} else if held != locks.HoldNone {
 		return fn()
 	}
-	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), "acl-write"), 35*time.Second)
-	defer cancel()
-	lk, err := locks.Acquire(ctx, s.locker, key, s.owner, 30*time.Second)
-	if err != nil {
+	// Through the helper that renews the hold, however long the write and the
+	// key copies under it take: a hold past its TTL let a second writer in
+	// (#2835).
+	ran := false
+	var fnErr error
+	err := locks.WithLockWaiting(locks.WithSite(context.Background(), "acl-write"), s.locker, key, s.owner,
+		aclLockTTL, aclLockRenew, aclLockWait, func(context.Context) error {
+			ran = true
+			fnErr = fn()
+			return nil
+		})
+	switch {
+	case err != nil && !ran:
 		return fmt.Errorf("userstate/acl: lock %s: %w", key, err)
+	case err != nil:
+		// The write ran and the hold was lost under it.
+		return fmt.Errorf("userstate/acl: lock %s lost during the write: %w", key, err)
 	}
-	defer func() { _ = s.locker.Unlock(ctx, lk.ID) }()
-	return fn()
+	return fnErr
 }
+
+// The ACL write lock: held for one write, with its key copies, and renewed;
+// a writer waits up to aclLockWait for it.
+var (
+	aclLockTTL   = 30 * time.Second
+	aclLockRenew = 10 * time.Second
+	aclLockWait  = 35 * time.Second
+)
 
 // SetLockName keys this store's write locks by name instead of the user: a
 // shared store with no owner is one store for every user (#2598). Events

@@ -922,6 +922,12 @@ func acquireBlocking(ctx context.Context, resource string, wrapWaitErr func(erro
 // fn while the lock is held, and releases on exit. The renew cadence should
 // be a small fraction of ttl (typically ttl/3).
 //
+// ctx's deadline bounds the wait for the lock and nothing after it, so a
+// caller cannot hand the hold a deadline meant for the wait (#2835): the
+// renewals run on ctx's values alone, and fn's context drops the deadline.
+// A cancellation of ctx still reaches fn, as a job that is stopped must stop;
+// the hold ends when fn returns or the lock is lost.
+//
 // fn receives a context that is cancelled if renewal fails - callers must
 // honour the context and abort partially-completed writes when it fires.
 //
@@ -933,7 +939,7 @@ func WithLock(ctx context.Context, l Locker, resource, owner string, ttl, renewE
 }
 
 // WithLockWaiting is WithLock for a caller that queues instead of giving up.
-// waitLimit bounds the queueing only; the work that follows runs under ctx.
+// waitLimit bounds the queueing only, as ctx does.
 func WithLockWaiting(ctx context.Context, l Locker, resource, owner string, ttl, renewEvery, waitLimit time.Duration, fn func(context.Context) error) error {
 	return withLock(ctx, l, resource, owner, ttl, renewEvery, waitLimit, fn)
 }
@@ -992,8 +998,17 @@ func withLockEvents(ctx context.Context, l Locker, resource, owner string, ttl, 
 	if err != nil {
 		return err
 	}
-	workCtx, cancel := context.WithCancel(ctx)
+	// The hold's own context: ctx's values, not its deadline (#2835).
+	holdCtx := context.WithoutCancel(ctx)
+	workCtx, cancel := context.WithCancel(holdCtx)
 	defer cancel()
+	// A caller that cancels still stops fn; a deadline that passes does not.
+	stopOnCancel := context.AfterFunc(ctx, func() {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			cancel()
+		}
+	})
+	defer stopOnCancel()
 	// A service that restarted with fresh state grants the resource again at
 	// once; the hold ends when the client learns it, not at the next renew.
 	var lost <-chan struct{}
@@ -1015,7 +1030,12 @@ func withLockEvents(ctx context.Context, l Locker, resource, owner string, ttl, 
 				cancel()
 				return
 			case <-t.C:
-				if err := l.Renew(ctx, lock.ID, ttl); err != nil {
+				// One renewal is bounded by the cadence, so a stalled request
+				// does not hold the next one back.
+				renewCtx, renewCancel := context.WithTimeout(holdCtx, renewEvery)
+				err := l.Renew(renewCtx, lock.ID, ttl)
+				renewCancel()
+				if err != nil {
 					clientHoldsLost.WithLabelValues(resourceClass(resource), "renew").Inc()
 					renewErr <- err
 					cancel()
