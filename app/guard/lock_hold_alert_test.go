@@ -8,8 +8,8 @@ import (
 )
 
 // With the ServiceMonitor on, the chart renders the alert on a lock held past
-// five minutes, naming the pod and the lock's class and saying what to do
-// (#2835); with it off, nothing that needs the operator's CRD.
+// five minutes, naming the pod and the lock's class and saying what each
+// reading asks for (#2835); with it off, nothing that needs the operator's CRD.
 func TestTheLockHoldAlertIsRendered(t *testing.T) {
 	t.Parallel()
 	out, err := helmOutput(t, "template", "yarilo", "../../helm", "-f", "../../helm_values/values-sandbox.yaml",
@@ -49,7 +49,10 @@ func TestTheLockHoldAlertIsRendered(t *testing.T) {
 	if found.Expr != "max by (namespace, pod, class) (yarilo_locks_client_hold_oldest_seconds) > 300" {
 		t.Errorf("expr %q", found.Expr)
 	}
-	for _, want := range []string{"{{ $labels.pod }}", "{{ $labels.class }}", "restart it"} {
+	// Both readings and what to do in each: a long job in the pod's log is
+	// left to finish; with none, the writer is hung and the pod restarted.
+	for _, want := range []string{"{{ $labels.pod }}", "{{ $labels.class }}", "an index rebuild", "a full scan for search",
+		"a re-encryption", "this pod's log, let it finish", "with no such job in the log, a writer is hung: restart the pod"} {
 		if !strings.Contains(found.Annotations["description"], want) {
 			t.Errorf("description %q does not carry %q", found.Annotations["description"], want)
 		}

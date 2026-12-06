@@ -1,7 +1,7 @@
 {{- /*
   Rendered with the ServiceMonitor: the operator that scrapes the pods also
-  evaluates the rule. A lock hold has no upper bound but its holder's life,
-  so a hold this old is a hung pod (#2835).
+  evaluates the rule. A lock hold has no upper bound but its holder's life:
+  a hold this old is a long job or a hung writer (#2835).
 */}}
 {{- if .Values.telemetry.serviceMonitor.enabled }}
 apiVersion: monitoring.coreos.com/v1
@@ -24,5 +24,5 @@ spec:
             severity: warning
           annotations:
             summary: {{`"Pod {{ $labels.pod }} has held a {{ $labels.class }} lock for {{ $value | humanizeDuration }}"`}}
-            description: {{`"Pod {{ $labels.pod }} in {{ $labels.namespace }} has held a lock of class {{ $labels.class }} for {{ $value | humanizeDuration }}. A hold is renewed for as long as its holder runs, so the pod is hung: restart it."`}}
+            description: {{`"Pod {{ $labels.pod }} in {{ $labels.namespace }} has held a lock of class {{ $labels.class }} for {{ $value | humanizeDuration }}. Either a long job holds it (an index rebuild, a full scan for search, a re-encryption): it shows in this pod's log, let it finish. Or, with no such job in the log, a writer is hung: restart the pod."`}}
 {{- end }}
