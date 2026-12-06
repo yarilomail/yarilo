@@ -7,6 +7,8 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"sort"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -297,4 +299,124 @@ func (h *headerCapture) Write(p []byte) (int, error) {
 		h.buf, h.done = h.buf[:maxThreadHeader], true
 	}
 	return len(p), nil
+}
+
+// incompleteSaid holds the accounts this process said once have a GUID store
+// not marked whole (#2839).
+var incompleteSaid sync.Map
+
+// leaveSeam runs inside LeaveConversations' hold, between the copies being
+// read and the X records written, for a test that copies a message there.
+var leaveSeam func()
+
+// LeaveConversations takes out of their conversations the messages of box,
+// the user's own store, whose last copy in the account is gone (#2839). Under
+// one hold of the account's thread lock it reads which of them the GUID store
+// still records a copy of, and writes an X for the rest in one append; a COPY
+// records its message's conversation under the same lock, after its copy is
+// in the GUID store, so it either is counted here or puts the message back
+// after. A store without a GUID store decides nothing, and nothing is
+// written. onRead marks the recovery a read makes, counted apart. It answers
+// the messages taken out.
+func (o *Ops) LeaveConversations(box mailbox.Box, guids [][16]byte, onRead bool) map[[16]byte]bool {
+	if o.cfg.Threads == nil || o.user == nil || box == nil || box.Username() != o.user.Username {
+		return nil
+	}
+	path := threads.PathFor(o.user)
+	if path == "" {
+		return nil
+	}
+	want := map[[16]byte]bool{}
+	for _, g := range guids {
+		if g != ([16]byte{}) {
+			want[g] = true
+		}
+	}
+	if len(want) == 0 {
+		return nil
+	}
+	user := o.user.Username
+	// without is the messages of want the GUID store records no copy of; "no
+	// copy" counts only from a store marked whole, and a store that is not
+	// decides nothing (THREADS-STORE.md, "A message leaves").
+	without := func() (map[[16]byte]bool, error) {
+		if !box.GUIDStoreComplete(nil) {
+			metricThreadLeaveSkipped.WithLabelValues("guid_store_incomplete").Add(float64(len(want)))
+			if _, said := incompleteSaid.LoadOrStore(user, true); !said {
+				slog.Debug(o.cfg.Protocol+": expunged messages stay in their conversations until rebuild-guid-store marks the account's GUID store whole",
+					"user", user)
+			}
+			return nil, nil
+		}
+		ask := make([][16]byte, 0, len(want))
+		for g := range want {
+			ask = append(ask, g)
+		}
+		copies, err := box.GUIDCopies(ask)
+		if err != nil {
+			if errors.Is(err, mailbox.ErrNoGUIDStore) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		kept := map[[16]byte]bool{}
+		for _, c := range copies {
+			kept[c.GUID] = true
+		}
+		out := map[[16]byte]bool{}
+		for g := range want {
+			if !kept[g] {
+				out[g] = true
+			}
+		}
+		return out, nil
+	}
+	// Asked first without the lock: a batch, or a read, whose messages all
+	// keep a copy takes no hold at all.
+	if first, err := without(); err != nil || len(first) == 0 {
+		return nil
+	}
+	var gone map[[16]byte]bool
+	run := func(context.Context) error {
+		// Asked again under the hold, where it counts.
+		var err error
+		if gone, err = without(); err != nil {
+			return err
+		}
+		ids := make([]string, 0, len(gone))
+		for g := range gone {
+			ids = append(ids, mailbox.FormatObjectID(g))
+		}
+		sort.Strings(ids)
+		if leaveSeam != nil {
+			leaveSeam()
+		}
+		if _, err = o.cfg.Threads.Leave(user, path, ids); err != nil {
+			return err
+		}
+		// The count summary rides on this hold, as on a save's: the batch
+		// takes the thread lock once.
+		if box == o.box {
+			timeCountsWrite(countsThreadHold, o.writeCounts)
+		}
+		return nil
+	}
+	var err error
+	if o.cfg.Locker != nil {
+		ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), o.cfg.Protocol+"-threads-leave"), threadLockTimeout)
+		defer cancel()
+		err = withThreadLock(ctx, o.cfg.Locker, user, locks.Owner(user, o.user.LockID()), run)
+	} else {
+		err = run(context.Background())
+	}
+	if err != nil {
+		// A later read finds the message without a copy and takes it out.
+		metricThreadLeaveFailed.Inc()
+		slog.Debug(o.cfg.Protocol+": expunged messages left in their conversation", "user", user, "err", err)
+		return nil
+	}
+	if onRead {
+		metricThreadLeftOnRead.Add(float64(len(gone)))
+	}
+	return gone
 }

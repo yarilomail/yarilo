@@ -54,7 +54,8 @@ smoke_folders() {
 
 # SMOKE_EVIDENCE is the directory a cut FETCH leaves its evidence in; the
 # callers set it under their output. Unset, a new directory under /tmp.
-# SMOKE_EVIDENCE_SINCE is how far back the pods' logs go.
+# SMOKE_EVIDENCE_SINCE is how far back the pods' logs go. SMOKE_TIMES, when
+# set, gets one line per account and folder: how long its FETCH took.
 SMOKE_EVIDENCE_SINCE="${SMOKE_EVIDENCE_SINCE:-10m}"
 
 # smoke_evidence keeps what explains a FETCH that had no tagged answer,
@@ -89,13 +90,19 @@ smoke_evidence() {
 # fails the call, with its evidence kept: a cut reply never reads as "nothing
 # unreadable".
 smoke_unreadable() {
-  local user="$1" f out errf start end
+  local user="$1" f out errf start end took
   errf=$(mktemp)
   for f in $(smoke_folders "$user"); do
     start=$(date -u +%FT%T.%3NZ)
     out=$(smoke_imap "$user" "b EXAMINE \"$f\"\r\nc UID FETCH 1:* (UID BODY.PEEK[HEADER.FIELDS (SUBJECT)])\r\n" 2>"$errf")
     end=$(date -u +%FT%T.%3NZ)
-    cat "$errf" >&2
+    # The conversation's own time, per account and folder, for the run's
+    # report (SMOKE_TIMES).
+    if [ -n "${SMOKE_TIMES:-}" ]; then
+      took=$(sed -n 's/^stand_session: [^ ]* \([0-9.]*\)s$/\1/p' "$errf")
+      [ -z "$took" ] || printf '%s %s %ss\n' "$user" "$f" "$took" >> "$SMOKE_TIMES"
+    fi
+    grep -v '^stand_session: ' "$errf" >&2 || true
     # A here-string, not a pipe: grep -q leaves at the match and the writer
     # of a long answer dies of SIGPIPE, which pipefail reads as no tagged
     # answer (docs-internal#391).

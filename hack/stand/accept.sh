@@ -470,6 +470,7 @@ echo "-- pods settled; the run's window starts $START"
 . "$REPO/hack/stand/smoke-sealed.sh"
 SMOKE_PASSWORD="$PASSWORD"
 SMOKE_EVIDENCE="$OUT/smoke-evidence"
+SMOKE_TIMES="$OUT/smoke-sealed-times.txt"
 if ! smoke_check > "$OUT/smoke-sealed.txt" 2>&1; then
   echo "accept: the smoketest accounts hold mail this deployment cannot read (user, count, the server's answer):" >&2
   cat "$OUT/smoke-sealed.txt" >&2
