@@ -1,9 +1,21 @@
 package jmap
 
 import (
+	"encoding/hex"
+	"io/fs"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
+	"github.com/yarilomail/yarilo/v2/internal/storage/index/file"
+	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/maildir"
+	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
 // brokenMessage carries the doubled CR that made the live gate fail (#1001).
@@ -71,22 +83,78 @@ func TestUnparseableMessageIsConsistentAcrossMethods(t *testing.T) {
 	}
 }
 
-// A message whose file is gone is the other condition and keeps its own answer:
-// the store cannot produce it, download 404s too, so the methods still agree -
-// this time that it is absent.
-func TestUnreadableFileStaysNotFound(t *testing.T) {
+// A message that is there and cannot be read: JMAP cannot fail one object of
+// a get without failing the call, so Email/get answers it notFound, counted;
+// the download, one object, answers 500 (reviewer, 2026-12-06).
+func TestAnUnreadableMessageIsNotFoundAndCounted(t *testing.T) {
 	s, id, home := storedServerWithMessageAt(t, richMessage, 0)
 	unreadableMailFiles(t, home)
 
+	before := testutil.ToFloat64(metricUnreadable.WithLabelValues("Email/get", "unreadable"))
 	got := emailGet(t, s, `{"accountId":"`+testAccount+`","ids":["`+id+`"],"properties":["id","subject"]}`)
-	notFound, _ := got["notFound"].([]any)
-	if len(notFound) != 1 {
-		t.Errorf("notFound = %v, want the id: an unfetchable message is absent, not merely unparseable", notFound)
+	if notFound, _ := got["notFound"].([]any); len(notFound) != 1 {
+		t.Errorf("notFound = %v, want the id", notFound)
+	}
+	if d := testutil.ToFloat64(metricUnreadable.WithLabelValues("Email/get", "unreadable")) - before; d != 1 {
+		t.Errorf("%v unreadable messages counted, want 1", d)
 	}
 
 	w := httptest.NewRecorder()
 	s.Handler().ServeHTTP(w, downloadRequest("/jmap/download/"+testAccount+"/"+id+"/m.eml"))
+	if w.Code != http.StatusInternalServerError {
+		t.Errorf("download status = %d, want 500", w.Code)
+	}
+}
+
+// A message whose file is gone is absent, and both answers say so.
+func TestAGoneMessageIsNotFound(t *testing.T) {
+	s, id, home := storedServerWithMessageAt(t, richMessage, 0)
+	goneMailFiles(t, home)
+
+	got := emailGet(t, s, `{"accountId":"`+testAccount+`","ids":["`+id+`"],"properties":["id","subject"]}`)
+	if notFound, _ := got["notFound"].([]any); len(notFound) != 1 {
+		t.Errorf("notFound = %v, want the id", notFound)
+	}
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, downloadRequest("/jmap/download/"+testAccount+"/"+id+"/m.eml"))
 	if w.Code != http.StatusNotFound {
-		t.Errorf("download status = %d, want 404 - it must agree with Email/get", w.Code)
+		t.Errorf("download status = %d, want 404", w.Code)
+	}
+}
+
+// A page of a folder with one message that cannot be read: the others answer,
+// the unreadable one is notFound (reviewer, 2026-12-06).
+func TestOneUnreadableMessageDoesNotHideThePage(t *testing.T) {
+	home := t.TempDir()
+	info := &mailbox.UserInfo{Username: testUser, Home: home, Separator: "/"}
+	locker := &testLocker{}
+	bad := seedMessageAs(t, info, locker, "Subject: bad one\r\n\r\nx\r\n", 1)
+	good := seedMessageAs(t, info, locker, "Subject: good one\r\n\r\ny\r\n", 2)
+	s := New(Options{
+		Trust:  ResolveTrust(false, true, []*net.IPNet{mustCIDR(t, "192.0.2.0/24")}),
+		Limits: testLimits(),
+		Storage: &Storage{
+			Mailbox:     maildir.New(),
+			Index:       file.New(file.WithLocker(locker)),
+			ResolveUser: func(string) (*mailbox.UserInfo, error) { return info, nil },
+			Locker:      locker,
+		},
+	})
+	_ = filepath.WalkDir(home, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && strings.Contains(p, "/cur/") {
+			if b, _ := os.ReadFile(p); strings.Contains(string(b), "bad one") {
+				return os.Chmod(p, 0)
+			}
+		}
+		return nil
+	})
+	badID, goodID := hex.EncodeToString(bad[:]), hex.EncodeToString(good[:])
+	got := emailGet(t, s, `{"accountId":"`+testAccount+`","ids":["`+badID+`","`+goodID+`"],"properties":["id","subject"]}`)
+	list, _ := got["list"].([]any)
+	if len(list) != 1 || list[0].(map[string]any)["subject"] != "good one" {
+		t.Fatalf("list = %v, want the readable message", list)
+	}
+	if notFound, _ := got["notFound"].([]any); len(notFound) != 1 || notFound[0] != badID {
+		t.Fatalf("notFound = %v, want the unreadable one", notFound)
 	}
 }

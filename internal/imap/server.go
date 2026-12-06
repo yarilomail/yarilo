@@ -3303,6 +3303,13 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 			if reason == "" || r == reasonUnreadable {
 				reason, reasonErr = r, err
 			}
+			// An attribute of a message that is there and could not be read
+			// ends the command NO once the other messages are sent: answered
+			// short, the client takes what it got for the message (reviewer,
+			// 2026-12-06). A message expunged under the read stays OK.
+			if err != nil && r != reasonGone {
+				noteReadErr(m.UID, err)
+			}
 		}
 		// Implicit \Seen: update index before writing FLAGS so the response
 		// carries the new flag set (whether or not the client asked for FLAGS).
@@ -3383,7 +3390,6 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 				rc.Close()
 				if rerr := rd.missed(m); rerr != nil {
 					mark("envelope", rerr)
-					noteReadErr(m.UID, rerr)
 				} else {
 					text := msgcache.EnvelopeTextOf(hdr)
 					mw.WriteEnvelopeRaw(text)
@@ -3406,7 +3412,6 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 				rc.Close()
 				if rerr != nil {
 					mark("bodystructure", rerr)
-					noteReadErr(m.UID, rerr)
 				} else {
 					mw.WriteBodyStructure(bs)
 					envCache.StoreBodyStructure(m, bs)
@@ -3425,6 +3430,7 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 						"uid", m.UID,
 					)
 				}
+				mark("body["+string(section.Specifier)+"]", errNoRecordAddress)
 				break
 			}
 			rc, ferr := msgBody.open()
@@ -3439,11 +3445,6 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 					)
 				}
 				mark("body["+string(section.Specifier)+"]", ferr)
-				// A body the session cannot open answers the command NO,
-				// rather than an empty response the client takes as the mail.
-				if errors.Is(ferr, mailcrypt.ErrUserKeyLocked) || errors.Is(ferr, mailcrypt.ErrNoShareCopy) {
-					noteReadErr(m.UID, ferr)
-				}
 				break
 			}
 			var extracted []byte
@@ -3493,6 +3494,7 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 		}
 		for _, section := range opts.BinarySection {
 			if !s.readableSelected(m) {
+				mark("binary[]", errNoRecordAddress)
 				break
 			}
 			rc, ferr := msgBody.open()
@@ -3516,10 +3518,12 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 		}
 		for _, section := range opts.BinarySectionSize {
 			if !s.readableSelected(m) {
+				mark("binary.size[]", errNoRecordAddress)
 				break
 			}
 			rc, ferr := msgBody.open()
 			if ferr != nil {
+				mark("binary.size[]", ferr)
 				break
 			}
 			body, _ := io.ReadAll(rc)
