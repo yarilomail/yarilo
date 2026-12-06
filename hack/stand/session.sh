@@ -12,14 +12,14 @@
 # Sourced. Usage:
 #   stand_session <pod> <container> <host> <port> <limit-seconds> <conversation> [done-regex]
 # The conversation is written with printf %b; "-" takes it from stdin as it
-# is, bytes unchanged. done-regex is the line that
-# answers the last command; left out, it is the IMAP tagged answer to the
-# last command's tag. An empty one waits for the server to close, as after
-# a POP3 or LMTP QUIT. The replies go to stdout as the server sent them.
+# is, bytes unchanged. done-regex is the line that answers the last command,
+# matched against the answer as sent, CR included; left out, it is the IMAP
+# tagged answer to the last command's tag. An empty one waits for the server
+# to close, as after a POP3 or LMTP QUIT. The replies go to stdout as the server sent them.
 # YARILO_NS names the namespace (yarilo-sb), KCFG a kubeconfig when set.
 
 stand_session() {
-  local pod=$1 ctr=$2 host=$3 port=$4 limit=$5 conv=$6 done_re dir conn end to
+  local pod=$1 ctr=$2 host=$3 port=$4 limit=$5 conv=$6 done_re dir conn end
   dir=$(mktemp -d)
   if [ "$conv" = - ]; then
     cat >"$dir/conv"
@@ -29,18 +29,24 @@ stand_session() {
   if [ $# -ge 7 ]; then
     done_re=$7
   else
-    done_re="^$(tr -d '\r' <"$dir/conv" | awk 'NF { t = $1 } END { print t }') (OK|NO|BAD)( |$)"
+    # The tag's line ends in CR LF on the wire; the CR is matched as sent.
+    done_re="^$(tr -d '\r' <"$dir/conv" | awk 'NF { t = $1 } END { print t }') (OK|NO|BAD)( |"$'\r'"?\$)"
   fi
   mkfifo "$dir/to"
   kubectl ${KCFG:+--kubeconfig="$KCFG"} -n "${YARILO_NS:-yarilo-sb}" exec -i "$pod" -c "$ctr" -- nc "$host" "$port" <"$dir/to" >"$dir/out" 2>&1 &
   conn=$!
-  exec {to}>"$dir/to"
-  cat "$dir/conv" >&"$to"
+  # Descriptor 9: a fixed one, as the bash a Mac ships (3.2) allocates
+  # none; the stand's LMTP tools hold 3 and 4.
+  exec 9>"$dir/to"
+  cat "$dir/conv" >&9
   end=$((SECONDS + limit))
   # The answer is kept byte for byte in a file, read for the line that answers
   # the last command; the connection ending first ends the wait too.
   while kill -0 "$conn" 2>/dev/null; do
-    if [ -n "$done_re" ] && tr -d '\r' <"$dir/out" | grep -aqE "$done_re"; then
+    # The file itself, not a pipe: grep -q leaves at the match, and under a
+    # caller's pipefail the writer of a long answer dying of SIGPIPE read as
+    # no match (docs-internal#391).
+    if [ -n "$done_re" ] && grep -aqE "$done_re" "$dir/out"; then
       break
     fi
     if [ "$SECONDS" -ge "$end" ]; then
@@ -51,7 +57,7 @@ stand_session() {
   done
   # Only now the client's side closes; what the server still sends before it
   # closes is kept within what is left of the limit.
-  exec {to}>&-
+  exec 9>&-
   while kill -0 "$conn" 2>/dev/null && [ "$SECONDS" -lt "$end" ]; do
     sleep 0.1
   done

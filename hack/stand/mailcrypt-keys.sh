@@ -88,7 +88,14 @@ case "${1:?create, rotate-add, rotate-drop or delete}" in
     # mounts it, so the server answers without it, and that server reads every
     # message in every folder of the smoketest accounts. Anything else and the
     # mail it sealed would stay unreadable for good.
-    if kube get pods -o jsonpath='{range .items[*]}{.spec.volumes[*].secret.secretName}{"\n"}{end}' | tr ' ' '\n' | grep -qx "$SECRET"; then
+    # The pods' Secrets read into a variable first: a kubectl that fails says
+    # nothing about who mounts the key, so it keeps the key, and a pipe into
+    # grep -q under pipefail could read a mount as none (docs-internal#391).
+    if ! mounts=$(kube get pods -o jsonpath='{range .items[*]}{.spec.volumes[*].secret.secretName}{"\n"}{end}'); then
+      echo "mailcrypt-keys: the pods' Secrets could not be read, so nothing says Secret $SECRET is unused. Kept." >&2
+      exit 1
+    fi
+    if grep -qE "(^| )$SECRET( |$)" <<< "$mounts"; then
       echo "mailcrypt-keys: a pod still mounts Secret $SECRET; restore the stand's own values first. Kept." >&2
       exit 1
     fi
