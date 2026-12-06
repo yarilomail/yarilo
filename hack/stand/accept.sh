@@ -461,6 +461,20 @@ settle >> "$OUT/deploy.txt" 2>&1
 START=$(date -u +%FT%TZ)
 pod_state > "$OUT/pods-start.txt"
 echo "-- pods settled; the run's window starts $START"
+
+# Mail an earlier encrypted run left in the smoketest INBOXes and this
+# deployment cannot read fails the smoketest for a reason that is not this
+# image's: stop before the run, saying so (docs-internal#386).
+. "$REPO/hack/stand/smoke-sealed.sh"
+SMOKE_PASSWORD="$PASSWORD"
+if ! smoke_check > "$OUT/smoke-sealed.txt" 2>&1; then
+  echo "accept: the smoketest accounts hold mail this deployment cannot read (user, count, the server's answer):" >&2
+  cat "$OUT/smoke-sealed.txt" >&2
+  if grep -q "no key for this body" "$OUT/smoke-sealed.txt"; then
+    echo "accept: the server holds no key for it: run with its key mounted, or remove it with hack/stand/smoke-sealed.sh remove" >&2
+  fi
+  exit 1
+fi
 lock_hold > "$OUT/lock-hold-start.txt"
 watch_stopped_naming &
 WATCHER=$!
@@ -753,6 +767,17 @@ if stand_round_end > "$OUT/containerd.txt" 2>&1; then
   verdict "containerd not restarted during the run" ok "$(cat "$OUT/containerd-end.txt" | tr '\n' ' ')"
 else
   verdict "containerd not restarted during the run" fail "$(cat "$OUT/containerd.txt")"
+fi
+
+# A run that wrote encrypted mail leaves the smoketest accounts in plaintext
+# while its key is still mounted, so the next run, without it, reads them;
+# the disk, not the server, says whether a sealed file is left.
+if [ -n "${ACCEPT_VALUES:-}" ] && grep -qE '^[[:space:]]*write:[[:space:]]*"?age' "$ACCEPT_VALUES"; then
+  if smoke_unseal > "$OUT/smoke-unseal.txt" 2>&1; then
+    verdict "smoketest accounts left in plaintext" ok "sealed files on disk $(grep -E '^-- sealed|@' "$OUT/smoke-unseal.txt" | grep -v reencrypt | tr '\n' ' ')"
+  else
+    verdict "smoketest accounts left in plaintext" fail "$(tail -5 "$OUT/smoke-unseal.txt" | tr '\n' ' ')"
+  fi
 fi
 
 echo "== $(date -u +%FT%TZ) $FAILS failed, $SKIPS skipped" | tee -a "$OUT/verdict.txt"
