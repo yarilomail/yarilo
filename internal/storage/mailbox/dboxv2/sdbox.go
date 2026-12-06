@@ -122,6 +122,7 @@ func (b *Backend) OpenUser(u *mailbox.UserInfo) mailbox.UserMailbox {
 		escapeChar: u.StorageEscapeChar,
 		username:   u.Username,
 		lockUser:   u.LockUser(),
+		aclPlace:   aclPlaceOf(u, "sdbox"),
 		owner:      locks.Owner(u.Username, u.LockID()),
 		listUTF8:   b.listUTF8,
 	}
@@ -132,7 +133,11 @@ type userMailbox struct {
 	// userKey is the user key this handle's session or request opened under
 	// user_key: password (UnlockUser); nil otherwise. Never shared with
 	// another handle (MAILCRYPT §14.4).
-	userKey    atomic.Pointer[agekey.Identity]
+	userKey atomic.Pointer[agekey.Identity]
+	// shares: who reads this store, when it is another user's (MAILCRYPT §14.7).
+	shares mailcrypt.SessionShares
+	// aclPlace is where this store's ACL files live, for a first key's readers.
+	aclPlace   mailcrypt.ACLPlace
 	b          *Backend
 	home       string
 	separator  string // IMAP hierarchy separator; converted to "/" on disk (fs nesting)
@@ -1171,7 +1176,41 @@ func (u *userMailbox) cryptRef(folder string) mailcrypt.FolderRef {
 	if k := u.userKey.Load(); k != nil {
 		ref.Key = *k
 	}
+	if mailbox.IsSharedByAll(u.lockUser) {
+		// A public namespace's keys belong to the store, not to whoever
+		// opened it (MAILCRYPT §14.7).
+		ref.User, ref.Public = u.lockUser, true
+	}
+	ref.Folder, ref.ACL = folder, u.aclPlace
+	u.shares.Apply(&ref)
 	return ref
+}
+
+// SetCryptAccessor marks this handle as another user's store, opened by a:
+// its folders' keys then open only through a's copies (MAILCRYPT §14.7).
+func (u *userMailbox) SetCryptAccessor(a *mailcrypt.Accessor) { u.shares.SetAccessor(a) }
+
+// SetCryptOwnKey gives this handle on the session user's own store the key
+// the session holds elsewhere, under user_key: password.
+func (u *userMailbox) SetCryptOwnKey(f func() agekey.Identity) { u.shares.SetOwnKey(f) }
+
+// CryptUserKey is the user key this handle holds, under user_key:
+// password; nil otherwise.
+func (u *userMailbox) CryptUserKey() agekey.Identity {
+	if k := u.userKey.Load(); k != nil {
+		return *k
+	}
+	return nil
+}
+
+// SharesDecideAccess reports whether key copies decide who reads another
+// user's folder: folder keys under user_key: password (MAILCRYPT §14.7).
+func (u *userMailbox) SharesDecideAccess() bool { return u.b.crypt.Sharing() }
+
+// SyncKeyShares makes folder's key copies match grantees; the caller holds
+// the owner's thread lock (MAILCRYPT §14.7).
+func (u *userMailbox) SyncKeyShares(folder string, grantees []mailcrypt.Grantee, require map[string]bool) error {
+	return u.b.crypt.SyncShares(u.cryptRef(folder), grantees, require)
 }
 
 // NeedsFolderKey reports, without a lock, that folder has no key yet under
@@ -1215,5 +1254,17 @@ func (u *userMailbox) UnlockUser(password []byte, create bool) (release func(), 
 
 // crypt is the crypt layer's view of the folder whose keys are in dir.
 func (u *userMailbox) crypt(dir string) (*mailcrypt.Layer, error) {
-	return u.b.crypt.For(mailcrypt.FolderRef{User: u.username, Root: u.StoreRoot(), Dir: dir})
+	// The session's key and reader, as every other ref of this handle: under
+	// user_key: password a view without the key could not open the mail.
+	ref := u.cryptRef("")
+	ref.Dir = dir
+	return u.b.crypt.For(ref)
+}
+
+// aclPlaceOf is where ui's store keeps its ACL files.
+func aclPlaceOf(ui *mailbox.UserInfo, driver string) mailcrypt.ACLPlace {
+	if ui.Driver != "" {
+		driver = ui.Driver
+	}
+	return mailcrypt.ACLPlace{Home: ui.Home, MailPath: ui.MailPath, Driver: driver, Separator: ui.Separator, EscapeChar: ui.StorageEscapeChar}
 }

@@ -115,7 +115,7 @@ Search stays sub-millisecond as the mailbox grows; the linear scan it replaces g
 | yarilo-backend-api | HTTP admin API (dict, ACL, folder, quota, rebuild) | ✅ |
 | yarilo-backend-reg | Co-located backend registration sidecar - one BACKEND-UP per pod IP, readiness-gated heartbeat, graceful LEAVE on SIGTERM (#776/#788) | ✅ |
 | yarctl | CLI control tool - `director` and `backend` planes (backward-compat alias: `yarilo-admin`) | ✅ |
-| yarilo-migrate | Offline mailbox FORMAT converter (Maildir → sdbox/mdbox); not cross-server dsync/imapc | ✅ |
+| yarilo-migrate | Offline mailbox FORMAT converter (Maildir → sdbox/mdbox); not cross-server replication or proxy migration | ✅ |
 | yarilo-director | Consistent-hashing ring, sticky sessions, throttled evacuation, failover | ✅ |
 
 All intra-cluster protocols are TAB-delimited text with LF termination and a version handshake.
@@ -183,7 +183,7 @@ backups - in [DOCKER-COMPOSE](https://doc.yarilomail.org/latest/installation/doc
 
 ## Mailbox format migration (offline)
 
-`yarilo-migrate` is an **offline, on-disk format converter** for a per-user mailbox tree - sources `maildir` / `dbox-v1` / `mdbox-v1`, destinations `sdbox` / `mdbox`. It is **not** a cross-server (dsync/imapc) migration that pulls mail over IMAP from another server.
+`yarilo-migrate` is an **offline, on-disk format converter** for a per-user mailbox tree - sources `maildir` / `dbox-v1` / `mdbox-v1`, destinations `sdbox` / `mdbox`. It is **not** a cross-server migration that pulls mail over IMAP from another server.
 
 ```sh
 yarilo-migrate \

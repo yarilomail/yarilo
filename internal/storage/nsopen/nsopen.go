@@ -123,3 +123,17 @@ func ACL(home string, ui *mailbox.UserInfo, user, owner string, pol acl.Policy, 
 	s.SetLockName(ui.LockName)
 	return s
 }
+
+// StoreRoot is where mb keeps ui's store: their user key's directory under
+// keys: folder. It opens no file.
+func StoreRoot(mb mailbox.MailboxBackend, ui *mailbox.UserInfo) string {
+	if mb == nil || ui == nil {
+		return ""
+	}
+	u := mb.OpenUser(ui)
+	defer u.Close() //nolint:errcheck
+	if r, ok := mailbox.Driver(u).(interface{ StoreRoot() string }); ok {
+		return r.StoreRoot()
+	}
+	return ""
+}

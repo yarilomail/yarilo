@@ -22,6 +22,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"flag"
 	"fmt"
 	"io"
@@ -160,6 +161,14 @@ func main() {
 	resolver, err := importResolver(*flagLocksConf, *flagTo, *flagHomeTmpl)
 	if err != nil {
 		slog.Error("config", "err", err)
+		os.Exit(1)
+	}
+	// The readers of a folder's first key under user_key: password
+	// (MAILCRYPT §14.7): the imported store's own ACL files decide them.
+	if err := mailboxbuild.SetShareReaders(cryptCfg.ACL, mailboxbuild.RootsVia(func(_ context.Context, u string) (*mailbox.UserInfo, error) {
+		return resolver.UserInfo(u, "")
+	}, box)); err != nil {
+		slog.Error("acl.global", "err", err)
 		os.Exit(1)
 	}
 	opts := importOpts{

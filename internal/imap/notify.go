@@ -395,8 +395,8 @@ func (s *session) stopNotifyWatch() {
 	}
 }
 
-// resolveNotifyWatch expands the non-selected NOTIFY items into a folder->mask
-// map. The selected mailbox is excluded: its events flow through the existing
+// resolveNotifyWatch expands the non-selected NOTIFY items into a map from
+// folder to mask. The selected mailbox is excluded: its events flow through the existing
 // EXISTS/EXPUNGE/FETCH path, not STATUS.
 func (s *session) resolveNotifyWatch(items []imaplib.NotifyItem) map[string]uint8 {
 	watch := make(map[string]uint8)

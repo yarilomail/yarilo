@@ -188,7 +188,7 @@ func (s *Server) handleFolderDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if ferr == nil {
-		if err := mailops.DropFolderAttributes(s.opts.MetadataDict, bundle.info.Username, f.GUID); err != nil {
+		if err := mailops.DropFolderAttributes(s.opts.MetadataDict, bundle.info.Username, bundle.info.Home, f.GUID); err != nil {
 			slog.Warn("backendapi/folder: attributes after delete", "user", req.User, "folder", req.Folder, "err", err)
 		}
 	}
@@ -374,24 +374,24 @@ func hasDeletedFlag(flags []string) bool {
 // made through the admin API would resolve its rights differently from one made
 // by a client (#1111).
 func (s *Server) materialiseFolderACL(bundle *nsBundle, folder string) error {
-	store := nsopen.ACL(bundle.folderHome(), bundle.info, bundle.info.Username,
-		locks.Owner(bundle.info.Username, bundle.info.LockID()), adminACLPolicy, s.opts.Locker)
+	store := s.withKeyShares(nsopen.ACL(bundle.folderHome(), bundle.info, bundle.info.Username,
+		locks.Owner(bundle.info.Username, bundle.info.LockID()), adminACLPolicy, s.opts.Locker), bundle)
 	return store.MaterialiseOnCreate(folder)
 }
 
 // dropFolderACL removes the per-folder yarilo-acl file and its namespace-wide
 // list entry. Idempotent: acl.Store.Remove is a no-op when no file exists.
 func (s *Server) dropFolderACL(bundle *nsBundle, folder string) error {
-	store := nsopen.ACL(bundle.folderHome(), bundle.info, bundle.info.Username,
-		locks.Owner(bundle.info.Username, bundle.info.LockID()), adminACLPolicy, s.opts.Locker)
+	store := s.withKeyShares(nsopen.ACL(bundle.folderHome(), bundle.info, bundle.info.Username,
+		locks.Owner(bundle.info.Username, bundle.info.LockID()), adminACLPolicy, s.opts.Locker), bundle)
 	return store.Remove(folder)
 }
 
 // renameFolderACL moves the per-folder yarilo-acl file across index dirs and
 // rewrites the namespace-wide list entries. Idempotent.
 func (s *Server) renameFolderACL(bundle *nsBundle, oldFolder, newFolder string) error {
-	store := nsopen.ACL(bundle.folderHome(), bundle.info, bundle.info.Username,
-		locks.Owner(bundle.info.Username, bundle.info.LockID()), adminACLPolicy, s.opts.Locker)
+	store := s.withKeyShares(nsopen.ACL(bundle.folderHome(), bundle.info, bundle.info.Username,
+		locks.Owner(bundle.info.Username, bundle.info.LockID()), adminACLPolicy, s.opts.Locker), bundle)
 	return store.Rename(oldFolder, newFolder)
 }
 

@@ -32,6 +32,23 @@ type FolderRef struct {
 	// Key is the user key the session or request holds, under user_key:
 	// password: the only way that mode opens anything. Nil elsewhere.
 	Key age.Identity
+	// Public is a public namespace's folder: its keys belong to the store
+	// (User is the store's name), and under user_key: password the server
+	// key wraps them (owner, 2026-12-06).
+	Public bool
+	// Accessor is set when the folder is another user's: under password its
+	// keys then open only through the accessor's copy (§14.7).
+	Accessor *Accessor
+	// Folder and ACL name the folder and where its ACL lives, for the
+	// readers of a folder's first key (RingOptions.Readers).
+	Folder string
+	ACL    ACLPlace
+}
+
+// ACLPlace is where a store keeps its ACL files: the user's home and mail
+// path, the driver, the separator and escape character of its names.
+type ACLPlace struct {
+	Home, MailPath, Driver, Separator, EscapeChar string
 }
 
 // UserKeyStore keeps user keys off the mail volume, for user_key: none: the
@@ -58,6 +75,9 @@ type RingOptions struct {
 	ServerIdentities []age.Identity
 	// Store keeps user keys under "none".
 	Store UserKeyStore
+	// Readers lists a folder's readers for the copies its first key is made
+	// with under "password" (§14.7). Set once by the process.
+	Readers ReadersFunc
 }
 
 // Ring holds folder keys: the key files as last read, by directory, and the
@@ -168,7 +188,7 @@ func (r *Ring) folder(dir string) (*keyfile.Folder, error) {
 func (r *Ring) userIdentity(ref FolderRef) (age.Identity, error) {
 	// Under "password" the key is the one the session brought, never one
 	// another session left in this process (§14.4).
-	if r.o.UserKey == "password" {
+	if r.mode(ref) == "password" {
 		if ref.Key != nil {
 			return ref.Key, nil
 		}
@@ -195,7 +215,7 @@ func (r *Ring) userIdentity(ref FolderRef) (age.Identity, error) {
 
 // loadUser reads the user's key where user_key keeps it; nil when none yet.
 func (r *Ring) loadUser(ref FolderRef) (age.Identity, age.Recipient, error) {
-	if r.o.UserKey == "none" {
+	if r.mode(ref) == "none" {
 		if r.o.Store == nil {
 			return nil, nil, errors.New("mailcrypt: user_key none without a METADATA dict")
 		}
@@ -213,7 +233,7 @@ func (r *Ring) loadUser(ref FolderRef) (age.Identity, age.Recipient, error) {
 	if err != nil || u == nil {
 		return nil, nil, err
 	}
-	if r.o.UserKey == "password" {
+	if r.mode(ref) == "password" {
 		// The public half is enough to seal; the private one waits for the
 		// password (Unlock).
 		rcpt, err := u.Recipient()
@@ -251,7 +271,7 @@ func (r *Ring) EnsureFolderKey(ref FolderRef) error {
 			return err
 		}
 	}
-	fk, _, err := keyfile.NewFolderKey(r.o.KeyType, userRcpt)
+	fk, fid, err := keyfile.NewFolderKey(r.o.KeyType, userRcpt)
 	if err != nil {
 		return err
 	}
@@ -260,6 +280,24 @@ func (r *Ring) EnsureFolderKey(ref FolderRef) error {
 	}
 	f.Keys = append(f.Keys, fk)
 	f.Active = fk.ID
+	if r.Sharing() && !ref.Public && r.o.Readers != nil && len(f.Keys) == 1 {
+		// The first key, made by whichever writer saves first, a delivery
+		// included: copies for whoever already holds the read right, in the
+		// same write. One that cannot be made is skipped and counted; the
+		// save goes on.
+		gs, err := r.o.Readers(ref)
+		if err != nil {
+			return err
+		}
+		wrote, err := r.syncShares(ref, f, map[string]age.Identity{fk.ID: fid}, gs)
+		if err != nil {
+			return err
+		}
+		if wrote {
+			metricKeysGenerated.WithLabelValues("folder").Inc()
+			return nil // syncShares wrote the file
+		}
+	}
 	if err := keyfile.WriteFolder(ref.Dir, f); err != nil {
 		return err
 	}
@@ -280,14 +318,14 @@ func (r *Ring) EnsureUserKey(ref FolderRef) error {
 
 // makeUser makes the user's key and keeps it where user_key says.
 func (r *Ring) makeUser(ref FolderRef) (age.Recipient, error) {
-	if r.o.UserKey == "password" {
+	if r.mode(ref) == "password" {
 		return nil, ErrNoUserKey
 	}
 	id, pub, err := keyfile.NewIdentity(r.o.KeyType)
 	if err != nil {
 		return nil, err
 	}
-	if r.o.UserKey == "none" {
+	if r.mode(ref) == "none" {
 		if r.o.Store == nil {
 			return nil, errors.New("mailcrypt: user_key none without a METADATA dict")
 		}
@@ -315,6 +353,9 @@ func (r *Ring) makeUser(ref FolderRef) (age.Recipient, error) {
 func (r *Ring) folderIdentities(ref FolderRef, f *keyfile.Folder) ([]age.Identity, error) {
 	if f == nil || len(f.Keys) == 0 {
 		return nil, nil
+	}
+	if r.readsThroughCopy(ref) {
+		return r.accessorIdentities(ref, f)
 	}
 	user, err := r.userIdentity(ref)
 	if err != nil {
@@ -477,4 +518,46 @@ func (r *Ring) ChangePassword(ref FolderRef, old, new []byte) error {
 	}
 	r.remember(ref, id, new)
 	return nil
+}
+
+// accessorIdentities are the folder's keys as the accessor's copies open
+// them, cached apart from the owner's: a key the owner opened in this
+// process never reaches a reader without a copy.
+func (r *Ring) accessorIdentities(ref FolderRef, f *keyfile.Folder) ([]age.Identity, error) {
+	cacheKey := ref.Dir + "\x00" + ref.Accessor.User
+	out := make([]age.Identity, 0, len(f.Keys))
+	for i := range f.Keys {
+		k := &f.Keys[i]
+		r.mu.Lock()
+		var id age.Identity
+		if e, ok := r.folders.get(cacheKey); ok && e.f == f {
+			id = e.ids[k.ID]
+		}
+		r.mu.Unlock()
+		if id == nil {
+			var err error
+			if id, err = r.accessorKey(ref, f, k.ID); err != nil {
+				return nil, err
+			}
+			r.mu.Lock()
+			e, ok := r.folders.get(cacheKey)
+			if !ok || e.f != f {
+				e = folderEntry{f: f, ids: map[string]age.Identity{}}
+				r.folders.put(cacheKey, e)
+			}
+			e.ids[k.ID] = id
+			r.mu.Unlock()
+		}
+		out = append(out, id)
+	}
+	return out, nil
+}
+
+// mode is the user_key protection of ref's keys: a public namespace's are
+// the server key's under "password", nobody's password reaching them.
+func (r *Ring) mode(ref FolderRef) string {
+	if ref.Public && r.o.UserKey == "password" {
+		return "server"
+	}
+	return r.o.UserKey
 }

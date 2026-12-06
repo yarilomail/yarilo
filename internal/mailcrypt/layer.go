@@ -58,8 +58,10 @@ type Layer struct {
 	base *Layer
 	// locked is a folder view whose user key is locked (password mode, no
 	// session holding it): it seals, and a body only its folder key opens
-	// answers ErrUserKeyLocked.
-	locked bool
+	// answers ErrUserKeyLocked; or another user's folder the reader has no
+	// copy of the key for, answering ErrNoShareCopy (lockErr).
+	locked  bool
+	lockErr error
 }
 
 // Base is the layer a view was taken from, the layer itself when it is one.
@@ -208,9 +210,9 @@ func (l *Layer) For(ref FolderRef) (*Layer, error) {
 		v.noKey = true
 	}
 	ids, err := l.o.Ring.folderIdentities(ref, f)
-	if errors.Is(err, ErrUserKeyLocked) {
+	if errors.Is(err, ErrUserKeyLocked) || errors.Is(err, ErrNoShareCopy) {
 		// Writes go on: sealing needs the folder's public key alone.
-		v.locked, ids, err = true, nil, nil
+		v.locked, v.lockErr, ids, err = true, err, nil, nil
 	}
 	if err != nil {
 		return nil, err
@@ -222,9 +224,13 @@ func (l *Layer) For(ref FolderRef) (*Layer, error) {
 	return v, nil
 }
 
-// lockedOr is ErrUserKeyLocked for a locked view, err otherwise.
+// lockedOr is why a locked view cannot open (ErrUserKeyLocked or
+// ErrNoShareCopy), err otherwise.
 func (l *Layer) lockedOr(err error) error {
 	if l != nil && l.locked {
+		if l.lockErr != nil {
+			return l.lockErr
+		}
 		return ErrUserKeyLocked
 	}
 	return err

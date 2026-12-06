@@ -134,7 +134,7 @@ func (s *Server) userCountUsage(user, namespace string) (quota.Usage, quota.Limi
 	}
 	names := mailbox.SelectableNames(folders)
 	// Each folder settled first, as the reference's count backend syncs before
-	// it reads a size (quota-count.c:52): stored mail counts (#2391).
+	// it reads a size (the reference counts what it reads a size of): stored mail counts (#2391).
 	for _, name := range names {
 		_, _ = bundle.mbox.Folder(name, 0)
 	}

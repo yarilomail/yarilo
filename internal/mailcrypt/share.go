@@ -1,0 +1,361 @@
+package mailcrypt
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"sync/atomic"
+
+	"filippo.io/age"
+
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/keyfile"
+)
+
+// Copies of folder keys decide who reads another user's folder only under
+// user_key: password (owner, 2026-12-06). Under server and none the server
+// opens any user key, so a copy would protect nothing: the owner's key opens
+// the folder and the ACL alone decides.
+
+// Accessor is who opens a folder of another user's (§14.7). Under password
+// the folder's keys open for them only through their own copy.
+type Accessor struct {
+	User string
+	// Root is the accessor's own store root, where their user key lives.
+	Root string
+	// Key is the accessor's user key the session holds; asked at each use,
+	// the session opening it after its stores.
+	Key func() age.Identity
+}
+
+// Grantee is an ACL identifier that holds the read right, with the store
+// root of a user (where their key lives); "" for anyone, authenticated and
+// groups.
+type Grantee struct {
+	ID   string
+	Root string
+}
+
+// Grantee kinds, the closed set of the share metric's kind label.
+const (
+	KindUser    = "user"
+	KindKeyless = "keyless"
+	KindAnyone  = "anyone"
+	KindGroup   = "group"
+)
+
+// GranteeKind classifies an ACL identifier; a user's kind is KindUser until
+// their key is looked up.
+func GranteeKind(id string) string {
+	switch {
+	case id == "anyone" || id == "authenticated":
+		return KindAnyone
+	case strings.HasPrefix(id, "$"):
+		return KindGroup
+	}
+	return KindUser
+}
+
+// ShareRefusedError is a grant under user_key: password whose copy cannot be
+// made: anyone, authenticated, a group, a user without a mail key. The ACL is
+// left as it was, whether or not the folder has a key yet.
+type ShareRefusedError struct {
+	Grantee string
+	Kind    string
+}
+
+func (e *ShareRefusedError) Error() string {
+	return fmt.Sprintf("mailcrypt: %s cannot be given the folder's key: under user_key: password only a named user with a mail key can read another user's folder", e.Grantee)
+}
+
+// ErrNoShareCopy is a folder of another user's that the reader has the right
+// to but no copy of the key for, under user_key: password.
+var ErrNoShareCopy = errors.New("mailcrypt: no copy of this folder's key for you: ask the owner to share the folder again")
+
+// ReadersFunc lists who holds the read right on ref's folder, by the ACL that
+// decides it (the folder's, inherited, the root default, the global one), read
+// past any cache and without the ACL lock. A process that opens mail sets it
+// once (RingOptions.Readers), so every writer that makes a folder's first
+// key, a delivery included, makes the copies.
+type ReadersFunc func(ref FolderRef) ([]Grantee, error)
+
+// Sharing reports whether copies decide access: user_key: password.
+func (r *Ring) Sharing() bool { return r.o.UserKey == "password" }
+
+// refusal is why g cannot get a copy, nil when it can; rcpt is their key.
+func (r *Ring) refusal(g Grantee) (age.Recipient, error) {
+	kind := GranteeKind(g.ID)
+	if kind == KindUser {
+		rcpt, err := r.userRecipient(g)
+		if err != nil {
+			return nil, err
+		}
+		if rcpt != nil {
+			return rcpt, nil
+		}
+		kind = KindKeyless
+	}
+	return nil, &ShareRefusedError{Grantee: g.ID, Kind: kind}
+}
+
+// userRecipient is a user's key's public half, nil when they have none.
+func (r *Ring) userRecipient(g Grantee) (age.Recipient, error) {
+	if g.Root == "" {
+		return nil, nil
+	}
+	u, err := keyfile.ReadUser(g.Root)
+	if err != nil || u == nil {
+		return nil, err
+	}
+	return u.Recipient()
+}
+
+// SyncShares makes the folder's copies match grantees, those holding the
+// read right, under user_key: password (the caller attaches it only then). A grantee
+// in require whose copy cannot be made refuses the call before anything is
+// read or written, key or no key; any other such grantee is skipped and
+// counted. The caller holds the owner's thread lock; the keys are unwrapped
+// through ref (the owner's key, or the accessor's copy when one grants on a
+// folder shared with them).
+func (r *Ring) SyncShares(ref FolderRef, grantees []Grantee, require map[string]bool) error {
+	if ref.Public {
+		return nil
+	}
+	for _, g := range grantees {
+		if !require[g.ID] {
+			continue
+		}
+		if _, err := r.refusal(g); err != nil {
+			var refused *ShareRefusedError
+			if errors.As(err, &refused) {
+				metricShares.WithLabelValues("refused", refused.Kind).Inc()
+			}
+			return err
+		}
+	}
+	f, err := keyfile.ReadFolder(ref.Dir)
+	if err != nil || f == nil || len(f.Keys) == 0 {
+		return err
+	}
+	if p := syncPause.Load(); p != nil {
+		(*p)(ref.Folder)
+	}
+	if r.inStep(f, grantees) {
+		// The copies already match: nothing to unwrap or write, which is the
+		// usual case for the folders an ACL write reaches.
+		return nil
+	}
+	ids, err := r.keyIdentities(ref, f)
+	if err != nil {
+		return err
+	}
+	_, err = r.syncShares(ref, f, ids, grantees)
+	return err
+}
+
+// syncPause runs between a sync's read of the key file and its write, for a
+// test that holds a sync in that window.
+var syncPause atomic.Pointer[func(folder string)]
+
+// PauseSyncsForTest makes every sync of the key copies call f between its
+// read of the key file and its write; nil stops it. Tests only.
+func PauseSyncsForTest(f func(folder string)) {
+	if f == nil {
+		syncPause.Store(nil)
+		return
+	}
+	syncPause.Store(&f)
+}
+
+// inStep reports whether f's copies are exactly one per key for each grantee
+// that can have one, and none for anyone else.
+func (r *Ring) inStep(f *keyfile.Folder, grantees []Grantee) bool {
+	want := map[string]bool{}
+	for _, g := range grantees {
+		if rcpt, err := r.refusal(g); err == nil && rcpt != nil {
+			want[g.ID] = true
+		}
+	}
+	have := map[[2]string]bool{}
+	for _, sh := range f.Shares {
+		if !want[sh.Grantee] || sh.Wrap != keyfile.WrapUser {
+			return false
+		}
+		have[[2]string{sh.Grantee, sh.Key}] = true
+	}
+	for g := range want {
+		for _, k := range f.Keys {
+			if !have[[2]string{g, k.ID}] {
+				return false
+			}
+		}
+	}
+	return len(have) == len(f.Shares)
+}
+
+// syncShares is SyncShares on f as read, with its keys unwrapped; it reports
+// whether it wrote the file.
+func (r *Ring) syncShares(ref FolderRef, f *keyfile.Folder, ids map[string]age.Identity, grantees []Grantee) (bool, error) {
+	targets := make(map[string]age.Recipient, len(grantees))
+	for _, g := range grantees {
+		rcpt, err := r.refusal(g)
+		var refused *ShareRefusedError
+		if errors.As(err, &refused) {
+			metricShares.WithLabelValues("missing", refused.Kind).Inc()
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		targets[g.ID] = rcpt
+	}
+	var keep, drop []keyfile.Share
+	have := map[[2]string]bool{}
+	for _, sh := range f.Shares {
+		if _, ok := targets[sh.Grantee]; ok && sh.Wrap == keyfile.WrapUser && ids[sh.Key] != nil {
+			keep = append(keep, sh)
+			have[[2]string{sh.Grantee, sh.Key}] = true
+			continue
+		}
+		drop = append(drop, sh)
+	}
+	changed := len(drop) > 0
+	for _, g := range grantees {
+		to, ok := targets[g.ID]
+		if !ok {
+			continue
+		}
+		added := false
+		for _, k := range f.Keys {
+			if have[[2]string{g.ID, k.ID}] {
+				continue
+			}
+			w, err := keyfile.WrapIdentity(ids[k.ID], to)
+			if err != nil {
+				return false, err
+			}
+			keep = append(keep, keyfile.Share{Grantee: g.ID, Key: k.ID, Wrap: keyfile.WrapUser, Private: w})
+			added = true
+		}
+		if added {
+			changed = true
+			metricShares.WithLabelValues("grant", KindUser).Inc()
+		}
+	}
+	if !changed {
+		return false, nil
+	}
+	f.Shares = keep
+	if err := keyfile.WriteFolder(ref.Dir, f); err != nil {
+		return false, err
+	}
+	revoked := map[string]bool{}
+	for _, sh := range drop {
+		if !revoked[sh.Grantee] {
+			revoked[sh.Grantee] = true
+			metricShares.WithLabelValues("revoke", KindUser).Inc()
+		}
+	}
+	return true, nil
+}
+
+// readsThroughCopy reports whether ref's keys open only through the
+// accessor's copy: another user's personal folder under password.
+func (r *Ring) readsThroughCopy(ref FolderRef) bool {
+	return ref.Accessor != nil && !ref.Public && r.Sharing()
+}
+
+// keyIdentities are the folder's keys, unwrapped, by key id.
+func (r *Ring) keyIdentities(ref FolderRef, f *keyfile.Folder) (map[string]age.Identity, error) {
+	out := make(map[string]age.Identity, len(f.Keys))
+	if r.readsThroughCopy(ref) {
+		for i := range f.Keys {
+			id, err := r.accessorKey(ref, f, f.Keys[i].ID)
+			if err != nil {
+				return nil, err
+			}
+			out[f.Keys[i].ID] = id
+		}
+		return out, nil
+	}
+	user, err := r.userIdentity(ref)
+	if err != nil {
+		return nil, err
+	}
+	for i := range f.Keys {
+		id, err := f.Keys[i].Identity(user)
+		if err != nil {
+			return nil, err
+		}
+		out[f.Keys[i].ID] = id
+	}
+	return out, nil
+}
+
+// accessorKey opens one folder key through the accessor's own copy.
+func (r *Ring) accessorKey(ref FolderRef, f *keyfile.Folder, keyID string) (age.Identity, error) {
+	a := ref.Accessor
+	for _, sh := range f.SharesOf(a.User) {
+		if sh.Key != keyID || sh.Wrap != keyfile.WrapUser {
+			continue
+		}
+		var key age.Identity
+		if a.Key != nil {
+			key = a.Key()
+		}
+		with, err := r.userIdentity(FolderRef{User: a.User, Root: a.Root, Key: key})
+		if err != nil {
+			return nil, err
+		}
+		return keyfile.UnwrapShare(sh, with)
+	}
+	return nil, ErrNoShareCopy
+}
+
+// SessionShares is what one session's or request's store handle brings to
+// its folder refs: who is reading, when the store is another user's.
+type SessionShares struct {
+	accessor atomic.Pointer[Accessor]
+	ownKey   atomic.Pointer[func() age.Identity]
+}
+
+// SetAccessor marks the handle as another user's store opened by a.
+func (s *SessionShares) SetAccessor(a *Accessor) { s.accessor.Store(a) }
+
+// SetOwnKey gives a second handle on the session user's own store (another
+// namespace over it) the key the session holds, under password.
+func (s *SessionShares) SetOwnKey(f func() age.Identity) {
+	if f == nil {
+		s.ownKey.Store(nil)
+		return
+	}
+	s.ownKey.Store(&f)
+}
+
+// Apply fills ref's sharing fields, and its key when the handle holds none.
+func (s *SessionShares) Apply(ref *FolderRef) {
+	ref.Accessor = s.accessor.Load()
+	if f := s.ownKey.Load(); f != nil && ref.Key == nil {
+		ref.Key = (*f)()
+	}
+}
+
+// SyncShares is Ring.SyncShares under folder keys; nothing otherwise.
+func (l *Layer) SyncShares(ref FolderRef, grantees []Grantee, require map[string]bool) error {
+	if !l.FolderKeys() || l.keyless {
+		return nil
+	}
+	return l.o.Ring.SyncShares(ref, grantees, require)
+}
+
+// Sharing reports whether copies decide access to another user's folder:
+// folder keys under user_key: password.
+func (l *Layer) Sharing() bool {
+	return l.FolderKeys() && !l.keyless && l.o.Ring.Sharing()
+}
+
+// KindFolder is the share metric's kind for a count of folders.
+const KindFolder = "folder"
+
+// CountShareSyncFailed counts a folder whose copies could not be synced after
+// an ACL write: its readers may lack a copy until the next key-file write.
+func CountShareSyncFailed() { metricShares.WithLabelValues("failed", KindFolder).Inc() }

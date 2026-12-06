@@ -2834,6 +2834,10 @@ type MailCryptConfig struct {
 	ServerPublicKey string `koanf:"server_public_key"`
 	// ServerPrivateKeys unwrap user keys, several during a rotation.
 	ServerPrivateKeys string `koanf:"server_private_keys"`
+	// PublicNamespace is set at load when a namespace opens a store of its
+	// own (a public namespace): under user_key: password its folders' keys
+	// are the server key's (owner, 2026-12-06). Not a setting.
+	PublicNamespace string `koanf:"-"`
 }
 
 // TelemetryConfig is the telemetry section: health, metrics and profiling.
@@ -3536,6 +3540,12 @@ func (cfg *Config) validate() error {
 	}
 	if _, err := filelock.Parse(cfg.Storage.LockMethod); err != nil {
 		return fmt.Errorf("config: storage.storage_lock_method: %w", err)
+	}
+	for _, ns := range cfg.Namespaces {
+		if mailbox.StoreKindOf(ns.Type, ns.Prefix) == mailbox.SharedByAll {
+			cfg.Storage.MailCrypt.PublicNamespace = ns.Prefix
+			break
+		}
 	}
 	if err := checkMailCrypt(cfg.Storage); err != nil {
 		return err

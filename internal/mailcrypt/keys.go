@@ -30,6 +30,12 @@ type KeyFiles struct {
 	// UserKeyStore keeps user keys under "none"; set by the process that
 	// opens the METADATA dict.
 	UserKeyStore UserKeyStore
+	// Readers lists a folder's readers for the copies of its first key under
+	// "password"; set by the process that opens mail (§14.7).
+	Readers ReadersFunc
+	// PublicNamespace names a public namespace; under "password" the server
+	// key pair is then read too, for its folders (owner, 2026-12-06).
+	PublicNamespace string
 }
 
 // LoadKeys reads the key files into Options; the loader and the store builder
@@ -113,30 +119,43 @@ func Under(dir, root string) bool {
 // ring of folder keys.
 func loadRing(k KeyFiles) (*Ring, error) {
 	ro := RingOptions{KeyType: k.KeyType, UserKey: k.UserKey, Store: k.UserKeyStore,
-		PasswordDerivations: k.PasswordDerivations}
+		PasswordDerivations: k.PasswordDerivations, Readers: k.Readers}
 	if ro.UserKey == "" {
 		ro.UserKey = "server"
 	}
-	if ro.UserKey == "server" {
-		f, err := os.Open(k.ServerPublicKey)
-		if err != nil {
-			return nil, fmt.Errorf("server_public_key: %w", err)
+	switch {
+	case ro.UserKey == "server":
+		if err := loadServerKeys(k, &ro); err != nil {
+			return nil, err
 		}
-		rs, err := age.ParseRecipients(f)
-		_ = f.Close()
-		if err != nil || len(rs) == 0 {
-			return nil, fmt.Errorf("server_public_key %s: no recipient (%v)", k.ServerPublicKey, err)
-		}
-		ro.ServerRecipient = rs[0]
-		g, err := os.Open(k.ServerPrivateKeys)
-		if err != nil {
-			return nil, fmt.Errorf("server_private_keys: %w", err)
-		}
-		ro.ServerIdentities, err = age.ParseIdentities(g)
-		_ = g.Close()
-		if err != nil {
-			return nil, fmt.Errorf("server_private_keys %s: %w", k.ServerPrivateKeys, err)
+	case ro.UserKey == "password" && k.PublicNamespace != "":
+		if err := loadServerKeys(k, &ro); err != nil {
+			return nil, fmt.Errorf("%w (user_key: password with the public namespace %q: the server key opens its folders)", err, k.PublicNamespace)
 		}
 	}
 	return NewRing(ro), nil
+}
+
+// loadServerKeys reads the server key pair into ro.
+func loadServerKeys(k KeyFiles, ro *RingOptions) error {
+	f, err := os.Open(k.ServerPublicKey)
+	if err != nil {
+		return fmt.Errorf("server_public_key: %w", err)
+	}
+	rs, err := age.ParseRecipients(f)
+	_ = f.Close()
+	if err != nil || len(rs) == 0 {
+		return fmt.Errorf("server_public_key %s: no recipient (%v)", k.ServerPublicKey, err)
+	}
+	ro.ServerRecipient = rs[0]
+	g, err := os.Open(k.ServerPrivateKeys)
+	if err != nil {
+		return fmt.Errorf("server_private_keys: %w", err)
+	}
+	ro.ServerIdentities, err = age.ParseIdentities(g)
+	_ = g.Close()
+	if err != nil {
+		return fmt.Errorf("server_private_keys %s: %w", k.ServerPrivateKeys, err)
+	}
+	return nil
 }

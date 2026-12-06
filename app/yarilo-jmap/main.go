@@ -161,6 +161,12 @@ func main() {
 		os.Exit(1)
 	}
 	mailboxbuild.SetMetadataDict(metadataDict)
+	// The readers of a folder's first key under user_key: password
+	// (MAILCRYPT §14.7).
+	if err := mailboxbuild.SetShareReaders(cfg.ACL, store.CryptRoot); err != nil {
+		slog.Error("acl.global", "err", err)
+		os.Exit(1)
+	}
 	store.Ops = mailops.Config{
 		MetadataDict: metadataDict,
 		FTS:          ftsClient, FTSAutoindex: cfg.FTS.Autoindex, FTSMaxRecent: cfg.FTS.AutoindexMaxRecentMsgs,

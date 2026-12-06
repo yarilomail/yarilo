@@ -252,6 +252,12 @@ func main() {
 	// moved is unreadable from another container's registry (#1999).
 	runTelemetry(cfg.Telemetry)
 
+	// The readers of a folder's first key under user_key: password
+	// (MAILCRYPT §14.7).
+	if err := mailboxbuild.SetShareReaders(cfg.ACL, srv.CryptRoot); err != nil {
+		slog.Error("acl.global", "err", err)
+		os.Exit(1)
+	}
 	if err := srv.Serve(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		slog.Error("backend-api: serve failed", "err", err)
 		os.Exit(1)

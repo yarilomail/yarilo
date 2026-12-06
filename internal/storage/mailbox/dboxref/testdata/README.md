@@ -68,12 +68,12 @@ Two things about `B` that these fixtures cannot show, because every folder in
 them is plain ASCII and mdbox:
 
 - it is the **storage** name, not the one a client sees. The reference writes
-  `box->name` (`mdbox-save.c`), which is modified UTF-7 for anything not plain
+  the folder's storage name when it saves to mdbox, which is modified UTF-7 for anything not plain
   ASCII, so `Вхідні/Робота` appears as `&BBIERQRWBDQEPQRW-/&BCAEPgQxBD4EQgQw-`.
   For `Archive` and `INBOX` the encoded and decoded forms are the same string,
   which is exactly why a reader that skipped the decoding passes on these
   files;
-- **sdbox does not write it at all** (`sdbox-save.c` passes NULL). A
+- **sdbox does not write it at all** (its sdbox save passes none). A
   single-message file already sits in its folder's directory, so it needs no
   hint -- and a recovery that depends on `B` is an mdbox thing only.
 
@@ -184,7 +184,7 @@ than `log_file_tail_offset`.
 
 **The map has no base here, and that is a state rather than a rule.**
 `dovecot.map.index` is absent from this store and from the earlier one. It is
-not that the reference never writes it: `mail-index-sync.c` rewrites the base
+not that the reference never writes it: its index sync rewrites the base
 once the log read since the last rewrite passes `rewrite_max_log_bytes`, or once
 the header points at a rotated-away `.log`. This store's map log has not rotated
 -- there is no `map.log.2` -- and eight hundred transactions is a count, not a
@@ -280,12 +280,14 @@ The same local install, no daemon, defaults throughout -- no rotation knobs,
 because the point of this fixture is a log that has **not** rotated:
 
 ```
-doveadm mailbox create Fresh
-doveadm save -m Fresh            (three times)
-doveadm flags add '\Seen'      mailbox Fresh uid 1
-doveadm flags add '\Answered'  mailbox Fresh uid 2
-doveadm flags add '$Important' mailbox Fresh uid 3
+admin mailbox create Fresh
+admin save -m Fresh            (three times)
+admin flags add '\Seen'      mailbox Fresh uid 1
+admin flags add '\Answered'  mailbox Fresh uid 2
+admin flags add '$Important' mailbox Fresh uid 3
 ```
+
+(where `admin` is the reference server's administration command.)
 
 Then `dbox-Mails/dovecot.index.log` was taken, after checking that
 `dovecot.index` had not appeared beside it.
@@ -311,14 +313,14 @@ never from our reader.
 The reference's own output, verbatim:
 
 ```
-doveadm fetch 'uid flags' mailbox Tail
+admin fetch 'uid flags' mailbox Tail
 uid: 1
 flags: \Seen \Recent
 
 uid: 2
 flags: \Recent
 
-doveadm mailbox status "uidnext messages uidvalidity" Tail
+admin mailbox status "uidnext messages uidvalidity" Tail
 Tail messages=2 uidnext=4 uidvalidity=1788118011
 ```
 
@@ -328,7 +330,7 @@ Tail messages=2 uidnext=4 uidvalidity=1788118011
 2 and the counter is at 4, because uid 3 was appended -- which moved the counter
 -- and then expunged, which left no record behind. The reference does not
 journal the counter: it moves `next_uid` past each uid as it applies the append
-(`mail-index-sync-update.c`). So a reader that takes the highest surviving uid
+(in its index sync). So a reader that takes the highest surviving uid
 plus one hands the next delivery a number a client has already seen carrying
 different mail.
 
@@ -343,10 +345,10 @@ the same time.
 The same local install, no daemon, defaults throughout:
 
 ```
-doveadm mailbox create Tail
-doveadm save -m Tail                       (three times)
-doveadm flags add '\Seen' mailbox Tail uid 1
-doveadm expunge mailbox Tail uid 3
+admin mailbox create Tail
+admin save -m Tail                       (three times)
+admin flags add '\Seen' mailbox Tail uid 1
+admin expunge mailbox Tail uid 3
 ```
 
 **Re-taking this:** the gap between `uidnext` and the highest surviving uid is
@@ -372,7 +374,7 @@ reader taking one of them is short by the other.
 The reference's own count over the store this came from:
 
 ```
-doveadm mailbox status "messages uidnext" INBOX
+admin mailbox status "messages uidnext" INBOX
 INBOX messages=760 uidnext=761
 ```
 
@@ -421,7 +423,7 @@ Three thousand and twenty messages, all of them in the base. The reference's own
 count over the store this came from:
 
 ```
-doveadm mailbox status "messages uidnext" INBOX
+admin mailbox status "messages uidnext" INBOX
 INBOX messages=3020 uidnext=3021
 ```
 
@@ -462,7 +464,7 @@ for the other.
 
 ## How it was made
 
-Captured from a sandbox store of 3020 messages after `doveadm force-resync`,
+Captured from a sandbox store of 3020 messages after `admin force-resync`,
 which is what rotated the log. Not reproducible on the local install: the folder
 logs rotate under the size knobs and the map's does not.
 
@@ -506,6 +508,6 @@ them.
 **There is no base index at all**, only `dovecot.index.log`: a folder the
 reference has written but not yet folded.
 
-To re-take: build the store the same way, `doveadm fetch 'uid flags guid'` and
-`doveadm mailbox status` with the server stopped, and update the oracle above
+To re-take: build the store the same way, `admin fetch 'uid flags guid'` and
+`admin mailbox status` with the server stopped, and update the oracle above
 together with the numbers in the tests.
