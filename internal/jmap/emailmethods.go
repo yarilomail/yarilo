@@ -104,11 +104,21 @@ func (s *Server) emailGet(ctx context.Context, h *userHandle, accountID string, 
 				reason = "gone"
 			}
 			metricUnreadable.WithLabelValues("Email/get", reason).Inc()
-			slog.Warn("jmap: Email/get build failed", "account", accountID, "id", id, "reason", reason, "err", err)
+			slog.Log(context.Background(), unreadableLevel(reason), "jmap: Email/get build failed", "account", accountID, "id", id, "reason", reason, "err", err)
 			resp.NotFound = append(resp.NotFound, id)
 			continue
 		}
 		resp.List = append(resp.List, jmapcore.Project(email, propsOf(req), headerFields))
 	}
 	return resp, nil
+}
+
+// unreadableLevel is the log level of a message Email/get could not build: a
+// message expunged during the read is ordinary and the counter keeps it, so
+// it is Debug; an unreadable one is Warn.
+func unreadableLevel(reason string) slog.Level {
+	if reason == "gone" {
+		return slog.LevelDebug
+	}
+	return slog.LevelWarn
 }

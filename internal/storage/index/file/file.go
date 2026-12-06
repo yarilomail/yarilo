@@ -551,6 +551,9 @@ func (h *userHandle) RenameFolder(oldName, newName string) error {
 func (h *userHandle) DeleteFolder(folder string) error {
 	return h.ui.DeleteFolder(folder)
 }
+func (h *userHandle) DeleteFolderIfEmpty(folderID uint64, folder string, removeStore func() error) error {
+	return h.ui.DeleteFolderIfEmpty(folderID, folder, removeStore)
+}
 func (h *userHandle) GetPOP3UIDLs(folderID uint64) (map[uint32]string, error) {
 	return h.stamped(folderID).GetPOP3UIDLs(folderID)
 }
@@ -1155,6 +1158,44 @@ func (u *userIndex) DeleteFolder(folder string) error {
 		}
 		return nil
 	})
+}
+
+// DeleteFolderIfEmpty deletes the folder, store and index, only while its
+// index holds no message, reading the count under the hold every append
+// takes: an append before it is counted and refuses the delete, one after it
+// finds the folder gone (#2838).
+func (u *userIndex) DeleteFolderIfEmpty(folderID uint64, folder string, removeStore func() error) error {
+	return u.withFolderSite(folderID, lockSiteDeleteFolder, func(fs *folderState) error {
+		if fs.file.Header.MessagesCount > 0 {
+			return mailbox.ErrFolderNotEmpty
+		}
+		if p := deleteHeldPause.Load(); p != nil {
+			(*p)(folder)
+		}
+		if err := removeStore(); err != nil {
+			return err
+		}
+		// The folder is gone once the store says so; an index left behind
+		// is logged, as Box.Delete does.
+		if err := u.DeleteFolder(folder); err != nil {
+			slog.Warn("fileindex: folder index left after delete", "user", u.username, "folder", folder, "err", err)
+		}
+		return nil
+	})
+}
+
+// deleteHeldPause runs inside DeleteFolderIfEmpty's hold, after the count,
+// for a test that saves into the folder there.
+var deleteHeldPause atomic.Pointer[func(folder string)]
+
+// PauseDeleteHeldForTest makes DeleteFolderIfEmpty call f inside its hold,
+// after the count and before the removal; nil stops it. Tests only.
+func PauseDeleteHeldForTest(f func(folder string)) {
+	if f == nil {
+		deleteHeldPause.Store(nil)
+		return
+	}
+	deleteHeldPause.Store(&f)
 }
 
 // ---- internal helpers shared across folder.go + legacy.go ----

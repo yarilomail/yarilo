@@ -966,14 +966,35 @@ func (u *userMailbox) deleteOnDisk(folder string) error {
 		return err
 	}
 	return u.withMailboxLockSite(folder, lockSiteDelete, func() error {
-		path := u.folderPath(folder)
-		// Last check before the removal, on the resolved path: on maildir++
-		// INBOX is the mail root, so a folder and an account are one path
-		// apart (#1069).
-		if err := mailbox.GuardDestructivePath(u.mailPath, path, u.inboxPath); err != nil {
-			return err
-		}
-		return os.RemoveAll(path)
+		return u.deleteOnDiskHeld(folder)
+	})
+}
+
+// deleteOnDiskHeld is deleteOnDisk for a caller holding the folder.
+func (u *userMailbox) deleteOnDiskHeld(folder string) error {
+	path := u.folderPath(folder)
+	// Last check before the removal, on the resolved path: on maildir++
+	// INBOX is the mail root, so a folder and an account are one path
+	// apart (#1069).
+	if err := mailbox.GuardDestructivePath(u.mailPath, path, u.inboxPath); err != nil {
+		return err
+	}
+	return os.RemoveAll(path)
+}
+
+// DeleteSection runs fn under the holds a save takes on folder, the list
+// and then the folder, with remove deleting it on disk (#2838).
+func (u *userMailbox) DeleteSection(folder string, fn func(remove func() error) error) error {
+	if err := u.checkName(folder); err != nil {
+		return err
+	}
+	release, err := u.holdList(folder, lockSiteDelete)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return u.withMailboxLockSite(folder, lockSiteDelete, func() error {
+		return fn(func() error { return u.bumpFolders(u.deleteOnDiskHeld(folder)) })
 	})
 }
 

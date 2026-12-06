@@ -181,25 +181,23 @@ func (s *Server) handleFolderDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The identity, read while the folder still has one, names its attributes.
-	f, ferr := bundle.mbox.Folder(req.Folder, 0)
-	if err := bundle.mbox.Delete(req.Folder); err != nil {
-		apiError(w, "delete: "+err.Error(), http.StatusInternalServerError)
+	// The same delete as a client's: every message removed the ordinary way
+	// first, then the folder, its attributes, its ACL and its index entries
+	// (#2838).
+	ops := mailops.New(mailops.Config{Protocol: "backend-api", Locker: s.opts.Locker,
+		FTS: s.opts.FTSClient, MetadataDict: s.opts.MetadataDict}, bundle.mbox, bundle.info)
+	store := s.withKeyShares(nsopen.ACL(bundle.folderHome(), bundle.info, bundle.info.Username,
+		locks.Owner(bundle.info.Username, bundle.info.LockID()), adminACLPolicy, s.opts.Locker), bundle)
+	if err := ops.DeleteFolder(bundle.mbox, store, req.Folder, req.Folder); err != nil {
+		status := http.StatusInternalServerError
+		var busy *mailops.FolderBusyError
+		if errors.As(err, &busy) {
+			// Mail kept arriving while it was being deleted (#2838).
+			status = http.StatusConflict
+		}
+		apiError(w, "delete: "+err.Error(), status)
 		return
 	}
-	if ferr == nil {
-		if err := mailops.DropFolderAttributes(s.opts.MetadataDict, bundle.info.Username, bundle.info.Home, f.GUID); err != nil {
-			slog.Warn("backendapi/folder: attributes after delete", "user", req.User, "folder", req.Folder, "err", err)
-		}
-	}
-	// Drop the per-folder yarilo-acl file + namespace-wide list entries.
-	// Non-fatal: the mailbox is already gone; warn on ACL-state drift.
-	if err := s.dropFolderACL(bundle, req.Folder); err != nil {
-		slog.Warn("backendapi/folder: acl cleanup after delete failed",
-			"user", req.User, "folder", req.Folder, "err", err)
-	}
-
-	s.emitFolderEvent(bundle, req.Folder, locks.EventExpunged, 0)
 	apiJSON(w, map[string]string{"status": "ok"})
 }
 
@@ -377,14 +375,6 @@ func (s *Server) materialiseFolderACL(bundle *nsBundle, folder string) error {
 	store := s.withKeyShares(nsopen.ACL(bundle.folderHome(), bundle.info, bundle.info.Username,
 		locks.Owner(bundle.info.Username, bundle.info.LockID()), adminACLPolicy, s.opts.Locker), bundle)
 	return store.MaterialiseOnCreate(folder)
-}
-
-// dropFolderACL removes the per-folder yarilo-acl file and its namespace-wide
-// list entry. Idempotent: acl.Store.Remove is a no-op when no file exists.
-func (s *Server) dropFolderACL(bundle *nsBundle, folder string) error {
-	store := s.withKeyShares(nsopen.ACL(bundle.folderHome(), bundle.info, bundle.info.Username,
-		locks.Owner(bundle.info.Username, bundle.info.LockID()), adminACLPolicy, s.opts.Locker), bundle)
-	return store.Remove(folder)
 }
 
 // renameFolderACL moves the per-folder yarilo-acl file across index dirs and

@@ -105,6 +105,7 @@ const (
 	lockSiteResetFolder     = "reset-folder"
 	lockSiteAlignUIDSpace   = "align-uid-space"
 	lockSiteSaveFolder      = "save-folder"
+	lockSiteDeleteFolder    = "delete-folder"
 	lockSiteSetAltTier      = "set-alt-tier"
 	lockSiteSetGuids        = "set-guids"
 	lockSiteVanishedGuids   = "vanished-guids"

@@ -133,6 +133,11 @@ func (s *Server) applyMailboxes(h *userHandle, ref messageRef, plan *mailboxPlan
 			if errors.As(err, &refused) {
 				return &jmapcore.SetError{Type: jmapcore.SetErrOverQuota, Description: refused.Error()}
 			}
+			if errors.Is(err, mailbox.ErrFolderGone) {
+				// The mailbox was destroyed while the Email was being saved:
+				// it names a mailbox that is not there (#2838).
+				return &jmapcore.SetError{Type: jmapcore.SetErrInvalidProps, Properties: []string{"mailboxIds"}}
+			}
 			if err != nil {
 				return &jmapcore.SetError{Type: jmapcore.SetErrForbidden, Description: err.Error()}
 			}

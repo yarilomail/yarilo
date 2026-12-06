@@ -285,18 +285,29 @@ func (u *userMailbox) createOnDisk(folder string) error {
 func (u *userMailbox) foldersRoot() string { return u.folderDir("") }
 
 func (u *userMailbox) deleteOnDisk(folder string) error {
+	return u.withMailboxLock(folder, func() error { return u.deleteOnDiskHeld(folder) })
+}
+
+// deleteOnDiskHeld is deleteOnDisk for a caller holding the folder.
+func (u *userMailbox) deleteOnDiskHeld(folder string) error {
+	dir := u.folderDir(folder)
+	// Last check before the removal, on the resolved path rather than the
+	// name. Whatever was validated above, this must land on a folder and
+	// not on the directory that holds them all.
+	if err := mailbox.GuardDestructivePath(u.foldersRoot(), dir); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("sdbox/delete: %w", err)
+	}
+	return nil
+}
+
+// DeleteSection runs fn under the folder's hold, the one its writers take
+// before the index, with remove deleting it on disk (#2838).
+func (u *userMailbox) DeleteSection(folder string, fn func(remove func() error) error) error {
 	return u.withMailboxLock(folder, func() error {
-		dir := u.folderDir(folder)
-		// Last check before the removal, on the resolved path rather than the
-		// name. Whatever was validated above, this must land on a folder and
-		// not on the directory that holds them all.
-		if err := mailbox.GuardDestructivePath(u.foldersRoot(), dir); err != nil {
-			return err
-		}
-		if err := os.RemoveAll(dir); err != nil {
-			return fmt.Errorf("sdbox/delete: %w", err)
-		}
-		return nil
+		return fn(func() error { return u.bumpFolders(u.deleteOnDiskHeld(folder)) })
 	})
 }
 

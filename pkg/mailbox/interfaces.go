@@ -82,6 +82,25 @@ type UIDSpaceAligningStore interface {
 	AlignUIDSpaceHeld(idx UserIndex, folderID uint64, folder string) (uint32, error)
 }
 
+// DeleteSectioner removes a folder under the store's hold that every save to
+// it takes, so a save lands before the removal or fails after it (#2838).
+// remove deletes the folder on disk and is called only inside fn.
+type DeleteSectioner interface {
+	DeleteSection(folder string, fn func(remove func() error) error) error
+}
+
+// EmptyFolderDeleter is an index that deletes a folder only while it holds no
+// message: the count is read and the folder removed under the folder's write
+// hold, which every append takes, so a record appended before the check is
+// seen and one after it finds the folder gone (#2838). removeStore deletes
+// the store's folder inside that hold.
+type EmptyFolderDeleter interface {
+	DeleteFolderIfEmpty(folderID uint64, folder string, removeStore func() error) error
+}
+
+// ErrFolderNotEmpty is a folder that held messages when its delete looked.
+var ErrFolderNotEmpty = errors.New("mailbox: folder is not empty")
+
 // SaveSectioner runs a save's naming and record under the store's own locks,
 // taken before the index journal so a row is never visible without its record
 // in another process (#2184).

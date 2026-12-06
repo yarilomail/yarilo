@@ -3,6 +3,7 @@ package jmap
 import (
 	"encoding/hex"
 	"io/fs"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -156,5 +157,16 @@ func TestOneUnreadableMessageDoesNotHideThePage(t *testing.T) {
 	}
 	if notFound, _ := got["notFound"].([]any); len(notFound) != 1 || notFound[0] != badID {
 		t.Fatalf("notFound = %v, want the unreadable one", notFound)
+	}
+}
+
+// A message expunged during the read is ordinary: Debug, with the counter
+// keeping it; one the server cannot read is Warn.
+func TestUnreadableLevel(t *testing.T) {
+	if got := unreadableLevel("gone"); got != slog.LevelDebug {
+		t.Fatalf("gone: %v", got)
+	}
+	if got := unreadableLevel("unreadable"); got != slog.LevelWarn {
+		t.Fatalf("unreadable: %v", got)
 	}
 }
