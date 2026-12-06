@@ -7,6 +7,8 @@
 #   KUBECONFIG=~/.kube/sbox.yaml bash hack/stand/mailcrypt-keys.sh rotate-add
 #   KUBECONFIG=~/.kube/sbox.yaml bash hack/stand/mailcrypt-keys.sh rotate-drop
 #   KUBECONFIG=~/.kube/sbox.yaml bash hack/stand/mailcrypt-keys.sh delete
+#     only when no pod mounts the key and the server, without it, reads every
+#     message in every folder of the smoketest accounts
 #
 # rotate-add puts a new key beside the old one and makes it the one new mail is
 # sealed to; rotate-drop leaves the new key alone (MAILCRYPT §13.10).
@@ -82,6 +84,23 @@ case "${1:?create, rotate-add, rotate-drop or delete}" in
     echo "mailcrypt-keys: Secret $SECRET holds the new key alone"
     ;;
   delete)
+    # Only a key nothing still needs goes (reviewer, 2026-12-06): no pod
+    # mounts it, so the server answers without it, and that server reads every
+    # message in every folder of the smoketest accounts. Anything else and the
+    # mail it sealed would stay unreadable for good.
+    if kube get pods -o jsonpath='{range .items[*]}{.spec.volumes[*].secret.secretName}{"\n"}{end}' | tr ' ' '\n' | grep -qx "$SECRET"; then
+      echo "mailcrypt-keys: a pod still mounts Secret $SECRET; restore the stand's own values first. Kept." >&2
+      exit 1
+    fi
+    if kube get secret "$SECRET" >/dev/null 2>&1; then
+      . "$REPO/hack/stand/smoke-sealed.sh"
+      if ! smoke_check > "$dir/check.txt" 2>&1; then
+        echo "mailcrypt-keys: without the key the server cannot read every message of the smoketest accounts; Secret $SECRET kept:" >&2
+        cat "$dir/check.txt" >&2
+        exit 1
+      fi
+      cat "$dir/check.txt"
+    fi
     kube delete secret "$SECRET" --ignore-not-found >/dev/null
     echo "mailcrypt-keys: Secret $SECRET deleted"
     ;;

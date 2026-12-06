@@ -33,9 +33,20 @@ checks_failed=0
 finish() {
   rc=$?
   [ -n "$watcher" ] && { kill "$watcher" 2>/dev/null || true; wait "$watcher" 2>/dev/null || true; }
+  # The B arms wrote encrypted mail: the smoketest accounts go back to
+  # plaintext while the window's key is still mounted (docs-internal#386).
+  echo "== the smoketest accounts back to plaintext"
+  . "$HERE/smoke-sealed.sh"
+  unsealed=1
+  smoke_unseal > "$OUT/smoke-unseal.txt" 2>&1 || unsealed=0
   echo "== restore: the stand's own values on $TAG"
   mkdir -p "$OUT/deploy-restore"
-  if stand_deploy "$OUT/deploy-restore" "$TAG" "$REPO/helm" -f "$REPO/helm_values/values-sandbox.yaml"; then
+  if [ "$unsealed" = 0 ]; then
+    # Deleting the key now would leave the sealed mail unreadable for good.
+    stand_deploy "$OUT/deploy-restore" "$TAG" "$REPO/helm" -f "$REPO/helm_values/values-sandbox.yaml" -f "$REPO/helm_values/values-sandbox-mailcrypt-keys.yaml" || true
+    echo "mailcrypt-window: the smoketest accounts still hold sealed files ($OUT/smoke-unseal.txt); the stand stays on its keys with write off and Secret yarilo-mail-crypt-window is kept" >&2
+    rc=1
+  elif stand_deploy "$OUT/deploy-restore" "$TAG" "$REPO/helm" -f "$REPO/helm_values/values-sandbox.yaml"; then
     bash "$HERE/mailcrypt-keys.sh" delete
   else
     echo "mailcrypt-window: the restore did not settle; Secret yarilo-mail-crypt-window is left for the pods that still mount it, delete it after them" >&2
