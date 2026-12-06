@@ -28,6 +28,18 @@ scenarios.
   stops a pod before it starts its successor, so a few seconds a pod are the
   design; time pending is a wait for CPU.
 
+## A red run
+
+A run that fails is kept as it failed, in this order:
+
+1. The logs of every pod go to the run's output first, previous containers
+   included, with `kubectl get pods -o wide` and the namespace's events.
+2. Then the failure is reported, from what was kept.
+3. Only then may a pod be restarted, the stand redeployed or the run repeated.
+
+A restart before the first step loses the only record of the failure: the
+stand's logs are not shipped anywhere else (docs-internal#389).
+
 ## The arm
 
 ```
@@ -222,6 +234,8 @@ issue it verifies.
 | an explicit domain rebalance, and back | `yarctl director domains move d00001.test <other backend>`, then a login of u1@d00001.test through the login service must be pinned to the new backend at every director; the same move back restores the stand |
 | no director panic | every director's log since the start, previous containers included (#2187) |
 | list hold p99 under the 10 s wait | `maildir_lock_hold_seconds` from every backend's IMAP and FTS containers at the start and the end, p50/p99 per site from the delta in `<out-dir>/lock-hold.txt` |
+
+Before the run, `smoke_check` (`smoke-sealed.sh`) reads every folder of the smoketest accounts; a FETCH with no tagged answer stops the run. It leaves in `<out-dir>/smoke-evidence/<time>-<user>-<folder>/` the raw answer (`fetch-raw.txt`) with its start and end (`fetch-times.txt`), kubectl's own output, `kubectl get pods -o wide`, the namespace's events, and the last `SMOKE_EVIDENCE_SINCE` (10m) of the logs of every backend, director and imap-login container, and the container before a restart where there was one (docs-internal#389). Run alone, the script keeps them under `/tmp/smoke-evidence.*` and prints where.
 
 At the first `stopped-naming` line for a folder, the user's UID list, its lock file, the folder's index files and a stat of the named record go to `<out-dir>/evidence/<user>.<folder>/` while the run goes on (#2183).
 

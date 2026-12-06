@@ -94,6 +94,7 @@ case "${1:?create, rotate-add, rotate-drop or delete}" in
     fi
     if kube get secret "$SECRET" >/dev/null 2>&1; then
       . "$REPO/hack/stand/smoke-sealed.sh"
+      SMOKE_EVIDENCE="$dir/smoke-evidence"
       if ! smoke_check > "$dir/check.txt" 2>&1; then
         echo "mailcrypt-keys: without the key the server cannot read every message of the smoketest accounts; Secret $SECRET kept:" >&2
         cat "$dir/check.txt" >&2
