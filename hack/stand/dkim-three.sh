@@ -82,12 +82,12 @@ if [ -z "$reply" ]; then
   verdict FAIL "vacation" "no reply reached the trap"
 else
   r=$(report "$reply")
-  if echo "$r" | grep -q '^dkim signatures: 1$' && echo "$r" | grep -q 'd=d00001.test: valid'; then
+  if grep -q '^dkim signatures: 1$' <<< "$r" && grep -q 'd=d00001.test: valid' <<< "$r"; then
     verdict PASS "vacation" "one DKIM-Signature d=d00001.test, valid ($reply)"
   else
     verdict FAIL "vacation" "$(echo "$r" | tr '\n' ' ')"
   fi
-  if echo "$r" | grep -q '^arc sets: 0$'; then
+  if grep -q '^arc sets: 0$' <<< "$r"; then
     verdict PASS "vacation ARC" "no ARC set"
   else
     verdict FAIL "vacation ARC" "$(echo "$r" | grep -A3 '^arc sets' | tr '\n' ' ')"
@@ -107,12 +107,12 @@ if [ -z "$fwd" ]; then
   verdict FAIL "redirect external" "the redirect did not reach the trap"
 else
   r=$(report "$fwd")
-  if echo "$r" | grep -q '^dkim signatures: 0$' && echo "$r" | grep -q '^envelope from: <SRS0=' && ! echo "$r" | grep -q '^arc sets: 0$'; then
+  if grep -q '^dkim signatures: 0$' <<< "$r" && grep -q '^envelope from: <SRS0=' <<< "$r" && ! grep -q '^arc sets: 0$' <<< "$r"; then
     verdict PASS "redirect external" "no DKIM-Signature, SRS envelope, ARC set ($fwd)"
   else
     verdict FAIL "redirect external" "$(echo "$r" | tr '\n' ' ')"
   fi
-  srs=$(echo "$r" | sed -n 's/^envelope from: <\(SRS0=[^>]*\)>$/\1/p' | head -1)
+  srs=$(sed -n 's/^envelope from: <\(SRS0=[^>]*\)>$/\1/p' <<< "$r" | sed -n 1p)
 fi
 
 if [ -z "$srs" ]; then

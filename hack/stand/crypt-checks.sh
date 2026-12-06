@@ -140,8 +140,8 @@ done
 # size: the fill's messages are plaintext the size of their first line onward;
 # RFC822.SIZE against the length FETCH returns for the same message.
 size_out=$(imap_session "a LOGIN u72@d00002.test $PASSWORD\r\nb SELECT INBOX\r\nc FETCH 1 (RFC822.SIZE BODY.PEEK[])\r\nd LOGOUT\r\n")
-want=$(echo "$size_out" | sed -n 's/.*RFC822.SIZE \([0-9]*\).*/\1/p' | head -1)
-got=$(echo "$size_out" | sed -n 's/.*BODY\[\] {\([0-9]*\)}.*/\1/p' | head -1)
+want=$(sed -n 's/.*RFC822.SIZE \([0-9]*\).*/\1/p' <<< "$size_out" | sed -n 1p)
+got=$(sed -n 's/.*BODY\[\] {\([0-9]*\)}.*/\1/p' <<< "$size_out" | sed -n 1p)
 if [ -n "$want" ] && [ "$want" = "$got" ]; then
   verdict size pass "RFC822.SIZE $want = the body FETCH returns"
 else

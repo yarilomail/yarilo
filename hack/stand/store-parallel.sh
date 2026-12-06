@@ -58,7 +58,7 @@ prepare() {
   out=$(imap "a LOGIN $user $PASS\r\nb DELETE PushA\r\nc DELETE PushB\r\nd CREATE PushA\r\ne CREATE PushB\r\nf SELECT INBOX\r\ng COPY 1:$MSGS PushA\r\nh COPY 1:$MSGS PushB\r\ni STATUS PushA (MESSAGES)\r\nj STATUS PushB (MESSAGES)\r\nk LOGOUT\r\n")
   printf '%s\n' "$out" > "$OUT/store-$LABEL-$2-prepare.log"
   for box in PushA PushB; do
-    if ! printf '%s\n' "$out" | grep -Eq "STATUS \"?$box\"? \(MESSAGES $MSGS\)"; then
+    if ! grep -Eq "STATUS \"?$box\"? \(MESSAGES $MSGS\)" <<< "$out"; then
       echo "store-parallel: $box of $user does not hold $MSGS messages; see store-$LABEL-$2-prepare.log" >&2
       return 1
     fi
