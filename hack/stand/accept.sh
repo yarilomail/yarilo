@@ -26,6 +26,7 @@ RELAY_NS="${RELAY_NS:-yarilo-relay}"
 RELAY_SELECTOR="${RELAY_SELECTOR:-app=relay-mta}"
 export KUBECONFIG="${KUBECONFIG:-$HOME/.kube/config}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+. "$REPO/hack/stand/session.sh"
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../sandbox/creds.sh"
 PASSWORD="$(sandbox_password)"
 # What one smoketest run passes; it moves with every check added to the binary.
@@ -105,9 +106,10 @@ settle() {
 }
 
 # imap_session runs one IMAP conversation from a backend pod against the login
-# service and prints the untagged and tagged replies.
+# service and prints the untagged and tagged replies; the client's side stays
+# open until the last command is answered (docs-internal#390).
 imap_session() {
-  kube exec yarilo-backend-0 -c yarilo-imap -- sh -c "printf '$1' | nc -w 15 yarilo-imap-login 143" | tr -d '\r'
+  YARILO_NS="$NS" stand_session yarilo-backend-0 yarilo-imap yarilo-imap-login 143 120 "$1" | tr -d '\r'
 }
 
 # index_messages is the INBOX record count the admin API reports for a user.
@@ -570,7 +572,8 @@ SPAM_USER="${SPAM_USER:-u2@d00001.test}"
 # find each other.
 SPAM_SUBJ="spamjunk$(date +%s)s" CLEAN_SUBJ="spamjunk$(date +%s)c"
 lmtp_deliver() { # <extra header lines> <subject>
-  kube exec yarilo-backend-0 -c yarilo-imap -- sh -c "printf 'LHLO accept.invalid\r\nMAIL FROM:<accept@test.invalid>\r\nRCPT TO:<$SPAM_USER>\r\nDATA\r\n$1Subject: $2\r\n\r\nx\r\n.\r\nQUIT\r\n' | nc -w 15 yarilo-lmtp-login 24" |
+  YARILO_NS="$NS" stand_session yarilo-backend-0 yarilo-imap yarilo-lmtp-login 24 60 \
+    "LHLO accept.invalid\r\nMAIL FROM:<accept@test.invalid>\r\nRCPT TO:<$SPAM_USER>\r\nDATA\r\n$1Subject: $2\r\n\r\nx\r\n.\r\nQUIT\r\n" '' |
     tr -d '\r' | grep -c '^250 2\.0\.0' || true
 }
 # in_folder prints how many messages in folder carry subject; it reads only.
@@ -652,7 +655,7 @@ RULE_IMAP_USER="${RULE_IMAP_USER:-ruleimap@d00001.test}"
 RULE_LMTP_USER="${RULE_LMTP_USER:-rulelmtp@d00001.test}"
 right=$(imap_session "a LOGIN $RULE_IMAP_USER $PASSWORD\r\nb LOGOUT\r\n" | grep '^a ' || true)
 wrong=$(imap_session "a LOGIN $RULE_IMAP_USER wrong-$PASSWORD\r\nb LOGOUT\r\n" | grep '^a ' || true)
-pop=$(kube exec yarilo-backend-0 -c yarilo-imap -- sh -c "printf 'USER $RULE_IMAP_USER\r\nPASS $PASSWORD\r\nQUIT\r\n' | nc -w 15 yarilo-pop3-login 110" | tr -d '\r' | sed -n 3p)
+pop=$(YARILO_NS="$NS" stand_session yarilo-backend-0 yarilo-imap yarilo-pop3-login 110 60 "USER $RULE_IMAP_USER\r\nPASS $PASSWORD\r\nQUIT\r\n" '' | tr -d '\r' | sed -n 3p)
 case "$right|$pop" in
   "a NO "*"|+OK"*) [ "$right" = "$wrong" ] && verdict "protocol rule: IMAP refused as a wrong password, POP3 in" ok "$RULE_IMAP_USER: imap '$right', pop3 '$pop'" ||
     verdict "protocol rule: IMAP refused as a wrong password, POP3 in" fail "right password '$right', wrong one '$wrong'" ;;
@@ -660,7 +663,7 @@ case "$right|$pop" in
 esac
 # Refused at RCPT as an unknown recipient, word for word: the login proxy asks
 # userdb on behalf of lmtp. Both are refused, so nothing is stored.
-replies=$(kube exec yarilo-backend-0 -c yarilo-imap -- sh -c "printf 'LHLO accept.invalid\r\nMAIL FROM:<accept@test.invalid>\r\nRCPT TO:<$RULE_LMTP_USER>\r\nRCPT TO:<nosuch-accept@d00001.test>\r\nDATA\r\nSubject: rule probe\r\n\r\nx\r\n.\r\nQUIT\r\n' | nc -w 15 yarilo-lmtp-login 24" | tr -d '\r' | grep -E '^5[0-9][0-9] ' || true)
+replies=$(YARILO_NS="$NS" stand_session yarilo-backend-0 yarilo-imap yarilo-lmtp-login 24 60 "LHLO accept.invalid\r\nMAIL FROM:<accept@test.invalid>\r\nRCPT TO:<$RULE_LMTP_USER>\r\nRCPT TO:<nosuch-accept@d00001.test>\r\nDATA\r\nSubject: rule probe\r\n\r\nx\r\n.\r\nQUIT\r\n" '' | tr -d '\r' | grep -E '^5[0-9][0-9] ' || true)
 ruled=$(echo "$replies" | sed -n 1p); unknown=$(echo "$replies" | sed -n 2p)
 login=$(imap_session "a LOGIN $RULE_LMTP_USER $PASSWORD\r\nb LOGOUT\r\n" | grep '^a ' || true)
 case "$ruled|$login" in

@@ -21,6 +21,8 @@
 # "Cannot read" is the server's own answer: a FETCH of a header returns the
 # message without it, whatever the storage type.
 
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/session.sh"
+
 SMOKE_USERS="${SMOKE_USERS:-u1@d00001.test u51@d00002.test u101@d00003.test}"
 SMOKE_NS="${YARILO_NS:-yarilo-sb}"
 
@@ -38,8 +40,10 @@ smoke_password() {
 smoke_imap() {
   local user="$1" script="$2" pw
   pw="$(smoke_password)"
-  smoke_kube exec yarilo-backend-0 -c yarilo-imap -- sh -c \
-    "printf 'a LOGIN $user $pw\r\n${script}z LOGOUT\r\n' | nc -w 120 yarilo-imap-login 143" | tr -d '\r'
+  # The client's side stays open until LOGOUT is answered: closed early, the
+  # login proxy gave a long FETCH 5 s and cut it (docs-internal#390).
+  YARILO_NS="$SMOKE_NS" stand_session yarilo-backend-0 yarilo-imap yarilo-imap-login 143 300 \
+    "a LOGIN $user $pw\r\n${script}z LOGOUT\r\n" | tr -d '\r'
 }
 
 # smoke_folders prints user's folders, one a line.

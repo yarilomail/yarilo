@@ -20,6 +20,7 @@ trap 'rc=$?; echo "lmtp-new-user: line $LINENO: $BASH_COMMAND exited $rc" >&2' E
 LABEL="${1:?label}"
 OUT="${2:?output directory}"
 NS="${YARILO_NS:-yarilo-sb}"
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/session.sh"
 DB_NS="${DB_NS:-db}"
 WAIT="${YARILO_NEW_USER_WAIT:-90}"
 USER_NEW="late-created@d00003.test"
@@ -57,7 +58,7 @@ trap cleanup EXIT
 # rcpt prints the reply code lmtp-login gives RCPT for the new user.
 rcpt() {
   printf 'LHLO newuser.invalid\r\nMAIL FROM:<newuser@test.invalid>\r\nRCPT TO:<%s>\r\nRSET\r\nQUIT\r\n' "$USER_NEW" |
-    k -n "$NS" exec -i yarilo-backend-0 -c yarilo-imap -- nc -w 15 yarilo-lmtp-login 24 |
+    YARILO_NS="$NS" stand_session yarilo-backend-0 yarilo-imap yarilo-lmtp-login 24 60 - '' |
     tr -d '\r' | awk 'NR > 1 && /^[0-9][0-9][0-9] / { n++; if (n == 3) { print $1; exit } }'
 }
 

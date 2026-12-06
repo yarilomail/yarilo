@@ -45,10 +45,13 @@ kube exec "$first" -c yarilo-imap -- sh -c "
 # shell string would break on its first quote.
 printf 'a LOGIN %s %s\r\nb STATUS INBOX (MESSAGES UNSEEN)\r\nc LOGOUT\r\n' "$ACCOUNT" "$PASSWORD" |
   kube exec -i "$first" -c yarilo-imap -- sh -c 'cat > /tmp/storm.req'
+# Each session keeps its side open until LOGOUT is answered, or 30 s: closed
+# early, the login proxy gives the backend 5 s (docs-internal#390).
 storm() {
   kube exec "$first" -c yarilo-imap -- sh -c "
     i=0; while [ \$i -lt $SESSIONS ]; do
-      nc -w 30 yarilo-imap-login 143 < /tmp/storm.req > /tmp/storm.\$i 2>&1 &
+      { cat /tmp/storm.req; t=0; while ! grep -q '^c ' /tmp/storm.\$i 2>/dev/null && [ \$t -lt 300 ]; do sleep 0.1; t=\$((t+1)); done; } |
+        nc yarilo-imap-login 143 > /tmp/storm.\$i 2>&1 &
       i=\$((i+1))
     done; wait; grep -h 'STATUS INBOX' /tmp/storm.[0-9]* | head -1; rm -f /tmp/storm.[0-9]*" | tr -d '\r'
 }
