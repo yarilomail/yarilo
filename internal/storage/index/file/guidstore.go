@@ -88,7 +88,12 @@ func (u *userIndex) GUIDStorePath() string {
 }
 
 // openGUIDStore opens or creates it, by file name rather than by folder.
-func (u *userIndex) openGUIDStore() (uint64, error) {
+func (u *userIndex) openGUIDStore() (uint64, error) { return u.openGUIDStoreWhole(false) }
+
+// openGUIDStoreWhole is openGUIDStore that, when it creates the store, marks
+// it whole in the same first write as the record extension's declaration:
+// no second rewrite of the base under the caller's holds (#2839).
+func (u *userIndex) openGUIDStoreWhole(whole bool) (uint64, error) {
 	u.guid.mu.Lock()
 	defer u.guid.mu.Unlock()
 	if u.guid.id != 0 {
@@ -129,7 +134,7 @@ func (u *userIndex) openGUIDStore() (uint64, error) {
 	if err := u.loadOrInit(fs, 1); err != nil {
 		return 0, err
 	}
-	if err := u.declareGUIDExt(fs); err != nil {
+	if err := u.declareGUIDExtWhole(fs, whole && intent == intentCreate); err != nil {
 		return 0, err
 	}
 	u.mu.Lock()
@@ -143,7 +148,9 @@ func (u *userIndex) openGUIDStore() (uint64, error) {
 // is derived, so it is refused rather than reinterpreted, and rebuilt (#1711).
 var errGUIDStoreStale = errors.New("fileindex/guid: store written in an older record shape")
 
-func (u *userIndex) declareGUIDExt(fs *folderState) error {
+// declareGUIDExtWhole declares the record extension of a store that lacks
+// it, marking the store whole in the same rewrite when whole says so.
+func (u *userIndex) declareGUIDExtWhole(fs *folderState, whole bool) error {
 	if ext := findExt(fs.file.Extensions, extNameGUIDMap); ext != nil {
 		if ext.RecordSize != guidMapRecSize {
 			metricGUIDStoreStale.Inc()
@@ -154,6 +161,13 @@ func (u *userIndex) declareGUIDExt(fs *folderState) error {
 	}
 	if err := fs.file.AddRecordExtension(extNameGUIDMap, nil, guidMapRecSize, 8, fs.file.Header.UIDValidity); err != nil {
 		return fmt.Errorf("fileindex/guid: declare extension: %w", err)
+	}
+	if whole && fs.recordCount() == 0 {
+		data := make([]byte, guidCompleteHdrSize)
+		binary.LittleEndian.PutUint64(data, uint64(nowUnix()))
+		if err := fs.file.AddHeaderExtension(extNameGUIDComplete, data, 8, fs.file.Header.UIDValidity); err != nil {
+			return fmt.Errorf("fileindex/guid: add the complete mark: %w", err)
+		}
 	}
 	return fs.flush()
 }
@@ -305,19 +319,6 @@ func (fs *folderState) setGUIDMissedLocked(at uint64) error {
 		return nil
 	} else if err := fs.file.AddHeaderExtension(extNameGUIDMissed, data, 8, fs.file.Header.UIDValidity); err != nil {
 		return fmt.Errorf("fileindex/guid: add the missed mark: %w", err)
-	}
-	return fs.flush()
-}
-
-// setGUIDCompleteLocked marks the store whole, by a base rewrite as the
-// missed mark is written.
-func (fs *folderState) setGUIDCompleteLocked(at uint64) error {
-	data := make([]byte, guidCompleteHdrSize)
-	binary.LittleEndian.PutUint64(data, at)
-	if ext := findExt(fs.file.Extensions, extNameGUIDComplete); ext != nil {
-		ext.HdrData, ext.HdrSize = data, guidCompleteHdrSize
-	} else if err := fs.file.AddHeaderExtension(extNameGUIDComplete, data, 8, fs.file.Header.UIDValidity); err != nil {
-		return fmt.Errorf("fileindex/guid: add the complete mark: %w", err)
 	}
 	return fs.flush()
 }
@@ -517,8 +518,11 @@ func (u *userIndex) applyGUIDBatch(b guidBatch) error {
 	if len(b.add) == 0 && statErr != nil {
 		return nil
 	}
-	created := statErr != nil
-	id, err := u.openGUIDStore()
+	// A store made for an account that held no mail misses nothing: it is
+	// created whole, as a rebuild would mark it (#2839). Decided before the
+	// store exists, so the mark goes in its first write.
+	whole := statErr != nil && u.accountHoldsOnly(b.from, len(b.add))
+	id, err := u.openGUIDStoreWhole(whole)
 	if err != nil {
 		return err
 	}
@@ -563,13 +567,6 @@ func (u *userIndex) applyGUIDBatch(b guidBatch) error {
 				}
 				logRecs = append(logRecs, recs...)
 				break
-			}
-		}
-		// A store made for an account that held no mail misses nothing: it
-		// is whole from its first copy, as a rebuild would mark it (#2839).
-		if created && fs.recordCount() == 0 && u.accountHoldsOnly(b.from, len(b.add)) {
-			if err := fs.setGUIDCompleteLocked(uint64(nowUnix())); err != nil {
-				return err
 			}
 		}
 		for _, r := range b.add {
