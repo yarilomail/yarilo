@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/yarilomail/yarilo/v2/internal/sortedfile"
+	"github.com/yarilomail/yarilo/v2/pkg/locks"
 )
 
 // The sorted base under the log, and its sections (docs-internal
@@ -449,6 +450,11 @@ func swapTail(path string, gen uint64, from int64) error {
 	if err := f.Close(); err != nil {
 		os.Remove(tmp) //nolint:errcheck
 		return fmt.Errorf("threads: swap %s: %w", path, err)
+	}
+	// The lock must still be ours before the write shows (#2835).
+	if err := locks.Check(); err != nil {
+		os.Remove(tmp) //nolint:errcheck
+		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		os.Remove(tmp) //nolint:errcheck

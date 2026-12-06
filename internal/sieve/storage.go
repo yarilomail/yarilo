@@ -80,6 +80,11 @@ func writeVacationRecords(homeDir string, records []vacationRecord) error {
 	if err := os.WriteFile(tmp, buf.Bytes(), 0o600); err != nil {
 		return fmt.Errorf("sieve/vacation: write tmp: %w", err)
 	}
+	// The lock must still be ours before the write shows (#2835).
+	if err := locks.Check(); err != nil {
+		os.Remove(tmp) //nolint:errcheck
+		return err
+	}
 	return os.Rename(tmp, vacationFilePath(homeDir))
 }
 

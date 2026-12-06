@@ -19,6 +19,7 @@ import (
 
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailindex"
 	"github.com/yarilomail/yarilo/v2/pkg/filelock"
+	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
@@ -2885,6 +2886,10 @@ var guidRebuildLockWait = time.Minute
 // appendMutLog writes pre-encoded tx records wrapped in a BOUNDARY, atomic on
 // recovery. Caller holds fs.mu; closeFDs() runs before the log is replaced.
 func (fs *folderState) appendMutLog(records ...[]byte) error {
+	// A commit under a lock that is no longer ours is refused (#2835).
+	if err := locks.Check(); err != nil {
+		return err
+	}
 	t0 := time.Now()
 
 	if fs.logFD == nil {
@@ -3571,6 +3576,11 @@ func truncateLogLineage(indexPath string, indexID, lineage uint32, initial uint6
 		_ = os.Remove(tmp)
 		return fmt.Errorf("fileindex/log truncate: close: %w", err)
 	}
+	// The lock must still be ours before the write shows (#2835).
+	if err := locks.Check(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
 	if err := os.Rename(tmp, logPath); err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("fileindex/log truncate: rename: %w", err)
@@ -3701,6 +3711,11 @@ func (u *userIndex) PurgeCache(folderID uint64) (carried int, reclaimed int64, e
 		if aerr != nil {
 			_ = os.Remove(tmp)
 			return fmt.Errorf("fileindex: purge cache stat: %w", aerr)
+		}
+		// The lock must still be ours before the write shows (#2835).
+		if err := locks.Check(); err != nil {
+			_ = os.Remove(tmp)
+			return err
 		}
 		if rerr := os.Rename(tmp, path); rerr != nil {
 			_ = os.Remove(tmp)

@@ -159,6 +159,11 @@ func (s *Store) foldIfLong(st *state) {
 	if err := os.WriteFile(tmp, []byte(b.String()), 0o600); err != nil {
 		return
 	}
+	// The lock must still be ours before the write shows (#2835).
+	if err := locks.Check(); err != nil {
+		os.Remove(tmp) //nolint:errcheck
+		return
+	}
 	if err := os.Rename(tmp, s.path); err != nil {
 		_ = os.Remove(tmp)
 	}
@@ -222,6 +227,10 @@ func cutHex(s string) (uint64, string, bool) {
 // append adds one line durably. The fsync is the point: everything this record
 // protects is state that has to outlive the crash which lost an index.
 func (s *Store) append(line string) error {
+	// The lock must still be ours before the line shows (#2835).
+	if err := locks.Check(); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return fmt.Errorf("folders: mkdir: %w", err)
 	}
@@ -252,12 +261,7 @@ func (s *Store) withLock(fn func() error) error {
 	} else if held != locks.HoldNone {
 		return fn()
 	}
-	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), "folders-write"), 35*time.Second)
-	defer cancel()
-	lk, err := locks.Acquire(ctx, s.locker, key, s.owner, 30*time.Second)
-	if err != nil {
-		return fmt.Errorf("folders: lock: %w", err)
-	}
-	defer func() { _ = s.locker.Unlock(ctx, lk.ID) }()
-	return fn()
+	// Renewed for as long as fn runs (#2835).
+	return locks.Hold(locks.WithSite(context.Background(), "folders-write"), s.locker, key, s.owner,
+		30*time.Second, 35*time.Second, "folders: lock", func(context.Context) error { return fn() })
 }

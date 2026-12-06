@@ -14,9 +14,9 @@ import (
 // until it ends: the hold is renewed (#2835). Before, the lock expired under
 // the first writer and let the second in.
 func TestAnACLHoldPastItsTTLKeepsTheSecondWriterOut(t *testing.T) {
-	ttl, renew, wait := aclLockTTL, aclLockRenew, aclLockWait
-	aclLockTTL, aclLockRenew, aclLockWait = 300*time.Millisecond, 100*time.Millisecond, 5*time.Second
-	t.Cleanup(func() { aclLockTTL, aclLockRenew, aclLockWait = ttl, renew, wait })
+	ttl, wait := aclLockTTL, aclLockWait
+	aclLockTTL, aclLockWait = 300*time.Millisecond, 5*time.Second
+	t.Cleanup(func() { aclLockTTL, aclLockWait = ttl, wait })
 
 	dial := lockstest.Server(t)
 	home := t.TempDir()

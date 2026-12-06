@@ -194,14 +194,9 @@ func (u *userMailbox) withMailboxLockSite(folder, site string, fn func() error) 
 	} else if held != locks.HoldNone {
 		return fn()
 	}
-	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), site), folderLockWait)
-	defer cancel()
-	lk, err := locks.Acquire(ctx, u.b.locker, key, u.owner, 30*time.Second)
-	if err != nil {
-		return fmt.Errorf("sdbox/lock %s: %w", folder, err)
-	}
-	defer func() { _ = u.b.locker.Unlock(ctx, lk.ID) }()
-	return fn()
+	// Renewed for as long as fn runs (#2835).
+	return locks.Hold(locks.WithSite(context.Background(), site), u.b.locker, key, u.owner,
+		folderLockTTL, folderLockWait, "sdbox/lock "+folder, func(context.Context) error { return fn() })
 }
 
 // ---- Init / Create / Delete / Rename --------------------------
@@ -234,6 +229,10 @@ func (u *userMailbox) ensureUIDValidity() error {
 	}
 	legacy := filepath.Join(u.controlPath(), legacyUIDValidity)
 	if _, err := os.Stat(legacy); err == nil {
+		// The lock must still be ours before the write shows (#2835).
+		if err := locks.Check(); err != nil {
+			return err
+		}
 		if rerr := os.Rename(legacy, path); rerr != nil {
 			return fmt.Errorf("sdbox/uidvalidity: legacy rename: %w", rerr)
 		}
@@ -245,6 +244,11 @@ func (u *userMailbox) ensureUIDValidity() error {
 	body := fmt.Sprintf(uidvalidityFormat, uint32(time.Now().Unix()))
 	if err := os.WriteFile(tmp, []byte(body), 0o600); err != nil {
 		return fmt.Errorf("sdbox/uidvalidity: write tmp: %w", err)
+	}
+	// The lock must still be ours before the write shows (#2835).
+	if err := locks.Check(); err != nil {
+		_ = os.Remove(tmp)
+		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
@@ -272,6 +276,10 @@ func (u *userMailbox) UIDValidity() (uint32, error) {
 
 func (u *userMailbox) createOnDisk(folder string) error {
 	return u.withMailboxLock(folder, func() error {
+		// The lock must still be ours before the write shows (#2835).
+		if err := locks.Check(); err != nil {
+			return err
+		}
 		if err := os.MkdirAll(u.folderPath(folder), 0o700); err != nil {
 			return fmt.Errorf("sdbox/create: %w", err)
 		}
@@ -297,6 +305,10 @@ func (u *userMailbox) deleteOnDiskHeld(folder string) error {
 	if err := mailbox.GuardDestructivePath(u.foldersRoot(), dir); err != nil {
 		return err
 	}
+	// The lock must still be ours before the write shows (#2835).
+	if err := locks.Check(); err != nil {
+		return err
+	}
 	if err := os.RemoveAll(dir); err != nil {
 		return fmt.Errorf("sdbox/delete: %w", err)
 	}
@@ -320,6 +332,10 @@ func (u *userMailbox) renameOnDisk(oldName, newName string) error {
 		if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
 			return fmt.Errorf("sdbox/rename: mkdir: %w", err)
 		}
+		// The lock must still be ours before the write shows (#2835).
+		if err := locks.Check(); err != nil {
+			return err
+		}
 		if err := os.Rename(from, to); err != nil {
 			return fmt.Errorf("sdbox/rename %s → %s: %w", oldName, newName, err)
 		}
@@ -337,36 +353,44 @@ func (u *userMailbox) withTwoMailboxLocks(folderA, folderB string, fn func() err
 	if a > b {
 		a, b = b, a
 	}
-	keyA := locks.MailboxKey(u.lockUser, a)
-	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), "sdbox-folder"), folderLockWait)
-	defer cancel()
-	heldA, herr := locks.Reentrant(u.b.locker, keyA, "sdbox-folder", false)
-	if herr != nil {
-		return herr
-	}
-	if heldA == locks.HoldNone {
-		lkA, err := locks.Acquire(ctx, u.b.locker, keyA, u.owner, 30*time.Second)
-		if err != nil {
-			return fmt.Errorf("sdbox/lock %s: %w", a, err)
+	ctx := locks.WithSite(context.Background(), "sdbox-folder")
+	// Both renewed for as long as fn runs, released in reverse (#2835).
+	var held []*locks.Held
+	release := func() error {
+		var lost error
+		for k := len(held) - 1; k >= 0; k-- {
+			if err := held[k].Release(); err != nil && lost == nil {
+				lost = err
+			}
 		}
-		defer func() { _ = u.b.locker.Unlock(ctx, lkA.ID) }()
+		held = nil
+		return lost
 	}
-	if a == b {
-		return fn()
+	defer release() //nolint:errcheck // an early return has written nothing
+	folders := []string{a}
+	if a != b {
+		folders = append(folders, b)
 	}
-	keyB := locks.MailboxKey(u.lockUser, b)
-	heldB, herr := locks.Reentrant(u.b.locker, keyB, "sdbox-folder", false)
-	if herr != nil {
-		return herr
-	}
-	if heldB == locks.HoldNone {
-		lkB, err := locks.Acquire(ctx, u.b.locker, keyB, u.owner, 30*time.Second)
-		if err != nil {
-			return fmt.Errorf("sdbox/lock %s: %w", b, err)
+	for _, f := range folders {
+		key := locks.MailboxKey(u.lockUser, f)
+		mode, herr := locks.Reentrant(u.b.locker, key, "sdbox-folder", false)
+		if herr != nil {
+			return herr
 		}
-		defer func() { _ = u.b.locker.Unlock(ctx, lkB.ID) }()
+		if mode != locks.HoldNone {
+			continue
+		}
+		h, err := locks.Take(ctx, u.b.locker, key, u.owner, folderLockTTL, folderLockWait)
+		if err != nil {
+			return fmt.Errorf("sdbox/lock %s: %w", f, err)
+		}
+		held = append(held, h)
 	}
-	return fn()
+	ferr := fn()
+	if lost := release(); lost != nil && ferr == nil {
+		return fmt.Errorf("sdbox/lock: lost during the write: %w", lost)
+	}
+	return ferr
 }
 
 // ---- Save (atomic publish) ----------------------------------
@@ -514,6 +538,10 @@ func (u *userMailbox) AssignUID(folder, tempName string, uid uint32) (string, er
 	}
 	final := fmt.Sprintf("%s%d", sdboxMailPrefix, uid)
 	dir := u.folderPath(folder)
+	// The lock must still be ours before the write shows (#2835).
+	if err := locks.Check(); err != nil {
+		return "", err
+	}
 	if err := os.Rename(filepath.Join(dir, tempName), filepath.Join(dir, final)); err != nil {
 		return "", fmt.Errorf("sdbox/assign: rename %s -> %s: %w", tempName, final, err)
 	}
@@ -523,6 +551,10 @@ func (u *userMailbox) AssignUID(folder, tempName string, uid uint32) (string, er
 // DiscardSaved unlinks a temp Save left, or the u.<uid> a failed cycle renamed
 // it to; that one only when its GUID is m's, as the uid may be handed out again.
 func (u *userMailbox) DiscardSaved(folder, saved string, m *mailbox.MessageMeta) error {
+	// The lock must still be ours before the write shows (#2835).
+	if err := locks.Check(); err != nil {
+		return err
+	}
 	err := os.Remove(filepath.Join(u.folderPath(folder), saved))
 	if !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -542,6 +574,10 @@ func (u *userMailbox) RestoreMoved(srcFolder, orig, dstFolder, moved string, m *
 			if named, ok := u.namedByCycle(dstFolder, m); ok {
 				from = named
 			}
+		}
+		// The lock must still be ours before the write shows (#2835).
+		if err := locks.Check(); err != nil {
+			return err
 		}
 		if err := os.Rename(from, filepath.Join(u.folderPath(srcFolder), orig)); err != nil {
 			return fmt.Errorf("sdbox/restore: %w", err)
@@ -588,6 +624,10 @@ func (u *userMailbox) Move(srcFolder, dstFolder, filename string, guid [16]byte)
 			// exists, since only that gives the file its name (#1704).
 			newName = u.makeTempName()
 			dstPath = filepath.Join(u.folderPath(dstFolder), newName)
+		}
+		// The lock must still be ours before the write shows (#2835).
+		if err := locks.Check(); err != nil {
+			return err
 		}
 		if err := os.Rename(srcPath, dstPath); err != nil {
 			return fmt.Errorf("sdbox/move: rename %s → %s: %w", srcPath, dstPath, err)
@@ -793,6 +833,10 @@ func (u *userMailbox) RemoveHeld(folder, filename string) error {
 
 func (u *userMailbox) removeLocked(folder, filename string) error {
 	path := filepath.Join(u.folderPath(folder), filename)
+	// The lock must still be ours before the write shows (#2835).
+	if err := locks.Check(); err != nil {
+		return err
+	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("sdbox/remove: %w", err)
 	}
@@ -816,6 +860,10 @@ func (u *userMailbox) Copy(srcFolder, srcFilename, dstFolder string, dstUID uint
 	srcPath := filepath.Join(u.folderPath(srcFolder), srcFilename)
 	dstPath := filepath.Join(u.folderPath(dstFolder), finalName)
 	err := u.withTwoMailboxLocks(srcFolder, dstFolder, func() error {
+		// The lock must still be ours before the write shows (#2835).
+		if err := locks.Check(); err != nil {
+			return err
+		}
 		if err := os.Link(srcPath, dstPath); err != nil {
 			return fmt.Errorf("sdbox/copy: link %s → %s: %w", srcPath, dstPath, err)
 		}
@@ -1122,6 +1170,9 @@ func (u *userMailbox) DriverName() string { return driverName }
 
 // folderLockWait bounds the wait for a folder's lock. Test seam.
 var folderLockWait = 35 * time.Second
+
+// folderLockTTL is a folder lock's lease, renewed for as long as it is held.
+var folderLockTTL = 30 * time.Second
 
 // syncFile is the durability call. A test seam: a row counts it, because
 // nothing else in the package observes whether it happened (#1847).
