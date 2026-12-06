@@ -118,6 +118,10 @@ func (ss *FsScriptStore) InitUser(ctx context.Context, username, homeDir string)
 		if err := os.MkdirAll(homeDir, 0o700); err != nil {
 			return fmt.Errorf("sieve/scripts: mkdir: %w", err)
 		}
+		// The lock must still be ours before the write shows (#2835).
+		if err := locks.Check(); err != nil {
+			return err
+		}
 		return os.WriteFile(ss.activePath(homeDir), []byte(DefaultScriptBody), 0o600)
 	})
 }
@@ -137,6 +141,11 @@ func (ss *FsScriptStore) SaveScript(ctx context.Context, username, homeDir, name
 		}
 		if err := os.WriteFile(tmp, src, 0o600); err != nil {
 			return fmt.Errorf("sieve/scripts: write %q: %w", name, err)
+		}
+		// The lock must still be ours before the write shows (#2835).
+		if err := locks.Check(); err != nil {
+			os.Remove(tmp) //nolint:errcheck
+			return err
 		}
 		return os.Rename(tmp, target)
 	})
@@ -159,6 +168,11 @@ func (ss *FsScriptStore) SetActive(ctx context.Context, username, homeDir, name 
 		if err := os.Symlink("."+name+sieveExt, tmp); err != nil {
 			return fmt.Errorf("sieve/scripts: symlink: %w", err)
 		}
+		// The lock must still be ours before the write shows (#2835).
+		if err := locks.Check(); err != nil {
+			os.Remove(tmp) //nolint:errcheck
+			return err
+		}
 		return os.Rename(tmp, link)
 	})
 }
@@ -166,6 +180,10 @@ func (ss *FsScriptStore) SetActive(ctx context.Context, username, homeDir, name 
 func (ss *FsScriptStore) Deactivate(ctx context.Context, username, homeDir string) error {
 	return ss.withLock(ctx, username, homeDir, func(ctx context.Context) error {
 		if err := ss.keepActiveFile(username, homeDir); err != nil {
+			return err
+		}
+		// The lock must still be ours before the write shows (#2835).
+		if err := locks.Check(); err != nil {
 			return err
 		}
 		err := os.Remove(ss.activePath(homeDir))

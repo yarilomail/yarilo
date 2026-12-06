@@ -132,6 +132,10 @@ func (a *Allocator) read() (uint32, error) {
 		// could hand back a value it had already issued.
 		legacy := filepath.Join(a.dir, LegacyFileName)
 		if lb, lerr := os.ReadFile(legacy); lerr == nil {
+			// The lock must still be ours before the write shows (#2835).
+			if err := locks.Check(); err != nil {
+				return 0, err
+			}
 			if rerr := os.Rename(legacy, path); rerr != nil {
 				return 0, fmt.Errorf("uidvalidity: adopt their counter: %w", rerr)
 			}
@@ -166,6 +170,11 @@ func (a *Allocator) write(v uint32) error {
 		_ = os.Remove(name)
 		return fmt.Errorf("uidvalidity: close: %w", err)
 	}
+	// The lock must still be ours before the write shows (#2835).
+	if err := locks.Check(); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
 	if err := os.Rename(name, path); err != nil {
 		_ = os.Remove(name)
 		return fmt.Errorf("uidvalidity: rename: %w", err)
@@ -186,12 +195,7 @@ func (a *Allocator) withLock(fn func() error) error {
 	} else if held != locks.HoldNone {
 		return fn()
 	}
-	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), "uidvalidity-write"), 35*time.Second)
-	defer cancel()
-	lk, err := locks.Acquire(ctx, a.locker, key, a.owner, 30*time.Second)
-	if err != nil {
-		return fmt.Errorf("uidvalidity: lock: %w", err)
-	}
-	defer func() { _ = a.locker.Unlock(ctx, lk.ID) }()
-	return fn()
+	// Renewed for as long as fn runs (#2835).
+	return locks.Hold(locks.WithSite(context.Background(), "uidvalidity-write"), a.locker, key, a.owner,
+		30*time.Second, 35*time.Second, "uidvalidity: lock", func(context.Context) error { return fn() })
 }

@@ -44,6 +44,9 @@ type Index interface {
 // Handle is one request's view of a folder's cache, closed after the batched
 // stamp. nil means "no cache": every method tolerates it (#1176).
 type Handle struct {
+	// hold is the cross-process lock of the window, checked before each
+	// field is written, from whichever goroutine writes it (#2835).
+	hold   *locks.Held
 	file   *mailindex.CacheFile
 	ids    map[string]uint32             // reference field name -> id in this file
 	stamps map[uint32]mailbox.CacheStamp // uid -> head offset and checksum, flushed on close
@@ -183,31 +186,28 @@ func Open(idx mailbox.UserIndex, folderID uint64, opts Options) *Handle {
 	// MailboxKey -- the same two tiers every shared write path uses.
 	fc.unlock = append(fc.unlock, mailindex.LockCachePath(path, opts.Shared))
 	if lkr := opts.Locker; lkr != nil && opts.User != "" && opts.Folder != "" {
-		ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), "msgcache"), 35*time.Second)
+		ctx := locks.WithSite(context.Background(), "msgcache")
 		lockUser := opts.User
 		if opts.LockUser != "" {
 			lockUser = opts.LockUser
 		}
 		key := locks.MailboxKey(lockUser, opts.Folder)
 		owner := locks.Owner(opts.User, opts.lockID())
-		var lk locks.Lock
+		// Renewed for as long as the cache file is open (#2835).
+		var h *locks.Held
 		var lerr error
 		if opts.Shared {
-			lk, lerr = locks.AcquireShared(ctx, lkr, key, owner, 30*time.Second)
+			h, lerr = locks.TakeShared(ctx, lkr, key, owner, cacheLockTTL, 35*time.Second)
 		} else {
-			lk, lerr = locks.Acquire(ctx, lkr, key, owner, 30*time.Second)
+			h, lerr = locks.Take(ctx, lkr, key, owner, cacheLockTTL, 35*time.Second)
 		}
-		cancel()
 		if lerr != nil {
 			slog.Debug("msgcache: cache lock unavailable; serving uncached", "trace_id", opts.TraceID, "err", lerr)
 			fc.release()
 			return nil
 		}
-		fc.unlock = append(fc.unlock, func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_ = lkr.Unlock(ctx, lk.ID)
-		})
+		fc.hold = h
+		fc.unlock = append(fc.unlock, func() { _ = h.Release() })
 	}
 	cf, err := mailindex.OpenCache(path, indexID, resetID)
 	switch {
@@ -465,6 +465,11 @@ func (fc *Handle) storeField(m *mailbox.MessageMeta, fieldID uint32, data []byte
 	if fc == nil {
 		return
 	}
+	// A cache field written under a lock no longer ours is dropped: the
+	// window's own hold, as the writer may be another goroutine (#2835).
+	if fc.hold != nil && fc.hold.Check() != nil {
+		return
+	}
 	if fc.deferred {
 		// Copied: the caller's buffer belongs to the response being written.
 		buf := make([]byte, len(data))
@@ -701,3 +706,6 @@ func (fc *Handle) release() {
 	}
 	fc.unlock = nil
 }
+
+// cacheLockTTL is the cache window's lock lease, renewed while it is open.
+var cacheLockTTL = 30 * time.Second

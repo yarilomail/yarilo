@@ -351,14 +351,9 @@ func (u *userMailbox) withMailboxLockSite(folder, site string, fn func() error) 
 	} else if held != locks.HoldNone {
 		return fn()
 	}
-	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), site), folderLockWait)
-	defer cancel()
-	lk, err := locks.Acquire(ctx, u.b.locker, key, u.owner, 30*time.Second)
-	if err != nil {
-		return fmt.Errorf("mdbox/lock %s: %w", folder, err)
-	}
-	defer func() { _ = u.b.locker.Unlock(ctx, lk.ID) }()
-	return fn()
+	// Renewed for as long as fn runs (#2835).
+	return locks.Hold(locks.WithSite(context.Background(), site), u.b.locker, key, u.owner,
+		folderLockTTL, folderLockWait, "mdbox/lock "+folder, func(context.Context) error { return fn() })
 }
 
 // withTwoMailboxLocks takes both per-folder X locks in lexicographic order so
@@ -371,36 +366,44 @@ func (u *userMailbox) withTwoMailboxLocks(folderA, folderB string, fn func() err
 	if a > b {
 		a, b = b, a
 	}
-	keyA := locks.MailboxKey(u.lockUser, a)
-	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), "mdbox-folder"), folderLockWait)
-	defer cancel()
-	heldA, herr := locks.Reentrant(u.b.locker, keyA, "mdbox-folder", false)
-	if herr != nil {
-		return herr
-	}
-	if heldA == locks.HoldNone {
-		lkA, err := locks.Acquire(ctx, u.b.locker, keyA, u.owner, 30*time.Second)
-		if err != nil {
-			return fmt.Errorf("mdbox/lock %s: %w", a, err)
+	ctx := locks.WithSite(context.Background(), "mdbox-folder")
+	// Both renewed for as long as fn runs, released in reverse (#2835).
+	var held []*locks.Held
+	release := func() error {
+		var lost error
+		for k := len(held) - 1; k >= 0; k-- {
+			if err := held[k].Release(); err != nil && lost == nil {
+				lost = err
+			}
 		}
-		defer func() { _ = u.b.locker.Unlock(ctx, lkA.ID) }()
+		held = nil
+		return lost
 	}
-	if a == b {
-		return fn()
+	defer release() //nolint:errcheck // an early return has written nothing
+	folders := []string{a}
+	if a != b {
+		folders = append(folders, b)
 	}
-	keyB := locks.MailboxKey(u.lockUser, b)
-	heldB, herr := locks.Reentrant(u.b.locker, keyB, "mdbox-folder", false)
-	if herr != nil {
-		return herr
-	}
-	if heldB == locks.HoldNone {
-		lkB, err := locks.Acquire(ctx, u.b.locker, keyB, u.owner, 30*time.Second)
-		if err != nil {
-			return fmt.Errorf("mdbox/lock %s: %w", b, err)
+	for _, f := range folders {
+		key := locks.MailboxKey(u.lockUser, f)
+		mode, herr := locks.Reentrant(u.b.locker, key, "mdbox-folder", false)
+		if herr != nil {
+			return herr
 		}
-		defer func() { _ = u.b.locker.Unlock(ctx, lkB.ID) }()
+		if mode != locks.HoldNone {
+			continue
+		}
+		h, err := locks.Take(ctx, u.b.locker, key, u.owner, folderLockTTL, folderLockWait)
+		if err != nil {
+			return fmt.Errorf("mdbox/lock %s: %w", f, err)
+		}
+		held = append(held, h)
 	}
-	return fn()
+	ferr := fn()
+	if lost := release(); lost != nil && ferr == nil {
+		return fmt.Errorf("mdbox/lock: lost during the write: %w", lost)
+	}
+	return ferr
 }
 
 // ---- UserMailbox interface ---------------------------------
@@ -420,6 +423,10 @@ func (u *userMailbox) Init() error {
 
 func (u *userMailbox) createOnDisk(folder string) error {
 	return u.withMailboxLock(folder, func() error {
+		// The lock must still be ours before the write shows (#2835).
+		if err := locks.Check(); err != nil {
+			return err
+		}
 		if err := os.MkdirAll(u.folderPath(folder), 0o700); err != nil {
 			return fmt.Errorf("mdbox/create: %w", err)
 		}
@@ -443,6 +450,10 @@ func (u *userMailbox) deleteOnDiskHeld(folder string) error {
 	// name. Whatever was validated above, this must land on a folder and
 	// not on the directory that holds them all.
 	if err := mailbox.GuardDestructivePath(u.foldersRoot(), dir); err != nil {
+		return err
+	}
+	// The lock must still be ours before the write shows (#2835).
+	if err := locks.Check(); err != nil {
 		return err
 	}
 	if err := os.RemoveAll(dir); err != nil {
@@ -472,6 +483,10 @@ func (u *userMailbox) renameOnDisk(oldName, newName string) error {
 			}
 			if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
 				return fmt.Errorf("mdbox/rename: mkdir: %w", err)
+			}
+			// The lock must still be ours before the write shows (#2835).
+			if err := locks.Check(); err != nil {
+				return err
 			}
 			if err := os.Rename(from, to); err != nil {
 				return fmt.Errorf("mdbox/rename %s → %s: %w", oldName, newName, err)
@@ -693,6 +708,10 @@ func (u *userMailbox) place(p *mdboxmap.Placement, folder string, body []byte, g
 	tWrite := time.Now()
 	// At the offset the map will record, not O_APPEND's end: the two agree only
 	// because the map lock owns the end (#2234).
+	// The lock must still be ours before the write shows (#2835).
+	if err := locks.Check(); err != nil {
+		return 0, err
+	}
 	_, werr := f.WriteAt(record, int64(offset))
 	mailboxmetrics.ObserveSavePart(driverName, "write", time.Since(tWrite))
 	if werr != nil {
@@ -1484,6 +1503,9 @@ var afterMapAppend func()
 
 // folderLockWait bounds the wait for a folder's lock. Test seam.
 var folderLockWait = 35 * time.Second
+
+// folderLockTTL is a folder lock's lease, renewed for as long as it is held.
+var folderLockTTL = 30 * time.Second
 
 // syncFile and syncDir are the durability calls. Test seams: a row counts the
 // call, and the order it came in.

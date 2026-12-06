@@ -121,6 +121,11 @@ func (l *sendLimit) incrFile(ctx context.Context, user, path string) (int64, err
 		if werr := os.WriteFile(tmp, []byte(hour+" "+strconv.FormatInt(n, 10)+"\n"), 0o600); werr != nil {
 			return werr
 		}
+		// The lock must still be ours before the write shows (#2835).
+		if err := locks.Check(); err != nil {
+			os.Remove(tmp) //nolint:errcheck
+			return err
+		}
 		return os.Rename(tmp, path)
 	})
 	return n, err

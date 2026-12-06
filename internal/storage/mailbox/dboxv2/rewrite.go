@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
@@ -102,6 +103,11 @@ func (u *userMailbox) RewriteRecord(folder string, m *mailbox.MessageMeta, rw ma
 		// the sweep a live rewrite's temp from a dead one's.
 		if err := os.Chtimes(tmp, before.ModTime(), before.ModTime()); err != nil {
 			return fmt.Errorf("sdbox/rewrite %s: %w", name, err)
+		}
+		// The lock must still be ours before the write shows (#2835).
+		if err := locks.Check(); err != nil {
+			_ = os.Remove(tmp)
+			return err
 		}
 		if err := os.Rename(tmp, path); err != nil {
 			return fmt.Errorf("sdbox/rewrite %s: %w", name, err)

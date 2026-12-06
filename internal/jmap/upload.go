@@ -207,6 +207,11 @@ func (st *uploadStore) put(ctx context.Context, r io.Reader, max int64) (uploadI
 			now := time.Now()
 			return os.Chtimes(final, now, now)
 		}
+		// The lock must still be ours before the write shows (#2835).
+		if err := locks.Check(); err != nil {
+			os.Remove(part) //nolint:errcheck
+			return err
+		}
 		if rerr := os.Rename(part, final); rerr != nil {
 			return rerr
 		}

@@ -366,6 +366,10 @@ func (s *Store) Remove(folder string) error {
 		var werr error
 		after, werr = s.writeWithKeys(folder, nil, func() error {
 			path := s.Path(folder)
+			// The lock must still be ours before the write shows (#2835).
+			if err := locks.Check(); err != nil {
+				return err
+			}
 			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 				return fmt.Errorf("userstate/acl: remove %s: %w", path, err)
 			}
@@ -409,6 +413,10 @@ func (s *Store) Rename(oldFolder, newFolder string) error {
 			newPath := s.Path(newFolder)
 			if err := os.MkdirAll(filepath.Dir(newPath), 0o700); err != nil {
 				return fmt.Errorf("userstate/acl: rename mkdir %s: %w", filepath.Dir(newPath), err)
+			}
+			// The lock must still be ours before the write shows (#2835).
+			if err := locks.Check(); err != nil {
+				return err
 			}
 			if err := os.Rename(oldPath, newPath); err != nil {
 				return fmt.Errorf("userstate/acl: rename %s → %s: %w", oldPath, newPath, err)
@@ -543,6 +551,11 @@ func (s *Store) writeAtomicLocked(folder string, acl mailbox.ACL) error {
 		os.Remove(tmp) //nolint:errcheck
 		return fmt.Errorf("userstate/acl: close %s: %w", tmp, err)
 	}
+	// The lock must still be ours before the write shows (#2835).
+	if err := locks.Check(); err != nil {
+		os.Remove(tmp) //nolint:errcheck
+		return err
+	}
 	if err := os.Rename(tmp, dst); err != nil {
 		os.Remove(tmp) //nolint:errcheck
 		return fmt.Errorf("userstate/acl: rename %s → %s: %w", tmp, dst, err)
@@ -561,15 +574,18 @@ func (s *Store) withLock(folder string, fn func() error) error {
 	} else if held != locks.HoldNone {
 		return fn()
 	}
-	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), "acl-write"), 35*time.Second)
-	defer cancel()
-	lk, err := locks.Acquire(ctx, s.locker, key, s.owner, 30*time.Second)
-	if err != nil {
-		return fmt.Errorf("userstate/acl: lock %s: %w", key, err)
-	}
-	defer func() { _ = s.locker.Unlock(ctx, lk.ID) }()
-	return fn()
+	// Renewed for as long as fn runs, however long the write and the key
+	// copies under it take: a hold past its TTL let a second writer in (#2835).
+	return locks.Hold(locks.WithSite(context.Background(), "acl-write"), s.locker, key, s.owner,
+		aclLockTTL, aclLockWait, "userstate/acl: lock "+key, func(context.Context) error { return fn() })
 }
+
+// The ACL write lock: held for one write, with its key copies, and renewed;
+// a writer waits up to aclLockWait for it.
+var (
+	aclLockTTL  = 30 * time.Second
+	aclLockWait = 35 * time.Second
+)
 
 // SetLockName keys this store's write locks by name instead of the user: a
 // shared store with no owner is one store for every user (#2598). Events
