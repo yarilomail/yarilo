@@ -27,10 +27,10 @@ func TestKeyFilesRoundTripWrapped(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := WriteUser(root, &User{Protection: "server", Public: userPub, Private: wrapped}); err != nil {
+			if err := WriteUser(root, &User{Active: userPub, Keys: []UserKey{{Protection: "server", Public: userPub, Private: wrapped}}}); err != nil {
 				t.Fatal(err)
 			}
-			userRcpt, _ := (&User{Public: userPub}).Recipient()
+			userRcpt, _ := (&UserKey{Public: userPub}).Recipient()
 			fk, folderID, err := NewFolderKey(kt, userRcpt)
 			if err != nil {
 				t.Fatal(err)
@@ -43,7 +43,7 @@ func TestKeyFilesRoundTripWrapped(t *testing.T) {
 			if err != nil || u == nil {
 				t.Fatalf("user key: %v %v", u, err)
 			}
-			gotUser, err := u.Identity([]age.Identity{server})
+			gotUser, err := u.ActiveKey().Identity([]age.Identity{server})
 			if err != nil {
 				t.Fatalf("the server key does not open the user key: %v", err)
 			}
@@ -60,7 +60,7 @@ func TestKeyFilesRoundTripWrapped(t *testing.T) {
 			}
 
 			stranger, _ := age.GenerateX25519Identity()
-			if _, err := u.Identity([]age.Identity{stranger}); err == nil {
+			if _, err := u.ActiveKey().Identity([]age.Identity{stranger}); err == nil {
 				t.Fatal("the user key opened without the server key")
 			}
 			if _, err := f.ActiveKey().Identity(stranger); err == nil {

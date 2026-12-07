@@ -23,7 +23,7 @@ import (
 //     refused and counted.
 func TestPasswordMode(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
-	ring := newRingWith(RingOptions{KeyType: keyfile.X25519, UserKey: "password"}, 16, time.Minute,
+	ring := newRingWith(RingOptions{KeyType: keyfile.X25519, UserKey: "password"}, 16,
 		func() time.Time { return now })
 	l := New(Options{Ring: ring})
 	root := t.TempDir()
@@ -42,7 +42,7 @@ func TestPasswordMode(t *testing.T) {
 		t.Fatalf("first login: %v", err)
 	}
 	u, _ := keyfile.ReadUser(root)
-	if u == nil || u.Protection != "password" {
+	if u.ActiveKey() == nil || u.ActiveKey().Protection != "password" {
 		t.Fatalf("the first login made %+v", u)
 	}
 	for _, ref := range []FolderRef{inbox, work} {

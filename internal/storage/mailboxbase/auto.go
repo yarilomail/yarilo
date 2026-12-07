@@ -109,6 +109,22 @@ func (b *Box) EnsureUserKey() error {
 	return nil
 }
 
+// GenerateUserKey passes the call on; the caller holds the owner's lock.
+func (b *Box) GenerateUserKey(password []byte, rw *mailbox.KeyRewrap) (int, int, error) {
+	if c, ok := b.store.(mailbox.UserKeyGenerator); ok {
+		return c.GenerateUserKey(password, rw)
+	}
+	return 0, 0, mailbox.ErrNoKeyStore
+}
+
+// RewrapFolders passes the call on.
+func (b *Box) RewrapFolders(password []byte, rw *mailbox.KeyRewrap) (int, int, error) {
+	if c, ok := b.store.(mailbox.UserKeyGenerator); ok {
+		return c.RewrapFolders(password, rw)
+	}
+	return 0, 0, mailbox.ErrNoKeyStore
+}
+
 // ChangeUserPassword passes the call on; the caller holds the owner's lock.
 func (b *Box) ChangeUserPassword(old, new []byte) error {
 	if c, ok := b.store.(interface{ ChangeUserPassword([]byte, []byte) error }); ok {

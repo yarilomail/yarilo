@@ -40,8 +40,10 @@ func dispatchCrypt(args []string) error {
 		return cryptKeygen(args[1:])
 	case "user-key":
 		return dispatchCryptUserKey(args[1:])
+	case "folder-key":
+		return dispatchCryptFolderKey(args[1:], os.Stdin)
 	default:
-		return fmt.Errorf("unknown crypt command %q - available: status, reencrypt, job, cancel, keys, keygen, user-key", args[0])
+		return fmt.Errorf("unknown crypt command %q - available: status, reencrypt, job, cancel, keys, keygen, user-key, folder-key", args[0])
 	}
 }
 
@@ -89,6 +91,38 @@ Commands:
         from the command line. Run it when the password changes, before or
         with the change in the passdb; a change made any other way locks
         reading until this runs with the old password.
+
+  user-key generate <user> [--rewrap-folders] [--password-stdin]
+        Add a new user key and make it active; every old key stays, so mail
+        sealed before keeps opening (under password an old key opens only
+        with its own password). Under password the password that protects
+        the new key comes on stdin. Each folder gets a key of the new user
+        key at its next save; with --rewrap-folders every folder key and
+        every copy in other owners' folders is re-wrapped to it now.
+
+  user-key rewrap-folders <user> [--password-stdin]
+        Re-wrap every folder key and copy of the user to the active user
+        key, adding none: a stopped generate --rewrap-folders run again.
+
+  user-key list <user>|--all
+        Every key of the user and the active one; --all prints every user's
+        active protection and a count per protection, to see who is left
+        before a mode change.
+
+  user-key export <user> --confirm [--password-stdin]
+  folder-key export <user> <folder> --confirm [--password-stdin]
+        Print the private key(s). Logged at INFO with the request id, never
+        with key material.
+
+  user-key rewrap <user>|--all
+        Re-wrap a server-protected user key to the newest server key, after
+        a server key rotation. A password-protected key is refused.
+
+  folder-key generate <user> <folder...> [--namespace NS]
+        A new active key for each folder; the old keys stay for reading.
+
+  folder-key list <user> [folder...] [--namespace NS]
+        Each folder's key ids, the active one and who holds copies.
 
   keygen --type x25519|hybrid --out FILE
         Generate a key pair locally. The private key goes only into FILE,
@@ -371,13 +405,23 @@ func writeKeyFile(path, content string) error {
 // printCryptUsage's.
 func dispatchCryptUserKey(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: yarctl backend crypt user-key password <user>")
+		return errors.New("usage: yarctl backend crypt user-key password|generate|list|export|rewrap ...")
 	}
 	switch args[0] {
 	case "password":
 		return cryptUserKeyPassword(args[1:], os.Stdin)
+	case "generate":
+		return cryptUserKeyGenerate(args[1:], os.Stdin)
+	case "list":
+		return cryptUserKeyList(args[1:])
+	case "export":
+		return cryptUserKeyExport(args[1:], os.Stdin)
+	case "rewrap":
+		return cryptUserKeyRewrap(args[1:])
+	case "rewrap-folders":
+		return cryptUserKeyRewrapFolders(args[1:], os.Stdin)
 	default:
-		return fmt.Errorf("unknown crypt user-key command %q - available: password", args[0])
+		return fmt.Errorf("unknown crypt user-key command %q - available: password, generate, list, export, rewrap, rewrap-folders", args[0])
 	}
 }
 

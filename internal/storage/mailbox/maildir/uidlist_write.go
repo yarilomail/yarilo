@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -193,18 +194,36 @@ func measureSizes(l *mailcrypt.Layer, path string) (psize, vsize uint32, err err
 // records how long the site held it.
 func (u *userMailbox) holdList(folder, site string) (func(), error) {
 	forget := u.noteHold("list:"+folder, site)
-	unlock, err := u.dotlock(u.uidListPath(folder))
+	path := u.uidListPath(folder)
+	unlock, err := u.dotlock(path)
 	if err != nil {
 		forget()
+		if h, ok := listHolders.Load(path); ok {
+			// Held in this process: name the site and how long, so the
+			// refusal says where to look (reviewer, 2026-12-07).
+			held, _ := h.(listHolder)
+			return nil, fmt.Errorf("%w; held in this process by %s for %s", err, held.site, time.Since(held.since).Round(time.Millisecond))
+		}
 		return nil, err
 	}
 	heldFrom := time.Now()
+	me := listHolder{site: site, since: heldFrom}
+	listHolders.Store(path, me)
 	metricLockAcquired.WithLabelValues(site).Inc()
 	return func() {
+		listHolders.CompareAndDelete(path, me)
 		unlock()
 		forget()
 		metricLockHold.WithLabelValues(site).Observe(time.Since(heldFrom).Seconds())
 	}, nil
+}
+
+// listHolders is who holds each list's lock in this process, by list path.
+var listHolders sync.Map
+
+type listHolder struct {
+	site  string
+	since time.Time
 }
 
 // appendUIDRowHeld writes one line at the end of the list, and reports false

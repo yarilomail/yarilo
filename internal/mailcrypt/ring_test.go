@@ -85,17 +85,17 @@ func TestFolderViews(t *testing.T) {
 			if err := v.Seal(io.Discard, strings.NewReader("x")); !errors.Is(err, ErrNoFolderKey) {
 				t.Fatalf("a keyless folder sealed: %v", err)
 			}
-			folders0 := testutil.ToFloat64(metricKeysGenerated.WithLabelValues("folder"))
-			users0 := testutil.ToFloat64(metricKeysGenerated.WithLabelValues("user"))
+			folders0 := testutil.ToFloat64(metricKeysGenerated.WithLabelValues("folder", ReasonFirst))
+			users0 := testutil.ToFloat64(metricKeysGenerated.WithLabelValues("user", ReasonFirst))
 			for _, ref := range []FolderRef{inbox, work, inbox} { // the second inbox call makes nothing
 				if err := base.EnsureFolderKey(ref); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if d := testutil.ToFloat64(metricKeysGenerated.WithLabelValues("folder")) - folders0; d != 2 {
+			if d := testutil.ToFloat64(metricKeysGenerated.WithLabelValues("folder", ReasonFirst)) - folders0; d != 2 {
 				t.Fatalf("%v folder keys counted, want 2", d)
 			}
-			if d := testutil.ToFloat64(metricKeysGenerated.WithLabelValues("user")) - users0; d != 1 {
+			if d := testutil.ToFloat64(metricKeysGenerated.WithLabelValues("user", ReasonFirst)) - users0; d != 1 {
 				t.Fatalf("%v user keys counted, want 1", d)
 			}
 			f, _ := keyfile.ReadFolder(inbox.Dir)
@@ -197,7 +197,7 @@ func TestTheRingLetsGo(t *testing.T) {
 	const limit = 3
 	ring := newRingWith(RingOptions{KeyType: keyfile.X25519, UserKey: "server",
 		ServerRecipient: server.Recipient(), ServerIdentities: []age.Identity{server}},
-		limit, time.Minute, func() time.Time { return now })
+		limit, func() time.Time { return now })
 	l := New(Options{Ring: ring})
 
 	open := func(user string) FolderRef {
@@ -224,13 +224,13 @@ func TestTheRingLetsGo(t *testing.T) {
 				i+1, ring.users.len(), ring.folders.len(), limit)
 		}
 	}
-	if _, ok := ring.users.get(first.Root); ok {
+	if _, ok := ring.users.get(first.Root + "\x00"); ok {
 		t.Fatal("the first user's key is still held past the bound")
 	}
 
 	last := open("late@x")
 	now = now.Add(time.Minute)
-	if _, ok := ring.users.get(last.Root); ok {
+	if _, ok := ring.users.get(last.Root + "\x00"); ok {
 		t.Fatal("a user key is held a minute after it was unwrapped")
 	}
 	if _, ok := ring.folders.get(last.Dir); ok {

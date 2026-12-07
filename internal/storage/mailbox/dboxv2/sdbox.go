@@ -1232,6 +1232,10 @@ func (u *userMailbox) StoreRoot() string { return u.home }
 // folder's directory, mailboxes/<name>, beside its dbox-Mails (MAILCRYPT §14.2).
 func (u *userMailbox) CryptFolderDir(folder string) string { return u.folderDir(folder) }
 
+// CryptRef names where folder's keys live, for a key command of the backend
+// API (MAILCRYPT §14.8).
+func (u *userMailbox) CryptRef(folder string) mailcrypt.FolderRef { return u.cryptRef(folder) }
+
 // cryptRef names where folder's keys live, for the crypt layer.
 func (u *userMailbox) cryptRef(folder string) mailcrypt.FolderRef {
 	ref := mailcrypt.FolderRef{User: u.username, Root: u.StoreRoot(), Dir: u.CryptFolderDir(folder)}
@@ -1294,6 +1298,17 @@ func (u *userMailbox) EnsureUserKey() error {
 // PasswordMode reports whether user keys open only with the login password:
 // no index is built then, and a search reads the mail (MAILCRYPT §14.4).
 func (u *userMailbox) PasswordMode() bool { return u.b.crypt.PasswordMode() }
+
+// GenerateUserKey makes a new user key, re-wrapping rw's key files to it
+// (nil: none; the caller then holds the owner's thread lock).
+func (u *userMailbox) GenerateUserKey(password []byte, rw *mailbox.KeyRewrap) (int, int, error) {
+	return u.b.crypt.GenerateUserKey(u.cryptRef("INBOX"), password, rw)
+}
+
+// RewrapFolders re-wraps rw's key files to the active user key.
+func (u *userMailbox) RewrapFolders(password []byte, rw *mailbox.KeyRewrap) (int, int, error) {
+	return u.b.crypt.RewrapFolders(u.cryptRef("INBOX"), password, rw)
+}
 
 // ChangeUserPassword re-wraps the user's key from the old login password to
 // the new one (user_key: password); the caller holds the owner's thread lock.

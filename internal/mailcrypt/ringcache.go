@@ -1,6 +1,9 @@
 package mailcrypt
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // ringCacheSize bounds each of the ring's maps, the user keys and the folder
 // key files: a few hundred bytes an entry, so some tens of MB when full.
@@ -78,5 +81,14 @@ func (c *ringCache[V]) put(key string, v V) {
 }
 
 func (c *ringCache[V]) remove(key string) { delete(c.m, key) }
+
+// removePrefix drops every entry whose key starts with prefix.
+func (c *ringCache[V]) removePrefix(prefix string) {
+	for k := range c.m {
+		if strings.HasPrefix(k, prefix) {
+			delete(c.m, k)
+		}
+	}
+}
 
 func (c *ringCache[V]) len() int { return len(c.m) }

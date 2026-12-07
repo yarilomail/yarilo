@@ -103,10 +103,10 @@ func (r *Ring) userRecipient(g Grantee) (age.Recipient, error) {
 		return nil, nil
 	}
 	u, err := keyfile.ReadUser(g.Root)
-	if err != nil || u == nil {
+	if err != nil || u.ActiveKey() == nil {
 		return nil, err
 	}
-	return u.Recipient()
+	return u.ActiveKey().Recipient()
 }
 
 // SyncShares makes the folder's copies match grantees, those holding the
@@ -233,7 +233,7 @@ func (r *Ring) syncShares(ref FolderRef, f *keyfile.Folder, ids map[string]age.I
 			if err != nil {
 				return false, err
 			}
-			keep = append(keep, keyfile.Share{Grantee: g.ID, Key: k.ID, Wrap: keyfile.WrapUser, Private: w})
+			keep = append(keep, keyfile.Share{Grantee: g.ID, Key: k.ID, Wrap: keyfile.WrapUser, Private: w, User: keyfile.RecipientString(to)})
 			added = true
 		}
 		if added {
@@ -264,25 +264,21 @@ func (r *Ring) readsThroughCopy(ref FolderRef) bool {
 	return ref.Accessor != nil && !ref.Public && r.Sharing()
 }
 
-// keyIdentities are the folder's keys, unwrapped, by key id.
+// keyIdentities are the folder's keys, unwrapped, by key id: each with the
+// user key it names, or through the accessor's copy.
 func (r *Ring) keyIdentities(ref FolderRef, f *keyfile.Folder) (map[string]age.Identity, error) {
 	out := make(map[string]age.Identity, len(f.Keys))
-	if r.readsThroughCopy(ref) {
-		for i := range f.Keys {
-			id, err := r.accessorKey(ref, f, f.Keys[i].ID)
-			if err != nil {
-				return nil, err
-			}
-			out[f.Keys[i].ID] = id
-		}
-		return out, nil
-	}
-	user, err := r.userIdentity(ref)
-	if err != nil {
-		return nil, err
-	}
 	for i := range f.Keys {
-		id, err := f.Keys[i].Identity(user)
+		var id age.Identity
+		var err error
+		if r.readsThroughCopy(ref) {
+			id, err = r.accessorKey(ref, f, f.Keys[i].ID)
+		} else {
+			var user age.Identity
+			if user, err = r.userIdentityFor(ref, f.Keys[i].User); err == nil {
+				id, err = f.Keys[i].Identity(user)
+			}
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -302,7 +298,7 @@ func (r *Ring) accessorKey(ref FolderRef, f *keyfile.Folder, keyID string) (age.
 		if a.Key != nil {
 			key = a.Key()
 		}
-		with, err := r.userIdentity(FolderRef{User: a.User, Root: a.Root, Key: key})
+		with, err := r.userIdentityFor(FolderRef{User: a.User, Root: a.Root, Key: key}, sh.User)
 		if err != nil {
 			return nil, err
 		}

@@ -25,7 +25,7 @@ func TestTheUserKeyOpensWithItsPassword(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	u := &User{Protection: "password", Public: pub, Private: wrapped}
+	u := &UserKey{Protection: "password", Public: pub, Private: wrapped}
 	got, err := u.IdentityWithPassword(pw)
 	if err != nil || got.(interface{ String() string }).String() != id.(interface{ String() string }).String() {
 		t.Fatalf("the password does not open the key: %v", err)
@@ -34,7 +34,7 @@ func TestTheUserKeyOpensWithItsPassword(t *testing.T) {
 	if !errors.Is(err, ErrWrongPassword) || strings.Contains(err.Error(), "battery") || strings.Contains(err.Error(), "horse") {
 		t.Fatalf("a wrong password: %v", err)
 	}
-	if _, err := (&User{Protection: "server", Private: wrapped}).IdentityWithPassword(pw); err == nil {
+	if _, err := (&UserKey{Protection: "server", Private: wrapped}).IdentityWithPassword(pw); err == nil {
 		t.Fatal("a server-wrapped key was opened by a password")
 	}
 
@@ -53,7 +53,7 @@ func TestTheUserKeyOpensWithItsPassword(t *testing.T) {
 	w, _ := age.Encrypt(&buf, r)
 	io.WriteString(w, id.(interface{ String() string }).String()) //nolint:errcheck
 	w.Close()                                                     //nolint:errcheck
-	heavy := &User{Protection: "password", Private: base64.StdEncoding.EncodeToString(buf.Bytes())}
+	heavy := &UserKey{Protection: "password", Private: base64.StdEncoding.EncodeToString(buf.Bytes())}
 	if _, err := heavy.IdentityWithPassword(pw); err == nil {
 		t.Fatal("a key file asking for 2^20 scrypt work was derived")
 	}

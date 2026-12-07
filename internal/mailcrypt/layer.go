@@ -13,6 +13,7 @@ import (
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/agestream"
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/refstream"
+	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
 // ErrPlanted refuses a body that already carries an encryption signature
@@ -99,6 +100,14 @@ func (l *Layer) ForDriver(driver string) *Layer {
 // whose key is not made yet, and for the layer itself under folder keys.
 func (l *Layer) HasKey() bool { return l == nil || !l.noKey }
 
+// KeyRing is the folder keys' ring, nil under global keys.
+func (l *Layer) KeyRing() *Ring {
+	if !l.FolderKeys() || l.keyless {
+		return nil
+	}
+	return l.o.Ring
+}
+
 // FolderKeys reports whether the layer seals each folder to its own key.
 func (l *Layer) FolderKeys() bool { return l != nil && l.o.Ring != nil }
 
@@ -111,14 +120,23 @@ func (l *Layer) EnsureFolderKey(ref FolderRef) error {
 	return l.o.Ring.EnsureFolderKey(ref)
 }
 
-// NeedsFolderKey reports, without a lock, whether ref's folder has no key yet:
-// the caller then takes the owner's thread lock and calls EnsureFolderKey.
+// NeedsFolderKey reports, without a lock, whether ref's folder has no key yet,
+// or an active key wrapped to a user key that is no longer the user's: the
+// caller then takes the owner's thread lock and calls EnsureFolderKey.
 func (l *Layer) NeedsFolderKey(ref FolderRef) bool {
 	if !l.FolderKeys() || l.keyless {
 		return false
 	}
 	f, err := l.o.Ring.folder(ref.Dir)
-	return err == nil && f.ActiveKey() == nil
+	if err != nil {
+		return false
+	}
+	active := f.ActiveKey()
+	if active == nil {
+		return true
+	}
+	stale, err := l.o.Ring.wrappedToOldUserKey(ref, active)
+	return err == nil && stale
 }
 
 // EnsureUserKey makes the user's key when there is none; the caller holds the
@@ -156,6 +174,27 @@ func (l *Layer) ChangeUserPassword(ref FolderRef, old, new []byte) error {
 	return l.o.Ring.ChangePassword(ref, old, new)
 }
 
+// GenerateUserKey makes a new user key for ref's user (Ring.GenerateUserKey);
+// rw names the key files to re-wrap and their locks, nil without
+// --rewrap-folders (the caller then holds the owner's thread lock).
+func (l *Layer) GenerateUserKey(ref FolderRef, password []byte, rw *mailbox.KeyRewrap) (folders, copies int, err error) {
+	if !l.FolderKeys() || l.keyless {
+		return 0, 0, mailbox.ErrNoKeyStore
+	}
+	g, err := l.o.Ring.GenerateUserKey(ref, password, rw)
+	return g.Folders, g.Copies, err
+}
+
+// RewrapFolders re-wraps rw's key files to ref's active user key
+// (Ring.RewrapFolders).
+func (l *Layer) RewrapFolders(ref FolderRef, password []byte, rw *mailbox.KeyRewrap) (folders, copies int, err error) {
+	if !l.FolderKeys() || l.keyless {
+		return 0, 0, mailbox.ErrNoKeyStore
+	}
+	g, err := l.o.Ring.RewrapFolders(ref, password, rw)
+	return g.Folders, g.Copies, err
+}
+
 // ForUser is the view for what belongs to the account and to no folder: JMAP
 // uploads. Under folder keys it seals to the user's key, which must exist
 // (EnsureUserKey under the owner's lock), and opens with it and the global
@@ -164,7 +203,7 @@ func (l *Layer) ForUser(ref FolderRef) (*Layer, error) {
 	if !l.FolderKeys() || l.keyless {
 		return l, nil
 	}
-	_, rcpt, err := l.o.Ring.loadUser(ref)
+	rcpt, err := l.o.Ring.loadUser(ref)
 	if err != nil {
 		return nil, err
 	}
@@ -209,7 +248,11 @@ func (l *Layer) For(ref FolderRef) (*Layer, error) {
 	} else {
 		v.noKey = true
 	}
-	ids, err := l.o.Ring.folderIdentities(ref, f)
+	ids, oldKeys, err := l.o.Ring.folderIdentities(ref, f)
+	if oldKeys {
+		// Mail sealed to those keys answers as locked; the rest opens.
+		v.locked, v.lockErr = true, ErrUserKeyLocked
+	}
 	if errors.Is(err, ErrUserKeyLocked) || errors.Is(err, ErrNoShareCopy) {
 		// Writes go on: sealing needs the folder's public key alone.
 		v.locked, v.lockErr, ids, err = true, err, nil, nil

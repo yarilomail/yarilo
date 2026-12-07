@@ -299,6 +299,14 @@ func TestAnIncompleteGUIDStoreWritesNoLeave(t *testing.T) {
 		t.Fatal("a store made for an account with mail was marked whole")
 	}
 	before := testutil.ToFloat64(metricThreadLeaveSkipped.WithLabelValues("guid_store_incomplete"))
+	// A read's recovery asks too, at every read: it is not counted
+	// (reviewer, 2026-12-07).
+	for range 3 {
+		b.o.LeaveConversations(b.box, [][16]byte{m.GUID}, true)
+	}
+	if got := testutil.ToFloat64(metricThreadLeaveSkipped.WithLabelValues("guid_store_incomplete")) - before; got != 0 {
+		t.Errorf("three reads grew leave_skipped_total by %v, want 0", got)
+	}
 	b.expunge(t, "INBOX", m)
 	if got := testutil.ToFloat64(metricThreadLeaveSkipped.WithLabelValues("guid_store_incomplete")) - before; got != 1 {
 		t.Errorf("leave_skipped_total{reason=guid_store_incomplete} grew by %v, want 1", got)

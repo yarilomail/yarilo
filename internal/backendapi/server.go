@@ -187,6 +187,7 @@ func New(opts Options) *Server {
 	s.registerAuthCacheRoutes()
 	s.registerFTSRoutes()
 	s.registerCryptRoutes()
+	s.registerCryptKeyRoutes()
 	return s
 }
 

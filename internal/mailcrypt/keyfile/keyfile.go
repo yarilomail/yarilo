@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 
 	"filippo.io/age"
 
@@ -57,6 +58,10 @@ type Share struct {
 	Key     string `json:"key"`
 	Wrap    string `json:"wrap"`
 	Private string `json:"private,omitempty"`
+	// User is the public half of the grantee's user key Private is wrapped
+	// to; empty in a copy written before it was recorded, which counts as the
+	// grantee's active key.
+	User string `json:"user,omitempty"`
 }
 
 // SharesOf are the grantee's copies.
@@ -84,18 +89,67 @@ type FolderKey struct {
 	ID      string `json:"id"`
 	Public  string `json:"public"`
 	Private string `json:"private"`
+	// User is the public half of the user key Private is wrapped to, which
+	// opens it (MAILCRYPT §14.2); a key wrapped to a user key that is no
+	// longer the active one is replaced before the next save (§14.3). Empty
+	// in a file written before it was recorded, which counts as the active.
+	User string `json:"user,omitempty"`
 }
 
-// User is the content of UserFile.
+// User is the content of UserFile: every key the user has had, each wrapped
+// as it was made, and the active one, which new folder keys are wrapped to
+// (MAILCRYPT §14.2). A new key is added and made active; an old one stays, so
+// a folder key wrapped to it keeps opening.
 type User struct {
-	Version int `json:"v"`
-	// Protection says what wraps Private: "server" (the server key) or
-	// "password" (a key derived from the login password by scrypt, its salt in
-	// Private's header); under "none" Private is empty, the key being kept off
-	// the mail volume.
+	Version int       `json:"v"`
+	Active  string    `json:"active"`
+	Keys    []UserKey `json:"keys"`
+}
+
+// UserKey is one user key.
+type UserKey struct {
+	// Protection says what wraps Private: "server" (the server key),
+	// "password" (a key derived from a login password by scrypt, its salt in
+	// Private's header), or "none" (Private is the key itself, kept in the
+	// METADATA dict, never on the mail volume).
 	Protection string `json:"protection"`
 	Public     string `json:"public"`
 	Private    string `json:"private,omitempty"`
+}
+
+// ActiveKey is the active key, nil in an empty file.
+func (u *User) ActiveKey() *UserKey {
+	if u == nil {
+		return nil
+	}
+	return u.Key(u.Active)
+}
+
+// Key is the key with public half pub, nil when the user has none.
+func (u *User) Key(pub string) *UserKey {
+	if u == nil {
+		return nil
+	}
+	for i := range u.Keys {
+		if u.Keys[i].Public == pub {
+			return &u.Keys[i]
+		}
+	}
+	return nil
+}
+
+// Add makes k the active key, keeping every other.
+func (u *User) Add(k UserKey) {
+	u.Keys = append(u.Keys, k)
+	u.Active = k.Public
+}
+
+// userFileV0 is the file as written before it held several keys: one key,
+// which reads as the only and active one.
+type userFileV0 struct {
+	Protection string `json:"protection"`
+	Public     string `json:"public"`
+	Private    string `json:"private"`
 }
 
 // ActiveKey is the key new mail is sealed to, nil when there is none.
@@ -153,7 +207,15 @@ func NewFolderKey(keyType string, user age.Recipient) (FolderKey, age.Identity, 
 	if _, err := rand.Read(raw[:]); err != nil {
 		return FolderKey{}, nil, err
 	}
-	return FolderKey{ID: hex.EncodeToString(raw[:]), Public: pub, Private: priv}, id, nil
+	return FolderKey{ID: hex.EncodeToString(raw[:]), Public: pub, Private: priv, User: RecipientString(user)}, id, nil
+}
+
+// RecipientString is a recipient's text form, "" for one without it.
+func RecipientString(r age.Recipient) string {
+	if s, ok := r.(fmt.Stringer); ok {
+		return s.String()
+	}
+	return ""
 }
 
 // WrapIdentity seals an identity's text form to to, base64 for the JSON.
@@ -204,11 +266,11 @@ func parseRecipient(s string) (age.Recipient, error) {
 	return rs[0], nil
 }
 
-// UserRecipient is the user key's public half.
-func (u *User) Recipient() (age.Recipient, error) { return parseRecipient(u.Public) }
+// Recipient is the key's public half.
+func (u *UserKey) Recipient() (age.Recipient, error) { return parseRecipient(u.Public) }
 
 // Identity unwraps the user key with the server key (protection "server").
-func (u *User) Identity(server []age.Identity) (age.Identity, error) {
+func (u *UserKey) Identity(server []age.Identity) (age.Identity, error) {
 	if u.Protection != "server" {
 		return nil, fmt.Errorf("keyfile: user key protection %q is not unwrapped by the server key", u.Protection)
 	}
@@ -268,7 +330,7 @@ func WrapIdentityWithPassword(id age.Identity, password []byte) (string, error) 
 
 // IdentityWithPassword unwraps the user key with the login password
 // (protection "password"); ErrWrongPassword when it does not open it.
-func (u *User) IdentityWithPassword(password []byte) (age.Identity, error) {
+func (u *UserKey) IdentityWithPassword(password []byte) (age.Identity, error) {
 	if u.Protection != "password" {
 		return nil, fmt.Errorf("keyfile: user key protection %q is not unwrapped by a password", u.Protection)
 	}
@@ -296,12 +358,67 @@ func ReadFolder(dir string) (*Folder, error) {
 
 // ReadUser reads root's UserFile; an account without one answers nil.
 func ReadUser(root string) (*User, error) {
-	var u User
+	var u struct {
+		User
+		userFileV0
+	}
 	ok, err := readJSON(filepath.Join(root, UserFile), &u)
 	if !ok || err != nil {
 		return nil, err
 	}
+	out := u.User
+	if len(out.Keys) == 0 && u.Public != "" {
+		out.Add(UserKey{Protection: u.userFileV0.Protection, Public: u.userFileV0.Public, Private: u.userFileV0.Private})
+	}
+	return &out, nil
+}
+
+// ParseUser reads a User from its JSON text, the form the METADATA dict keeps
+// under none; text that is one identity, as written before, is its only key.
+func ParseUser(text string) (*User, error) {
+	var u User
+	if strings.HasPrefix(strings.TrimSpace(text), "{") {
+		if err := json.Unmarshal([]byte(text), &u); err != nil {
+			return nil, fmt.Errorf("keyfile: stored user keys: %w", err)
+		}
+		return &u, nil
+	}
+	ids, err := age.ParseIdentities(strings.NewReader(text))
+	if err != nil || len(ids) != 1 {
+		return nil, errors.New("keyfile: a stored user key does not parse")
+	}
+	pub := RecipientString(recipientOfIdentity(ids[0]))
+	u.Add(UserKey{Protection: "none", Public: pub, Private: strings.TrimSpace(text)})
 	return &u, nil
+}
+
+// Format is u's JSON text, for the METADATA dict.
+func (u *User) Format() (string, error) {
+	u.Version = 1
+	b, err := json.Marshal(u)
+	return string(b), err
+}
+
+// IdentityNone is a none key's identity: Private is the key itself.
+func (u *UserKey) IdentityNone() (age.Identity, error) {
+	if u.Protection != "none" {
+		return nil, fmt.Errorf("keyfile: user key protection %q is not kept in clear", u.Protection)
+	}
+	ids, err := age.ParseIdentities(strings.NewReader(u.Private))
+	if err != nil || len(ids) != 1 {
+		return nil, errors.New("keyfile: a stored user key does not parse")
+	}
+	return ids[0], nil
+}
+
+func recipientOfIdentity(id age.Identity) age.Recipient {
+	switch k := id.(type) {
+	case *age.X25519Identity:
+		return k.Recipient()
+	case *age.HybridIdentity:
+		return k.Recipient()
+	}
+	return nil
 }
 
 // WriteFolder replaces dir's FolderFile durably.
@@ -316,7 +433,15 @@ func WriteUser(root string, u *User) error {
 	return writeJSON(root, UserFile, u)
 }
 
+// reads counts the key files read, for a test that a save reads none it did
+// not read before.
+var reads atomic.Int64
+
+// Reads is how many key files this process has read.
+func Reads() int64 { return reads.Load() }
+
 func readJSON(path string, v any) (bool, error) {
+	reads.Add(1)
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil

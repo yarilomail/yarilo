@@ -41,7 +41,7 @@ func BenchmarkAFolderSharedWithManyUsers(b *testing.B) {
 			if err != nil {
 				b.Fatal(err)
 			}
-			if err := keyfile.WriteUser(g.Root, &keyfile.User{Protection: "password", Public: pub}); err != nil {
+			if err := keyfile.WriteUser(g.Root, &keyfile.User{Active: pub, Keys: []keyfile.UserKey{{Protection: "password", Public: pub}}}); err != nil {
 				b.Fatal(err)
 			}
 			keys[g.ID] = FolderRef{User: g.ID, Root: g.Root, Key: id}
@@ -69,7 +69,7 @@ func BenchmarkAFolderSharedWithManyUsers(b *testing.B) {
 					if err != nil {
 						b.Fatal(err)
 					}
-					if _, err := cold.folderIdentities(tc.ref, f); err != nil {
+					if _, _, err := cold.folderIdentities(tc.ref, f); err != nil {
 						b.Fatal(err)
 					}
 				}

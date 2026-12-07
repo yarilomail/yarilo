@@ -257,6 +257,22 @@ func (v *validatingUser) EnsureFolderKey(folder string) error {
 	return nil
 }
 
+// GenerateUserKey passes the call on.
+func (v *validatingUser) GenerateUserKey(password []byte, rw *KeyRewrap) (int, int, error) {
+	if c, ok := v.inner.(UserKeyGenerator); ok {
+		return c.GenerateUserKey(password, rw)
+	}
+	return 0, 0, ErrNoKeyStore
+}
+
+// RewrapFolders passes the call on.
+func (v *validatingUser) RewrapFolders(password []byte, rw *KeyRewrap) (int, int, error) {
+	if c, ok := v.inner.(UserKeyGenerator); ok {
+		return c.RewrapFolders(password, rw)
+	}
+	return 0, 0, ErrNoKeyStore
+}
+
 // ChangeUserPassword passes the call on.
 func (v *validatingUser) ChangeUserPassword(old, new []byte) error {
 	if c, ok := v.inner.(interface{ ChangeUserPassword([]byte, []byte) error }); ok {
@@ -294,3 +310,34 @@ func (v *validatingUser) StoreRoot() string {
 // ErrNoPasswordKey is a user whose key is not wrapped by a password, under
 // storage.mail_crypt user_key: password or a store that keeps no keys.
 var ErrNoPasswordKey = errors.New("mailbox: the user has no key wrapped by a password")
+
+// ErrNoKeyStore is a store that keeps no folder or user keys: global keys, or
+// no encryption.
+var ErrNoKeyStore = errors.New("mailbox: the store keeps no folder or user keys (storage.mail_crypt keys: folder)")
+
+// UserKeyGenerator is a store that makes a new user key, re-wrapping the
+// named key files to it (MAILCRYPT §14.8); the caller holds the owner's
+// thread lock.
+type UserKeyGenerator interface {
+	GenerateUserKey(password []byte, rw *KeyRewrap) (folders, copies int, err error)
+	// RewrapFolders re-wraps to the active user key, adding none: a stopped
+	// generate --rewrap-folders run again.
+	RewrapFolders(password []byte, rw *KeyRewrap) (folders, copies int, err error)
+}
+
+// KeyRewrap names the key files user-key generate --rewrap-folders rewrites
+// and the locks it takes for them: the user's own folders under HoldOwn, the
+// user's copies in other owners' folders each under its owner's Hold, never
+// one inside the other. Both lists are asked for after the new key is
+// active, so a folder made or shared during the run is wrapped to it.
+type KeyRewrap struct {
+	Own     func() ([]string, error)
+	Shared  func() ([]KeyDir, error)
+	HoldOwn func(func() error) error
+}
+
+// KeyDir is a key directory and the lock its rewrite takes.
+type KeyDir struct {
+	Dir  string
+	Hold func(func() error) error
+}

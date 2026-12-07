@@ -55,6 +55,8 @@ type shareRig struct {
 	rig    *keyedRig
 	homes  map[string]string
 	keys   map[string]age.Identity
+	// ro builds another process's ring: the same keys, empty caches.
+	ro mailcrypt.RingOptions
 	// fromInbox is acl.defaults_from_inbox.
 	fromInbox bool
 }
@@ -70,6 +72,7 @@ func newShareRig(t *testing.T, d keyedDriver, mode string) *shareRig {
 	if mode == "none" {
 		ro.Store = &memKeys{m: map[string]string{}}
 	}
+	s.ro = ro
 	s.layer = mailcrypt.New(mailcrypt.Options{Ring: mailcrypt.NewRing(ro)})
 	s.rig = newKeyedRig(t, d)
 	s.rig.layer = s.layer
@@ -124,6 +127,48 @@ func (s *shareRig) open(owner, user string) (mailbox.Box, *Ops) {
 	a := &mailcrypt.Accessor{User: user, Root: s.roots(user), Key: func() age.Identity { return key }}
 	mailbox.Driver(store).(interface{ SetCryptAccessor(*mailcrypt.Accessor) }).SetCryptAccessor(a)
 	return box, o
+}
+
+// elsewhere is user's handle on owner's store in another process: a ring with
+// empty caches, so a read there opens the key files as they are on disk.
+// Under password the user logs in there with password (owner's store) or
+// brings key (another's store).
+func (s *shareRig) elsewhere(owner, user string, password string, key age.Identity) mailbox.Box {
+	s.t.Helper()
+	cold := mailcrypt.New(mailcrypt.Options{Ring: mailcrypt.NewRing(s.ro)})
+	info := s.info(owner)
+	store := mailbox.Validating(s.drv.make(cold), mailbox.NameRules{}).OpenUser(info)
+	if err := store.Init(); err != nil {
+		s.t.Fatal(err)
+	}
+	s.t.Cleanup(func() { _ = store.Close() })
+	box := mailboxbase.Open(store, file.New().OpenUser(info))
+	if owner == user {
+		if s.mode == "password" {
+			o := New(Config{Protocol: "test", Locker: s.rig.dial()}, box, info)
+			if _, err := o.UnlockUserKey(box, []byte(password)); err != nil {
+				s.t.Fatalf("login elsewhere: %v", err)
+			}
+		}
+		return box
+	}
+	a := &mailcrypt.Accessor{User: user, Root: s.roots(user), Key: func() age.Identity { return key }}
+	mailbox.Driver(store).(interface{ SetCryptAccessor(*mailcrypt.Accessor) }).SetCryptAccessor(a)
+	return box
+}
+
+// coldKey is user's key as a login in another process opens it.
+func (s *shareRig) coldKey(user, password string) age.Identity {
+	s.t.Helper()
+	if s.mode != "password" {
+		return nil
+	}
+	cold := mailcrypt.New(mailcrypt.Options{Ring: mailcrypt.NewRing(s.ro)})
+	id, err := cold.UnlockUser(mailcrypt.FolderRef{User: user, Root: s.roots(user)}, []byte(password), false)
+	if err != nil {
+		s.t.Fatalf("%s logs in elsewhere: %v", user, err)
+	}
+	return id
 }
 
 // delivery is a delivery's handle on owner's store: no session, no
@@ -480,14 +525,14 @@ func TestPublicFoldersUnderPasswordAreTheServerKeys(t *testing.T) {
 				t.Fatalf("another user reads %q, %v", got, err)
 			}
 			u, err := keyfile.ReadUser(alice.(interface{ StoreRoot() string }).StoreRoot())
-			if err != nil || u == nil || u.Protection != "server" {
+			if err != nil || u.ActiveKey() == nil || u.ActiveKey().Protection != "server" {
 				t.Fatalf("the public store's key: %+v %v", u, err)
 			}
 			other, _ := age.GenerateX25519Identity()
-			if _, err := u.Identity([]age.Identity{other}); err == nil {
+			if _, err := u.ActiveKey().Identity([]age.Identity{other}); err == nil {
 				t.Fatal("the public store's key opens without the server key")
 			}
-			if _, err := u.Identity([]age.Identity{s.server}); err != nil {
+			if _, err := u.ActiveKey().Identity([]age.Identity{s.server}); err != nil {
 				t.Fatalf("the server key does not open it: %v", err)
 			}
 			noClearKeys(t, &shareRig{homes: map[string]string{"public": root}})

@@ -15,12 +15,20 @@ import (
 var (
 	metricKeysGenerated = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "mailbox_crypt_keys_generated_total",
-		Help: "Keys made under keys: folder, by kind: a folder's at its first save, a user's at its first folder key or upload.",
-	}, []string{"kind"})
+		Help: "Keys made under keys: folder, by kind (folder, user) and reason: first (a folder's at its first save, a user's at its first folder key, upload or login), new_user_key (a folder's active key replaced because the user key it was wrapped to is no longer the user's), command (crypt folder-key or user-key generate).",
+	}, []string{"kind", "reason"})
 	metricShares = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "mailbox_crypt_shares_total",
 		Help: "Copies of folder keys for grantees (§14.7), by op (grant, revoke, refused, missing: a first save that could not make one; failed: a folder whose copies could not be synced after an ACL write, kind folder) and grantee kind (user, keyless, anyone, group, folder).",
 	}, []string{"op", "kind"})
+	metricKeyUnwrap = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "mailbox_crypt_key_unwrap_total",
+		Help: "Keys unwrapped from the key files, past the caches, by kind (folder, user) and result: ok, old_user_key (a folder key wrapped to a user key the user no longer has), wrong_password, failed.",
+	}, []string{"kind", "result"})
+	metricRewrapped = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "mailbox_crypt_rewrapped_total",
+		Help: "Folder key files and copies re-wrapped to a new user key by crypt user-key generate --rewrap-folders or rewrap.",
+	})
 	metricPasswordDerive = promauto.NewHistogram(prometheus.HistogramOpts{
 		Name:    "mailbox_crypt_password_derivation_seconds",
 		Help:    "Time of one scrypt derivation of a user key from the login password, under user_key: password.",
