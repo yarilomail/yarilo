@@ -341,6 +341,12 @@ func (o *Ops) LeaveConversations(box mailbox.Box, guids [][16]byte, onRead bool)
 	// decides nothing (THREADS-STORE.md, "A message leaves").
 	without := func() (map[[16]byte]bool, error) {
 		if !box.GUIDStoreComplete(nil) {
+			if onRead {
+				// A read asks again at every read; only an expunge's skip is
+				// a message whose leaving went unrecorded (reviewer,
+				// 2026-12-07).
+				return nil, nil
+			}
 			metricThreadLeaveSkipped.WithLabelValues("guid_store_incomplete").Add(float64(len(want)))
 			if _, said := incompleteSaid.LoadOrStore(user, true); !said {
 				slog.Debug(o.cfg.Protocol+": expunged messages stay in their conversations until rebuild-guid-store marks the account's GUID store whole",
