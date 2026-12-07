@@ -14,6 +14,7 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/keyfile"
 	"github.com/yarilomail/yarilo/v2/internal/storage/index/file"
+	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/dboxv2"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/maildir"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/mdbox"
 	"github.com/yarilomail/yarilo/v2/pkg/config"
@@ -37,8 +38,11 @@ type formsRig struct {
 
 // backend is the rig's driver over layer l.
 func (f *formsRig) backend(l *mailcrypt.Layer) mailbox.MailboxBackend {
-	if f.driver == "mdbox" {
+	switch f.driver {
+	case "mdbox":
 		return mdbox.New(mdbox.WithCrypt(l), mdbox.WithLocker(f.locker))
+	case "sdbox":
+		return dboxv2.New(dboxv2.WithCrypt(l), dboxv2.WithLocker(f.locker))
 	}
 	return maildir.New(maildir.WithCrypt(l))
 }

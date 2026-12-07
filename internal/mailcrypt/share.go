@@ -374,9 +374,10 @@ func (s *SessionShares) Apply(ref *FolderRef) {
 	}
 }
 
-// SyncShares is Ring.SyncShares under folder keys; nothing otherwise.
+// SyncShares is Ring.SyncShares while a ring reads folder keys, under
+// either keys setting (§14.6); nothing otherwise.
 func (l *Layer) SyncShares(ref FolderRef, grantees []Grantee, require map[string]bool) error {
-	if !l.FolderKeys() || l.keyless {
+	if l.readRing() == nil {
 		return nil
 	}
 	return l.o.Ring.SyncShares(ref, grantees, require)
@@ -385,7 +386,7 @@ func (l *Layer) SyncShares(ref FolderRef, grantees []Grantee, require map[string
 // Sharing reports whether copies decide access to another user's folder:
 // folder keys under user_key: password.
 func (l *Layer) Sharing() bool {
-	return l.FolderKeys() && !l.keyless && l.o.Ring.Sharing()
+	return l.readRing() != nil && l.o.Ring.Sharing()
 }
 
 // KindFolder is the share metric's kind for a count of folders.

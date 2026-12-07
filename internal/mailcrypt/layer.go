@@ -37,9 +37,13 @@ type Options struct {
 	ReferenceKeys []*ecdh.PrivateKey
 	// Cache holds decrypted reference-format bodies; nil streams them.
 	Cache *Cache
-	// Ring holds folder keys under keys: folder; nil is keys: global, where
-	// every folder's view is the layer itself.
+	// Ring holds folder keys under keys: folder. Under keys: global it is
+	// nil, or reads the folder keys a store already has (RingReadOnly).
 	Ring *Ring
+	// RingReadOnly is keys: global with a Ring: folder keys open the mail
+	// sealed to them (§14.6), none is made and the layer seals to
+	// Recipients.
+	RingReadOnly bool
 
 	// ids are Identities as configured, outside the key cache: Probe asks
 	// which one opens a stanza, which the cache does not answer.
@@ -82,7 +86,7 @@ func New(o Options) *Layer {
 	}
 	// Under folder keys only a view seals: a caller that skipped For or
 	// ForUser is refused, never written plaintext.
-	return &Layer{o: o, noKey: o.Ring != nil}
+	return &Layer{o: o, noKey: o.Ring != nil && !o.RingReadOnly}
 }
 
 // Keyless is the layer of a process that reads sizes and never a body: it
@@ -109,7 +113,16 @@ func (l *Layer) KeyRing() *Ring {
 }
 
 // FolderKeys reports whether the layer seals each folder to its own key.
-func (l *Layer) FolderKeys() bool { return l != nil && l.o.Ring != nil }
+func (l *Layer) FolderKeys() bool { return l != nil && l.o.Ring != nil && !l.o.RingReadOnly }
+
+// readRing is the ring folder keys are read through, under either keys
+// setting; nil when there is none.
+func (l *Layer) readRing() *Ring {
+	if l == nil || l.keyless {
+		return nil
+	}
+	return l.o.Ring
+}
 
 // EnsureFolderKey makes ref's key when it has none; the caller holds the
 // owner's thread lock. Under global keys it does nothing.
@@ -230,24 +243,31 @@ func (l *Layer) ForUser(ref FolderRef) (*Layer, error) {
 // with every key of the folder and the global identities (mail sealed before
 // the move to folder keys), and refuses a seal while the folder has no key.
 func (l *Layer) For(ref FolderRef) (*Layer, error) {
-	if !l.FolderKeys() || l.keyless {
+	if l.readRing() == nil {
 		return l, nil
 	}
 	f, err := l.o.Ring.folder(ref.Dir)
 	if err != nil {
 		return nil, err
 	}
+	if l.o.RingReadOnly && (f == nil || len(f.Keys) == 0) {
+		return l, nil
+	}
 	o := l.o
-	o.Recipients = nil
 	v := &Layer{driver: l.driver, base: l.Base()}
-	if k := f.ActiveKey(); k != nil {
-		r, err := k.Recipient()
-		if err != nil {
-			return nil, err
+	// Under keys: global the view seals to the global recipients; the
+	// folder's keys only read.
+	if !l.o.RingReadOnly {
+		o.Recipients = nil
+		if k := f.ActiveKey(); k != nil {
+			r, err := k.Recipient()
+			if err != nil {
+				return nil, err
+			}
+			o.Recipients = []age.Recipient{r}
+		} else {
+			v.noKey = true
 		}
-		o.Recipients = []age.Recipient{r}
-	} else {
-		v.noKey = true
 	}
 	ids, oldKeys, err := l.o.Ring.folderIdentities(ref, f)
 	if oldKeys {

@@ -19,7 +19,8 @@ type KeyFiles struct {
 	PrivateKeys   string   // age identities, read when the file exists
 	ReferenceKeys []string // PEM keys of the reference format, each required
 
-	// Folder keys (§14.1, §14.4): Keys "folder" makes a Ring.
+	// Folder keys (§14.1, §14.4): Keys "folder" makes a Ring; under
+	// "global" a read-only one when the keys that open it are there (§14.6).
 	Keys    string // "global" (or empty) or "folder"
 	KeyType string // "x25519" or "hybrid"
 	UserKey string // "server", "none" or "password"
@@ -84,12 +85,21 @@ func LoadKeys(k KeyFiles) (Options, error) {
 			}
 		}
 	}
-	if folder {
+	switch {
+	case folder:
 		ring, err := loadRing(k)
 		if err != nil {
 			return o, err
 		}
 		o.Ring = ring
+	case k.Write == "age" || k.PrivateKeys != "":
+		// Under keys: global the folder keys a store already has still open
+		// its mail (§14.6), read only: none is made and none sealed to.
+		ring, err := loadReadRing(k)
+		if err != nil {
+			return o, err
+		}
+		o.Ring, o.RingReadOnly = ring, ring != nil
 	}
 	for _, p := range k.ReferenceKeys {
 		data, err := os.ReadFile(p)
@@ -134,6 +144,18 @@ func loadRing(k KeyFiles) (*Ring, error) {
 		}
 	}
 	return NewRing(ro), nil
+}
+
+// loadReadRing is the ring that reads folder keys under keys: global. Under
+// user_key: server it needs the server's private keys and is nil when that
+// file is absent: a store that never had folder keys mounts none.
+func loadReadRing(k KeyFiles) (*Ring, error) {
+	if k.UserKey == "" || k.UserKey == "server" {
+		if _, err := os.Stat(k.ServerPrivateKeys); k.ServerPrivateKeys == "" || errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+	}
+	return loadRing(k)
 }
 
 // loadServerKeys reads the server key pair into ro.
