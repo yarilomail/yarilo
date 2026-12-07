@@ -140,10 +140,11 @@ type folderEntry struct {
 
 // NewRing returns a ring for o.
 func NewRing(o RingOptions) *Ring {
-	return newRingWith(o, ringCacheSize, ringCacheTTL, time.Now)
+	return newRingWith(o, ringCacheSize, time.Now)
 }
 
-func newRingWith(o RingOptions, limit int, ttl time.Duration, now func() time.Time) *Ring {
+func newRingWith(o RingOptions, limit int, now func() time.Time) *Ring {
+	ttl := ringCacheTTL
 	n := o.PasswordDerivations
 	if n < 1 {
 		n = 1

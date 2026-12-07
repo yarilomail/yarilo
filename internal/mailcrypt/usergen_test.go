@@ -2,13 +2,12 @@ package mailcrypt
 
 import (
 	"errors"
-
-	"filippo.io/age"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"filippo.io/age"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/keyfile"
@@ -21,7 +20,7 @@ import (
 // with the new password, mail sealed before stays locked, and the old key
 // stays in the file.
 func TestResetPasswordNewMailOpensOldStaysLocked(t *testing.T) {
-	ring := newRingWith(RingOptions{KeyType: keyfile.X25519, UserKey: "password"}, 16, time.Minute, time.Now)
+	ring := newRingWith(RingOptions{KeyType: keyfile.X25519, UserKey: "password"}, 16, time.Now)
 	l := New(Options{Ring: ring})
 	root := t.TempDir()
 	inbox := FolderRef{User: "u@x", Root: root, Dir: filepath.Join(root, "INBOX")}
@@ -92,7 +91,7 @@ func TestResetPasswordNewMailOpensOldStaysLocked(t *testing.T) {
 // on disk; after it old mail opens with the new password and the folder keeps
 // its key.
 func TestGenerateWithRewrapKeepsEveryStepReadable(t *testing.T) {
-	ring := newRingWith(RingOptions{KeyType: keyfile.X25519, UserKey: "password"}, 16, time.Minute, time.Now)
+	ring := newRingWith(RingOptions{KeyType: keyfile.X25519, UserKey: "password"}, 16, time.Now)
 	l := New(Options{Ring: ring})
 	root := t.TempDir()
 	inbox := FolderRef{User: "u@x", Root: root, Dir: filepath.Join(root, "INBOX")}
@@ -179,7 +178,7 @@ func TestGenerateWithRewrapKeepsEveryStepReadable(t *testing.T) {
 // reset password's old folder key is old_user_key, a wrong password
 // wrong_password, a cached key nothing (§14.11).
 func TestKeyUnwrapsAreCountedByResult(t *testing.T) {
-	ring := newRingWith(RingOptions{KeyType: keyfile.X25519, UserKey: "password"}, 16, time.Minute, time.Now)
+	ring := newRingWith(RingOptions{KeyType: keyfile.X25519, UserKey: "password"}, 16, time.Now)
 	l := New(Options{Ring: ring})
 	root := t.TempDir()
 	inbox := FolderRef{User: "u@x", Root: root, Dir: filepath.Join(root, "INBOX")}
@@ -188,7 +187,9 @@ func TestKeyUnwrapsAreCountedByResult(t *testing.T) {
 	if err := l.EnsureFolderKey(inbox); err != nil {
 		t.Fatal(err)
 	}
-	c := func(kind, result string) float64 { return testutil.ToFloat64(metricKeyUnwrap.WithLabelValues(kind, result)) }
+	c := func(kind, result string) float64 {
+		return testutil.ToFloat64(metricKeyUnwrap.WithLabelValues(kind, result))
+	}
 	ok0, wrong0, old0 := c("folder", "ok"), c("user", "wrong_password"), c("folder", "old_user_key")
 	ref := inbox
 	ref.Key = key1

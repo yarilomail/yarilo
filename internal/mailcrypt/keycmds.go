@@ -41,7 +41,7 @@ func (r *Ring) UserKey(ref FolderRef) (UserKeyInfo, error) {
 		return out, nil
 	}
 	if r.o.Store != nil {
-		id, _, err := r.loadUserFromStore(ref)
+		id, err := r.loadUserFromStore(ref)
 		if err != nil || id == nil {
 			return out, err
 		}
@@ -50,16 +50,12 @@ func (r *Ring) UserKey(ref FolderRef) (UserKeyInfo, error) {
 	return out, nil
 }
 
-func (r *Ring) loadUserFromStore(ref FolderRef) (age.Identity, age.Recipient, error) {
+func (r *Ring) loadUserFromStore(ref FolderRef) (age.Identity, error) {
 	text, ok, err := r.o.Store.Get(ref.User)
 	if err != nil || !ok {
-		return nil, nil, err
+		return nil, err
 	}
-	id, err := parseIdentity(text)
-	if err != nil {
-		return nil, nil, err
-	}
-	return id, recipientOf(id), nil
+	return parseIdentity(text)
 }
 
 // FolderKeys reports dir's keys, nil without a key file.
@@ -121,7 +117,7 @@ func (r *Ring) OpenUserKeyFor(ref FolderRef, password []byte) (age.Identity, str
 	}
 	if u == nil {
 		if r.o.Store != nil {
-			id, _, err := r.loadUserFromStore(ref)
+			id, err := r.loadUserFromStore(ref)
 			if err != nil {
 				return nil, "", err
 			}

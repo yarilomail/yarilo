@@ -197,7 +197,7 @@ func TestTheRingLetsGo(t *testing.T) {
 	const limit = 3
 	ring := newRingWith(RingOptions{KeyType: keyfile.X25519, UserKey: "server",
 		ServerRecipient: server.Recipient(), ServerIdentities: []age.Identity{server}},
-		limit, time.Minute, func() time.Time { return now })
+		limit, func() time.Time { return now })
 	l := New(Options{Ring: ring})
 
 	open := func(user string) FolderRef {

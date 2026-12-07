@@ -201,7 +201,7 @@ func (u *userMailbox) holdList(folder, site string) (func(), error) {
 		if h, ok := listHolders.Load(path); ok {
 			// Held in this process: name the site and how long, so the
 			// refusal says where to look (reviewer, 2026-12-07).
-			held := h.(listHolder)
+			held, _ := h.(listHolder)
 			return nil, fmt.Errorf("%w; held in this process by %s for %s", err, held.site, time.Since(held.since).Round(time.Millisecond))
 		}
 		return nil, err
