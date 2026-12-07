@@ -479,10 +479,24 @@ if ! smoke_check > "$OUT/smoke-sealed.txt" 2>&1; then
   fi
   exit 1
 fi
+echo "== pre-run check and FETCH times"
+cat "$OUT/smoke-sealed.txt" "$SMOKE_TIMES" 2>/dev/null || true
+if [ -s "$SMOKE_TIMES" ]; then
+  verdict "pre-run FETCH times recorded" ok "$(wc -l < "$SMOKE_TIMES" | tr -d ' ') folders"
+else
+  verdict "pre-run FETCH times recorded" fail "no time in $SMOKE_TIMES"
+fi
 lock_hold > "$OUT/lock-hold-start.txt"
 watch_stopped_naming &
 WATCHER=$!
-trap 'kill "$WATCHER" 2>/dev/null || true' EXIT
+# The lock and thread metrics a report shows are sampled by the run itself
+# from here on, and printed with the verdict.
+. "$REPO/hack/stand/run-metrics.sh"
+METRICS="$OUT/run-metrics.txt"
+rm -f "$OUT/run-metrics.stop"
+run_metrics_sample "$METRICS" "$OUT/run-metrics.stop" &
+SAMPLER=$!
+trap 'kill "$WATCHER" "$SAMPLER" 2>/dev/null || true' EXIT
 
 echo "== the imaptest accounts from a fixed fill of $ACCEPT_FILL"
 fill_start
@@ -783,6 +797,19 @@ if [ -n "${ACCEPT_VALUES:-}" ] && grep -qE '^[[:space:]]*write:[[:space:]]*"?age
   else
     verdict "smoketest accounts left in plaintext" fail "$(tail -5 "$OUT/smoke-unseal.txt" | tr '\n' ' ')"
   fi
+fi
+
+# Last of the run: the metrics sampled over it. Two samples at least make a
+# difference; fewer means the report has no metrics to show.
+touch "$OUT/run-metrics.stop"
+wait "$SAMPLER" 2>/dev/null || true
+echo "== metrics"
+run_metrics_summary "$METRICS" | tee "$OUT/run-metrics-summary.txt"
+samples=$(run_metrics_samples "$METRICS")
+if [ "$samples" -ge 2 ]; then
+  verdict "lock and thread metrics sampled over the run" ok "$samples samples"
+else
+  verdict "lock and thread metrics sampled over the run" fail "$samples samples ($METRICS)"
 fi
 
 echo "== $(date -u +%FT%TZ) $FAILS failed, $SKIPS skipped" | tee -a "$OUT/verdict.txt"
