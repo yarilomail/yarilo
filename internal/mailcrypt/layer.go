@@ -167,15 +167,11 @@ func (l *Layer) ChangeUserPassword(ref FolderRef, old, new []byte) error {
 }
 
 // GenerateUserKey makes a new user key for ref's user (Ring.GenerateUserKey);
-// own and shared name the key files to re-wrap, none without
-// --rewrap-folders. The caller holds the owner's thread lock.
-func (l *Layer) GenerateUserKey(ref FolderRef, password []byte, own, shared []string) (folders, copies int, err error) {
+// rw names the key files to re-wrap and their locks, nil without
+// --rewrap-folders (the caller then holds the owner's thread lock).
+func (l *Layer) GenerateUserKey(ref FolderRef, password []byte, rw *mailbox.KeyRewrap) (folders, copies int, err error) {
 	if !l.FolderKeys() || l.keyless {
 		return 0, 0, mailbox.ErrNoKeyStore
-	}
-	var rw *RewrapDirs
-	if own != nil || shared != nil {
-		rw = &RewrapDirs{Own: own, Shared: shared}
 	}
 	g, err := l.o.Ring.GenerateUserKey(ref, password, rw)
 	return g.Folders, g.Copies, err

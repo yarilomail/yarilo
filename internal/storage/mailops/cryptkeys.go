@@ -82,31 +82,36 @@ func (o *Ops) ChangeUserKeyPassword(box mailbox.Box, old, new []byte) error {
 	return o.underKeyLock(box, func() error { return c.ChangeUserPassword(old, new) })
 }
 
-// GenerateUserKey makes a new user key for box's owner under the owner's
-// thread lock (MAILCRYPT §14.8). With rewrapOwn every folder of the owner is
-// re-wrapped to it, and shared names the key files of other owners' folders
-// where the owner holds copies; without it the old key is replaced and each
-// folder gets a new active key at its next save (§14.3).
-func (o *Ops) GenerateUserKey(box mailbox.Box, password []byte, rewrapOwn bool, shared []string) (folders, copies int, err error) {
+// GenerateUserKey makes a new user key for box's owner (MAILCRYPT §14.8).
+// Without rewrapOwn the old key is replaced under the owner's thread lock, and
+// each folder gets a new active key at its next save (§14.3). With it every
+// folder of the owner is re-wrapped to the new key under the owner's lock,
+// and shared names the key files of other owners' folders where the owner
+// holds copies, each with its owner's lock (HoldKeys), taken one at a time.
+func (o *Ops) GenerateUserKey(box mailbox.Box, password []byte, rewrapOwn bool, shared []mailbox.KeyDir) (folders, copies int, err error) {
 	g, ok := box.(mailbox.UserKeyGenerator)
 	if !ok {
 		return 0, 0, mailbox.ErrNoKeyStore
 	}
-	var own []string
-	if rewrapOwn {
-		if own, err = ownKeyDirs(box); err != nil {
-			return 0, 0, err
-		}
-		if shared == nil {
-			shared = []string{}
-		}
+	if !rewrapOwn {
+		err = o.underKeyLock(box, func() error {
+			var gerr error
+			folders, copies, gerr = g.GenerateUserKey(password, nil)
+			return gerr
+		})
+		return folders, copies, err
 	}
-	err = o.underKeyLock(box, func() error {
-		var gerr error
-		folders, copies, gerr = g.GenerateUserKey(password, own, shared)
-		return gerr
-	})
-	return folders, copies, err
+	own, err := ownKeyDirs(box)
+	if err != nil {
+		return 0, 0, err
+	}
+	return g.GenerateUserKey(password, &mailbox.KeyRewrap{Own: own, Shared: shared, HoldOwn: o.HoldKeys(box)})
+}
+
+// HoldKeys runs a step under box's owner's thread lock, the lock of every key
+// file of that owner (§14.3).
+func (o *Ops) HoldKeys(box mailbox.Box) func(func() error) error {
+	return func(fn func() error) error { return o.underKeyLock(box, fn) }
 }
 
 // ownKeyDirs are the key directories of every folder of box's owner.

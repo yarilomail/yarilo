@@ -110,9 +110,9 @@ func (b *Box) EnsureUserKey() error {
 }
 
 // GenerateUserKey passes the call on; the caller holds the owner's lock.
-func (b *Box) GenerateUserKey(password []byte, own, shared []string) (int, int, error) {
+func (b *Box) GenerateUserKey(password []byte, rw *mailbox.KeyRewrap) (int, int, error) {
 	if c, ok := b.store.(mailbox.UserKeyGenerator); ok {
-		return c.GenerateUserKey(password, own, shared)
+		return c.GenerateUserKey(password, rw)
 	}
 	return 0, 0, mailbox.ErrNoKeyStore
 }

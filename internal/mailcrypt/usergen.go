@@ -7,6 +7,7 @@ import (
 	"filippo.io/age"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/keyfile"
+	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
 // ErrPasswordRequired is crypt user-key generate under password without the
@@ -17,12 +18,15 @@ var ErrPasswordRequired = errors.New("mailcrypt: password mode: send the passwor
 // server key configured.
 var ErrServerKeyMissing = errors.New("mailcrypt: the server key is not mounted")
 
-// RewrapDirs names the key files user-key generate --rewrap-folders rewrites: the
-// directories of the user's own folders, and those of other owners' folders
-// where the user holds copies (§14.7, found through the ACL registry).
-type RewrapDirs struct {
-	Own    []string
-	Shared []string
+// RewrapDirs names the key files user-key generate --rewrap-folders rewrites
+// and the lock each step takes (mailbox.KeyRewrap).
+type RewrapDirs = mailbox.KeyRewrap
+
+func hold(h func(func() error) error, fn func() error) error {
+	if h == nil {
+		return fn()
+	}
+	return h(fn)
 }
 
 // GeneratedUserKey is what GenerateUserKey reports.
@@ -33,7 +37,10 @@ type GeneratedUserKey struct {
 }
 
 // GenerateUserKey makes a new user key for ref, as the reference's
-// generate -U does. The caller holds the owner's thread lock.
+// generate -U does. Without rw the caller holds the owner's thread lock; with
+// it each step takes the lock it needs through rw's holds: the own folders'
+// next wrappings, each other owner's copies, the user key file with the
+// promotion of the own folders, then each other owner's promotion.
 //
 // Under password the key is wrapped with password, which is required
 // (ErrPasswordRequired). Without rewrap the old key is simply replaced: its
@@ -54,8 +61,12 @@ func (r *Ring) GenerateUserKey(ref FolderRef, password []byte, rw *RewrapDirs) (
 	}
 	var old age.Identity
 	if rw != nil {
-		var err error
-		if old, err = r.openStoredUserKey(ref, password); err != nil {
+		err := hold(rw.HoldOwn, func() error {
+			var err error
+			old, err = r.openStoredUserKey(ref, password)
+			return err
+		})
+		if err != nil {
 			return GeneratedUserKey{}, err
 		}
 	}
@@ -65,38 +76,61 @@ func (r *Ring) GenerateUserKey(ref FolderRef, password []byte, rw *RewrapDirs) (
 	}
 	next := recipientOf(id)
 	out := GeneratedUserKey{Protection: mode}
-	if rw != nil && old != nil {
-		for _, dir := range rw.Own {
-			if err := r.addNextWrapping(dir, old, next, pub, ""); err != nil {
-				return out, err
-			}
-			out.Folders++
+	if rw == nil || old == nil {
+		if err := r.storeUserKey(ref, id, pub, password); err != nil {
+			return out, err
 		}
-		for _, dir := range rw.Shared {
-			n, err := r.addNextShare(dir, ref.User, old, next)
-			if err != nil {
-				return out, err
-			}
-			out.Copies += n
-		}
+		metricKeysGenerated.WithLabelValues("user", ReasonCommand).Inc()
+		r.forget(ref)
+		return out, nil
 	}
-	if err := r.storeUserKey(ref, id, pub, password); err != nil {
+	err = hold(rw.HoldOwn, func() error {
+		for _, dir := range rw.Own {
+			wrote, err := r.addNextWrapping(dir, old, next, pub)
+			if err != nil {
+				return err
+			}
+			if wrote {
+				out.Folders++
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		return out, err
 	}
-	metricKeysGenerated.WithLabelValues("user", ReasonCommand).Inc()
-	if rw != nil && old != nil {
+	for _, sd := range rw.Shared {
+		err := hold(sd.Hold, func() error {
+			n, err := r.addNextShare(sd.Dir, ref.User, old, next)
+			out.Copies += n
+			return err
+		})
+		if err != nil {
+			return out, err
+		}
+	}
+	err = hold(rw.HoldOwn, func() error {
+		if err := r.storeUserKey(ref, id, pub, password); err != nil {
+			return err
+		}
+		metricKeysGenerated.WithLabelValues("user", ReasonCommand).Inc()
+		r.forget(ref)
 		for _, dir := range rw.Own {
 			if err := promoteFolder(dir, ""); err != nil {
-				return out, err
+				return err
 			}
 		}
-		for _, dir := range rw.Shared {
-			if err := promoteFolder(dir, ref.User); err != nil {
-				return out, err
-			}
-		}
-		metricRewrapped.Add(float64(out.Folders + out.Copies))
+		return nil
+	})
+	if err != nil {
+		return out, err
 	}
+	for _, sd := range rw.Shared {
+		if err := hold(sd.Hold, func() error { return promoteFolder(sd.Dir, ref.User) }); err != nil {
+			return out, err
+		}
+	}
+	metricRewrapped.Add(float64(out.Folders + out.Copies))
 	r.forget(ref)
 	return out, nil
 }
@@ -154,24 +188,25 @@ func (r *Ring) storeUserKey(ref FolderRef, id age.Identity, pub string, password
 	}
 }
 
-// addNextWrapping gives every key of dir's folder a wrapping to next.
-func (r *Ring) addNextWrapping(dir string, old age.Identity, next age.Recipient, nextPub, _ string) error {
+// addNextWrapping gives every key of dir's folder a wrapping to next; it
+// reports whether the folder has a key file to rewrite.
+func (r *Ring) addNextWrapping(dir string, old age.Identity, next age.Recipient, nextPub string) (bool, error) {
 	f, err := keyfile.ReadFolder(dir)
-	if err != nil || f == nil {
-		return err
+	if err != nil || f == nil || len(f.Keys) == 0 {
+		return false, err
 	}
 	for i := range f.Keys {
 		k := &f.Keys[i]
 		id, err := k.Identity(old)
 		if err != nil {
-			return fmt.Errorf("mailcrypt: folder key %s in %s: %w", k.ID, dir, err)
+			return false, fmt.Errorf("mailcrypt: folder key %s in %s: %w", k.ID, dir, err)
 		}
 		if k.Next, err = keyfile.WrapIdentity(id, next); err != nil {
-			return err
+			return false, err
 		}
 		k.NextUser = nextPub
 	}
-	return keyfile.WriteFolder(dir, f)
+	return true, keyfile.WriteFolder(dir, f)
 }
 
 // addNextShare gives grantee's copies in dir a wrapping to next; it reports

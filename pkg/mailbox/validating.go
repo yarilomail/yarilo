@@ -258,9 +258,9 @@ func (v *validatingUser) EnsureFolderKey(folder string) error {
 }
 
 // GenerateUserKey passes the call on.
-func (v *validatingUser) GenerateUserKey(password []byte, own, shared []string) (int, int, error) {
+func (v *validatingUser) GenerateUserKey(password []byte, rw *KeyRewrap) (int, int, error) {
 	if c, ok := v.inner.(UserKeyGenerator); ok {
-		return c.GenerateUserKey(password, own, shared)
+		return c.GenerateUserKey(password, rw)
 	}
 	return 0, 0, ErrNoKeyStore
 }
@@ -311,5 +311,21 @@ var ErrNoKeyStore = errors.New("mailbox: the store keeps no folder or user keys 
 // named key files to it (MAILCRYPT §14.8); the caller holds the owner's
 // thread lock.
 type UserKeyGenerator interface {
-	GenerateUserKey(password []byte, own, shared []string) (folders, copies int, err error)
+	GenerateUserKey(password []byte, rw *KeyRewrap) (folders, copies int, err error)
+}
+
+// KeyRewrap names the key files user-key generate --rewrap-folders rewrites
+// and the locks it takes for them: the user's own folders under HoldOwn, the
+// user's copies in other owners' folders each under its owner's Hold, never
+// one inside the other.
+type KeyRewrap struct {
+	Own     []string
+	Shared  []KeyDir
+	HoldOwn func(func() error) error
+}
+
+// KeyDir is a key directory and the lock its rewrite takes.
+type KeyDir struct {
+	Dir  string
+	Hold func(func() error) error
 }

@@ -108,3 +108,43 @@ func TestAResetPasswordKeysTheFoldersAgain(t *testing.T) {
 		})
 	}
 }
+
+// user-key generate --rewrap-folders under password (MAILCRYPT §14.8): the
+// reader's copies in another owner's folder are re-wrapped under that
+// owner's lock, so the reader keeps reading the shared folder, old mail
+// included, with the new key; the owner's copies list is unchanged.
+func TestRewrapFoldersKeepsTheReadersCopies(t *testing.T) {
+	for _, d := range keyedDrivers {
+		t.Run(d.name, func(t *testing.T) {
+			s := newShareRig(t, d, "password")
+			s.withKey("bob")
+			alice, ao := s.open("alice", "alice")
+			if err := alice.Store().Create("Team"); err != nil {
+				t.Fatal(err)
+			}
+			if err := setACL(t, s.acl(alice, ao), "Team", "user=bob lr\n"); err != nil {
+				t.Fatal(err)
+			}
+			m := s.save(alice, ao, "Team", "Subject: t\r\n\r\nshared before\r\n")
+			bobOwn, bo := s.open("bob", "bob")
+			own := s.save(bobOwn, bo, "INBOX", "Subject: b\r\n\r\nbob's own\r\n")
+			shared := []mailbox.KeyDir{{Dir: cryptDir(t, alice, "Team"), Hold: ao.HoldKeys(alice)}}
+			folders, copies, err := bo.GenerateUserKey(bobOwn, []byte("pw-bob"), true, shared)
+			if err != nil || copies != 1 || folders != 1 {
+				t.Fatalf("generate --rewrap-folders: %d folders, %d copies, %v", folders, copies, err)
+			}
+			s.withKey("bob") // the new key, opened with the same password
+			bob, _ := s.open("alice", "bob")
+			if got, err := readErr(bob, "Team", m); err != nil || !strings.Contains(got, "shared before") {
+				t.Fatalf("bob reads the shared folder with the new key: %q %v", got, err)
+			}
+			bobAgain, _ := s.open("bob", "bob")
+			if got, err := readErr(bobAgain, "INBOX", own); err != nil || !strings.Contains(got, "bob's own") {
+				t.Fatalf("bob reads his own old mail with the new key: %q %v", got, err)
+			}
+			if n := s.copies(alice, "Team", "bob"); n != 1 {
+				t.Fatalf("%d copies for bob after the re-wrap, want 1", n)
+			}
+		})
+	}
+}

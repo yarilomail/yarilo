@@ -133,7 +133,7 @@ func TestGenerateWithRewrapKeepsEveryStepReadable(t *testing.T) {
 	// The step a crash can stop at: every key carries both wrappings, and the
 	// user key file is still the old one.
 	newID, newPub, _ := keyfile.NewIdentity(keyfile.X25519)
-	if err := ring.addNextWrapping(inbox.Dir, key1, recipientOf(newID), newPub, ""); err != nil {
+	if _, err := ring.addNextWrapping(inbox.Dir, key1, recipientOf(newID), newPub); err != nil {
 		t.Fatal(err)
 	}
 	if err := reads(key1); err != nil {

@@ -1646,10 +1646,10 @@ func (u *userMailbox) EnsureUserKey() error {
 // no index is built then, and a search reads the mail (MAILCRYPT §14.4).
 func (u *userMailbox) PasswordMode() bool { return u.b.crypt.PasswordMode() }
 
-// GenerateUserKey makes a new user key; own and shared are the key files to
-// re-wrap to it (nil: none). The caller holds the owner's thread lock.
-func (u *userMailbox) GenerateUserKey(password []byte, own, shared []string) (int, int, error) {
-	return u.b.crypt.GenerateUserKey(u.cryptRef("INBOX"), password, own, shared)
+// GenerateUserKey makes a new user key, re-wrapping rw's key files to it
+// (nil: none; the caller then holds the owner's thread lock).
+func (u *userMailbox) GenerateUserKey(password []byte, rw *mailbox.KeyRewrap) (int, int, error) {
+	return u.b.crypt.GenerateUserKey(u.cryptRef("INBOX"), password, rw)
 }
 
 // ChangeUserPassword re-wraps the user's key from the old login password to
