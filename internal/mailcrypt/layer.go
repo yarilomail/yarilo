@@ -100,6 +100,14 @@ func (l *Layer) ForDriver(driver string) *Layer {
 // whose key is not made yet, and for the layer itself under folder keys.
 func (l *Layer) HasKey() bool { return l == nil || !l.noKey }
 
+// KeyRing is the folder keys' ring, nil under global keys.
+func (l *Layer) KeyRing() *Ring {
+	if !l.FolderKeys() || l.keyless {
+		return nil
+	}
+	return l.o.Ring
+}
+
 // FolderKeys reports whether the layer seals each folder to its own key.
 func (l *Layer) FolderKeys() bool { return l != nil && l.o.Ring != nil }
 

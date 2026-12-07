@@ -1583,6 +1583,10 @@ func (u *userMailbox) StoreRoot() string { return u.home }
 // files, sealed to this folder's key (MAILCRYPT §14.2).
 func (u *userMailbox) CryptFolderDir(folder string) string { return u.folderDir(folder) }
 
+// CryptRef names where folder's keys live, for a key command of the backend
+// API (MAILCRYPT §14.8).
+func (u *userMailbox) CryptRef(folder string) mailcrypt.FolderRef { return u.cryptRef(folder) }
+
 // cryptRef names where folder's keys live, for the crypt layer.
 func (u *userMailbox) cryptRef(folder string) mailcrypt.FolderRef {
 	ref := mailcrypt.FolderRef{User: u.username, Root: u.StoreRoot(), Dir: u.CryptFolderDir(folder)}
