@@ -21,20 +21,21 @@ type cryptCommand struct {
 }
 
 var cryptCommands = map[string]cryptCommand{
-	"status":              {"POST /api/backend/crypt/status", allModes("job")},
-	"reencrypt":           {"POST /api/backend/crypt/reencrypt", map[string]string{"server": "job", "none": "job", "password": "plain to sealed only, else 409"}},
-	"job":                 {"GET /api/backend/crypt/job", allModes("200")},
-	"cancel":              {"DELETE /api/backend/crypt/job", allModes("200")},
-	"keys":                {"GET /api/backend/crypt/keys", allModes("200")},
-	"keygen":              {"", allModes("local: the private key never travels")},
-	"user-key password":   {"POST /api/backend/crypt/user-key/password", map[string]string{"server": "409", "none": "409", "password": "200, 403, 409"}},
-	"user-key generate":   {"POST /api/backend/crypt/user-key/generate", map[string]string{"server": "200", "none": "200", "password": "password in the body, else 409"}},
-	"user-key list":       {"GET /api/backend/crypt/user-key", allModes("200")},
-	"user-key export":     {"POST /api/backend/crypt/user-key/export", map[string]string{"server": "200", "none": "200", "password": "password in the body, else 409; wrong 403"}},
-	"user-key rewrap":     {"POST /api/backend/crypt/user-key/rewrap", map[string]string{"server": "200", "none": "200, nothing to do", "password": "409"}},
-	"folder-key generate": {"POST /api/backend/crypt/folder-key/generate", allModes("200")},
-	"folder-key list":     {"GET /api/backend/crypt/folder-key", allModes("200")},
-	"folder-key export":   {"POST /api/backend/crypt/folder-key/export", map[string]string{"server": "200", "none": "200", "password": "personal: password in the body, else 409; public: 200"}},
+	"status":                  {"POST /api/backend/crypt/status", allModes("job")},
+	"reencrypt":               {"POST /api/backend/crypt/reencrypt", map[string]string{"server": "job", "none": "job", "password": "plain to sealed only, else 409"}},
+	"job":                     {"GET /api/backend/crypt/job", allModes("200")},
+	"cancel":                  {"DELETE /api/backend/crypt/job", allModes("200")},
+	"keys":                    {"GET /api/backend/crypt/keys", allModes("200")},
+	"keygen":                  {"", allModes("local: the private key never travels")},
+	"user-key password":       {"POST /api/backend/crypt/user-key/password", map[string]string{"server": "409", "none": "409", "password": "200, 403, 409"}},
+	"user-key generate":       {"POST /api/backend/crypt/user-key/generate", map[string]string{"server": "200", "none": "200", "password": "password in the body, else 409"}},
+	"user-key list":           {"GET /api/backend/crypt/user-key", allModes("200")},
+	"user-key export":         {"POST /api/backend/crypt/user-key/export", map[string]string{"server": "200", "none": "200", "password": "password in the body, else 409; wrong 403"}},
+	"user-key rewrap":         {"POST /api/backend/crypt/user-key/rewrap", map[string]string{"server": "200", "none": "200, nothing to do", "password": "409"}},
+	"user-key rewrap-folders": {"POST /api/backend/crypt/user-key/rewrap-folders", map[string]string{"server": "200", "none": "200", "password": "200; old password keys open with the password in the body, else left and counted"}},
+	"folder-key generate":     {"POST /api/backend/crypt/folder-key/generate", allModes("200")},
+	"folder-key list":         {"GET /api/backend/crypt/folder-key", allModes("200")},
+	"folder-key export":       {"POST /api/backend/crypt/folder-key/export", map[string]string{"server": "200", "none": "200", "password": "personal: password in the body, else 409; public: 200"}},
 }
 
 func allModes(v string) map[string]string {

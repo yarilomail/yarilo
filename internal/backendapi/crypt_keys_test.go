@@ -153,6 +153,10 @@ func TestTheKeyCommandsFollowTheModeTable(t *testing.T) {
 				check("folder-key export", code2, body2, 200, "AGE-SECRET-KEY")
 				check("user-key rewrap", code3, body3, 200, `"rewrapped":`+map[string]string{"server": "true", "none": "false"}[mode])
 				check("user-key generate", code4, body4, 200, `"protection":"`+mode+`"`)
+				code, body = k.get("/api/backend/crypt/user-key?user=alice@example.com")
+				if code != 200 || strings.Count(body, `"public"`) != 2 || !strings.Contains(body, `"active"`) {
+					t.Fatalf("user-key list after generate: %d %s, want both keys and the active one", code, body)
+				}
 			}
 		})
 	}

@@ -224,13 +224,13 @@ func TestTheRingLetsGo(t *testing.T) {
 				i+1, ring.users.len(), ring.folders.len(), limit)
 		}
 	}
-	if _, ok := ring.users.get(first.Root); ok {
+	if _, ok := ring.users.get(first.Root + "\x00"); ok {
 		t.Fatal("the first user's key is still held past the bound")
 	}
 
 	last := open("late@x")
 	now = now.Add(time.Minute)
-	if _, ok := ring.users.get(last.Root); ok {
+	if _, ok := ring.users.get(last.Root + "\x00"); ok {
 		t.Fatal("a user key is held a minute after it was unwrapped")
 	}
 	if _, ok := ring.folders.get(last.Dir); ok {

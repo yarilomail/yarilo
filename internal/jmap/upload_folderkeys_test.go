@@ -156,17 +156,19 @@ func folderAndUserKeys(t *testing.T, h *userHandle, server *age.X25519Identity, 
 	t.Helper()
 	var user age.Identity
 	if mode == "none" {
-		ids, err := age.ParseIdentities(strings.NewReader(store.m[testUser]))
+		u, err := keyfile.ParseUser(store.m[testUser])
 		if err != nil {
 			t.Fatal(err)
 		}
-		user = ids[0]
+		if user, err = u.ActiveKey().IdentityNone(); err != nil {
+			t.Fatal(err)
+		}
 	} else {
 		u, err := keyfile.ReadUser(storeRootOf(h.mbox))
 		if err != nil || u == nil {
 			t.Fatalf("user key file: %v", err)
 		}
-		if user, err = u.Identity([]age.Identity{server}); err != nil {
+		if user, err = u.ActiveKey().Identity([]age.Identity{server}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -223,7 +225,9 @@ func TestTwoFirstUploadsMakeOneUserKey(t *testing.T) {
 			wg.Add(1)
 			go func(i int) {
 				defer wg.Done()
-				body := strings.Repeat("x", 100+i) + "\r\n"
+				// Each round its own blobs: the round before's were sealed to a
+				// user key this round removed.
+				body := strings.Repeat("x", 100+i+10*round) + "\r\n"
 				up, err := st.put(context.Background(), strings.NewReader(body), 1<<20)
 				if err != nil {
 					t.Errorf("upload %d: %v", i, err)

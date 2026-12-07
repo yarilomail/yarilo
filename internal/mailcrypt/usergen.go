@@ -32,236 +32,221 @@ func hold(h func(func() error) error, fn func() error) error {
 // GeneratedUserKey is what GenerateUserKey reports.
 type GeneratedUserKey struct {
 	Protection string
-	// Folders and Copies count the key files and copies re-wrapped.
-	Folders, Copies int
+	// Folders and Copies count the folder keys and copies re-wrapped to the
+	// active key; Locked those left because their user key did not open.
+	Folders, Copies, Locked int
 }
 
-// GenerateUserKey makes a new user key for ref, as the reference's
-// generate -U does. Without rw the caller holds the owner's thread lock; with
-// it each step takes the lock it needs through rw's holds: the own folders'
-// next wrappings, each other owner's copies, the user key file with the
-// promotion of the own folders, then each other owner's promotion.
-//
-// Under password the key is wrapped with password, which is required
-// (ErrPasswordRequired). Without rewrap the old key is simply replaced: its
-// folders get a new active key at their next save (§14.3), and mail sealed
-// before stays with the old key, which under password is the reset-password
-// case. With rewrap the old key is opened first (under password with the same
-// password: keyfile.ErrWrongPassword otherwise), every folder key and copy
-// under rw gains a wrapping to the new key, the user key file is written, and
-// then the wrappings are promoted. A crash at any point leaves every key
-// opening with whichever user key the file holds.
+// rewrapSeam runs after each key file a re-wrap rewrites, for a test that
+// stops the run there or writes into the account in the middle of it.
+var rewrapSeam func(dir string) error
+
+// GenerateUserKey adds a new user key for ref and makes it active, as the
+// reference's generate -U does: every old key stays, so a folder key wrapped
+// to one keeps opening (MAILCRYPT §14.2). Under password the key is wrapped
+// with password, which is required. Without rw the caller holds the owner's
+// thread lock, and each folder gets a key of the new user key at its next
+// save (§14.3). With rw the key is added under rw.HoldOwn and then
+// RewrapFolders runs.
 func (r *Ring) GenerateUserKey(ref FolderRef, password []byte, rw *RewrapDirs) (GeneratedUserKey, error) {
-	mode := r.mode(ref)
-	if mode == "password" && len(password) == 0 {
-		return GeneratedUserKey{}, ErrPasswordRequired
+	out := GeneratedUserKey{Protection: r.mode(ref)}
+	add := func() error {
+		_, err := r.addUserKey(ref, password)
+		if err == nil {
+			metricKeysGenerated.WithLabelValues("user", ReasonCommand).Inc()
+		}
+		return err
 	}
-	if mode == "server" && r.o.ServerRecipient == nil {
-		return GeneratedUserKey{}, ErrServerKeyMissing
+	if rw == nil {
+		return out, add()
 	}
-	var old age.Identity
-	if rw != nil {
+	if err := hold(rw.HoldOwn, add); err != nil {
+		return out, err
+	}
+	g, err := r.RewrapFolders(ref, password, rw)
+	g.Protection = out.Protection
+	return g, err
+}
+
+// RewrapFolders re-wraps every folder key of ref's user, and the user's
+// copies in other owners' folders, to the user's active key: each key file
+// under its owner's lock, one at a time, never one lock inside another. The
+// folders are listed after the active key is in place, so a folder made
+// during the run is wrapped to it already. A key whose user key does not open
+// (an old password key) is left and counted. A stopped run is run again: it
+// re-wraps what is left.
+func (r *Ring) RewrapFolders(ref FolderRef, password []byte, rw *RewrapDirs) (GeneratedUserKey, error) {
+	var out GeneratedUserKey
+	var active string
+	var activeRcpt age.Recipient
+	err := hold(rw.HoldOwn, func() error {
+		u, err := r.readUsers(ref)
+		if err != nil {
+			return err
+		}
+		a := u.ActiveKey()
+		if a == nil {
+			return ErrNoUserKey
+		}
+		active = a.Public
+		activeRcpt, err = a.Recipient()
+		return err
+	})
+	if err != nil {
+		return out, err
+	}
+	var own []string
+	if rw.Own != nil {
+		if own, err = rw.Own(); err != nil {
+			return out, err
+		}
+	}
+	for _, dir := range own {
 		err := hold(rw.HoldOwn, func() error {
-			var err error
-			old, err = r.openStoredUserKey(ref, password)
+			n, locked, err := r.rewrapFolderKeys(ref, password, dir, active, activeRcpt)
+			out.Folders += n
+			out.Locked += locked
 			return err
 		})
 		if err != nil {
-			return GeneratedUserKey{}, err
-		}
-	}
-	id, pub, err := keyfile.NewIdentity(r.o.KeyType)
-	if err != nil {
-		return GeneratedUserKey{}, err
-	}
-	next := recipientOf(id)
-	out := GeneratedUserKey{Protection: mode}
-	if rw == nil || old == nil {
-		if err := r.storeUserKey(ref, id, pub, password); err != nil {
 			return out, err
 		}
-		metricKeysGenerated.WithLabelValues("user", ReasonCommand).Inc()
-		r.forget(ref)
-		return out, nil
-	}
-	err = hold(rw.HoldOwn, func() error {
-		for _, dir := range rw.Own {
-			wrote, err := r.addNextWrapping(dir, old, next, pub)
-			if err != nil {
-				return err
-			}
-			if wrote {
-				out.Folders++
+		if rewrapSeam != nil {
+			if err := rewrapSeam(dir); err != nil {
+				return out, err
 			}
 		}
-		return nil
-	})
-	if err != nil {
-		return out, err
 	}
-	for _, sd := range rw.Shared {
+	var shared []mailbox.KeyDir
+	if rw.Shared != nil {
+		if shared, err = rw.Shared(); err != nil {
+			return out, err
+		}
+	}
+	for _, sd := range shared {
 		err := hold(sd.Hold, func() error {
-			n, err := r.addNextShare(sd.Dir, ref.User, old, next)
+			n, locked, err := r.rewrapCopies(ref, password, sd.Dir, active, activeRcpt)
 			out.Copies += n
+			out.Locked += locked
 			return err
 		})
 		if err != nil {
 			return out, err
 		}
-	}
-	err = hold(rw.HoldOwn, func() error {
-		if err := r.storeUserKey(ref, id, pub, password); err != nil {
-			return err
-		}
-		metricKeysGenerated.WithLabelValues("user", ReasonCommand).Inc()
-		r.forget(ref)
-		for _, dir := range rw.Own {
-			if err := promoteFolder(dir, ""); err != nil {
-				return err
+		if rewrapSeam != nil {
+			if err := rewrapSeam(sd.Dir); err != nil {
+				return out, err
 			}
-		}
-		return nil
-	})
-	if err != nil {
-		return out, err
-	}
-	for _, sd := range rw.Shared {
-		if err := hold(sd.Hold, func() error { return promoteFolder(sd.Dir, ref.User) }); err != nil {
-			return out, err
 		}
 	}
 	metricRewrapped.Add(float64(out.Folders + out.Copies))
-	r.forget(ref)
 	return out, nil
 }
 
-// openStoredUserKey opens ref's present key by the protection its file names.
-func (r *Ring) openStoredUserKey(ref FolderRef, password []byte) (age.Identity, error) {
-	if r.mode(ref) == "none" {
-		id, _, err := r.loadUser(ref)
-		return id, err
-	}
-	u, err := keyfile.ReadUser(ref.Root)
-	if err != nil || u == nil {
-		return nil, err
-	}
-	switch u.Protection {
-	case "password":
-		r.derive <- struct{}{}
-		defer func() { <-r.derive }()
-		return u.IdentityWithPassword(password)
-	case "server":
-		if len(r.o.ServerIdentities) == 0 {
-			return nil, ErrServerKeyMissing
-		}
-		return u.Identity(r.o.ServerIdentities)
-	}
-	return nil, fmt.Errorf("mailcrypt: user key protection %q", u.Protection)
-}
-
-// storeUserKey keeps id where ref's mode says, replacing the present key.
-func (r *Ring) storeUserKey(ref FolderRef, id age.Identity, pub string, password []byte) error {
-	switch r.mode(ref) {
-	case "password":
-		r.derive <- struct{}{}
-		wrapped, err := keyfile.WrapIdentityWithPassword(id, password)
-		<-r.derive
-		if err != nil {
-			return err
-		}
-		return keyfile.WriteUser(ref.Root, &keyfile.User{Protection: "password", Public: pub, Private: wrapped})
-	case "none":
-		if r.o.Store == nil {
-			return errors.New("mailcrypt: user_key none without a METADATA dict")
-		}
-		text, ok := id.(fmt.Stringer)
-		if !ok {
-			return fmt.Errorf("mailcrypt: user key %T has no text form", id)
-		}
-		return r.o.Store.Set(ref.User, text.String())
-	default:
-		wrapped, err := keyfile.WrapIdentity(id, r.o.ServerRecipient)
-		if err != nil {
-			return err
-		}
-		return keyfile.WriteUser(ref.Root, &keyfile.User{Protection: "server", Public: pub, Private: wrapped})
-	}
-}
-
-// addNextWrapping gives every key of dir's folder a wrapping to next; it
-// reports whether the folder has a key file to rewrite.
-func (r *Ring) addNextWrapping(dir string, old age.Identity, next age.Recipient, nextPub string) (bool, error) {
-	f, err := keyfile.ReadFolder(dir)
-	if err != nil || f == nil || len(f.Keys) == 0 {
-		return false, err
-	}
-	for i := range f.Keys {
-		k := &f.Keys[i]
-		id, err := k.Identity(old)
-		if err != nil {
-			return false, fmt.Errorf("mailcrypt: folder key %s in %s: %w", k.ID, dir, err)
-		}
-		if k.Next, err = keyfile.WrapIdentity(id, next); err != nil {
-			return false, err
-		}
-		k.NextUser = nextPub
-	}
-	return true, keyfile.WriteFolder(dir, f)
-}
-
-// addNextShare gives grantee's copies in dir a wrapping to next; it reports
-// how many.
-func (r *Ring) addNextShare(dir, grantee string, old age.Identity, next age.Recipient) (int, error) {
+// rewrapFolderKeys re-wraps the keys of dir's folder that are not on the
+// active user key; it reports how many, and how many it left locked.
+func (r *Ring) rewrapFolderKeys(ref FolderRef, password []byte, dir, active string, to age.Recipient) (int, int, error) {
 	f, err := keyfile.ReadFolder(dir)
 	if err != nil || f == nil {
-		return 0, err
+		return 0, 0, err
 	}
-	n := 0
-	for i := range f.Shares {
-		sh := &f.Shares[i]
-		if sh.Grantee != grantee || sh.Wrap != keyfile.WrapUser {
+	n, locked := 0, 0
+	for i := range f.Keys {
+		k := &f.Keys[i]
+		if k.User == active {
 			continue
 		}
-		id, err := keyfile.UnwrapShare(*sh, old)
+		user, err := r.namedUserKey(ref, k.User, password)
+		if errors.Is(err, ErrUserKeyLocked) || errors.Is(err, keyfile.ErrWrongPassword) {
+			locked++
+			continue
+		}
 		if err != nil {
-			return n, fmt.Errorf("mailcrypt: copy of %s in %s: %w", sh.Key, dir, err)
+			return n, locked, err
 		}
-		if sh.Next, err = keyfile.WrapIdentity(id, next); err != nil {
-			return n, err
+		id, err := k.Identity(user)
+		if err != nil {
+			return n, locked, fmt.Errorf("mailcrypt: folder key %s in %s: %w", k.ID, dir, err)
 		}
+		if k.Private, err = keyfile.WrapIdentity(id, to); err != nil {
+			return n, locked, err
+		}
+		k.User = active
 		n++
 	}
 	if n == 0 {
-		return 0, nil
+		return 0, locked, nil
 	}
-	return n, keyfile.WriteFolder(dir, f)
+	return n, locked, keyfile.WriteFolder(dir, f)
 }
 
-// promoteFolder makes the next wrappings in dir the keys' own: every key's
-// when grantee is "", else grantee's copies.
-func promoteFolder(dir, grantee string) error {
+// rewrapCopies re-wraps ref's user's copies in another owner's dir that are
+// not on the user's active key.
+func (r *Ring) rewrapCopies(ref FolderRef, password []byte, dir, active string, to age.Recipient) (int, int, error) {
 	f, err := keyfile.ReadFolder(dir)
 	if err != nil || f == nil {
-		return err
+		return 0, 0, err
 	}
-	if grantee == "" {
-		for i := range f.Keys {
-			f.Keys[i].Promote()
+	n, locked := 0, 0
+	for i := range f.Shares {
+		sh := &f.Shares[i]
+		if sh.Grantee != ref.User || sh.Wrap != keyfile.WrapUser || sh.User == active {
+			continue
 		}
-	} else {
-		for i := range f.Shares {
-			if f.Shares[i].Grantee == grantee {
-				f.Shares[i].PromoteShare()
-			}
+		user, err := r.namedUserKey(ref, sh.User, password)
+		if errors.Is(err, ErrUserKeyLocked) || errors.Is(err, keyfile.ErrWrongPassword) {
+			locked++
+			continue
 		}
+		if err != nil {
+			return n, locked, err
+		}
+		id, err := keyfile.UnwrapShare(*sh, user)
+		if err != nil {
+			return n, locked, fmt.Errorf("mailcrypt: copy of %s in %s: %w", sh.Key, dir, err)
+		}
+		if sh.Private, err = keyfile.WrapIdentity(id, to); err != nil {
+			return n, locked, err
+		}
+		sh.User = active
+		n++
 	}
-	return keyfile.WriteFolder(dir, f)
+	if n == 0 {
+		return 0, locked, nil
+	}
+	return n, locked, keyfile.WriteFolder(dir, f)
 }
 
-// forget drops what this process keeps of ref's user key.
+// namedUserKey opens ref's user key with public half pub ("" for a key file
+// written before the name was recorded: the first key the user had), with
+// password for a password key.
+func (r *Ring) namedUserKey(ref FolderRef, pub string, password []byte) (age.Identity, error) {
+	u, err := r.readUsers(ref)
+	if err != nil {
+		return nil, err
+	}
+	var k *keyfile.UserKey
+	if pub == "" {
+		if len(u.Keys) > 0 {
+			k = &u.Keys[0]
+		}
+	} else {
+		k = u.Key(pub)
+	}
+	if k == nil {
+		return nil, fmt.Errorf("mailcrypt: %s has no user key %q", ref.User, pub)
+	}
+	return r.openKey(FolderRef{User: ref.User, Root: ref.Root}, k, password)
+}
+
+// SetRewrapSeamForTest makes every re-wrap call f after each key file it
+// rewrites; an error from f stops the run there. nil stops it. Tests only.
+func SetRewrapSeamForTest(f func(dir string) error) { rewrapSeam = f }
+
+// forget drops what this process keeps of ref's user keys.
 func (r *Ring) forget(ref FolderRef) {
 	r.mu.Lock()
-	r.users.remove(ref.Root)
+	r.users.removePrefix(ref.Root + "\x00")
 	r.unlocked.remove(ref.Root)
 	r.userFiles.remove(ref.Root)
 	r.mu.Unlock()

@@ -70,7 +70,7 @@ func (r *keyedRig) folderKey(t *testing.T, box mailbox.Box, folder string) age.I
 	if err != nil || u == nil {
 		t.Fatalf("user key: %v", err)
 	}
-	uid, err := u.Identity([]age.Identity{r.server})
+	uid, err := u.ActiveKey().Identity([]age.Identity{r.server})
 	if err != nil {
 		t.Fatal(err)
 	}

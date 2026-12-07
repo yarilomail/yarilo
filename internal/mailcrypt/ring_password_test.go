@@ -42,7 +42,7 @@ func TestPasswordMode(t *testing.T) {
 		t.Fatalf("first login: %v", err)
 	}
 	u, _ := keyfile.ReadUser(root)
-	if u == nil || u.Protection != "password" {
+	if u.ActiveKey() == nil || u.ActiveKey().Protection != "password" {
 		t.Fatalf("the first login made %+v", u)
 	}
 	for _, ref := range []FolderRef{inbox, work} {

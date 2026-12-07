@@ -185,6 +185,16 @@ func (l *Layer) GenerateUserKey(ref FolderRef, password []byte, rw *mailbox.KeyR
 	return g.Folders, g.Copies, err
 }
 
+// RewrapFolders re-wraps rw's key files to ref's active user key
+// (Ring.RewrapFolders).
+func (l *Layer) RewrapFolders(ref FolderRef, password []byte, rw *mailbox.KeyRewrap) (folders, copies int, err error) {
+	if !l.FolderKeys() || l.keyless {
+		return 0, 0, mailbox.ErrNoKeyStore
+	}
+	g, err := l.o.Ring.RewrapFolders(ref, password, rw)
+	return g.Folders, g.Copies, err
+}
+
 // ForUser is the view for what belongs to the account and to no folder: JMAP
 // uploads. Under folder keys it seals to the user's key, which must exist
 // (EnsureUserKey under the owner's lock), and opens with it and the global
@@ -193,7 +203,7 @@ func (l *Layer) ForUser(ref FolderRef) (*Layer, error) {
 	if !l.FolderKeys() || l.keyless {
 		return l, nil
 	}
-	_, rcpt, err := l.o.Ring.loadUser(ref)
+	rcpt, err := l.o.Ring.loadUser(ref)
 	if err != nil {
 		return nil, err
 	}

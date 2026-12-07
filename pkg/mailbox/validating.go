@@ -265,6 +265,14 @@ func (v *validatingUser) GenerateUserKey(password []byte, rw *KeyRewrap) (int, i
 	return 0, 0, ErrNoKeyStore
 }
 
+// RewrapFolders passes the call on.
+func (v *validatingUser) RewrapFolders(password []byte, rw *KeyRewrap) (int, int, error) {
+	if c, ok := v.inner.(UserKeyGenerator); ok {
+		return c.RewrapFolders(password, rw)
+	}
+	return 0, 0, ErrNoKeyStore
+}
+
 // ChangeUserPassword passes the call on.
 func (v *validatingUser) ChangeUserPassword(old, new []byte) error {
 	if c, ok := v.inner.(interface{ ChangeUserPassword([]byte, []byte) error }); ok {
@@ -312,15 +320,19 @@ var ErrNoKeyStore = errors.New("mailbox: the store keeps no folder or user keys 
 // thread lock.
 type UserKeyGenerator interface {
 	GenerateUserKey(password []byte, rw *KeyRewrap) (folders, copies int, err error)
+	// RewrapFolders re-wraps to the active user key, adding none: a stopped
+	// generate --rewrap-folders run again.
+	RewrapFolders(password []byte, rw *KeyRewrap) (folders, copies int, err error)
 }
 
 // KeyRewrap names the key files user-key generate --rewrap-folders rewrites
 // and the locks it takes for them: the user's own folders under HoldOwn, the
 // user's copies in other owners' folders each under its owner's Hold, never
-// one inside the other.
+// one inside the other. Both lists are asked for after the new key is
+// active, so a folder made or shared during the run is wrapped to it.
 type KeyRewrap struct {
-	Own     []string
-	Shared  []KeyDir
+	Own     func() ([]string, error)
+	Shared  func() ([]KeyDir, error)
 	HoldOwn func(func() error) error
 }
 

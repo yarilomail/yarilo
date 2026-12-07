@@ -22,6 +22,7 @@ func (s *Server) registerCryptKeyRoutes() {
 	s.mux.Handle("GET /api/backend/crypt/user-key", s.middleware(s.handleUserKeyList))
 	s.mux.Handle("POST /api/backend/crypt/user-key/export", s.middleware(s.handleUserKeyExport))
 	s.mux.Handle("POST /api/backend/crypt/user-key/rewrap", s.middleware(s.handleUserKeyRewrap))
+	s.mux.Handle("POST /api/backend/crypt/user-key/rewrap-folders", s.middleware(s.handleUserKeyRewrapFolders))
 	s.mux.Handle("POST /api/backend/crypt/folder-key/generate", s.middleware(s.handleFolderKeyGenerate))
 	s.mux.Handle("GET /api/backend/crypt/folder-key", s.middleware(s.handleFolderKeyList))
 	s.mux.Handle("POST /api/backend/crypt/folder-key/export", s.middleware(s.handleFolderKeyExport))
@@ -147,16 +148,16 @@ func (s *Server) handleUserKeyGenerate(w http.ResponseWriter, r *http.Request) {
 	}
 	defer uc.Close()
 	ops := mailops.New(mailops.Config{Protocol: "backend-api", Locker: s.opts.Locker}, b.mbox, b.info)
-	var shared []mailbox.KeyDir
-	if req.RewrapFolders {
-		var closeAll func()
-		var err error
-		shared, closeAll, err = s.sharedKeyDirs(r, req.User)
-		defer closeAll()
-		if err != nil {
-			keyError(w, req.User, "find the folders shared with the user", err)
-			return
+	var closeShared func()
+	defer func() {
+		if closeShared != nil {
+			closeShared()
 		}
+	}()
+	shared := func() ([]mailbox.KeyDir, error) {
+		dirs, closeAll, err := s.sharedKeyDirs(r, req.User)
+		closeShared = closeAll
+		return dirs, err
 	}
 	folders, copies, err := ops.GenerateUserKey(b.mbox, []byte(req.Password), req.RewrapFolders, shared)
 	if err != nil {
@@ -166,8 +167,50 @@ func (s *Server) handleUserKeyGenerate(w http.ResponseWriter, r *http.Request) {
 	info, _ := s.opts.Crypt.KeyRing().UserKey(mustRef(b))
 	slog.Info("backendapi: user key generated", "user", req.User, "protection", info.Protection,
 		"rewrap_folders", req.RewrapFolders, "folders", folders, "copies", copies, "request_id", uc.requestID)
-	apiJSON(w, map[string]any{"user": req.User, "protection": info.Protection, "public": info.Public,
+	apiJSON(w, map[string]any{"user": req.User, "protection": info.Protection, "active": info.Active,
 		"folders_rewrapped": folders, "copies_rewrapped": copies})
+}
+
+// handleUserKeyRewrapFolders re-wraps every folder key and copy of the user to
+// the active user key, adding none: a stopped generate --rewrap-folders run
+// again. Under password the password opens the old keys; a key it does not
+// open is left and counted.
+func (s *Server) handleUserKeyRewrapFolders(w http.ResponseWriter, r *http.Request) {
+	req, ok := decodeKeyRequest(w, r)
+	if !ok || s.keyRing(w) == nil {
+		return
+	}
+	if s.cryptJobRunning(req.User) {
+		apiError(w, req.User+": the user's key is busy with a crypt job; try again when it ends", http.StatusConflict)
+		return
+	}
+	uc, b, ok := s.keyBundle(w, req, false)
+	if !ok {
+		return
+	}
+	defer uc.Close()
+	if b == nil {
+		apiJSON(w, map[string]any{"user": req.User, "skipped": errNoMailHome.Error(), "nothing_to_do": true})
+		return
+	}
+	ops := mailops.New(mailops.Config{Protocol: "backend-api", Locker: s.opts.Locker}, b.mbox, b.info)
+	var closeShared func()
+	defer func() {
+		if closeShared != nil {
+			closeShared()
+		}
+	}()
+	folders, copies, err := ops.RewrapFolders(b.mbox, []byte(req.Password), func() ([]mailbox.KeyDir, error) {
+		dirs, closeAll, err := s.sharedKeyDirs(r, req.User)
+		closeShared = closeAll
+		return dirs, err
+	})
+	if err != nil {
+		keyError(w, req.User, "user-key rewrap-folders", err)
+		return
+	}
+	slog.Info("backendapi: user's folder keys re-wrapped", "user", req.User, "folders", folders, "copies", copies, "request_id", uc.requestID)
+	apiJSON(w, map[string]any{"user": req.User, "folders_rewrapped": folders, "copies_rewrapped": copies})
 }
 
 // mustRef is the account's own key place (its INBOX's ref carries the root).

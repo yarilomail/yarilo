@@ -1305,6 +1305,11 @@ func (u *userMailbox) GenerateUserKey(password []byte, rw *mailbox.KeyRewrap) (i
 	return u.b.crypt.GenerateUserKey(u.cryptRef("INBOX"), password, rw)
 }
 
+// RewrapFolders re-wraps rw's key files to the active user key.
+func (u *userMailbox) RewrapFolders(password []byte, rw *mailbox.KeyRewrap) (int, int, error) {
+	return u.b.crypt.RewrapFolders(u.cryptRef("INBOX"), password, rw)
+}
+
 // ChangeUserPassword re-wraps the user's key from the old login password to
 // the new one (user_key: password); the caller holds the owner's thread lock.
 func (u *userMailbox) ChangeUserPassword(old, new []byte) error {

@@ -15,14 +15,14 @@ import (
 
 // readPasswordLine reads one password from in: never from the command line,
 // where it would stay in the shell's history and the process list.
-func readPasswordLine(in io.Reader, what string) (string, error) {
+func readPasswordLine(in io.Reader) (string, error) {
 	line, err := bufio.NewReader(in).ReadString('\n')
 	if err != nil && (err != io.EOF || line == "") {
-		return "", fmt.Errorf("read the %s from stdin: no line", what)
+		return "", errors.New("read the password from stdin: no line")
 	}
 	line = strings.TrimRight(line, "\r\n")
 	if line == "" {
-		return "", fmt.Errorf("the %s is empty", what)
+		return "", errors.New("the password is empty")
 	}
 	return line, nil
 }
@@ -90,7 +90,7 @@ func cryptFolderKeyExport(args []string, in io.Reader) error {
 	}
 	req := map[string]any{"user": fs.Arg(0), "namespace": *ns, "folders": []string{fs.Arg(1)}, "confirm": true}
 	if *pwIn {
-		pw, err := readPasswordLine(in, "password")
+		pw, err := readPasswordLine(in)
 		if err != nil {
 			return err
 		}
@@ -112,7 +112,7 @@ func cryptUserKeyGenerate(args []string, in io.Reader) error {
 	}
 	req := map[string]any{"user": fs.Arg(0), "rewrap_folders": *rewrap}
 	if *pwIn {
-		pw, err := readPasswordLine(in, "password")
+		pw, err := readPasswordLine(in)
 		if err != nil {
 			return err
 		}
@@ -205,13 +205,34 @@ func cryptUserKeyExport(args []string, in io.Reader) error {
 	}
 	req := map[string]any{"user": fs.Arg(0), "confirm": true}
 	if *pwIn {
-		pw, err := readPasswordLine(in, "password")
+		pw, err := readPasswordLine(in)
 		if err != nil {
 			return err
 		}
 		req["password"] = pw
 	}
 	data, err := backendAPIPost("/api/backend/crypt/user-key/export", req)
+	return printOutput(data, err, nil)
+}
+
+func cryptUserKeyRewrapFolders(args []string, in io.Reader) error {
+	fs := flag.NewFlagSet("crypt user-key rewrap-folders", flag.ContinueOnError)
+	pwIn := fs.Bool("password-stdin", false, "under password: the password that opens the old keys, one line on stdin")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("usage: yarctl backend crypt user-key rewrap-folders <user> [--password-stdin]")
+	}
+	req := map[string]any{"user": fs.Arg(0)}
+	if *pwIn {
+		pw, err := readPasswordLine(in)
+		if err != nil {
+			return err
+		}
+		req["password"] = pw
+	}
+	data, err := backendAPIPost("/api/backend/crypt/user-key/rewrap-folders", req)
 	return printOutput(data, err, nil)
 }
 

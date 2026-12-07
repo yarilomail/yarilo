@@ -93,15 +93,21 @@ Commands:
         reading until this runs with the old password.
 
   user-key generate <user> [--rewrap-folders] [--password-stdin]
-        Make a new user key. Under password the password that protects it
-        comes on stdin. Without --rewrap-folders mail sealed before stays
-        with the old key (a reset password), and each folder gets a new key
-        at its next save; with it every folder key and every copy in other
-        owners' folders is re-wrapped, which needs the old key open.
+        Add a new user key and make it active; every old key stays, so mail
+        sealed before keeps opening (under password an old key opens only
+        with its own password). Under password the password that protects
+        the new key comes on stdin. Each folder gets a key of the new user
+        key at its next save; with --rewrap-folders every folder key and
+        every copy in other owners' folders is re-wrapped to it now.
+
+  user-key rewrap-folders <user> [--password-stdin]
+        Re-wrap every folder key and copy of the user to the active user
+        key, adding none: a stopped generate --rewrap-folders run again.
 
   user-key list <user>|--all
-        The user's key protection; --all prints every user's and a count
-        per protection, to see who is left before a mode change.
+        Every key of the user and the active one; --all prints every user's
+        active protection and a count per protection, to see who is left
+        before a mode change.
 
   user-key export <user> --confirm [--password-stdin]
   folder-key export <user> <folder> --confirm [--password-stdin]
@@ -412,8 +418,10 @@ func dispatchCryptUserKey(args []string) error {
 		return cryptUserKeyExport(args[1:], os.Stdin)
 	case "rewrap":
 		return cryptUserKeyRewrap(args[1:])
+	case "rewrap-folders":
+		return cryptUserKeyRewrapFolders(args[1:], os.Stdin)
 	default:
-		return fmt.Errorf("unknown crypt user-key command %q - available: password, generate, list, export, rewrap", args[0])
+		return fmt.Errorf("unknown crypt user-key command %q - available: password, generate, list, export, rewrap, rewrap-folders", args[0])
 	}
 }
 

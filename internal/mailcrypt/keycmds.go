@@ -13,11 +13,21 @@ import (
 // ErrNoFolderKeyFile is a folder with no key yet.
 var ErrNoFolderKeyFile = errors.New("mailcrypt: the folder has no key yet")
 
-// UserKeyInfo is what crypt user-key list shows: never key material.
+// UserKeyInfo is what crypt user-key list shows: every key of the user and
+// the active one, never key material.
 type UserKeyInfo struct {
-	User       string `json:"user"`
-	Protection string `json:"protection"` // server, password, none, or "" without a key
-	Public     string `json:"public,omitempty"`
+	User string `json:"user"`
+	// Protection is the active key's: server, password, none, or "" without
+	// a key.
+	Protection string        `json:"protection"`
+	Active     string        `json:"active,omitempty"`
+	Keys       []UserKeyItem `json:"keys,omitempty"`
+}
+
+// UserKeyItem is one key in the list.
+type UserKeyItem struct {
+	Public     string `json:"public"`
+	Protection string `json:"protection"`
 }
 
 // FolderKeyInfo is what crypt folder-key list shows: never key material.
@@ -28,34 +38,22 @@ type FolderKeyInfo struct {
 	Sharees []string `json:"sharees,omitempty"`
 }
 
-// UserKey reports ref's user key: its protection is the one its file names
-// (MAILCRYPT §14.4), under none the dict's.
+// UserKey reports ref's user keys: each with the protection its entry
+// names (MAILCRYPT §14.4), and the active one.
 func (r *Ring) UserKey(ref FolderRef) (UserKeyInfo, error) {
 	out := UserKeyInfo{User: ref.User}
-	u, err := keyfile.ReadUser(ref.Root)
-	if err != nil {
+	u, err := r.readUsers(ref)
+	if err != nil || u == nil {
 		return out, err
 	}
-	if u != nil {
-		out.Protection, out.Public = u.Protection, u.Public
-		return out, nil
+	out.Active = u.Active
+	if a := u.ActiveKey(); a != nil {
+		out.Protection = a.Protection
 	}
-	if r.o.Store != nil {
-		id, err := r.loadUserFromStore(ref)
-		if err != nil || id == nil {
-			return out, err
-		}
-		out.Protection, out.Public = "none", keyfile.RecipientString(recipientOf(id))
+	for _, k := range u.Keys {
+		out.Keys = append(out.Keys, UserKeyItem{Public: k.Public, Protection: k.Protection})
 	}
 	return out, nil
-}
-
-func (r *Ring) loadUserFromStore(ref FolderRef) (age.Identity, error) {
-	text, ok, err := r.o.Store.Get(ref.User)
-	if err != nil || !ok {
-		return nil, err
-	}
-	return parseIdentity(text)
 }
 
 // FolderKeys reports dir's keys, nil without a key file.
@@ -88,7 +86,7 @@ func (r *Ring) GenerateFolderKey(ref FolderRef) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	_, userRcpt, err := r.loadUser(ref)
+	userRcpt, err := r.loadUser(ref)
 	if err != nil {
 		return "", err
 	}
@@ -106,44 +104,21 @@ func (r *Ring) GenerateFolderKey(ref FolderRef) (string, error) {
 	return f.Active, nil
 }
 
-// OpenUserKeyFor opens ref's user key by the protection its file names, for a
-// command: a password key with password (keyfile.ErrWrongPassword, or
-// ErrPasswordRequired without one), a server key with the server key
-// (ErrServerKeyMissing), a none key from the dict.
+// OpenUserKeyFor opens ref's active user key by the protection its entry
+// names, for a command: a password key with password (keyfile.ErrWrongPassword,
+// or ErrUserKeyLocked without one), a server key with the server key
+// (ErrServerKeyMissing), a none key as it is.
 func (r *Ring) OpenUserKeyFor(ref FolderRef, password []byte) (age.Identity, string, error) {
-	u, err := keyfile.ReadUser(ref.Root)
+	u, err := r.readUsers(ref)
 	if err != nil {
 		return nil, "", err
 	}
-	if u == nil {
-		if r.o.Store != nil {
-			id, err := r.loadUserFromStore(ref)
-			if err != nil {
-				return nil, "", err
-			}
-			if id != nil {
-				return id, "none", nil
-			}
-		}
+	a := u.ActiveKey()
+	if a == nil {
 		return nil, "", ErrNoUserKey
 	}
-	switch u.Protection {
-	case "password":
-		if len(password) == 0 {
-			return nil, u.Protection, ErrUserKeyLocked
-		}
-		r.derive <- struct{}{}
-		defer func() { <-r.derive }()
-		id, err := u.IdentityWithPassword(password)
-		return id, u.Protection, err
-	case "server":
-		if len(r.o.ServerIdentities) == 0 {
-			return nil, u.Protection, ErrServerKeyMissing
-		}
-		id, err := u.Identity(r.o.ServerIdentities)
-		return id, u.Protection, err
-	}
-	return nil, u.Protection, fmt.Errorf("mailcrypt: user key protection %q", u.Protection)
+	id, err := r.openKey(FolderRef{User: ref.User, Root: ref.Root}, a, password)
+	return id, a.Protection, err
 }
 
 // ExportedKey is one exported private key, in age's text form.
@@ -165,9 +140,10 @@ func (r *Ring) ExportUserKey(ref FolderRef, password []byte) (ExportedKey, error
 	return ExportedKey{ID: keyfile.RecipientString(recipientOf(id)), Secret: text.String()}, nil
 }
 
-// ExportFolderKeys are every key of ref's folder: a public folder's open with
-// the server key, a personal one's with the owner's user key, opened as
-// OpenUserKeyFor opens it.
+// ExportFolderKeys are every key of ref's folder, each opened with the user
+// key it names: a public folder's with the server key, a personal one's as
+// OpenUserKeyFor opens a key. The active user key must open; a key whose old
+// password key does not open with password is left out.
 func (r *Ring) ExportFolderKeys(ref FolderRef, password []byte) ([]ExportedKey, error) {
 	f, err := keyfile.ReadFolder(ref.Dir)
 	if err != nil {
@@ -176,13 +152,19 @@ func (r *Ring) ExportFolderKeys(ref FolderRef, password []byte) ([]ExportedKey, 
 	if f == nil || len(f.Keys) == 0 {
 		return nil, ErrNoFolderKeyFile
 	}
-	user, _, err := r.OpenUserKeyFor(ref, password)
-	if err != nil {
+	if _, _, err := r.OpenUserKeyFor(ref, password); err != nil {
 		return nil, err
 	}
 	out := make([]ExportedKey, 0, len(f.Keys))
 	for i := range f.Keys {
 		k := &f.Keys[i]
+		user, err := r.namedUserKey(ref, k.User, password)
+		if errors.Is(err, ErrUserKeyLocked) || errors.Is(err, keyfile.ErrWrongPassword) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
 		id, err := k.Identity(user)
 		if err != nil {
 			return nil, fmt.Errorf("mailcrypt: folder key %s: %w", k.ID, err)
@@ -196,34 +178,40 @@ func (r *Ring) ExportFolderKeys(ref FolderRef, password []byte) ([]ExportedKey, 
 	return out, nil
 }
 
-// RewrapUserKey re-wraps ref's server-protected user key to the newest server
-// key, for a rotation of the server key (§14.4). A password key answers
-// ErrUserKeyLocked: only its password opens it. The caller holds the owner's
-// thread lock; the key stays, so every folder key keeps opening.
+// RewrapUserKey re-wraps ref's server-protected user keys to the newest
+// server key, for a rotation of the server key (§14.4). An active password
+// key answers ErrUserKeyLocked: only its password opens it. The caller holds
+// the owner's thread lock; the keys stay, so every folder key keeps opening.
 func (r *Ring) RewrapUserKey(ref FolderRef) (bool, error) {
 	u, err := keyfile.ReadUser(ref.Root)
 	if err != nil || u == nil {
 		return false, err
 	}
-	switch u.Protection {
-	case "password":
+	if a := u.ActiveKey(); a != nil && a.Protection == "password" {
 		return false, ErrUserKeyLocked
-	case "server":
-	default:
+	}
+	changed := false
+	for i := range u.Keys {
+		k := &u.Keys[i]
+		if k.Protection != "server" {
+			continue
+		}
+		if r.o.ServerRecipient == nil || len(r.o.ServerIdentities) == 0 {
+			return false, ErrServerKeyMissing
+		}
+		id, err := k.Identity(r.o.ServerIdentities)
+		if err != nil {
+			return false, err
+		}
+		if k.Private, err = keyfile.WrapIdentity(id, r.o.ServerRecipient); err != nil {
+			return false, err
+		}
+		changed = true
+	}
+	if !changed {
 		return false, nil
 	}
-	if r.o.ServerRecipient == nil || len(r.o.ServerIdentities) == 0 {
-		return false, ErrServerKeyMissing
-	}
-	id, err := u.Identity(r.o.ServerIdentities)
-	if err != nil {
-		return false, err
-	}
-	wrapped, err := keyfile.WrapIdentity(id, r.o.ServerRecipient)
-	if err != nil {
-		return false, err
-	}
-	if err := keyfile.WriteUser(ref.Root, &keyfile.User{Version: u.Version, Protection: "server", Public: u.Public, Private: wrapped}); err != nil {
+	if err := keyfile.WriteUser(ref.Root, u); err != nil {
 		return false, err
 	}
 	metricRewrapped.Inc()
