@@ -278,6 +278,21 @@ dict_ops() {
 # backend_counters prints the per-run counters of the imap container, summed
 # over the backends: with two pods serving one load, a per-pod number answers
 # only which pod the director picked (#1875).
+# The AUTH histogram summed over every auth pod: the service balances the
+# logins across its replicas, so one pod's series is a share, and a replica
+# that took no AUTH has no such series at all.
+auth_hist() {
+  local pods pod page
+  pods=$(kube get pods -l app.kubernetes.io/component=auth -o name 2>/dev/null) || pods=
+  [ -n "$pods" ] || { echo "ab-arm: no auth pod to read the histogram from" >&2; return 1; }
+  for pod in $pods; do
+    page=$(kube exec "${pod#pod/}" -- sh -c 'wget -qO- http://127.0.0.1:8080/metrics' 2>/dev/null) || {
+      echo "ab-arm: ${pod#pod/} did not answer its metrics" >&2; return 1; }
+    printf '%s\n' "$page"
+  done | awk '/^yarilo_auth_request_seconds_(bucket|count|sum)\{.*verb="AUTH"/ { v[$1] += $2 }
+    END { for (k in v) printf "%s %.17g\n", k, v[k] }' | sort
+}
+
 backend_counters() {
   local pods pod page deadline total=""
   deadline=$(( $(date +%s) + 60 ))
@@ -617,21 +632,6 @@ case "$probe" in
   files=0\ *|"") echo "ab-arm: the inventory does not see the mailbox the seed delivered (${probe:-unreadable}); it is reading the wrong place" >&2; exit 1 ;;
 esac
 
-# The AUTH histogram summed over every auth pod: the service balances the
-# logins across its replicas, so one pod's series is a share, and a replica
-# that took no AUTH has no such series at all.
-auth_hist() {
-  local pods pod page
-  pods=$(kube get pods -l app.kubernetes.io/component=auth -o name 2>/dev/null) || pods=
-  [ -n "$pods" ] || { echo "ab-arm: no auth pod to read the histogram from" >&2; return 1; }
-  for pod in $pods; do
-    page=$(kube exec "${pod#pod/}" -- sh -c 'wget -qO- http://127.0.0.1:8080/metrics' 2>/dev/null) || {
-      echo "ab-arm: ${pod#pod/} did not answer its metrics" >&2; return 1; }
-    printf '%s\n' "$page"
-  done | awk '/^yarilo_auth_request_seconds_(bucket|count|sum)\{.*verb="AUTH"/ { v[$1] += $2 }
-    END { for (k in v) printf "%s %.17g\n", k, v[k] }' | sort
-}
-
 step "auth histogram"
 auth_hist > "$OUT/auth-$ARM-before.txt"
 
@@ -676,7 +676,6 @@ for type in $TYPES; do
   backend_counters > "$OUT/backend-$ARM-$name-before.txt" || exit 1
   # The CPU profile is taken on every arm: what a read spends on the checksum
   # is a share of this file, and a share needs no second arm to compare with.
-  if [ "$BLOCKPROFILE" = "1" ]; then pprof_probe || exit 1; fi
   ( sleep 20; cpu_profile "$ARM-$name" 40 ) &
   cpucapture=$!
   if [ "$BLOCKPROFILE" = "1" ]; then
