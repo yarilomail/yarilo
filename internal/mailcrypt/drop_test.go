@@ -54,3 +54,33 @@ func TestADropRemovesTheKeysCopies(t *testing.T) {
 		t.Fatalf("copies after the drop %+v, want a@x's of the active key", f.Shares)
 	}
 }
+
+// A reader under user_key: none keeps their key in the METADATA dict, not on
+// the mail volume: shares sync finds it there and gives them a copy.
+func TestSharesSyncFindsADictKey(t *testing.T) {
+	store := &memStore{m: map[string]string{}}
+	root := t.TempDir()
+	bob := FolderRef{User: "bob@x", Root: filepath.Join(root, "bob"), Dir: filepath.Join(root, "bob", "INBOX")}
+	alice := FolderRef{User: "alice@x", Root: filepath.Join(root, "alice"), Dir: filepath.Join(root, "alice", "INBOX")}
+	ring := NewRing(RingOptions{KeyType: keyfile.Hybrid, UserKey: "none", Store: store,
+		Readers: func(FolderRef) ([]Grantee, error) { return []Grantee{{ID: bob.User, Root: bob.Root}}, nil }})
+	for _, ref := range []FolderRef{bob, alice} {
+		if err := os.MkdirAll(ref.Dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := ring.EnsureFolderKey(ref); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(bob.Root, keyfile.UserFile)); !os.IsNotExist(err) {
+		t.Fatalf("bob's none key on the mail volume: %v", err)
+	}
+	losses, err := ring.SyncSharesForMove(alice)
+	if err != nil || len(losses) != 0 {
+		t.Fatalf("sync: %v, losses %+v", err, losses)
+	}
+	f, _ := keyfile.ReadFolder(alice.Dir)
+	if len(f.SharesOf(bob.User)) != 1 {
+		t.Fatalf("bob's copies %+v, want one", f.Shares)
+	}
+}

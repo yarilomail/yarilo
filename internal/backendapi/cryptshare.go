@@ -1,7 +1,10 @@
 package backendapi
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -56,4 +59,59 @@ func aclWriteError(w http.ResponseWriter, what string, err error) {
 	default:
 		apiError(w, what+": "+err.Error(), http.StatusInternalServerError)
 	}
+}
+
+// walkShares is crypt shares sync for one user: each folder of the personal
+// namespace, under the owner's thread lock, gets a copy of its keys for every
+// named reader with a mail key, and the readers who cannot have one are
+// listed (MAILCRYPT §14.7, §14.8). Public folders have no copies.
+func (s *Server) walkShares(ctx context.Context, job *cryptJob, req cryptRequest, uc *userContext) error {
+	b, err := uc.ns(s, "")
+	if err != nil {
+		return err
+	}
+	if b == nil {
+		return errNoMailHome
+	}
+	ring := s.opts.Crypt.KeyRing()
+	ops := mailops.New(mailops.Config{Protocol: "backend-api", Locker: s.opts.Locker}, b.mbox, b.info)
+	entries, err := b.box.ListFolders()
+	if err != nil {
+		return fmt.Errorf("shares sync: list folders: %w", err)
+	}
+	for _, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !e.Selectable {
+			continue
+		}
+		ref, ok := cryptRefOf(b, e.Name)
+		if !ok {
+			return errors.New("shares sync: the store keeps no folder keys")
+		}
+		var losses []mailcrypt.ShareLoss
+		err := ops.HoldKeys(b.mbox)(func() error {
+			var err error
+			losses, err = ring.SyncSharesForMove(ref)
+			return err
+		})
+		job.mu.Lock()
+		job.Seen++
+		if err != nil {
+			job.FoldersFailed++
+			job.Folders = append(job.Folders, &cryptFolder{Namespace: "personal", Folder: e.Name, Error: err.Error()})
+		} else {
+			job.Synced++
+			for _, l := range losses {
+				job.Losing = append(job.Losing, cryptShareLoss{Namespace: "personal", Folder: e.Name, ShareLoss: l})
+				mailcrypt.CountShareLoss(l.Kind)
+			}
+		}
+		job.mu.Unlock()
+		if err != nil {
+			slog.Warn("backendapi/crypt: shares sync left a folder", "user", req.User, "folder", e.Name, "err", err)
+		}
+	}
+	return nil
 }

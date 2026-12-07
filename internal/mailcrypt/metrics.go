@@ -23,7 +23,7 @@ var (
 	})
 	metricShares = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "mailbox_crypt_shares_total",
-		Help: "Copies of folder keys for grantees (§14.7), by op (grant, revoke, refused, missing: a first save that could not make one; failed: a folder whose copies could not be synced after an ACL write, kind folder) and grantee kind (user, keyless, anyone, group, folder).",
+		Help: "Copies of folder keys for grantees (§14.7), by op (grant, revoke, refused, missing: a first save that could not make one; failed: a folder whose copies could not be synced after an ACL write, kind folder; lost: a reader crypt shares sync found will lose the folder at the move to password) and grantee kind (user, keyless, anyone, group, folder).",
 	}, []string{"op", "kind"})
 	metricKeyUnwrap = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "mailbox_crypt_key_unwrap_total",
@@ -189,3 +189,7 @@ func CountReencryptNoKey(driver string) { metricReencryptNoKey.WithLabelValues(d
 // CountLocked counts a body path could not open because the user's key is
 // locked (user_key: password); path is fts, backend_api, rebuild or fill.
 func CountLocked(path string) { metricLocked.WithLabelValues(path).Inc() }
+
+// CountShareLoss counts a reader a shares sync found will lose a folder at
+// the move to user_key: password, by kind (anyone, group, keyless).
+func CountShareLoss(kind string) { metricShares.WithLabelValues("lost", kind).Inc() }

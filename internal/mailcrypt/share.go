@@ -102,11 +102,50 @@ func (r *Ring) userRecipient(g Grantee) (age.Recipient, error) {
 	if g.Root == "" {
 		return nil, nil
 	}
-	u, err := keyfile.ReadUser(g.Root)
+	u, err := r.readUsers(FolderRef{User: g.ID, Root: g.Root})
 	if err != nil || u.ActiveKey() == nil {
 		return nil, err
 	}
 	return u.ActiveKey().Recipient()
+}
+
+// ShareLoss is a reader of a folder who will lose it at the move to
+// user_key: password: anyone, a group, or a user without a mail key, none of
+// whom can hold a copy (§14.7).
+type ShareLoss struct {
+	Grantee string `json:"grantee"`
+	Kind    string `json:"kind"`
+}
+
+// errNoReaderList is a sync in a process that lists no folder readers.
+var errNoReaderList = errors.New("mailcrypt: this process lists no folder readers")
+
+// SyncSharesForMove gives every named reader of ref's folder with a mail key
+// a copy of each of its keys, under the old mode, before a move to
+// user_key: password (crypt shares sync, §14.7, §14.8): after the move only
+// the owner's password could wrap one. The readers it cannot give one are
+// returned. The caller holds the owner's thread lock; the owner's key opens
+// as its protection says, which under server needs the server key.
+func (r *Ring) SyncSharesForMove(ref FolderRef) ([]ShareLoss, error) {
+	if r.o.Readers == nil {
+		return nil, errNoReaderList
+	}
+	grantees, err := r.o.Readers(ref)
+	if err != nil {
+		return nil, err
+	}
+	var losses []ShareLoss
+	for _, g := range grantees {
+		_, err := r.refusal(g)
+		var refused *ShareRefusedError
+		switch {
+		case errors.As(err, &refused):
+			losses = append(losses, ShareLoss{Grantee: g.ID, Kind: refused.Kind})
+		case err != nil:
+			return nil, err
+		}
+	}
+	return losses, r.SyncShares(ref, grantees, nil)
 }
 
 // SyncShares makes the folder's copies match grantees, those holding the

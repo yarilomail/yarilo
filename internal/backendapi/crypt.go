@@ -36,6 +36,7 @@ func (s *Server) registerCryptRoutes() {
 	s.mux.Handle("GET /api/backend/crypt/keys", s.middleware(s.handleCryptKeys))
 	s.mux.Handle("POST /api/backend/crypt/status", s.middleware(s.handleCryptStart(cryptStatus)))
 	s.mux.Handle("POST /api/backend/crypt/reencrypt", s.middleware(s.handleCryptStart(cryptReencrypt)))
+	s.mux.Handle("POST /api/backend/crypt/shares/sync", s.middleware(s.handleCryptStart(cryptShares)))
 	s.mux.Handle("GET /api/backend/crypt/job", s.middleware(s.handleCryptJob))
 	s.mux.Handle("DELETE /api/backend/crypt/job", s.middleware(s.handleCryptCancel))
 	s.mux.Handle("POST /api/backend/crypt/user-key/password", s.middleware(s.handleUserKeyPassword))
@@ -50,7 +51,13 @@ type cryptKind string
 const (
 	cryptStatus    cryptKind = "status"
 	cryptReencrypt cryptKind = "reencrypt"
+	// cryptShares is crypt shares sync: key copies for every named reader,
+	// made under the old mode before a move to user_key: password (§14.7).
+	cryptShares cryptKind = "shares"
 )
+
+// cryptKinds are every kind, in the order cryptJobFor looks for the last.
+var cryptKinds = []cryptKind{cryptStatus, cryptReencrypt, cryptShares}
 
 type cryptRequest struct {
 	User      string   `json:"user"`
@@ -99,6 +106,10 @@ type cryptJob struct {
 	Failed       int
 	// FoldersFailed are folders that could not be opened.
 	FoldersFailed int
+	// Synced and Losing are a shares sync's: folders whose copies match their
+	// readers, and the readers who will lose a folder at the move.
+	Synced int
+	Losing []cryptShareLoss
 
 	cancel context.CancelFunc
 	done   chan struct{} // closed when the job ends
@@ -127,7 +138,15 @@ func (j *cryptJob) snapshot() map[string]any {
 		"would_rewrite": j.WouldRewrite, "rewritten": j.Rewritten, "skipped": j.Skipped,
 		"no_key": j.NoKey, "failed": j.Failed,
 		"folders_failed": j.FoldersFailed,
+		"synced":         j.Synced, "losing": append([]cryptShareLoss{}, j.Losing...),
 	}
+}
+
+// cryptShareLoss is one folder a reader will lose at the move to password.
+type cryptShareLoss struct {
+	Namespace string `json:"namespace"`
+	Folder    string `json:"folder"`
+	mailcrypt.ShareLoss
 }
 
 func copyCounts(m map[string]int) map[string]int {
@@ -175,6 +194,16 @@ func (s *Server) handleCryptStart(kind cryptKind) http.HandlerFunc {
 			}
 			if req.To == "age" && !s.opts.Crypt.Writes() {
 				apiError(w, "to age: storage.mail_crypt.write is off, there is no key to write to", http.StatusBadRequest)
+				return
+			}
+		}
+		if kind == cryptShares {
+			if s.opts.Crypt.KeyRing() == nil {
+				apiError(w, "the key commands need storage.mail_crypt keys: folder", http.StatusConflict)
+				return
+			}
+			if s.opts.Crypt.PasswordMode() {
+				apiError(w, "shares sync: password mode: the server holds no owner's key; sync before the move", http.StatusConflict)
 				return
 			}
 		}
@@ -230,7 +259,7 @@ func (s *Server) cryptJobFor(user string, kind cryptKind) *cryptJob {
 		return s.crypt.byUser[jobKey(user, kind)]
 	}
 	var last *cryptJob
-	for _, k := range []cryptKind{cryptStatus, cryptReencrypt} {
+	for _, k := range cryptKinds {
 		if j := s.crypt.byUser[jobKey(user, k)]; j != nil && (last == nil || j.Started.After(last.Started)) {
 			last = j
 		}
@@ -349,6 +378,9 @@ func (s *Server) walkCrypt(ctx context.Context, job *cryptJob, req cryptRequest)
 		return err
 	}
 	defer uc.Close()
+	if job.Kind == cryptShares {
+		return s.walkShares(ctx, job, req, uc)
+	}
 	for _, ns := range s.cryptNamespaces(req.Namespace) {
 		if err := s.walkCryptNamespace(ctx, job, req, uc, ns); err != nil {
 			return err

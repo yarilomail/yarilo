@@ -104,7 +104,7 @@ func (s *Server) handleUserKeyPassword(w http.ResponseWriter, r *http.Request) {
 func (s *Server) cryptJobRunning(user string) bool {
 	s.crypt.mu.Lock()
 	defer s.crypt.mu.Unlock()
-	for _, kind := range []cryptKind{cryptStatus, cryptReencrypt} {
+	for _, kind := range cryptKinds {
 		if j := s.crypt.byUser[jobKey(user, kind)]; j != nil {
 			j.mu.Lock()
 			running := j.State == "running"

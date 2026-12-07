@@ -36,6 +36,7 @@ var cryptCommands = map[string]cryptCommand{
 	"folder-key generate":     {"POST /api/backend/crypt/folder-key/generate", allModes("200")},
 	"folder-key list":         {"GET /api/backend/crypt/folder-key", allModes("200")},
 	"folder-key export":       {"POST /api/backend/crypt/folder-key/export", map[string]string{"server": "200", "none": "200", "password": "personal: password in the body, else 409; public: 200"}},
+	"shares sync":             {"POST /api/backend/crypt/shares/sync", map[string]string{"server": "job: copies for named users with a key; prints the folders anyone, groups and keyless users lose", "none": "as server", "password": "409: the server holds no owner's key; sync before the move"}},
 	"folder-key drop":         {"POST /api/backend/crypt/folder-key/drop", map[string]string{"server": "200; 409 with the count of messages sealed to it", "none": "200; 409 with the count", "password": "password in the body opens the key for the count, else 409; wrong 403"}},
 }
 
@@ -90,7 +91,7 @@ func TestEveryCryptCommandHasARouteAndAModeRow(t *testing.T) {
 	seen := map[string]bool{}
 	for _, c := range switchCases(t, "dispatchCrypt") {
 		switch c {
-		case "user-key", "folder-key":
+		case "user-key", "folder-key", "shares":
 			continue
 		}
 		seen[c] = true
@@ -100,6 +101,9 @@ func TestEveryCryptCommandHasARouteAndAModeRow(t *testing.T) {
 	}
 	for _, c := range switchCases(t, "dispatchCryptFolderKey") {
 		seen["folder-key "+c] = true
+	}
+	for _, c := range switchCases(t, "dispatchCryptShares") {
+		seen["shares "+c] = true
 	}
 	var src strings.Builder
 	api, _ := filepath.Glob(filepath.Join("..", "..", "internal", "backendapi", "*.go"))

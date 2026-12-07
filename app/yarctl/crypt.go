@@ -42,9 +42,32 @@ func dispatchCrypt(args []string) error {
 		return dispatchCryptUserKey(args[1:])
 	case "folder-key":
 		return dispatchCryptFolderKey(args[1:], os.Stdin)
+	case "shares":
+		return dispatchCryptShares(args[1:])
 	default:
-		return fmt.Errorf("unknown crypt command %q - available: status, reencrypt, job, cancel, keys, keygen, user-key, folder-key", args[0])
+		return fmt.Errorf("unknown crypt command %q - available: status, reencrypt, job, cancel, keys, keygen, user-key, folder-key, shares", args[0])
 	}
+}
+
+// dispatchCryptShares is crypt shares <command>.
+func dispatchCryptShares(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: yarctl backend crypt shares sync <user>|--all")
+	}
+	switch args[0] {
+	case "sync":
+		return cryptStart("shares", args[1:])
+	default:
+		return fmt.Errorf("unknown crypt shares command %q - available: sync", args[0])
+	}
+}
+
+// cryptJobPath is the route that starts a job of kind.
+func cryptJobPath(kind string) string {
+	if kind == "shares" {
+		return "/api/backend/crypt/shares/sync"
+	}
+	return "/api/backend/crypt/" + kind
 }
 
 func printCryptUsage() {
@@ -72,6 +95,15 @@ Commands:
         once. --all runs every user user/iterate lists, each on the user's
         own backend-api, then the public namespace once; the summary is
         the zero the last step of a key rotation reads.
+
+  shares sync <user> [--detach]
+  shares sync --all [--jobs N]
+        Before a move from user_key: server or none to password: give every
+        named reader of each of the user's folders, who has a mail key, a
+        copy of the folder's keys, while the server still opens the owner's
+        key. Prints the folders anyone, groups and users without a key will
+        lose at the move. Under password it is refused: no owner's key is
+        held there.
 
   job <user>
         The user's running or last finished job.
@@ -159,7 +191,13 @@ func cryptStart(kind string, args []string) error {
 	if *rate < 0 || *jobs < 1 {
 		return errors.New("--rate is 0 or more, --jobs 1 or more")
 	}
+	if kind == "shares" && *ns != "" {
+		return errors.New("crypt shares sync takes the personal namespace only: public folders have no copies")
+	}
 	if *all {
+		if kind == "shares" {
+			*public = ""
+		}
 		if fs.NArg() > 0 || *detach || *ns != "" {
 			return fmt.Errorf("usage: yarctl backend crypt %s --all [--jobs N] [--rate N] [--public NAME]: no user, folder, --namespace or --detach", kind)
 		}
@@ -179,7 +217,7 @@ func cryptStart(kind string, args []string) error {
 		req["to"] = *to
 		req["rate"] = *rate
 	}
-	if _, err := backendAPIPost("/api/backend/crypt/"+kind, req); err != nil {
+	if _, err := backendAPIPost(cryptJobPath(kind), req); err != nil {
 		return err
 	}
 	if *detach {
@@ -267,6 +305,13 @@ type cryptJobOut struct {
 	NoKey         int            `json:"no_key"`
 	Failed        int            `json:"failed"`
 	FoldersFailed int            `json:"folders_failed"`
+	Synced        int            `json:"synced"`
+	Losing        []struct {
+		Namespace string `json:"namespace"`
+		Folder    string `json:"folder"`
+		Grantee   string `json:"grantee"`
+		Kind      string `json:"kind"`
+	} `json:"losing"`
 }
 
 // verdict is the exit status: a failed or cancelled job, or a message that
@@ -291,6 +336,9 @@ func printCryptJob(data []byte) error {
 	var j cryptJobOut
 	if err := json.Unmarshal(data, &j); err != nil {
 		return err
+	}
+	if j.Kind == "shares" {
+		return printSharesJob(j)
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintf(tw, "NAMESPACE\tFOLDER\t%s\tFAILED\n", strings.ToUpper(strings.Join(cryptStates, "\t")))
@@ -319,6 +367,30 @@ func printCryptJob(data []byte) error {
 	case j.Kind == "reencrypt":
 		fmt.Printf(", rewritten %d, expunged meanwhile %d, no key %d", j.Rewritten, j.Skipped, j.NoKey)
 	}
+	if j.Error != "" {
+		fmt.Printf(", error: %s", j.Error)
+	}
+	fmt.Println()
+	return nil
+}
+
+// printSharesJob prints a shares sync: the folders a reader will lose at the
+// move to password, then the counts.
+func printSharesJob(j cryptJobOut) error {
+	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "FOLDER\tREADER\tKIND\tAT THE MOVE")
+	for _, l := range j.Losing {
+		fmt.Fprintf(tw, "%s\t%s\t%s\tloses the folder\n", l.Folder, l.Grantee, l.Kind)
+	}
+	for _, f := range j.Folders {
+		if f.Error != "" {
+			fmt.Fprintf(tw, "%s\t\t\tnot synced: %s\n", f.Folder, f.Error)
+		}
+	}
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	fmt.Printf("\nshares sync for %s: %s, %d folders, %d synced, %d readers lose a folder, %d folders failed", j.User, j.State, j.Seen, j.Synced, len(j.Losing), j.FoldersFailed)
 	if j.Error != "" {
 		fmt.Printf(", error: %s", j.Error)
 	}
