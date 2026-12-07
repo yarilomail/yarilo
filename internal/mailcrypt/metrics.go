@@ -17,6 +17,10 @@ var (
 		Name: "mailbox_crypt_keys_generated_total",
 		Help: "Keys made under keys: folder, by kind (folder, user) and reason: first (a folder's at its first save, a user's at its first folder key, upload or login), new_user_key (a folder's active key replaced because the user key it was wrapped to is no longer the user's), command (crypt folder-key or user-key generate).",
 	}, []string{"kind", "reason"})
+	metricKeysDropped = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "mailbox_crypt_folder_keys_dropped_total",
+		Help: "Old folder keys removed by crypt folder-key drop, with every sharee's copy, after no message was found sealed to them.",
+	})
 	metricShares = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "mailbox_crypt_shares_total",
 		Help: "Copies of folder keys for grantees (§14.7), by op (grant, revoke, refused, missing: a first save that could not make one; failed: a folder whose copies could not be synced after an ACL write, kind folder) and grantee kind (user, keyless, anyone, group, folder).",

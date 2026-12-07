@@ -130,6 +130,13 @@ Commands:
   folder-key list <user> [folder...] [--namespace NS]
         Each folder's key ids, the active one and who holds copies.
 
+  folder-key drop <user> <folder> <key> --confirm [--password-stdin] [--namespace NS]
+        Remove an old folder key and every copy of it, once no message,
+        mdbox records expunged but not yet purged included, is sealed to
+        it; the server counts under the folder's lock and refuses with the
+        count. The active key is never dropped. A password-protected key
+        opens with the owner's password on stdin.
+
   keygen --type x25519|hybrid --out FILE
         Generate a key pair locally. The private key goes only into FILE,
         created with mode 0600 and refused if it exists; the public key is
@@ -428,6 +435,24 @@ func dispatchCryptUserKey(args []string) error {
 		return cryptUserKeyRewrapFolders(args[1:], os.Stdin)
 	default:
 		return fmt.Errorf("unknown crypt user-key command %q - available: password, generate, list, export, rewrap, rewrap-folders", args[0])
+	}
+}
+
+func dispatchCryptFolderKey(args []string, in io.Reader) error {
+	if len(args) == 0 {
+		return errors.New("usage: yarctl backend crypt folder-key generate|list|export|drop ...")
+	}
+	switch args[0] {
+	case "generate":
+		return cryptFolderKeyGenerate(args[1:])
+	case "list":
+		return cryptFolderKeyList(args[1:])
+	case "export":
+		return cryptFolderKeyExport(args[1:], in)
+	case "drop":
+		return cryptFolderKeyDrop(args[1:], in)
+	default:
+		return fmt.Errorf("unknown crypt folder-key command %q - available: generate, list, export, drop", args[0])
 	}
 }
 

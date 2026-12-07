@@ -27,7 +27,7 @@ var cryptCommands = map[string]cryptCommand{
 	"cancel":                  {"DELETE /api/backend/crypt/job", allModes("200")},
 	"keys":                    {"GET /api/backend/crypt/keys", allModes("200")},
 	"keygen":                  {"", allModes("local: the private key never travels")},
-	"user-key password":       {"POST /api/backend/crypt/user-key/password", map[string]string{"server": "409", "none": "409", "password": "200, 403, 409"}},
+	"user-key password":       {"POST /api/backend/crypt/user-key/password", allModes("by the key's own protection: change and clear a password key, protect a server or none key; 200, 403, 409")},
 	"user-key generate":       {"POST /api/backend/crypt/user-key/generate", map[string]string{"server": "200", "none": "200", "password": "password in the body, else 409"}},
 	"user-key list":           {"GET /api/backend/crypt/user-key", allModes("200")},
 	"user-key export":         {"POST /api/backend/crypt/user-key/export", map[string]string{"server": "200", "none": "200", "password": "password in the body, else 409; wrong 403"}},
@@ -36,6 +36,7 @@ var cryptCommands = map[string]cryptCommand{
 	"folder-key generate":     {"POST /api/backend/crypt/folder-key/generate", allModes("200")},
 	"folder-key list":         {"GET /api/backend/crypt/folder-key", allModes("200")},
 	"folder-key export":       {"POST /api/backend/crypt/folder-key/export", map[string]string{"server": "200", "none": "200", "password": "personal: password in the body, else 409; public: 200"}},
+	"folder-key drop":         {"POST /api/backend/crypt/folder-key/drop", map[string]string{"server": "200; 409 with the count of messages sealed to it", "none": "200; 409 with the count", "password": "password in the body opens the key for the count, else 409; wrong 403"}},
 }
 
 func allModes(v string) map[string]string {

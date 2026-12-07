@@ -15,7 +15,9 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/keyfile"
 	"github.com/yarilomail/yarilo/v2/internal/storage/index/file"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/maildir"
+	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/mdbox"
 	"github.com/yarilomail/yarilo/v2/pkg/config"
+	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/locks/lockstest"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
@@ -26,8 +28,19 @@ type formsRig struct {
 	t      *testing.T
 	info   *mailbox.UserInfo
 	root   string // the store root, where the user key file lives
+	inbox  string // INBOX's key directory
+	driver string // maildir unless set
 	server *age.X25519Identity
 	store  *memKeyStore
+	locker locks.Locker
+}
+
+// backend is the rig's driver over layer l.
+func (f *formsRig) backend(l *mailcrypt.Layer) mailbox.MailboxBackend {
+	if f.driver == "mdbox" {
+		return mdbox.New(mdbox.WithCrypt(l), mdbox.WithLocker(f.locker))
+	}
+	return maildir.New(maildir.WithCrypt(l))
 }
 
 func (f *formsRig) layer(mode string, withServer bool) *mailcrypt.Layer {
@@ -45,15 +58,20 @@ func (f *formsRig) layer(mode string, withServer bool) *mailcrypt.Layer {
 // seals one message to her INBOX's folder key.
 func newFormsRig(t *testing.T, keyMode string) *formsRig {
 	t.Helper()
+	return newFormsRigOn(t, "maildir", keyMode)
+}
+
+func newFormsRigOn(t *testing.T, driver, keyMode string) *formsRig {
+	t.Helper()
 	server, _ := age.GenerateX25519Identity()
-	f := &formsRig{t: t, server: server}
+	f := &formsRig{t: t, server: server, driver: driver, locker: lockstest.Server(t)()}
 	if keyMode == "none" {
 		f.store = &memKeyStore{m: map[string]string{}}
 	}
 	resolver := &mailbox.Resolver{Root: t.TempDir(), HomeTemplate: "%d/%n"}
 	f.info, _ = resolver.UserInfo("alice@example.com", "")
 	l := f.layer(keyMode, true)
-	box := maildir.New(maildir.WithCrypt(l)).OpenUser(f.info)
+	box := f.backend(l).OpenUser(f.info)
 	if err := box.Init(); err != nil {
 		t.Fatal(err)
 	}
@@ -71,26 +89,35 @@ func newFormsRig(t *testing.T, keyMode string) *formsRig {
 	}
 	release()
 	f.root = box.(interface{ StoreRoot() string }).StoreRoot()
+	f.inbox = box.(interface{ CryptFolderDir(string) string }).CryptFolderDir("INBOX")
 	box.Close() //nolint:errcheck
-	saveInto(t, f.info, l, "Subject: before\r\n\r\nsealed before the form\r\n")
+	saveWith(t, f.backend(l), f.info, "Subject: before\r\n\r\nsealed before the form\r\n")
 	return f
 }
 
 // api is a backend API over the rig's mail, user_key: password.
 func (f *formsRig) api(withServer bool) func(map[string]any) (int, string) {
+	do := f.apiIn("password", withServer)
+	return func(body map[string]any) (int, string) { return do("/api/backend/crypt/user-key/password", body) }
+}
+
+// apiIn is a backend API over the rig's mail under user_key mode, posting
+// body, with the user, to a path.
+func (f *formsRig) apiIn(mode string, withServer bool) func(string, map[string]any) (int, string) {
+	l := f.layer(mode, withServer)
 	s := New(Options{
-		Mailbox: maildir.New(maildir.WithCrypt(f.layer("password", withServer))), Index: file.New(),
+		Mailbox: f.backend(l), Index: file.New(), Crypt: l,
 		Resolver: &mailbox.Resolver{Root: filepath.Dir(filepath.Dir(f.info.Home)), HomeTemplate: "%d/%n"},
-		Locker:   lockstest.Server(f.t)(),
+		Locker:   f.locker,
 		Namespaces: []config.NamespaceConfig{
 			{Type: "personal", Prefix: "", Separator: "/", List: "yes", Inbox: true},
 		},
 	})
 	ts := httptest.NewServer(s.Handler())
 	f.t.Cleanup(ts.Close)
-	return func(body map[string]any) (int, string) {
+	return func(path string, body map[string]any) (int, string) {
 		body["user"] = "alice@example.com"
-		code, out := doJSON(f.t, ts, http.MethodPost, "/api/backend/crypt/user-key/password", "", body)
+		code, out := doJSON(f.t, ts, http.MethodPost, path, "", body)
 		return code, string(out)
 	}
 }
@@ -99,7 +126,7 @@ func (f *formsRig) api(withServer bool) func(map[string]any) (int, string) {
 // the login password opens the key first.
 func (f *formsRig) reads(mode, password string) bool {
 	f.t.Helper()
-	b := maildir.New(maildir.WithCrypt(f.layer(mode, mode != "password"))).OpenUser(f.info)
+	b := f.backend(f.layer(mode, mode != "password")).OpenUser(f.info)
 	defer b.Close() //nolint:errcheck
 	if mode == "password" {
 		rel, err := b.(interface {
@@ -256,3 +283,5 @@ func TestProtectLeavesAnOldPasswordKey(t *testing.T) {
 		t.Fatalf("the active key after protect: %+v", a)
 	}
 }
+
+func (f *formsRig) inboxDir() string { return f.inbox }

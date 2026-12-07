@@ -151,3 +151,28 @@ func identityRecipient(id age.Identity) (string, bool) {
 	}
 	return "", false
 }
+
+// SealedTo reports whether body is an age file one of whose stanzas id
+// opens; only the header is read, and a plain or reference body is not.
+func SealedTo(body Body, id age.Identity) (bool, error) {
+	head := make([]byte, PrefixLen)
+	n, err := body.ReadAt(head, 0)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false, fmt.Errorf("mailcrypt/probe: %w", err)
+	}
+	if Classify(head[:n]) != Age {
+		return false, nil
+	}
+	hdr, err := age.ExtractHeader(io.NewSectionReader(body, 0, body.Size()))
+	if err != nil {
+		return false, fmt.Errorf("mailcrypt/probe: %w", err)
+	}
+	rec := &stanzaRecorder{}
+	_, _ = age.DecryptHeader(hdr, rec)
+	for _, st := range rec.stanzas {
+		if opensWithAny([]age.Identity{id}, []*age.Stanza{st}) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
