@@ -90,7 +90,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,target=/go/pkg/mod \
     go build -tags flatcurve -trimpath -o /out/fts-bench ./app/fts-bench
 
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS fts-bench
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS fts-bench
 # hadolint ignore=DL3018
 RUN apk upgrade --no-cache && apk add --no-cache xapian-core libstdc++
 COPY --from=fts-bench-builder /out/fts-bench /usr/local/bin/fts-bench
@@ -98,7 +98,7 @@ ENTRYPOINT ["/usr/local/bin/fts-bench"]
 
 # Named so CI can rebuild it without its layer cache: a cached apk upgrade
 # keeps the packages of its first build until the base digest moves.
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS runtime
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS runtime
 # tini is PID 1 (see ENTRYPOINT): the components that run external programs --
 # the director's flush hook, sieve pipe/filter/execute, the quota-warning
 # script -- leave orphaned grandchildren behind when one is killed, and Go
