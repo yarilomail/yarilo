@@ -161,19 +161,29 @@ func (l *Layer) EnsureUserKey(ref FolderRef) error {
 	return l.o.Ring.EnsureUserKey(ref)
 }
 
-// PasswordMode reports whether user keys open only with the login password.
+// PasswordMode reports whether user keys open only with the login password,
+// under keys: folder or, with folder keys to read, keys: global (§14.6).
 func (l *Layer) PasswordMode() bool {
-	return l.FolderKeys() && !l.keyless && l.o.Ring.o.UserKey == "password"
+	return l.readRing() != nil && l.o.Ring.o.UserKey == "password"
 }
 
 // UnlockUser opens ref's user key with the login password, for the session or
 // request that brought it to keep in its FolderRefs (MAILCRYPT §14.4). With
 // create, a user with no key gets one, and the caller holds the owner's
 // thread lock; without it such a user answers ErrNoUserKey. Outside password
-// mode it answers nil.
+// mode, and under keys: global for a user with no key, it answers nil.
 func (l *Layer) UnlockUser(ref FolderRef, password []byte, create bool) (age.Identity, error) {
 	if !l.PasswordMode() {
 		return nil, nil
+	}
+	if l.o.RingReadOnly {
+		// Under keys: global no user key is made: a user without one never
+		// had folder keys to read.
+		id, err := l.o.Ring.Unlock(ref, password, false)
+		if errors.Is(err, ErrNoUserKey) {
+			return nil, nil
+		}
+		return id, err
 	}
 	return l.o.Ring.Unlock(ref, password, create)
 }

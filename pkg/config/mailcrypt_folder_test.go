@@ -160,3 +160,22 @@ func TestTheKeyTypeDefaultsToHybrid(t *testing.T) {
 		t.Fatal("helm/values.yaml does not default key_type to hybrid")
 	}
 }
+
+// user_key: password and none keep their rules under keys: global, where the
+// folder keys a store already has are read with the user's key (MAILCRYPT
+// §14.6): the login pods pass the password, and none needs the dict.
+func TestUserKeyModesUnderKeysGlobal(t *testing.T) {
+	m := MailCryptConfig{Write: "age", Keys: "global", UserKey: "password"}
+	if !m.PasswordMode() {
+		t.Fatal("keys: global, user_key: password is not password mode")
+	}
+	cfg := &Config{Storage: StorageConfig{MailCrypt: m}}
+	if err := checkPasswordMode(cfg); err == nil || !strings.Contains(err.Error(), "internal_tls") {
+		t.Fatalf("password under global without internal TLS: %v", err)
+	}
+	m.UserKey = "none"
+	cfg.Storage.MailCrypt = m
+	if err := checkUserKeyStore(cfg); err == nil || !strings.Contains(err.Error(), "dicts.metadata") {
+		t.Fatalf("none under global without the dict: %v", err)
+	}
+}

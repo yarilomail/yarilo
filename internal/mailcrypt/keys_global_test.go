@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"filippo.io/age"
+
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/keyfile"
 )
 
 // Under keys: global the loader builds a read-only ring when the server's
@@ -38,8 +40,42 @@ func TestKeysGlobalLoadsAReadRing(t *testing.T) {
 	if l.FolderKeys() || !l.HasKey() || l.KeyRing() != nil {
 		t.Fatal("a read ring under global made the layer a folder-key layer")
 	}
+	// none and password read with the user's key: no server key needed.
+	for _, mode := range []string{"none", "password"} {
+		kk := k
+		kk.UserKey, kk.ServerPublicKey, kk.ServerPrivateKeys = mode, "", ""
+		kk.UserKeyStore = nilStore{}
+		if o, err := LoadKeys(kk); err != nil || o.Ring == nil || !o.RingReadOnly {
+			t.Fatalf("user_key: %s without a server key: ring %v read-only %v err %v", mode, o.Ring, o.RingReadOnly, err)
+		}
+	}
 	k.Keys = "folder"
 	if o, err = LoadKeys(k); err != nil || o.RingReadOnly || o.Ring == nil {
 		t.Fatalf("keys: folder: read-only %v err %v", o.RingReadOnly, err)
+	}
+}
+
+// nilStore is a METADATA dict with no user keys.
+type nilStore struct{}
+
+func (nilStore) Get(string) (string, bool, error) { return "", false, nil }
+func (nilStore) Set(string, string) error         { return nil }
+func (nilStore) Delete(string) error              { return nil }
+
+// Under keys: global a first login under user_key: password makes no user
+// key: the user never had folder keys to read (MAILCRYPT §14.6).
+func TestKeysGlobalLoginMakesNoUserKey(t *testing.T) {
+	root := t.TempDir()
+	ref := FolderRef{User: "u@x", Root: root, Dir: filepath.Join(root, "INBOX")}
+	l := New(Options{RingReadOnly: true, Ring: NewRing(RingOptions{KeyType: "x25519", UserKey: "password", PasswordDerivations: 1})})
+	if !l.PasswordMode() {
+		t.Fatal("a read ring under password is not password mode")
+	}
+	id, err := l.UnlockUser(ref, []byte("pw"), true)
+	if err != nil || id != nil {
+		t.Fatalf("first login under global: %v %v", id, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, keyfile.UserFile)); !os.IsNotExist(err) {
+		t.Fatalf("a login under global made a user key: %v", err)
 	}
 }
