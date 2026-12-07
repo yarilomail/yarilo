@@ -165,10 +165,11 @@ func (l *Layer) UnlockUser(ref FolderRef, password []byte, create bool) (age.Ide
 	return l.o.Ring.Unlock(ref, password, create)
 }
 
-// ChangeUserPassword re-wraps ref's user key from old to new under user_key:
-// password (Ring.ChangePassword); the caller holds the owner's thread lock.
+// ChangeUserPassword changes, clears or protects ref's user key by its own
+// protection, whatever user_key says (Ring.ChangePassword); the caller holds
+// the owner's thread lock.
 func (l *Layer) ChangeUserPassword(ref FolderRef, old, new []byte) error {
-	if !l.PasswordMode() {
+	if l.o.Ring == nil {
 		return ErrNoPasswordKey
 	}
 	return l.o.Ring.ChangePassword(ref, old, new)

@@ -57,6 +57,9 @@ type UserKeyStore interface {
 	Get(user string) (string, bool, error)
 	// Set stores it; the store's commit is awaited before it returns.
 	Set(user, identity string) error
+	// Delete removes it, once the key has moved to the user key file; none
+	// there is not an error.
+	Delete(user string) error
 }
 
 // RingOptions configure folder keys.
@@ -325,48 +328,22 @@ func (r *Ring) wrappedToOldUserKey(ref FolderRef, k *keyfile.FolderKey) (bool, e
 }
 
 // currentUserPublic is the public half of ref's active user key: the one the
-// session holds under password, else the user's keys as last read, the file
-// again only when its size or mtime moved, so a save reads no file it did not
-// read before.
+// session holds under password, else the user's keys as last read.
 func (r *Ring) currentUserPublic(ref FolderRef) (string, error) {
 	if ref.Key != nil && r.mode(ref) == "password" {
 		return keyfile.RecipientString(recipientOf(ref.Key)), nil
 	}
-	if r.mode(ref) == "none" {
-		u, err := r.readUsers(ref)
-		if err != nil || u == nil {
-			return "", err
-		}
-		return u.Active, nil
-	}
-	path := filepath.Join(ref.Root, keyfile.UserFile)
-	st, err := os.Stat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	r.mu.Lock()
-	e, ok := r.userFiles.get(ref.Root)
-	r.mu.Unlock()
-	if ok && e.mtime.Equal(st.ModTime()) && e.size == st.Size() {
-		return e.public, nil
-	}
-	u, err := keyfile.ReadUser(ref.Root)
+	u, err := r.readUsers(ref)
 	if err != nil || u == nil {
 		return "", err
 	}
-	r.mu.Lock()
-	r.userFiles.put(ref.Root, userFileEntry{mtime: st.ModTime(), size: st.Size(), public: u.Active})
-	r.mu.Unlock()
 	return u.Active, nil
 }
 
 type userFileEntry struct {
-	mtime  time.Time
-	size   int64
-	public string
+	mtime time.Time
+	size  int64
+	u     *keyfile.User
 }
 
 // EnsureUserKey makes the user's key when there is none; the caller holds the
@@ -467,7 +444,7 @@ func (r *Ring) Unlock(ref FolderRef, password []byte, create bool) (age.Identity
 	if r.o.UserKey != "password" {
 		return nil, fmt.Errorf("mailcrypt: user_key %q is not opened by a password", r.o.UserKey)
 	}
-	u, err := keyfile.ReadUser(ref.Root)
+	u, err := r.readUsers(ref)
 	if err != nil {
 		return nil, err
 	}
@@ -477,6 +454,16 @@ func (r *Ring) Unlock(ref FolderRef, password []byte, create bool) (age.Identity
 			return nil, ErrNoUserKey
 		}
 		return r.makeUserWithPassword(ref, password)
+	}
+	if a.Protection != "password" {
+		// A key not yet protected after a move to password, or cleared
+		// before a move back: it opens the way its entry names (§14.4), and
+		// without the server key it stays locked.
+		id, err := r.openKey(FolderRef{User: ref.User, Root: ref.Root}, a, nil)
+		if errors.Is(err, ErrServerKeyMissing) {
+			return nil, ErrUserKeyLocked
+		}
+		return id, err
 	}
 	r.mu.Lock()
 	e, ok := r.unlocked.get(ref.Root)
@@ -529,43 +516,101 @@ func (r *Ring) makeUserWithPassword(ref FolderRef, password []byte) (age.Identit
 // It is the store's sentinel, so a store that keeps no keys answers the same.
 var ErrNoPasswordKey = mailbox.ErrNoPasswordKey
 
-// ChangePassword re-wraps ref's password keys from the old login password to
-// the new one, as the reference's password command does: the keys stay, so
-// every folder key and every body keep opening. The active key must open with
-// old; an older key that opens with it is re-wrapped too, one that does not
-// (a reset's) is left as it is. The caller holds the owner's thread lock, so
-// the file is read again here, under it; it is written aside, fsynced and
-// renamed, and after a failure it still opens with the old password.
-// keyfile.ErrWrongPassword is an old password that does not open the active
-// key; ErrNoPasswordKey a user whose active key is not wrapped by a password.
+// ErrAlreadyPassword is a protect for a user whose active key is already
+// wrapped by a password.
+var ErrAlreadyPassword = errors.New("mailcrypt: the user's key is already wrapped by a password")
+
+// ChangePassword changes how ref's user keys are protected, in three forms
+// (MAILCRYPT §14.8), each by the keys' own protection whatever user_key
+// says (§14.4):
+//   - change, old and new: password keys re-wrapped from the old login
+//     password to the new one, as the reference's password command does;
+//   - clear, old only: password keys rewritten wrapped to the server key, or
+//     into the METADATA dict when no server key is mounted and the dict is
+//     there; else ErrServerKeyMissing;
+//   - protect, new only: server and none keys opened the old way and
+//     rewritten wrapped with the new password; a none key's dict entry goes
+//     after the file is renamed.
+//
+// The keys stay, so every folder key and every body keep opening. The active
+// key must open with old; an older key that does not (a reset's) is left as
+// it is. The caller holds the owner's thread lock, so the keys are read again
+// here, under it; the file is written aside, fsynced and renamed, and after a
+// failure the keys still open as before. keyfile.ErrWrongPassword is an old
+// password that does not open the active key; ErrNoPasswordKey a change or a
+// clear for a user whose active key is not wrapped by a password;
+// ErrAlreadyPassword a protect for one whose is.
 func (r *Ring) ChangePassword(ref FolderRef, old, new []byte) error {
-	if r.o.UserKey != "password" {
-		return ErrNoPasswordKey
+	if len(old) == 0 && len(new) == 0 {
+		return errors.New("mailcrypt: a password change names the old password, the new one, or both")
 	}
-	u, err := keyfile.ReadUser(ref.Root)
+	u, err := r.readUsers(ref)
 	if err != nil {
 		return err
+	}
+	if len(old) == 0 {
+		return r.protect(ref, u, new)
 	}
 	a := u.ActiveKey()
 	if a == nil || a.Protection != "password" {
 		return ErrNoPasswordKey
 	}
-	r.derive <- struct{}{}
-	defer func() { <-r.derive }()
+	if len(new) == 0 && r.o.ServerRecipient == nil && r.o.Store == nil {
+		return ErrServerKeyMissing
+	}
 	var active age.Identity
 	for i := range u.Keys {
 		k := &u.Keys[i]
 		if k.Protection != "password" {
 			continue
 		}
+		r.derive <- struct{}{}
 		id, err := k.IdentityWithPassword(old)
+		<-r.derive
 		if errors.Is(err, keyfile.ErrWrongPassword) && k.Public != u.Active {
 			continue
 		}
 		if err != nil {
 			return err
 		}
-		if k.Private, err = keyfile.WrapIdentityWithPassword(id, new); err != nil {
+		if err := r.rewrapUserKey(k, id, new); err != nil {
+			return err
+		}
+		if k.Public == u.Active {
+			active = id
+		}
+	}
+	if err := r.writeUsers(ref, u); err != nil {
+		return err
+	}
+	r.forget(ref)
+	if len(new) > 0 {
+		r.remember(ref, active, new)
+	}
+	return nil
+}
+
+// protect is ChangePassword's protect form.
+func (r *Ring) protect(ref FolderRef, u *keyfile.User, password []byte) error {
+	a := u.ActiveKey()
+	if a == nil {
+		return ErrNoUserKey
+	}
+	if a.Protection == "password" {
+		return ErrAlreadyPassword
+	}
+	fromDict := a.Protection == "none"
+	var active age.Identity
+	for i := range u.Keys {
+		k := &u.Keys[i]
+		if k.Protection == "password" {
+			continue
+		}
+		id, err := r.openKey(FolderRef{User: ref.User, Root: ref.Root}, k, nil)
+		if err != nil {
+			return err
+		}
+		if err := r.rewrapUserKey(k, id, password); err != nil {
 			return err
 		}
 		if k.Public == u.Active {
@@ -575,8 +620,37 @@ func (r *Ring) ChangePassword(ref FolderRef, old, new []byte) error {
 	if err := keyfile.WriteUser(ref.Root, u); err != nil {
 		return err
 	}
-	r.remember(ref, active, new)
+	if fromDict && r.o.Store != nil {
+		if err := r.o.Store.Delete(ref.User); err != nil {
+			return err
+		}
+	}
+	r.forget(ref)
+	r.remember(ref, active, password)
 	return nil
+}
+
+// rewrapUserKey rewrites k's private half for id: with password when one is
+// given, else to the server key, else unwrapped for the METADATA dict.
+func (r *Ring) rewrapUserKey(k *keyfile.UserKey, id age.Identity, password []byte) error {
+	var err error
+	switch {
+	case len(password) > 0:
+		r.derive <- struct{}{}
+		k.Private, err = keyfile.WrapIdentityWithPassword(id, password)
+		<-r.derive
+		k.Protection = "password"
+	case r.o.ServerRecipient != nil:
+		k.Private, err = keyfile.WrapIdentity(id, r.o.ServerRecipient)
+		k.Protection = "server"
+	default:
+		text, ok := id.(fmt.Stringer)
+		if !ok {
+			return fmt.Errorf("mailcrypt: user key %T has no text form", id)
+		}
+		k.Private, k.Protection = text.String(), "none"
+	}
+	return err
 }
 
 // accessorIdentities are the folder's keys as the accessor's copies open

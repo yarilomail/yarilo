@@ -43,6 +43,13 @@ func (k *memKeys) Set(user, id string) error {
 	return nil
 }
 
+func (k *memKeys) Delete(user string) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	delete(k.m, user)
+	return nil
+}
+
 // shareRig is one driver under one user_key mode: the users' homes, their
 // keys under password, and a ring whose first keys learn their readers from
 // the ACL files, as every process's does.

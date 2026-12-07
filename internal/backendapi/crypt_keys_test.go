@@ -39,6 +39,13 @@ func (k *memKeyStore) Set(user, id string) error {
 	return nil
 }
 
+func (k *memKeyStore) Delete(user string) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	delete(k.m, user)
+	return nil
+}
+
 // keyRig is a backend API under keys: folder with one user_key setting, over
 // a mail root its users' keys were made in under keyMode (the same, or
 // another for a key made before a mode change).

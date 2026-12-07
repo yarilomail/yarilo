@@ -3,20 +3,42 @@ package mailcrypt
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 
 	"filippo.io/age"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/keyfile"
 )
 
-// readUsers is every key of ref's user: the user key file, or under none the
-// METADATA dict's entry; nil when the user has none.
+// readUsers is every key of ref's user: the user key file when there is one,
+// whatever user_key says, else the METADATA dict's entry, where none keys
+// live; nil when the user has none. A key is read by the protection its entry
+// names (§14.4). The file is read again only when its size or mtime moved, so
+// a save or a delivery reads no file it did not read before.
 func (r *Ring) readUsers(ref FolderRef) (*keyfile.User, error) {
-	if r.mode(ref) != "none" {
-		return keyfile.ReadUser(ref.Root)
+	st, err := os.Stat(filepath.Join(ref.Root, keyfile.UserFile))
+	switch {
+	case err == nil:
+		r.mu.Lock()
+		e, ok := r.userFiles.get(ref.Root)
+		r.mu.Unlock()
+		if ok && e.mtime.Equal(st.ModTime()) && e.size == st.Size() {
+			return e.u.Clone(), nil
+		}
+		u, err := keyfile.ReadUser(ref.Root)
+		if err != nil || u == nil {
+			return u, err
+		}
+		r.mu.Lock()
+		r.userFiles.put(ref.Root, userFileEntry{mtime: st.ModTime(), size: st.Size(), u: u.Clone()})
+		r.mu.Unlock()
+		return u, nil
+	case !errors.Is(err, os.ErrNotExist):
+		return nil, err
 	}
 	if r.o.Store == nil {
-		return nil, errors.New("mailcrypt: user_key none without a METADATA dict")
+		return nil, nil
 	}
 	text, ok, err := r.o.Store.Get(ref.User)
 	if err != nil || !ok {
@@ -25,10 +47,11 @@ func (r *Ring) readUsers(ref FolderRef) (*keyfile.User, error) {
 	return keyfile.ParseUser(text)
 }
 
-// writeUsers keeps u where ref's mode says; under none the dict's own commit
-// is awaited.
+// writeUsers keeps u where its active key's protection says: a none key in
+// the METADATA dict, whose commit is awaited, and never on the mail volume, so
+// the user key file then goes; any other in the user key file.
 func (r *Ring) writeUsers(ref FolderRef, u *keyfile.User) error {
-	if r.mode(ref) != "none" {
+	if a := u.ActiveKey(); a == nil || a.Protection != "none" {
 		return keyfile.WriteUser(ref.Root, u)
 	}
 	if r.o.Store == nil {
@@ -38,7 +61,10 @@ func (r *Ring) writeUsers(ref FolderRef, u *keyfile.User) error {
 	if err != nil {
 		return err
 	}
-	return r.o.Store.Set(ref.User, text)
+	if err := r.o.Store.Set(ref.User, text); err != nil {
+		return err
+	}
+	return keyfile.RemoveUser(ref.Root)
 }
 
 // addUserKey makes a new key for ref's user, wrapped as ref's mode says (with
@@ -123,13 +149,8 @@ func (r *Ring) openKey(ref FolderRef, k *keyfile.UserKey, password []byte) (age.
 // Under password only the session's key opens: another answers
 // ErrUserKeyLocked, never one another session left in this process (§14.4).
 func (r *Ring) userIdentityFor(ref FolderRef, pub string) (age.Identity, error) {
-	if r.mode(ref) == "password" {
-		if ref.Key != nil && (pub == "" || keyfile.RecipientString(recipientOf(ref.Key)) == pub) {
-			return ref.Key, nil
-		}
-		if pub == "" || ref.Key != nil {
-			return nil, ErrUserKeyLocked
-		}
+	if ref.Key != nil && (pub == "" || keyfile.RecipientString(recipientOf(ref.Key)) == pub) {
+		return ref.Key, nil
 	}
 	cacheKey := ref.Root + "\x00" + pub
 	r.mu.Lock()
@@ -160,10 +181,12 @@ func (r *Ring) userIdentityFor(ref FolderRef, pub string) (age.Identity, error) 
 		}
 		return nil, fmt.Errorf("mailcrypt: %s has no user key %s", ref.User, pub)
 	}
-	id, err = r.openKey(ref, k, nil)
-	if errors.Is(err, ErrUserKeyLocked) {
-		return nil, err
+	if k.Protection == "password" {
+		// Only the session's own key opens a password key, never one another
+		// session left in this process (§14.4).
+		return nil, ErrUserKeyLocked
 	}
+	id, err = r.openKey(ref, k, nil)
 	if err != nil {
 		metricKeyUnwrap.WithLabelValues("user", "failed").Inc()
 		return nil, err

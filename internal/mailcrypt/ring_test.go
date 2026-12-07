@@ -37,6 +37,13 @@ func (s *memStore) Set(user, id string) error {
 	return nil
 }
 
+func (s *memStore) Delete(user string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.m, user)
+	return nil
+}
+
 func sealOpen(t *testing.T, l *Layer, body string) []byte {
 	t.Helper()
 	var buf bytes.Buffer

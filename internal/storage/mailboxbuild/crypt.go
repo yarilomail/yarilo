@@ -131,3 +131,26 @@ func (m metadataUserKeys) Set(user, identity string) error {
 	}
 	return d.Wait(ctx)
 }
+
+// Delete removes the user's entry once a protect has moved the key to the
+// user key file; it commits before it returns.
+func (m metadataUserKeys) Delete(user string) error {
+	d, err := m.dict()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	tx, err := d.Begin(ctx, &dict.OpSettings{Username: user, HideLogValues: true})
+	if err != nil {
+		return err
+	}
+	if err := tx.Unset(userKeyEntry); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	if res, err := tx.Commit(); err != nil || res != dict.CommitOK {
+		return fmt.Errorf("storage.mail_crypt: user key delete: %v %v", res, err)
+	}
+	return d.Wait(ctx)
+}

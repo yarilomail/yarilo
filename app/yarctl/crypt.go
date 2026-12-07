@@ -84,13 +84,19 @@ Commands:
         sealed to, public keys no private key opens, reference key
         fingerprints. Never a private key.
 
-  user-key password <user>
-        Under user_key: password, re-wrap the user's key from the old
-        login password to the new one, as a password change must: reads
-        the old password, then the new one, a line each, from stdin, never
-        from the command line. Run it when the password changes, before or
-        with the change in the passdb; a change made any other way locks
-        reading until this runs with the old password.
+  user-key password <user> [--clear|--protect]
+        Re-wrap a password-protected user key from the old login password
+        to the new one, as a password change must: reads the old password,
+        then the new one, a line each, from stdin, never from the command
+        line. Run it when the password changes, before or with the change
+        in the passdb; a change made any other way locks reading until this
+        runs with the old password.
+        --clear reads the old password only and rewrites the key to the
+        server key (or into the METADATA dict when no server key is
+        mounted): a user leaving user_key: password.
+        --protect reads the new password only and rewrites a server or
+        none key wrapped with it: a user entering user_key: password.
+        The keys stay, so all mail keeps opening.
 
   user-key generate <user> [--rewrap-folders] [--password-stdin]
         Add a new user key and make it active; every old key stays, so mail
@@ -425,12 +431,29 @@ func dispatchCryptUserKey(args []string) error {
 	}
 }
 
-// cryptUserKeyPassword sends POST /crypt/user-key/password with the old and
-// the new password read from in, one line each: a password never travels as
-// an argument, where the process list and the shell history would keep it.
+// cryptUserKeyPassword sends POST /crypt/user-key/password with the
+// passwords read from in, one line each: a password never travels as an
+// argument, where the process list and the shell history would keep it.
+// Without a flag it reads the old and the new password; --clear the old one,
+// --protect the new one (MAILCRYPT §14.8).
 func cryptUserKeyPassword(args []string, in io.Reader) error {
-	if len(args) != 1 || strings.HasPrefix(args[0], "-") {
-		return errors.New("usage: yarctl backend crypt user-key password <user> (the old and the new password on stdin, a line each)")
+	usage := errors.New("usage: yarctl backend crypt user-key password <user> [--clear|--protect] (the passwords on stdin, a line each: old and new; --clear the old; --protect the new)")
+	var user, form string
+	for _, a := range args {
+		switch {
+		case a == "--clear" || a == "--protect":
+			if form != "" {
+				return usage
+			}
+			form = a
+		case strings.HasPrefix(a, "-") || user != "":
+			return usage
+		default:
+			user = a
+		}
+	}
+	if user == "" {
+		return usage
 	}
 	rd := bufio.NewReader(in)
 	readLine := func(what string) (string, error) {
@@ -444,19 +467,32 @@ func cryptUserKeyPassword(args []string, in io.Reader) error {
 		}
 		return line, nil
 	}
-	old, err := readLine("old")
-	if err != nil {
+	body := map[string]any{"user": user}
+	done := "the user key now opens with the new password"
+	if form != "--protect" {
+		old, err := readLine("old")
+		if err != nil {
+			return err
+		}
+		body["old"] = old
+	}
+	switch form {
+	case "--clear":
+		body["clear"] = true
+		done = "the user key is no longer wrapped by a password"
+	default:
+		new, err := readLine("new")
+		if err != nil {
+			return err
+		}
+		body["new"] = new
+		if form == "--protect" {
+			done = "the user key is now wrapped by the password"
+		}
+	}
+	if _, err := backendAPIPost("/api/backend/crypt/user-key/password", body); err != nil {
 		return err
 	}
-	new, err := readLine("new")
-	if err != nil {
-		return err
-	}
-	data, err := backendAPIPost("/api/backend/crypt/user-key/password", map[string]any{"user": args[0], "old": old, "new": new})
-	if err != nil {
-		return err
-	}
-	_ = data
-	fmt.Printf("%s: the user key now opens with the new password\n", args[0])
+	fmt.Printf("%s: %s\n", user, done)
 	return nil
 }

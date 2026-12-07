@@ -41,6 +41,13 @@ func (s *memKeyStore) Set(u, id string) error {
 	return nil
 }
 
+func (s *memKeyStore) Delete(u string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.m, u)
+	return nil
+}
+
 // Under folder keys an upload is sealed to the user's key, made at the first
 // upload; importing it into a folder re-wraps the header to the folder's key,
 // so the message opens with that key alone and carries no stanza for the

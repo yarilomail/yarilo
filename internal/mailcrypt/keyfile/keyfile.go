@@ -138,6 +138,16 @@ func (u *User) Key(pub string) *UserKey {
 	return nil
 }
 
+// Clone is a copy a caller may change.
+func (u *User) Clone() *User {
+	if u == nil {
+		return nil
+	}
+	c := *u
+	c.Keys = append([]UserKey(nil), u.Keys...)
+	return &c
+}
+
 // Add makes k the active key, keeping every other.
 func (u *User) Add(k UserKey) {
 	u.Keys = append(u.Keys, k)
@@ -425,6 +435,16 @@ func recipientOfIdentity(id age.Identity) age.Recipient {
 func WriteFolder(dir string, f *Folder) error {
 	f.Version = 1
 	return writeJSON(dir, FolderFile, f)
+}
+
+// RemoveUser removes root's UserFile, when the keys move to the METADATA
+// dict; none there is not an error.
+func RemoveUser(root string) error {
+	err := os.Remove(filepath.Join(root, UserFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 // WriteUser replaces root's UserFile durably.

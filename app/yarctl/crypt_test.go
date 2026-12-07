@@ -317,7 +317,7 @@ func TestCryptAllCountsAnAccountWithoutAHomeApart(t *testing.T) {
 // never an argument, and a missing line is refused before anything is sent
 // (MAILCRYPT §14.8).
 func TestUserKeyPasswordReadsStdin(t *testing.T) {
-	var got map[string]string
+	var got map[string]any
 	calls := 0
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
@@ -346,5 +346,27 @@ func TestUserKeyPasswordReadsStdin(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("%d requests, want the one with both passwords", calls)
+	}
+
+	// --clear sends the old password alone, --protect the new one alone.
+	got = nil
+	if err := cryptUserKeyPassword([]string{"u@x", "--clear"}, strings.NewReader("old pw\nnot read\n")); err != nil {
+		t.Fatal(err)
+	}
+	if got["old"] != "old pw" || got["clear"] != true || got["new"] != nil {
+		t.Fatalf("--clear carried %v", got)
+	}
+	got = nil
+	if err := cryptUserKeyPassword([]string{"--protect", "u@x"}, strings.NewReader("new pw\n")); err != nil {
+		t.Fatal(err)
+	}
+	if got["new"] != "new pw" || got["old"] != nil || got["clear"] != nil {
+		t.Fatalf("--protect carried %v", got)
+	}
+	if err := cryptUserKeyPassword([]string{"u@x", "--clear", "--protect"}, strings.NewReader("a\nb\n")); err == nil {
+		t.Fatal("both forms at once were accepted")
+	}
+	if calls != 3 {
+		t.Fatalf("%d requests, want three", calls)
 	}
 }
