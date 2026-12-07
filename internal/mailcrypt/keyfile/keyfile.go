@@ -183,16 +183,17 @@ func (k *FolderKey) Identity(user age.Identity) (age.Identity, error) {
 	return unwrapIdentity(k.Private, user)
 }
 
-// NewIdentity makes a key of keyType, the identity and its recipient string.
+// NewIdentity makes a key of keyType, the identity and its recipient string;
+// "" is Hybrid, the default.
 func NewIdentity(keyType string) (age.Identity, string, error) {
 	switch keyType {
-	case X25519, "":
+	case X25519:
 		id, err := age.GenerateX25519Identity()
 		if err != nil {
 			return nil, "", err
 		}
 		return id, id.Recipient().String(), nil
-	case Hybrid:
+	case Hybrid, "":
 		id, err := age.GenerateHybridIdentity()
 		if err != nil {
 			return nil, "", err

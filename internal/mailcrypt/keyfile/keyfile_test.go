@@ -122,3 +122,17 @@ func TestALeftoverTempFileGoesAtTheNextRewrite(t *testing.T) {
 		}
 	}
 }
+
+// The default key type is hybrid (owner, 2026-12-07): an unset key_type
+// makes a post-quantum key; x25519 is made only when named.
+func TestTheDefaultKeyTypeIsHybrid(t *testing.T) {
+	for kt, want := range map[string]string{"": "age1pq1", Hybrid: "age1pq1", X25519: "age1"} {
+		_, pub, err := NewIdentity(kt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(pub, want) || (want == "age1" && strings.HasPrefix(pub, "age1pq1")) {
+			t.Fatalf("key type %q made %s, want a %s key", kt, pub, want)
+		}
+	}
+}

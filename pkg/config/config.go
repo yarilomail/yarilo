@@ -2817,7 +2817,8 @@ type MailCryptConfig struct {
 	// Keys is global (every body sealed to PublicKey) or folder (each folder
 	// seals to its own key, MAILCRYPT §14.1).
 	Keys string `koanf:"keys"`
-	// KeyType is the type of the folder and user keys made: x25519 or hybrid.
+	// KeyType is the type of the folder and user keys made: hybrid (the
+	// default, post-quantum) or x25519.
 	KeyType string `koanf:"key_type"`
 	// UserKey says what protects a user's key, which wraps their folder keys:
 	// server (ServerPublicKey wraps it), none (kept in the METADATA dict, off
@@ -2990,7 +2991,7 @@ func Defaults() *Config {
 				PrivateKeys:         "/etc/yarilo/mail-crypt/private",
 				ReferenceCacheSize:  "256M",
 				Keys:                "global",
-				KeyType:             "x25519",
+				KeyType:             "hybrid",
 				UserKey:             "server",
 				ServerPublicKey:     "/etc/yarilo/mail-crypt-server/public",
 				ServerPrivateKeys:   "/etc/yarilo/mail-crypt-server/private",

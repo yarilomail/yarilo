@@ -3,6 +3,8 @@ package config
 import (
 	"bytes"
 	"log/slog"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -141,5 +143,20 @@ func TestAPublicNamespaceIsFoundAtLoad(t *testing.T) {
 	}
 	if cfg.Storage.MailCrypt.PublicNamespace != "Public/" {
 		t.Fatalf("public namespace %q", cfg.Storage.MailCrypt.PublicNamespace)
+	}
+}
+
+// key_type defaults to hybrid in Defaults() and in the chart's values
+// (owner, 2026-12-07); TestFolderKeysAreCheckedAtLoad keeps x25519 valid.
+func TestTheKeyTypeDefaultsToHybrid(t *testing.T) {
+	if got := Defaults().Storage.MailCrypt.KeyType; got != "hybrid" {
+		t.Fatalf("Defaults() key_type %q, want hybrid", got)
+	}
+	values, err := os.ReadFile("../../helm/values.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^    key_type: hybrid$`).Match(values) {
+		t.Fatal("helm/values.yaml does not default key_type to hybrid")
 	}
 }

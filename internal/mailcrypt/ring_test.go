@@ -67,14 +67,17 @@ func openView(l *Layer, sealed []byte) (string, error) {
 // another folder's view does not open it; mail sealed to the global key before
 // the move still opens; a folder without a key refuses to seal rather than
 // write plaintext; the key and the user key are on disk before the first seal
-// (§14.1–§14.3). Both user key protections.
+// (§14.1–§14.3). Both user key protections, both key types.
 func TestFolderViews(t *testing.T) {
-	for _, mode := range []string{"server", "none"} {
-		t.Run(mode, func(t *testing.T) {
+	for _, c := range []struct{ mode, keyType string }{
+		{"server", keyfile.Hybrid}, {"none", keyfile.Hybrid}, {"server", keyfile.X25519}, {"none", keyfile.X25519},
+	} {
+		mode := c.mode
+		t.Run(mode+"/"+c.keyType, func(t *testing.T) {
 			server, _ := age.GenerateX25519Identity()
 			global, _ := age.GenerateX25519Identity()
 			store := &memStore{m: map[string]string{}}
-			ring := NewRing(RingOptions{KeyType: keyfile.X25519, UserKey: mode,
+			ring := NewRing(RingOptions{KeyType: c.keyType, UserKey: mode,
 				ServerRecipient: server.Recipient(), ServerIdentities: []age.Identity{server}, Store: store})
 			base := New(Options{Identities: []age.Identity{global}, Ring: ring})
 
@@ -109,6 +112,9 @@ func TestFolderViews(t *testing.T) {
 			if f == nil || len(f.Keys) != 1 {
 				t.Fatalf("inbox keys %+v, want one", f)
 			}
+			if pq := strings.HasPrefix(f.Keys[0].Public, "age1pq1"); pq != (c.keyType == keyfile.Hybrid) {
+				t.Fatalf("a %s ring made folder key %s", c.keyType, f.Keys[0].Public)
+			}
 			_, userFileErr := os.Stat(filepath.Join(root, keyfile.UserFile))
 			switch mode {
 			case "server":
@@ -141,7 +147,7 @@ func TestFolderViews(t *testing.T) {
 
 			// A fresh ring, as after a restart, reads the same keys from disk
 			// and the store.
-			ring2 := NewRing(RingOptions{KeyType: keyfile.X25519, UserKey: mode,
+			ring2 := NewRing(RingOptions{KeyType: c.keyType, UserKey: mode,
 				ServerRecipient: server.Recipient(), ServerIdentities: []age.Identity{server}, Store: store})
 			v2, _ := New(Options{Ring: ring2}).For(inbox)
 			if got, err := openView(v2, sealed); err != nil || got != "hello" {
