@@ -275,9 +275,6 @@ dict_ops() {
   printf '%s\n' "$page" | grep "^yarilo_dict_operations_total{" || true
 }
 
-# backend_counters prints the per-run counters of the imap container, summed
-# over the backends: with two pods serving one load, a per-pod number answers
-# only which pod the director picked (#1875).
 # The AUTH histogram summed over every auth pod: the service balances the
 # logins across its replicas, so one pod's series is a share, and a replica
 # that took no AUTH has no such series at all.
@@ -293,6 +290,9 @@ auth_hist() {
     END { for (k in v) printf "%s %.17g\n", k, v[k] }' | sort
 }
 
+# backend_counters prints the per-run counters of the imap container, summed
+# over the backends: with two pods serving one load, a per-pod number answers
+# only which pod the director picked (#1875).
 backend_counters() {
   local pods pod page deadline total=""
   deadline=$(( $(date +%s) + 60 ))
