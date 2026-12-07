@@ -13,6 +13,7 @@ import (
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/internal/storage/index/file"
+	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/mdbox"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
@@ -227,4 +228,135 @@ func (f *formsRig) unreferenced(l *mailcrypt.Layer) map[uint32]bool {
 		f.t.Fatal(err)
 	}
 	return out
+}
+
+// A split stopped as a crash would, then the run again (MAILCRYPT §14.9).
+// Window 1, after the new record and before the repoint: the resume gives
+// the new record's reference back, so it is purged with the old one. Window
+// 2, after the repoint and before the old record's unreference: the resume
+// leaves the old record's count alone and reports one. Every folder reads
+// after the stop and after the second run.
+func TestMdboxSplitStoppedAndResumed(t *testing.T) {
+	for _, c := range []struct {
+		stage        string
+		unreferenced int
+		left         int
+	}{
+		{"placing", 2, 0},
+		{"repointed", 0, 1},
+	} {
+		t.Run(c.stage, func(t *testing.T) {
+			f := newFormsRigOn(t, "mdbox", "server")
+			g, _ := age.GenerateX25519Identity()
+			plain := mailcrypt.New(mailcrypt.Options{Recipients: []age.Recipient{g.Recipient()}})
+			saveWith(t, f.backend(plain), f.info, "Subject: shared\r\n\r\ncopied into three folders\r\n")
+			shared := f.metas("INBOX")[1]
+			f.copyShared(plain, shared, "A")
+			f.copyShared(plain, shared, "B")
+			folder := f.folderLayer(g)
+			ts := f.serverOver(folder)
+
+			stopped := false
+			mdbox.TestSplitCrash = func(stage string) bool {
+				if stage != c.stage || stopped {
+					return false
+				}
+				stopped = true
+				req, _ := http.NewRequestWithContext(context.Background(), http.MethodDelete,
+					ts.URL+"/api/backend/crypt/job?user=alice@example.com&kind=reencrypt", nil)
+				if resp, err := http.DefaultClient.Do(req); err == nil {
+					resp.Body.Close() //nolint:errcheck
+				}
+				return true
+			}
+			t.Cleanup(func() { mdbox.TestSplitCrash = nil })
+			if code, out := doJSON(t, ts, http.MethodPost, "/api/backend/crypt/reencrypt", "", map[string]any{"user": "alice@example.com", "to": "age"}); code != http.StatusAccepted {
+				t.Fatalf("reencrypt: %d %s", code, out)
+			}
+			if v := waitCryptJob(t, ts.URL, "alice@example.com"); !stopped || v.State != "cancelled" {
+				t.Fatalf("the stopped run: stopped %v %+v", stopped, v)
+			}
+			f.allRead(folder, "after the stop")
+
+			v := f.reencrypt(folder)
+			if v.Failed != 0 || v.RefcountLeft != c.left {
+				t.Fatalf("the second run: %+v", v)
+			}
+			f.allRead(f.layer("server", true), "after the second run, without the global key")
+			un := f.unreferenced(folder)
+			if len(un) != c.unreferenced {
+				t.Fatalf("records with no reference after the second run: %v, want %d", un, c.unreferenced)
+			}
+			if c.stage == "repointed" && un[shared.MapUID] {
+				t.Fatal("the resume took the old record's reference a second time")
+			}
+			if code, out := f.apiOver(folder)("/api/backend/mdbox/purge", map[string]any{}); code != http.StatusOK {
+				t.Fatalf("purge: %d %s", code, out)
+			}
+			if un := f.unreferenced(folder); len(un) != 0 {
+				t.Fatalf("after purge: %v", un)
+			}
+			f.allRead(f.layer("server", true), "after purge")
+		})
+	}
+}
+
+// allRead fails unless the shared message reads in INBOX, A and B through l.
+func (f *formsRig) allRead(l *mailcrypt.Layer, when string) {
+	f.t.Helper()
+	for _, name := range []string{"INBOX", "A", "B"} {
+		ms := f.metas(name)
+		if text := f.folderTextUID(l, name, ms[len(ms)-1]); !strings.Contains(text, "copied into three folders") {
+			f.t.Fatalf("%s %s: %q", name, when, text)
+		}
+	}
+}
+
+// A session that opened a folder before the split keeps the record numbers it
+// read then: its FETCH after the split, after purge, and with the global key
+// gone from the ring still reads the message (MAILCRYPT §14.9).
+func TestSessionReadsAcrossASplit(t *testing.T) {
+	for _, globalGone := range []bool{false, true} {
+		t.Run(map[bool]string{false: "with the global key", true: "without the global key"}[globalGone], func(t *testing.T) {
+			f := newFormsRigOn(t, "mdbox", "server")
+			g, _ := age.GenerateX25519Identity()
+			plain := mailcrypt.New(mailcrypt.Options{Recipients: []age.Recipient{g.Recipient()}})
+			saveWith(t, f.backend(plain), f.info, "Subject: shared\r\n\r\ncopied into three folders\r\n")
+			shared := f.metas("INBOX")[1]
+			f.copyShared(plain, shared, "A")
+			folder := f.folderLayer(g)
+			sessionLayer := folder
+			if globalGone {
+				sessionLayer = f.layer("server", true)
+			}
+			// The session: one box and index handle, and the record it listed.
+			b := f.backend(sessionLayer).OpenUser(f.info)
+			defer b.Close() //nolint:errcheck
+			idx := file.New().OpenUser(f.info)
+			defer idx.Close() //nolint:errcheck
+			sess := mailboxbaseOpen(b, idx)
+			held := f.metas("A")[0]
+
+			read := func(when string) {
+				t.Helper()
+				rc, err := sess.OpenMessage("A", held)
+				if err != nil {
+					t.Fatalf("the session's FETCH %s: %v", when, err)
+				}
+				got, _ := io.ReadAll(rc)
+				rc.Close() //nolint:errcheck
+				if !strings.Contains(string(got), "copied into three folders") {
+					t.Fatalf("the session read %s: %q", when, got)
+				}
+			}
+			if v := f.reencrypt(folder); v.Failed != 0 {
+				t.Fatalf("run: %+v", v)
+			}
+			read("after the split, before purge")
+			if code, out := f.apiOver(folder)("/api/backend/mdbox/purge", map[string]any{}); code != http.StatusOK {
+				t.Fatalf("purge: %d %s", code, out)
+			}
+			read("after purge")
+		})
+	}
 }

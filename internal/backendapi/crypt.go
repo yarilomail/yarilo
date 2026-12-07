@@ -115,6 +115,9 @@ type cryptJob struct {
 	// folder that no longer exists: left as they are (MAILCRYPT §14.9).
 	LeftNoFolder int
 	leftKeys     map[uint32]bool
+	// RefcountLeft are mdbox records a split stopped after its repoint left
+	// with a count only a storage rebuild corrects (MAILCRYPT §14.9).
+	RefcountLeft int
 
 	cancel context.CancelFunc
 	done   chan struct{} // closed when the job ends
@@ -144,7 +147,7 @@ func (j *cryptJob) snapshot() map[string]any {
 		"no_key": j.NoKey, "failed": j.Failed,
 		"folders_failed": j.FoldersFailed,
 		"synced":         j.Synced, "losing": append([]cryptShareLoss{}, j.Losing...),
-		"left_no_folder": j.LeftNoFolder,
+		"left_no_folder": j.LeftNoFolder, "refcount_left": j.RefcountLeft,
 	}
 }
 
@@ -426,6 +429,11 @@ func (s *Server) walkCryptNamespace(ctx context.Context, job *cryptJob, req cryp
 		}
 		if sw != nil && s.opts.Crypt.FolderKeys() && sp == nil {
 			return fmt.Errorf("crypt: %s stores share records between folders and this one splits none", driver)
+		}
+	}
+	if sp != nil {
+		if err := s.resumeSplit(ctx, job, req, sp, bundle); err != nil {
+			return fmt.Errorf("crypt: %s: resume a stopped split: %w", ns, err)
 		}
 	}
 	layer := s.opts.Crypt.WithoutCache()

@@ -20,6 +20,41 @@ import (
 // a folder's reference gets a record of its own (MAILCRYPT §14.9).
 type recordSplitter interface {
 	SplitRecord(folder string, m *mailbox.MessageMeta, body []byte, repoint func(storageKey uint32) error) error
+	PendingSplit() (folder string, ok bool, err error)
+	ResumeSplit(current func(folder string, uid uint32) (uint32, bool, error)) (refcountLeft int, err error)
+}
+
+// resumeSplit finishes a split a stopped run left, under its folder's lock
+// (MAILCRYPT §14.9).
+func (s *Server) resumeSplit(ctx context.Context, job *cryptJob, req cryptRequest, sp recordSplitter, b *nsBundle) error {
+	folder, ok, err := sp.PendingSplit()
+	if err != nil || !ok {
+		return err
+	}
+	h, err := locks.Take(locks.WithSite(ctx, "crypt-split"), s.opts.Locker, locks.MailboxKey(b.info.LockUser(), folder),
+		locks.Owner(req.User, "backend-api-crypt"), cryptJobLease, cryptJobRenew)
+	if err != nil {
+		return fmt.Errorf("crypt: %s: folder lock: %w", folder, err)
+	}
+	defer h.Release() //nolint:errcheck
+	left, err := sp.ResumeSplit(func(name string, uid uint32) (uint32, bool, error) {
+		f, err := b.mbox.Folder(name, 0)
+		if err != nil {
+			return 0, false, nil //nolint:nilerr // a folder gone names nothing
+		}
+		got, err := b.mbox.Messages(f.ID, mailbox.SeqSet{{From: uid, To: uid}})
+		if err != nil || len(got) != 1 {
+			return 0, false, err
+		}
+		return got[0].MapUID, true, nil
+	})
+	if err != nil {
+		return err
+	}
+	job.mu.Lock()
+	job.RefcountLeft += left
+	job.mu.Unlock()
+	return nil
 }
 
 // storePicker chooses a store record's rewrite by the folder its trailer
