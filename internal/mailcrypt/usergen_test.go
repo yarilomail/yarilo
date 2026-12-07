@@ -2,6 +2,8 @@ package mailcrypt
 
 import (
 	"errors"
+
+	"filippo.io/age"
 	"os"
 	"path/filepath"
 	"testing"
@@ -80,5 +82,95 @@ func TestResetPasswordNewMailOpensOldStaysLocked(t *testing.T) {
 	}
 	if _, err := openView(v2, before); !errors.Is(err, ErrUserKeyLocked) {
 		t.Fatalf("old mail with the new password: %v, want the locked answer", err)
+	}
+}
+
+// user-key generate --rewrap-folders (MAILCRYPT §14.8): the old key opens with
+// the given password, a wrong one is refused and changes nothing; every folder
+// key gains a wrapping to the new key before the user key file is written, so
+// at each step of the run, a crash included, all mail opens with the user key
+// on disk; after it old mail opens with the new password and the folder keeps
+// its key.
+func TestGenerateWithRewrapKeepsEveryStepReadable(t *testing.T) {
+	ring := newRingWith(RingOptions{KeyType: keyfile.X25519, UserKey: "password"}, 16, time.Minute, time.Now)
+	l := New(Options{Ring: ring})
+	root := t.TempDir()
+	inbox := FolderRef{User: "u@x", Root: root, Dir: filepath.Join(root, "INBOX")}
+	os.MkdirAll(inbox.Dir, 0o700) //nolint:errcheck
+	key1, err := l.UnlockUser(inbox, []byte("pw"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.EnsureFolderKey(inbox); err != nil {
+		t.Fatal(err)
+	}
+	ref1 := inbox
+	ref1.Key = key1
+	v1, _ := l.For(ref1)
+	sealed := sealOpen(t, v1, "kept")
+	reads := func(key age.Identity) error {
+		ref := inbox
+		ref.Key = key
+		ring.forget(ref)
+		ring.mu.Lock()
+		ring.folders.remove(inbox.Dir)
+		ring.mu.Unlock()
+		v, err := l.For(ref)
+		if err != nil {
+			return err
+		}
+		_, err = openView(v, sealed)
+		return err
+	}
+
+	if _, err := ring.GenerateUserKey(inbox, []byte("wrong"), &RewrapDirs{Own: []string{inbox.Dir}}); !errors.Is(err, keyfile.ErrWrongPassword) {
+		t.Fatalf("a wrong password: %v", err)
+	}
+	if err := reads(key1); err != nil {
+		t.Fatalf("after a refused generate the old key reads: %v", err)
+	}
+
+	// The step a crash can stop at: every key carries both wrappings, and the
+	// user key file is still the old one.
+	newID, newPub, _ := keyfile.NewIdentity(keyfile.X25519)
+	if err := ring.addNextWrapping(inbox.Dir, key1, recipientOf(newID), newPub, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := reads(key1); err != nil {
+		t.Fatalf("both wrappings, the old user key: %v", err)
+	}
+	if err := reads(newID); err != nil {
+		t.Fatalf("both wrappings, the new user key: %v", err)
+	}
+
+	// A run that stops on a folder it cannot re-wrap leaves the user key file
+	// as it was: the old key still reads everything.
+	bad := filepath.Join(root, "Bad")
+	os.MkdirAll(bad, 0o700)                                                  //nolint:errcheck
+	os.WriteFile(filepath.Join(bad, keyfile.FolderFile), []byte("{"), 0o600) //nolint:errcheck
+	if _, err := ring.GenerateUserKey(inbox, []byte("pw"), &RewrapDirs{Own: []string{inbox.Dir, bad}}); err == nil {
+		t.Fatal("a folder that cannot be re-wrapped did not stop the run")
+	}
+	if err := reads(key1); err != nil {
+		t.Fatalf("after a stopped run the old key reads: %v", err)
+	}
+	if u, _ := keyfile.ReadUser(root); u == nil || u.Public != keyfile.RecipientString(recipientOf(key1)) {
+		t.Fatal("a stopped run replaced the user key file")
+	}
+
+	g, err := ring.GenerateUserKey(inbox, []byte("pw"), &RewrapDirs{Own: []string{inbox.Dir}})
+	if err != nil || g.Folders != 1 {
+		t.Fatalf("generate --rewrap-folders: %+v %v", g, err)
+	}
+	key2, err := l.UnlockUser(inbox, []byte("pw"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reads(key2); err != nil {
+		t.Fatalf("old mail with the new key: %v", err)
+	}
+	f, _ := keyfile.ReadFolder(inbox.Dir)
+	if len(f.Keys) != 1 || f.Keys[0].Next != "" || l.NeedsFolderKey(FolderRef{User: "u@x", Root: root, Dir: inbox.Dir, Key: key2}) {
+		t.Fatalf("after the re-wrap: %d keys, next %q, or the folder asks for a new key", len(f.Keys), f.Keys[0].Next)
 	}
 }
