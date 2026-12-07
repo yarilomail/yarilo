@@ -1,7 +1,11 @@
 package backendapi
 
 import (
+	"bytes"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
@@ -12,13 +16,59 @@ import (
 // (storage-wide, for mdbox), check (find and repair shifted record tails),
 // optimize (compact .index.log).
 func (s *Server) registerIndexRoutes() {
-	s.mux.Handle("POST /api/backend/index/dump", s.middleware(s.handleIndexDump))
-	s.mux.Handle("POST /api/backend/index/rebuild", s.middleware(s.dropsCounts(s.handleIndexRebuild)))
-	s.mux.Handle("POST /api/backend/index/rebuild-storage", s.middleware(s.dropsCounts(s.handleStorageRebuild)))
-	s.mux.Handle("POST /api/backend/index/check", s.middleware(s.dropsCounts(s.handleIndexCheck)))
-	s.mux.Handle("POST /api/backend/index/optimize", s.middleware(s.handleIndexOptimize))
-	s.mux.Handle("POST /api/backend/index/cache-purge", s.middleware(s.handleIndexCachePurge))
-	s.mux.Handle("POST /api/backend/index/rebuild-guid-store", s.middleware(s.handleGUIDRebuild))
+	s.mux.Handle("POST /api/backend/index/dump", s.middleware(s.indexAccount(s.handleIndexDump)))
+	s.mux.Handle("POST /api/backend/index/rebuild", s.middleware(s.indexAccount(s.dropsCounts(s.handleIndexRebuild))))
+	s.mux.Handle("POST /api/backend/index/rebuild-storage", s.middleware(s.indexAccount(s.dropsCounts(s.handleStorageRebuild))))
+	s.mux.Handle("POST /api/backend/index/check", s.middleware(s.indexAccount(s.dropsCounts(s.handleIndexCheck))))
+	s.mux.Handle("POST /api/backend/index/optimize", s.middleware(s.indexAccount(s.handleIndexOptimize)))
+	s.mux.Handle("POST /api/backend/index/cache-purge", s.middleware(s.indexAccount(s.handleIndexCachePurge)))
+	s.mux.Handle("POST /api/backend/index/rebuild-guid-store", s.middleware(s.indexAccount(s.handleGUIDRebuild)))
+}
+
+// indexAccount answers an index command for the account before the command
+// runs (reviewer, 2026-12-07): an account the userdb knows that has no mail
+// yet has nothing to index, which is 200 "nothing to do", so a run over every
+// account does not end "with errors" on sound ones; an account the userdb
+// does not know is 404, a userdb that does not answer 503. Without a userdb
+// configured nothing tells the two apart, and a missing home stays the
+// command's own 404.
+func (s *Server) indexAccount(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		r.Body.Close() //nolint:errcheck
+		if err != nil {
+			apiError(w, "read body: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		var req struct {
+			User      string `json:"user"`
+			Namespace string `json:"namespace"`
+		}
+		if json.Unmarshal(body, &req) != nil || req.User == "" || s.opts.AuthClient == nil {
+			next(w, r)
+			return
+		}
+		uc, err := s.openUserContextReadOnly(req.User)
+		switch {
+		case errors.Is(err, errUserNotFound):
+			apiError(w, err.Error(), http.StatusNotFound)
+			return
+		case errors.Is(err, errUserdbUnavailable):
+			apiError(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		case err != nil:
+			next(w, r)
+			return
+		}
+		b, err := uc.ns(s, req.Namespace)
+		uc.Close()
+		if err == nil && b == nil {
+			apiJSON(w, map[string]any{"user": req.User, "skipped": errNoMailHome.Error(), "nothing_to_do": true})
+			return
+		}
+		next(w, r)
+	}
 }
 
 type indexDumpRequest struct {
