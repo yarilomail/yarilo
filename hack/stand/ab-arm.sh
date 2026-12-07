@@ -278,6 +278,21 @@ dict_ops() {
 # backend_counters prints the per-run counters of the imap container, summed
 # over the backends: with two pods serving one load, a per-pod number answers
 # only which pod the director picked (#1875).
+# The AUTH histogram summed over every auth pod: the service balances the
+# logins across its replicas, so one pod's series is a share, and a replica
+# that took no AUTH has no such series at all.
+auth_hist() {
+  local pods pod page
+  pods=$(kube get pods -l app.kubernetes.io/component=auth -o name 2>/dev/null) || pods=
+  [ -n "$pods" ] || { echo "ab-arm: no auth pod to read the histogram from" >&2; return 1; }
+  for pod in $pods; do
+    page=$(kube exec "${pod#pod/}" -- sh -c 'wget -qO- http://127.0.0.1:8080/metrics' 2>/dev/null) || {
+      echo "ab-arm: ${pod#pod/} did not answer its metrics" >&2; return 1; }
+    printf '%s\n' "$page"
+  done | awk '/^yarilo_auth_request_seconds_(bucket|count|sum)\{.*verb="AUTH"/ { v[$1] += $2 }
+    END { for (k in v) printf "%s %.17g\n", k, v[k] }' | sort
+}
+
 backend_counters() {
   local pods pod page deadline total=""
   deadline=$(( $(date +%s) + 60 ))
@@ -618,11 +633,7 @@ case "$probe" in
 esac
 
 step "auth histogram"
-authpod=$(first_pod auth)
-[ -n "$authpod" ] || { echo "ab-arm: no auth pod to read the histogram from" >&2; exit 1; }
-kube exec "$authpod" -- sh -c \
-  'wget -qO- http://127.0.0.1:8080/metrics 2>/dev/null | grep -E "^yarilo_auth_request_seconds_(bucket|count|sum)\{.*verb=\"AUTH\""' \
-  > "$OUT/auth-$ARM-before.txt" || true
+auth_hist > "$OUT/auth-$ARM-before.txt"
 
 for type in $TYPES; do
   range=$(type_run_range "$type")
@@ -874,9 +885,7 @@ for type in $TYPES; do
  done
 done
 
-kube exec "$authpod" -- sh -c \
-  'wget -qO- http://127.0.0.1:8080/metrics 2>/dev/null | grep -E "^yarilo_auth_request_seconds_(bucket|count|sum)\{.*verb=\"AUTH\""' \
-  > "$OUT/auth-$ARM-after.txt"
+auth_hist > "$OUT/auth-$ARM-after.txt"
 
 pod_state > "$OUT/pods-$ARM-end.txt"
 # Restarts are the sum of each container's count moving; a pod whose uid is
