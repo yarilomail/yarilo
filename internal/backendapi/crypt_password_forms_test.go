@@ -108,7 +108,21 @@ func (f *formsRig) api(withServer bool) func(map[string]any) (int, string) {
 // apiIn is a backend API over the rig's mail under user_key mode, posting
 // body, with the user, to a path.
 func (f *formsRig) apiIn(mode string, withServer bool) func(string, map[string]any) (int, string) {
-	l := f.layer(mode, withServer)
+	return f.apiOver(f.layer(mode, withServer))
+}
+
+// apiOver is apiIn over a layer of the caller's.
+func (f *formsRig) apiOver(l *mailcrypt.Layer) func(string, map[string]any) (int, string) {
+	ts := f.serverOver(l)
+	return func(path string, body map[string]any) (int, string) {
+		body["user"] = "alice@example.com"
+		code, out := doJSON(f.t, ts, http.MethodPost, path, "", body)
+		return code, string(out)
+	}
+}
+
+// serverOver is a backend API over the rig's mail through l.
+func (f *formsRig) serverOver(l *mailcrypt.Layer) *httptest.Server {
 	s := New(Options{
 		Mailbox: f.backend(l), Index: file.New(), Crypt: l,
 		Resolver: &mailbox.Resolver{Root: filepath.Dir(filepath.Dir(f.info.Home)), HomeTemplate: "%d/%n"},
@@ -119,11 +133,7 @@ func (f *formsRig) apiIn(mode string, withServer bool) func(string, map[string]a
 	})
 	ts := httptest.NewServer(s.Handler())
 	f.t.Cleanup(ts.Close)
-	return func(path string, body map[string]any) (int, string) {
-		body["user"] = "alice@example.com"
-		code, out := doJSON(f.t, ts, http.MethodPost, path, "", body)
-		return code, string(out)
-	}
+	return ts
 }
 
 // reads opens the sealed message with a fresh layer of mode; under password

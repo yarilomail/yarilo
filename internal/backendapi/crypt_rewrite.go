@@ -38,6 +38,9 @@ func bodyRewrite(l *mailcrypt.Layer, to string) mailbox.BodyRewrite {
 	var wantLen int64
 	return mailbox.BodyRewrite{
 		Fill: func(src mailbox.RawBody, dst io.Writer) (int64, bool, error) {
+			if to == "age" && l.FolderView() && isAge(src) {
+				return rewrapFill(l, src, dst, &want, &wantLen)
+			}
 			o, err := l.Open(src, nil)
 			if err != nil {
 				return 0, false, fmt.Errorf("%w: %w", errRead, err)
@@ -86,6 +89,34 @@ func bodyRewrite(l *mailcrypt.Layer, to string) mailbox.BodyRewrite {
 			return nil
 		},
 	}
+}
+
+// isAge reports whether a stored body is an age file.
+func isAge(b mailbox.RawBody) bool {
+	head := make([]byte, mailcrypt.PrefixLen)
+	n, _ := b.ReadAt(head, 0)
+	return mailcrypt.Classify(head[:n]) == mailcrypt.Age
+}
+
+// rewrapFill writes src with a new header for the folder view's key, the
+// payload as it is (MAILCRYPT §14.9): the directions that move a body between
+// folder keys and the global key. The plaintext is read once for Verify.
+func rewrapFill(l *mailcrypt.Layer, src mailbox.RawBody, dst io.Writer, want *[]byte, wantLen *int64) (int64, bool, error) {
+	o, err := l.Open(src, nil)
+	if err != nil {
+		return 0, false, fmt.Errorf("%w: %w", errRead, err)
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, o)
+	_ = o.Close()
+	if err != nil {
+		return 0, false, fmt.Errorf("%w: %w", errRead, err)
+	}
+	if err := l.RewrapBody(dst, io.NewSectionReader(src, 0, src.Size())); err != nil {
+		return 0, false, fmt.Errorf("write: %w", err)
+	}
+	*want, *wantLen = h.Sum(nil), n
+	return n, true, nil
 }
 
 // rewriteBody re-encrypts one message through the driver, which puts it in

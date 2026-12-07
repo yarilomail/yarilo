@@ -293,6 +293,8 @@ func (l *Layer) For(ref FolderRef) (*Layer, error) {
 	}
 	if len(ids) > 0 {
 		o.Identities = append(append([]age.Identity(nil), ids...), l.o.Identities...)
+		// Probe tells the active folder key from the others by these.
+		o.ids = append(append([]age.Identity(nil), ids...), l.o.ids...)
 	}
 	v.o = o
 	return v, nil

@@ -14,6 +14,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
+	"github.com/yarilomail/yarilo/v2/internal/storage/mailops"
 	"github.com/yarilomail/yarilo/v2/pkg/config"
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
@@ -192,7 +193,7 @@ func (s *Server) handleCryptStart(kind cryptKind) http.HandlerFunc {
 				apiError(w, "reencrypt: password mode: the user's key opens only with the password", http.StatusConflict)
 				return
 			}
-			if req.To == "age" && !s.opts.Crypt.Writes() {
+			if req.To == "age" && !s.opts.Crypt.Writes() && !s.opts.Crypt.FolderKeys() {
 				apiError(w, "to age: storage.mail_crypt.write is off, there is no key to write to", http.StatusBadRequest)
 				return
 			}
@@ -428,6 +429,19 @@ func (s *Server) walkCryptNamespace(ctx context.Context, job *cryptJob, req cryp
 			continue
 		}
 		row := job.addFolder(ns, e.Name)
+		// The folder's view: under folder keys a body sealed to the global key
+		// or to an older folder key is another key's, and goes to the active
+		// one; under keys: global one sealed to a folder key goes to the
+		// global key (MAILCRYPT §14.9).
+		view, err := s.cryptFolderView(layer, bundle, e.Name, rw != nil)
+		if err != nil {
+			slog.Error("backendapi/crypt: folder key unreadable", "user", req.User, "namespace", ns, "folder", e.Name, "err", err)
+			job.folderFailed(row, err)
+			continue
+		}
+		if sw != nil && view.FolderView() {
+			return fmt.Errorf("crypt: %s stores with folder keys are rewritten per folder, which is not implemented yet", driver)
+		}
 		if rw != nil {
 			if n, err := rw.SweepRewriteTemps(e.Name, 2*cryptJobLease); err != nil {
 				return fmt.Errorf("crypt: %s %s: %w", ns, e.Name, err)
@@ -465,7 +479,7 @@ func (s *Server) walkCryptNamespace(ctx context.Context, job *cryptJob, req cryp
 				job.count(row, 0, err, req.To)
 				continue
 			}
-			st, perr := layer.Probe(b)
+			st, perr := view.Probe(b)
 			_ = b.Close()
 			if perr != nil {
 				slog.Warn("backendapi/crypt: message unreadable", "user", req.User, "namespace", ns, "folder", e.Name, "uid", m.UID, "err", perr)
@@ -492,7 +506,7 @@ func (s *Server) walkCryptNamespace(ctx context.Context, job *cryptJob, req cryp
 				got, err := bundle.mbox.Messages(folderID, mailbox.SeqSet{{From: uid, To: uid}})
 				return len(got) == 1, err
 			}
-			out, err := rewriteBody(layer, rw, driver, req.User, ns, e.Name, m, st, req.To, recorded)
+			out, err := rewriteBody(view, rw, driver, req.User, ns, e.Name, m, st, req.To, recorded)
 			job.rewrote(row, out)
 			if err != nil {
 				return err
@@ -514,6 +528,22 @@ func (s *Server) walkCryptNamespace(ctx context.Context, job *cryptJob, req cryp
 		return nil
 	}
 	return s.rewriteStore(ctx, job, req, ns, driver, sw, layer, limiter)
+}
+
+// cryptFolderView is layer's view of folder. With ensure, a folder with no
+// key yet under folder keys gets one first, under the owner's thread lock.
+func (s *Server) cryptFolderView(layer *mailcrypt.Layer, b *nsBundle, folder string, ensure bool) (*mailcrypt.Layer, error) {
+	ref, ok := cryptRefOf(b, folder)
+	if !ok {
+		return layer, nil
+	}
+	if ensure && layer.NeedsFolderKey(ref) {
+		ops := mailops.New(mailops.Config{Protocol: "backend-api", Locker: s.opts.Locker}, b.mbox, b.info)
+		if err := ops.HoldKeys(b.mbox)(func() error { return layer.EnsureFolderKey(ref) }); err != nil {
+			return nil, err
+		}
+	}
+	return layer.For(ref)
 }
 
 // jobLimiter is one token a message; a zero rate is no bound.
