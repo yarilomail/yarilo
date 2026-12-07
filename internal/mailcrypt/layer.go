@@ -115,6 +115,10 @@ func (l *Layer) KeyRing() *Ring {
 // FolderKeys reports whether the layer seals each folder to its own key.
 func (l *Layer) FolderKeys() bool { return l != nil && l.o.Ring != nil && !l.o.RingReadOnly }
 
+// ReadsFolderKeys reports whether folder keys are read: under keys: folder,
+// and under keys: global with a read-only ring (§14.6).
+func (l *Layer) ReadsFolderKeys() bool { return l.readRing() != nil }
+
 // readRing is the ring folder keys are read through, under either keys
 // setting; nil when there is none.
 func (l *Layer) readRing() *Ring {

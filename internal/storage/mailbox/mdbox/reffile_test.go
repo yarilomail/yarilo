@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/dboxref"
 )
@@ -112,7 +111,7 @@ func TestOurRecordIsTheReferenceRecord(t *testing.T) {
 	body := ref[off+30 : off+30+size]
 	guid := guidOfRecord(t, ref[off+30+size:])
 
-	ours := buildDboxMessageRecord(body, guid, "Archive", messageHeaderSize, time.Time{})
+	ours := buildDboxMessageRecord(body, guid, "Archive", messageHeaderSize)
 
 	t.Run("file-header line, apart from the create stamp", func(t *testing.T) {
 		refLine := ref[:bytes.IndexByte(ref, '\n')+1]

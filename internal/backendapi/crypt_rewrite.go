@@ -208,7 +208,7 @@ func (c *countWriter) Write(p []byte) (int, error) {
 // rewriteStore runs a store's file-by-file rewrite; a file the map moved
 // under is taken again on the next pass, up to three.
 func (s *Server) rewriteStore(ctx context.Context, job *cryptJob, req cryptRequest, ns, driver string,
-	sw mailbox.StoreRewriter, layer *mailcrypt.Layer, limiter *rate.Limiter) error {
+	sw mailbox.StoreRewriter, layer *mailcrypt.Layer, limiter *rate.Limiter, pick storePicker) error {
 	row := job.addFolder(ns, "(store files)")
 	for pass := 0; pass < 3; pass++ {
 		changed := 0
@@ -228,6 +228,11 @@ func (s *Server) rewriteStore(ctx context.Context, job *cryptJob, req cryptReque
 			Body:        limitedBody(ctx, bodyRewrite(layer, req.To), limiter),
 			Stop:        ctx.Err,
 			LeftoverAge: 2 * cryptJobLease,
+		}
+		if pick != nil {
+			rw.Pick = func(key uint32, folder string, refs int) (func(mailbox.RawBody) (bool, error), mailbox.BodyRewrite, bool) {
+				return pick(key, folder, refs, &from)
+			}
 		}
 		rw.File = func(f mailbox.FileRewrite) {
 			if f.Err == nil {

@@ -228,6 +228,7 @@ type cryptJobView struct {
 	NoKey         int            `json:"no_key"`
 	Failed        int            `json:"failed"`
 	FoldersFailed int            `json:"folders_failed"`
+	LeftNoFolder  int            `json:"left_no_folder"`
 }
 
 func pollCryptJob(t *testing.T, base, user string) cryptJobView {

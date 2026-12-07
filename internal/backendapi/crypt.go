@@ -111,6 +111,10 @@ type cryptJob struct {
 	// readers, and the readers who will lose a folder at the move.
 	Synced int
 	Losing []cryptShareLoss
+	// LeftNoFolder are mdbox records with no reference whose trailer names a
+	// folder that no longer exists: left as they are (MAILCRYPT §14.9).
+	LeftNoFolder int
+	leftKeys     map[uint32]bool
 
 	cancel context.CancelFunc
 	done   chan struct{} // closed when the job ends
@@ -140,6 +144,7 @@ func (j *cryptJob) snapshot() map[string]any {
 		"no_key": j.NoKey, "failed": j.Failed,
 		"folders_failed": j.FoldersFailed,
 		"synced":         j.Synced, "losing": append([]cryptShareLoss{}, j.Losing...),
+		"left_no_folder": j.LeftNoFolder,
 	}
 }
 
@@ -411,11 +416,16 @@ func (s *Server) walkCryptNamespace(ctx context.Context, job *cryptJob, req cryp
 	writing := job.Kind == cryptReencrypt && !req.DryRun
 	var rw mailbox.RecordRewriter
 	var sw mailbox.StoreRewriter
+	var sp recordSplitter
 	if writing {
 		rw, _ = mailbox.Driver(bundle.box).(mailbox.RecordRewriter)
 		sw, _ = mailbox.Driver(bundle.box).(mailbox.StoreRewriter)
+		sp, _ = mailbox.Driver(bundle.box).(recordSplitter)
 		if rw == nil && sw == nil {
 			return fmt.Errorf("crypt: re-encryption of %s stores is not implemented yet", driver)
+		}
+		if sw != nil && s.opts.Crypt.FolderKeys() && sp == nil {
+			return fmt.Errorf("crypt: %s stores share records between folders and this one splits none", driver)
 		}
 	}
 	layer := s.opts.Crypt.WithoutCache()
@@ -433,14 +443,11 @@ func (s *Server) walkCryptNamespace(ctx context.Context, job *cryptJob, req cryp
 		// or to an older folder key is another key's, and goes to the active
 		// one; under keys: global one sealed to a folder key goes to the
 		// global key (MAILCRYPT §14.9).
-		view, err := s.cryptFolderView(layer, bundle, e.Name, rw != nil)
+		view, err := s.cryptFolderView(layer, bundle, e.Name, rw != nil || sp != nil)
 		if err != nil {
 			slog.Error("backendapi/crypt: folder key unreadable", "user", req.User, "namespace", ns, "folder", e.Name, "err", err)
 			job.folderFailed(row, err)
 			continue
-		}
-		if sw != nil && view.FolderView() {
-			return fmt.Errorf("crypt: %s stores with folder keys are rewritten per folder, which is not implemented yet", driver)
 		}
 		if rw != nil {
 			if n, err := rw.SweepRewriteTemps(e.Name, 2*cryptJobLease); err != nil {
@@ -493,7 +500,20 @@ func (s *Server) walkCryptNamespace(ctx context.Context, job *cryptJob, req cryp
 				continue
 			}
 			if rw == nil {
-				continue // rewritten by the store, file by file, below
+				// Under folder keys each folder's reference gets a record of
+				// its own, sealed to that folder's key (MAILCRYPT §14.9); the
+				// rest is rewritten by the store, file by file, below.
+				if sp != nil && view.FolderKeys() && needsRewrite(st, req.To) {
+					if err := limiter.Wait(ctx); err != nil {
+						return err
+					}
+					out, err := s.splitRecord(ctx, view, sp, bundle, driver, req, ns, e.Name, folder.ID, m, st)
+					job.rewrote(row, out)
+					if err != nil {
+						return err
+					}
+				}
+				continue
 			}
 			if !needsRewrite(st, req.To) {
 				continue
@@ -527,7 +547,11 @@ func (s *Server) walkCryptNamespace(ctx context.Context, job *cryptJob, req cryp
 	if sw == nil {
 		return nil
 	}
-	return s.rewriteStore(ctx, job, req, ns, driver, sw, layer, limiter)
+	var pick storePicker
+	if layer.ReadsFolderKeys() {
+		pick = s.storePick(ctx, job, req, layer, bundle, entries, limiter)
+	}
+	return s.rewriteStore(ctx, job, req, ns, driver, sw, layer, limiter, pick)
 }
 
 // cryptFolderView is layer's view of folder. With ensure, a folder with no
