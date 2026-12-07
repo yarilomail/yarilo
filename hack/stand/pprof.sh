@@ -25,6 +25,29 @@ pprof_port() {
   esac
 }
 
+# pprof_probe brings a forward up to every backend pod and lets it go: an arm
+# that profiles checks this before the load, so a capture lost to a forward
+# shows before the run it was meant for, not after it.
+pprof_probe() {
+  local pod pid port=18380 deadline
+  for pod in $(kube get pods -l app.kubernetes.io/component=backend -o name | cut -d/ -f2); do
+    kube port-forward "pod/$pod" "$port:8080" >/dev/null 2>&1 &
+    pid=$!
+    deadline=$(( $(date +%s) + 30 ))
+    until curl -fsS -o /dev/null "http://127.0.0.1:$port/healthz" 2>/dev/null; do
+      if [ "$(date +%s)" -ge "$deadline" ]; then
+        kill "$pid" 2>/dev/null || true
+        echo "pprof: the forward to $pod did not come up before the load" >&2
+        return 1
+      fi
+      sleep 1
+    done
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    echo "pprof: the forward to $pod is up"
+  done
+}
+
 pprof_capture() {
   local kind="$1" label="$2" secs="${3:-40}" pod pid pids=() files=() rc=0 base port
   base=$(pprof_port "$kind")
