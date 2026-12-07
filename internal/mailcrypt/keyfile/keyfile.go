@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 
 	"filippo.io/age"
 
@@ -57,6 +58,9 @@ type Share struct {
 	Key     string `json:"key"`
 	Wrap    string `json:"wrap"`
 	Private string `json:"private,omitempty"`
+	// Next is the same key wrapped to the grantee's next user key, while
+	// user-key generate --rewrap-folders runs (see FolderKey.Next).
+	Next string `json:"next,omitempty"`
 }
 
 // SharesOf are the grantee's copies.
@@ -75,7 +79,7 @@ func (f *Folder) SharesOf(grantee string) []Share {
 
 // UnwrapShare opens a copy with the grantee's user key.
 func UnwrapShare(sh Share, with age.Identity) (age.Identity, error) {
-	return unwrapIdentity(sh.Private, with)
+	return unwrapEither(sh.Private, sh.Next, with)
 }
 
 // FolderKey is one key of a folder: its public half, and its private half
@@ -84,6 +88,35 @@ type FolderKey struct {
 	ID      string `json:"id"`
 	Public  string `json:"public"`
 	Private string `json:"private"`
+	// User is the public half of the user key Private is wrapped to; a key
+	// wrapped to a user key that is no longer the user's is replaced before
+	// the next save (MAILCRYPT §14.3). Empty in a file written before it was
+	// recorded, which counts as the current one.
+	User string `json:"user,omitempty"`
+	// Next and NextUser are the same key wrapped to the user key that
+	// user-key generate --rewrap-folders is about to install. They are
+	// written to every folder before the new user key file, so a crash at any
+	// point leaves each key opening with whichever user key the file holds;
+	// Promote moves them into Private and User once the user key is in place.
+	Next     string `json:"next,omitempty"`
+	NextUser string `json:"next_user,omitempty"`
+}
+
+// Promote makes the next wrapping the key's own, once the user key it is
+// wrapped to is installed.
+func (k *FolderKey) Promote() {
+	if k.Next == "" {
+		return
+	}
+	k.Private, k.User, k.Next, k.NextUser = k.Next, k.NextUser, "", ""
+}
+
+// PromoteShare does the same for a copy.
+func (sh *Share) PromoteShare() {
+	if sh.Next == "" {
+		return
+	}
+	sh.Private, sh.Next = sh.Next, ""
 }
 
 // User is the content of UserFile.
@@ -116,7 +149,17 @@ func (k *FolderKey) Recipient() (age.Recipient, error) { return parseRecipient(k
 
 // Identity unwraps the key's private half with the user's key.
 func (k *FolderKey) Identity(user age.Identity) (age.Identity, error) {
-	return unwrapIdentity(k.Private, user)
+	return unwrapEither(k.Private, k.Next, user)
+}
+
+// unwrapEither opens wrapped, and next when the identity is not the one
+// wrapped was made for: a user key replaced while its folders were re-wrapped.
+func unwrapEither(wrapped, next string, with age.Identity) (age.Identity, error) {
+	id, err := unwrapIdentity(wrapped, with)
+	if err != nil && next != "" && errors.Is(err, age.ErrIncorrectIdentity) {
+		return unwrapIdentity(next, with)
+	}
+	return id, err
 }
 
 // NewIdentity makes a key of keyType, the identity and its recipient string.
@@ -153,7 +196,15 @@ func NewFolderKey(keyType string, user age.Recipient) (FolderKey, age.Identity, 
 	if _, err := rand.Read(raw[:]); err != nil {
 		return FolderKey{}, nil, err
 	}
-	return FolderKey{ID: hex.EncodeToString(raw[:]), Public: pub, Private: priv}, id, nil
+	return FolderKey{ID: hex.EncodeToString(raw[:]), Public: pub, Private: priv, User: RecipientString(user)}, id, nil
+}
+
+// RecipientString is a recipient's text form, "" for one without it.
+func RecipientString(r age.Recipient) string {
+	if s, ok := r.(fmt.Stringer); ok {
+		return s.String()
+	}
+	return ""
 }
 
 // WrapIdentity seals an identity's text form to to, base64 for the JSON.
@@ -316,7 +367,15 @@ func WriteUser(root string, u *User) error {
 	return writeJSON(root, UserFile, u)
 }
 
+// reads counts the key files read, for a test that a save reads none it did
+// not read before.
+var reads atomic.Int64
+
+// Reads is how many key files this process has read.
+func Reads() int64 { return reads.Load() }
+
 func readJSON(path string, v any) (bool, error) {
+	reads.Add(1)
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil

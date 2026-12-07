@@ -69,7 +69,7 @@ func BenchmarkAFolderSharedWithManyUsers(b *testing.B) {
 					if err != nil {
 						b.Fatal(err)
 					}
-					if _, err := cold.folderIdentities(tc.ref, f); err != nil {
+					if _, _, err := cold.folderIdentities(tc.ref, f); err != nil {
 						b.Fatal(err)
 					}
 				}

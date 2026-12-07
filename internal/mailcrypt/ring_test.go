@@ -85,17 +85,17 @@ func TestFolderViews(t *testing.T) {
 			if err := v.Seal(io.Discard, strings.NewReader("x")); !errors.Is(err, ErrNoFolderKey) {
 				t.Fatalf("a keyless folder sealed: %v", err)
 			}
-			folders0 := testutil.ToFloat64(metricKeysGenerated.WithLabelValues("folder"))
-			users0 := testutil.ToFloat64(metricKeysGenerated.WithLabelValues("user"))
+			folders0 := testutil.ToFloat64(metricKeysGenerated.WithLabelValues("folder", ReasonFirst))
+			users0 := testutil.ToFloat64(metricKeysGenerated.WithLabelValues("user", ReasonFirst))
 			for _, ref := range []FolderRef{inbox, work, inbox} { // the second inbox call makes nothing
 				if err := base.EnsureFolderKey(ref); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if d := testutil.ToFloat64(metricKeysGenerated.WithLabelValues("folder")) - folders0; d != 2 {
+			if d := testutil.ToFloat64(metricKeysGenerated.WithLabelValues("folder", ReasonFirst)) - folders0; d != 2 {
 				t.Fatalf("%v folder keys counted, want 2", d)
 			}
-			if d := testutil.ToFloat64(metricKeysGenerated.WithLabelValues("user")) - users0; d != 1 {
+			if d := testutil.ToFloat64(metricKeysGenerated.WithLabelValues("user", ReasonFirst)) - users0; d != 1 {
 				t.Fatalf("%v user keys counted, want 1", d)
 			}
 			f, _ := keyfile.ReadFolder(inbox.Dir)
