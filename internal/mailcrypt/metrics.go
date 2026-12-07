@@ -21,6 +21,10 @@ var (
 		Name: "mailbox_crypt_shares_total",
 		Help: "Copies of folder keys for grantees (§14.7), by op (grant, revoke, refused, missing: a first save that could not make one; failed: a folder whose copies could not be synced after an ACL write, kind folder) and grantee kind (user, keyless, anyone, group, folder).",
 	}, []string{"op", "kind"})
+	metricKeyUnwrap = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "mailbox_crypt_key_unwrap_total",
+		Help: "Keys unwrapped from the key files, past the caches, by kind (folder, user) and result: ok, old_user_key (a folder key wrapped to a user key the user no longer has), wrong_password, failed.",
+	}, []string{"kind", "result"})
 	metricRewrapped = promauto.NewCounter(prometheus.CounterOpts{
 		Name: "mailbox_crypt_rewrapped_total",
 		Help: "Folder key files and copies re-wrapped to a new user key by crypt user-key generate --rewrap-folders or rewrap.",

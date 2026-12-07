@@ -174,3 +174,50 @@ func TestGenerateWithRewrapKeepsEveryStepReadable(t *testing.T) {
 		t.Fatalf("after the re-wrap: %d keys, next %q, or the folder asks for a new key", len(f.Keys), f.Keys[0].Next)
 	}
 }
+
+// mailbox_crypt_key_unwrap_total counts unwraps past the caches by result: a
+// reset password's old folder key is old_user_key, a wrong password
+// wrong_password, a cached key nothing (§14.11).
+func TestKeyUnwrapsAreCountedByResult(t *testing.T) {
+	ring := newRingWith(RingOptions{KeyType: keyfile.X25519, UserKey: "password"}, 16, time.Minute, time.Now)
+	l := New(Options{Ring: ring})
+	root := t.TempDir()
+	inbox := FolderRef{User: "u@x", Root: root, Dir: filepath.Join(root, "INBOX")}
+	os.MkdirAll(inbox.Dir, 0o700) //nolint:errcheck
+	key1, _ := l.UnlockUser(inbox, []byte("pw"), true)
+	if err := l.EnsureFolderKey(inbox); err != nil {
+		t.Fatal(err)
+	}
+	c := func(kind, result string) float64 { return testutil.ToFloat64(metricKeyUnwrap.WithLabelValues(kind, result)) }
+	ok0, wrong0, old0 := c("folder", "ok"), c("user", "wrong_password"), c("folder", "old_user_key")
+	ref := inbox
+	ref.Key = key1
+	for range 3 {
+		if _, err := l.For(ref); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if d := c("folder", "ok") - ok0; d != 1 {
+		t.Fatalf("%v folder unwraps for three views, want 1 (the rest cached)", d)
+	}
+	if _, err := l.UnlockUser(inbox, []byte("wrong"), false); err == nil {
+		t.Fatal("a wrong password opened the key")
+	}
+	if d := c("user", "wrong_password") - wrong0; d != 1 {
+		t.Fatalf("%v wrong passwords counted, want 1", d)
+	}
+	if _, err := ring.GenerateUserKey(inbox, []byte("new"), nil); err != nil {
+		t.Fatal(err)
+	}
+	key2, _ := l.UnlockUser(inbox, []byte("new"), false)
+	if err := l.EnsureFolderKey(inbox); err != nil {
+		t.Fatal(err)
+	}
+	ref.Key = key2
+	if _, err := l.For(ref); err != nil {
+		t.Fatal(err)
+	}
+	if d := c("folder", "old_user_key") - old0; d != 1 {
+		t.Fatalf("%v old folder keys counted, want 1", d)
+	}
+}

@@ -205,11 +205,13 @@ func (r *Ring) userIdentity(ref FolderRef) (age.Identity, error) {
 	}
 	id, _, err := r.loadUser(ref)
 	if err != nil {
+		metricKeyUnwrap.WithLabelValues("user", "failed").Inc()
 		return nil, err
 	}
 	if id == nil {
 		return nil, fmt.Errorf("mailcrypt: %s has no user key", ref.User)
 	}
+	metricKeyUnwrap.WithLabelValues("user", "ok").Inc()
 	r.mu.Lock()
 	r.users.put(ref.Root, id)
 	r.mu.Unlock()
@@ -503,11 +505,14 @@ func (r *Ring) folderIdentities(ref FolderRef, f *keyfile.Folder) (_ []age.Ident
 				if errors.Is(err, age.ErrIncorrectIdentity) {
 					// A key wrapped to a user key the user no longer has, a
 					// reset password: its mail stays locked, the rest opens.
+					metricKeyUnwrap.WithLabelValues("folder", "old_user_key").Inc()
 					oldKeys = true
 					continue
 				}
+				metricKeyUnwrap.WithLabelValues("folder", "failed").Inc()
 				return nil, false, err
 			}
+			metricKeyUnwrap.WithLabelValues("folder", "ok").Inc()
 			r.mu.Lock()
 			if e, ok := r.folders.get(ref.Dir); ok {
 				e.ids[k.ID] = id
@@ -575,11 +580,14 @@ func (r *Ring) Unlock(ref FolderRef, password []byte, create bool) (age.Identity
 	<-r.derive
 	if errors.Is(err, keyfile.ErrWrongPassword) {
 		metricUserKeyLocked.Inc()
+		metricKeyUnwrap.WithLabelValues("user", "wrong_password").Inc()
 		return nil, err
 	}
 	if err != nil {
+		metricKeyUnwrap.WithLabelValues("user", "failed").Inc()
 		return nil, err
 	}
+	metricKeyUnwrap.WithLabelValues("user", "ok").Inc()
 	r.remember(ref, id, password)
 	return id, nil
 }
