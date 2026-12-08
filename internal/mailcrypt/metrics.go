@@ -27,7 +27,7 @@ var (
 	}, []string{"op", "kind"})
 	metricKeyUnwrap = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "mailbox_crypt_key_unwrap_total",
-		Help: "Keys unwrapped from the key files, past the caches, by kind (folder, user) and result: ok, old_user_key (a folder key wrapped to a user key the user no longer has), wrong_password, failed.",
+		Help: "Keys unwrapped from the key files, past the caches, by kind (folder, user) and result: ok, old_user_key (a folder key wrapped to a user key the user no longer has), wrong_password, public_mismatch (the private half unwrapped does not match the public half on file), failed.",
 	}, []string{"kind", "result"})
 	metricRewrapped = promauto.NewCounter(prometheus.CounterOpts{
 		Name: "mailbox_crypt_rewrapped_total",

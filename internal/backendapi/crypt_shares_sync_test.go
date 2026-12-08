@@ -105,7 +105,7 @@ func TestSharesSyncMakesTheCopiesBeforeTheMove(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := keyfile.UnwrapShare(copies[0], bobKey); err != nil {
+	if _, err := f.UnwrapShare(copies[0], bobKey); err != nil {
 		t.Fatalf("bob's copy does not open with bob's key: %v", err)
 	}
 }

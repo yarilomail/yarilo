@@ -78,9 +78,32 @@ func (f *Folder) SharesOf(grantee string) []Share {
 	return out
 }
 
-// UnwrapShare opens a copy with the grantee's user key.
-func UnwrapShare(sh Share, with age.Identity) (age.Identity, error) {
-	return unwrapIdentity(sh.Private, with)
+// UnwrapShare opens a copy of one of f's keys with the grantee's user key,
+// and checks it against that key's public half.
+func (f *Folder) UnwrapShare(sh Share, with age.Identity) (age.Identity, error) {
+	id, err := unwrapIdentity(sh.Private, with)
+	if err != nil {
+		return nil, err
+	}
+	for i := range f.Keys {
+		if f.Keys[i].ID == sh.Key {
+			return id, matchPublic(id, f.Keys[i].Public)
+		}
+	}
+	return nil, fmt.Errorf("keyfile: a copy names key %s, which the folder does not have", sh.Key)
+}
+
+// ErrPublicMismatch is a private half whose public half is not the one on
+// file: a damaged or planted key file. Nothing is sealed to such a key.
+var ErrPublicMismatch = errors.New("keyfile: the private half does not match the public half on file")
+
+// matchPublic checks an unwrapped identity against the public half on file.
+func matchPublic(id age.Identity, public string) error {
+	r := recipientOfIdentity(id)
+	if r == nil || RecipientString(r) != public {
+		return ErrPublicMismatch
+	}
+	return nil
 }
 
 // FolderKey is one key of a folder: its public half, and its private half
@@ -180,7 +203,11 @@ func (k *FolderKey) Recipient() (age.Recipient, error) { return parseRecipient(k
 
 // Identity unwraps the key's private half with the user's key.
 func (k *FolderKey) Identity(user age.Identity) (age.Identity, error) {
-	return unwrapIdentity(k.Private, user)
+	id, err := unwrapIdentity(k.Private, user)
+	if err != nil {
+		return nil, err
+	}
+	return id, matchPublic(id, k.Public)
 }
 
 // NewIdentity makes a key of keyType, the identity and its recipient string;
@@ -301,7 +328,7 @@ func (u *UserKey) Identity(server []age.Identity) (age.Identity, error) {
 	if err != nil || len(ids) != 1 {
 		return nil, errors.New("keyfile: unwrapped user key does not parse")
 	}
-	return ids[0], nil
+	return ids[0], matchPublic(ids[0], u.Public)
 }
 
 // PasswordWorkFactor is the scrypt cost of a user key under "password":
@@ -354,7 +381,10 @@ func (u *UserKey) IdentityWithPassword(password []byte) (age.Identity, error) {
 	if errors.Is(err, age.ErrIncorrectIdentity) {
 		return nil, ErrWrongPassword
 	}
-	return id, err
+	if err != nil {
+		return nil, err
+	}
+	return id, matchPublic(id, u.Public)
 }
 
 // ReadFolder reads dir's FolderFile; a folder without one answers nil.

@@ -408,8 +408,8 @@ func (r *Ring) folderIdentities(ref FolderRef, f *keyfile.Folder) (_ []age.Ident
 				continue
 			}
 			if err != nil {
-				metricKeyUnwrap.WithLabelValues("folder", "failed").Inc()
-				return nil, false, err
+				metricKeyUnwrap.WithLabelValues("folder", unwrapResult(err)).Inc()
+				return nil, false, fmt.Errorf("mailcrypt: %s, folder %q, key %s: %w", ref.User, ref.Folder, k.ID, err)
 			}
 			metricKeyUnwrap.WithLabelValues("folder", "ok").Inc()
 			r.mu.Lock()
@@ -484,8 +484,8 @@ func (r *Ring) Unlock(ref FolderRef, password []byte, create bool) (age.Identity
 		return nil, err
 	}
 	if err != nil {
-		metricKeyUnwrap.WithLabelValues("user", "failed").Inc()
-		return nil, err
+		metricKeyUnwrap.WithLabelValues("user", unwrapResult(err)).Inc()
+		return nil, fmt.Errorf("mailcrypt: %s, user key: %w", ref.User, err)
 	}
 	metricKeyUnwrap.WithLabelValues("user", "ok").Inc()
 	r.remember(ref, id, password)
@@ -693,4 +693,12 @@ func (r *Ring) mode(ref FolderRef) string {
 		return "server"
 	}
 	return r.o.UserKey
+}
+
+// unwrapResult is the unwrap metric's result for a failed unwrap.
+func unwrapResult(err error) string {
+	if errors.Is(err, keyfile.ErrPublicMismatch) {
+		return "public_mismatch"
+	}
+	return "failed"
 }

@@ -188,8 +188,8 @@ func (r *Ring) userIdentityFor(ref FolderRef, pub string) (age.Identity, error) 
 	}
 	id, err = r.openKey(ref, k, nil)
 	if err != nil {
-		metricKeyUnwrap.WithLabelValues("user", "failed").Inc()
-		return nil, err
+		metricKeyUnwrap.WithLabelValues("user", unwrapResult(err)).Inc()
+		return nil, fmt.Errorf("mailcrypt: %s, user key: %w", ref.User, err)
 	}
 	metricKeyUnwrap.WithLabelValues("user", "ok").Inc()
 	r.mu.Lock()

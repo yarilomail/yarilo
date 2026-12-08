@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"filippo.io/age"
 	goSmtp "github.com/emersion/go-smtp"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
@@ -51,6 +52,58 @@ func TestADeliveryToAUserWithNoKeyIsDeferred(t *testing.T) {
 			}
 			b, _ := os.ReadFile(filepath.Join(home, "Maildir", d, e.Name()))
 			t.Errorf("Maildir/%s/%s after a deferred delivery: %d bytes %q", d, e.Name(), len(b), b[:min(len(b), 60)])
+		}
+	}
+}
+
+// A delivery to a folder whose key file's public half is not its private
+// half's is deferred with 451, and nothing reaches the disk: a message sealed
+// to that public half would open for nobody.
+func TestADeliveryToAMismatchedFolderKeyIsDeferred(t *testing.T) {
+	server, _ := age.GenerateX25519Identity()
+	layer := mailcrypt.New(mailcrypt.Options{Ring: mailcrypt.NewRing(mailcrypt.RingOptions{
+		KeyType: keyfile.X25519, UserKey: "server", ServerRecipient: server.Recipient(), ServerIdentities: []age.Identity{server}})})
+	home := t.TempDir()
+	info := &mailbox.UserInfo{Username: "u@x", Home: home, Driver: "maildir"}
+	be := maildir.New(maildir.WithCrypt(layer))
+	box := be.OpenUser(info)
+	if err := box.Init(); err != nil {
+		t.Fatal(err)
+	}
+	if err := box.(interface{ EnsureFolderKey(string) error }).EnsureFolderKey("INBOX"); err != nil {
+		t.Fatal(err)
+	}
+	dir := box.(interface{ CryptFolderDir(string) string }).CryptFolderDir("INBOX")
+	box.Close() //nolint:errcheck
+	f, _ := keyfile.ReadFolder(dir)
+	other, _ := age.GenerateX25519Identity()
+	f.Keys[0].Public = other.Recipient().String()
+	if err := keyfile.WriteFolder(dir, f); err != nil {
+		t.Fatal(err)
+	}
+
+	// A fresh process: no key cached.
+	fresh := mailcrypt.New(mailcrypt.Options{Ring: mailcrypt.NewRing(mailcrypt.RingOptions{
+		KeyType: keyfile.X25519, UserKey: "server", ServerRecipient: server.Recipient(), ServerIdentities: []age.Identity{server}})})
+	box = maildir.New(maildir.WithCrypt(fresh)).OpenUser(info)
+	defer box.Close() //nolint:errcheck
+	idx := fileindex.New().OpenUser(info)
+	defer idx.Close() //nolint:errcheck
+	raw := []byte("From: a@b\r\nSubject: s\r\n\r\nthe body\r\n")
+	_, _, _, err := deliverTest(mailboxbase.Open(box, idx), "INBOX", bytes.NewReader(raw), int64(len(raw)), info.Username, "a@b", nil)
+	if !errors.Is(err, keyfile.ErrPublicMismatch) {
+		t.Fatalf("delivery to a mismatched folder key: %v", err)
+	}
+	var se *goSmtp.SMTPError
+	if !errors.As(deliveryError(err, false), &se) || se.Code != 451 {
+		t.Fatalf("the answer: %v", deliveryError(err, false))
+	}
+	for _, d := range []string{"new", "cur", "tmp"} {
+		entries, _ := os.ReadDir(filepath.Join(home, "Maildir", d))
+		for _, e := range entries {
+			if !strings.HasPrefix(e.Name(), ".") {
+				t.Errorf("Maildir/%s/%s after a deferred delivery", d, e.Name())
+			}
 		}
 	}
 }

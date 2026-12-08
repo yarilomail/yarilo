@@ -341,7 +341,7 @@ func (r *Ring) accessorKey(ref FolderRef, f *keyfile.Folder, keyID string) (age.
 		if err != nil {
 			return nil, err
 		}
-		return keyfile.UnwrapShare(sh, with)
+		return f.UnwrapShare(sh, with)
 	}
 	return nil, ErrNoShareCopy
 }
