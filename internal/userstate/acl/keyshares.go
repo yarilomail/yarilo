@@ -17,8 +17,8 @@ type KeyShares interface {
 	Hold(folder string, fn func() error) error
 	// Sync makes folder's copies match readers; a reader in require whose
 	// copy cannot be made refuses the call before anything is written, key
-	// or no key.
-	Sync(folder string, readers, require []string) error
+	// or no key. A reader in renew gets its copies made afresh.
+	Sync(folder string, readers, require, renew []string) error
 	// Folders are the store's folders, for those inheriting an ACL.
 	Folders() ([]string, error)
 }
@@ -160,7 +160,7 @@ func (s *Store) writeWithKeys(folder string, next mailbox.ACL, write func() erro
 		if next != nil {
 			named := ReadersWithGlobal(next, s.global.For(folder))
 			if added := minus(named, before); len(added) > 0 {
-				if err := s.keyShares.Sync(folder, union(before, named), added); err != nil {
+				if err := s.keyShares.Sync(folder, union(before, named), added, nil); err != nil {
 					return err
 				}
 			}
@@ -174,7 +174,13 @@ func (s *Store) writeWithKeys(folder string, next mailbox.ACL, write func() erro
 			return err
 		}
 		others = minus(union(decided, s.decidedBy(folder, all, sep)), []string{folder})
-		s.syncOne(folder, sep)
+		// The readers this write names get their copies made afresh: the
+		// owner's write repairs a copy its reader cannot open (MAILCRYPT §14.4).
+		var named []string
+		if next != nil {
+			named = ReadersWithGlobal(next, s.global.For(folder))
+		}
+		s.syncOne(folder, sep, named)
 		return nil
 	})
 	if err != nil || len(others) == 0 {
@@ -182,7 +188,7 @@ func (s *Store) writeWithKeys(folder string, next mailbox.ACL, write func() erro
 	}
 	return func() {
 		for _, f := range others {
-			if herr := s.keyShares.Hold(f, func() error { s.syncOne(f, sep); return nil }); herr != nil {
+			if herr := s.keyShares.Hold(f, func() error { s.syncOne(f, sep, nil); return nil }); herr != nil {
 				mailcrypt.CountShareSyncFailed()
 				slog.Debug("userstate/acl: key copies stay as they were until the next key-file write",
 					"user", s.username, "folder", f, "err", herr)
@@ -191,12 +197,13 @@ func (s *Store) writeWithKeys(folder string, next mailbox.ACL, write func() erro
 	}, nil
 }
 
-// syncOne makes f's copies follow its readers; the caller holds the owner's
-// thread lock. A failure leaves them to the next key-file write.
-func (s *Store) syncOne(f string, sep byte) {
+// syncOne makes f's copies follow its readers, those in renew made afresh;
+// the caller holds the owner's thread lock. A failure leaves them to the next
+// key-file write.
+func (s *Store) syncOne(f string, sep byte, renew []string) {
 	readers, err := s.ReadersOf(f, sep)
 	if err == nil {
-		err = s.keyShares.Sync(f, readers, nil)
+		err = s.keyShares.Sync(f, readers, nil, renew)
 	}
 	if err != nil {
 		mailcrypt.CountShareSyncFailed()

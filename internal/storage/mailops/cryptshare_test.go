@@ -555,8 +555,8 @@ type slowGrant struct {
 	once   sync.Once
 }
 
-func (g *slowGrant) Sync(folder string, readers, require []string) error {
-	err := g.KeyShares.Sync(folder, readers, require)
+func (g *slowGrant) Sync(folder string, readers, require, renew []string) error {
+	err := g.KeyShares.Sync(folder, readers, require, renew)
 	if len(require) > 0 {
 		g.once.Do(func() { close(g.synced) })
 		time.Sleep(300 * time.Millisecond)
@@ -719,11 +719,11 @@ func (f *failingSync) Hold(folder string, fn func() error) error {
 	return f.KeyShares.Hold(folder, fn)
 }
 
-func (f *failingSync) Sync(folder string, readers, require []string) error {
+func (f *failingSync) Sync(folder string, readers, require, renew []string) error {
 	if len(require) == 0 {
 		return errors.New("sync failed")
 	}
-	return f.KeyShares.Sync(folder, readers, require)
+	return f.KeyShares.Sync(folder, readers, require, renew)
 }
 
 func sharesFailed(t *testing.T) float64 {
@@ -773,4 +773,51 @@ func TestAFailedSyncAfterAnACLWriteIsCounted(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Under password a reader's copy that is not of the folder key: the reader is
+// refused; the owner, in their own session, repeats the same ACL write, which
+// makes the copy afresh from the folder key, and the reader reads (MAILCRYPT
+// §14.4, reviewer 2026-12-08).
+func TestTheOwnersACLWriteMakesABadCopyAgain(t *testing.T) {
+	for _, d := range keyedDrivers {
+		t.Run(d.name, func(t *testing.T) {
+			s := newShareRig(t, d, "password")
+			s.withKey("bob")
+			alice, ao := s.open("alice", "alice")
+			m := s.save(alice, ao, "INBOX", "Subject: a\r\n\r\nfor bob\r\n")
+			st := s.acl(alice, ao)
+			if err := setACL(t, st, "INBOX", "user=bob lr\n"); err != nil {
+				t.Fatal(err)
+			}
+			dir := cryptDir(t, alice, "INBOX")
+			f, _ := keyfile.ReadFolder(dir)
+			stranger, _ := age.GenerateX25519Identity()
+			for i := range f.Shares {
+				f.Shares[i].Private, _ = keyfile.WrapIdentity(stranger, recipientOf(t, s.keys["bob"]))
+			}
+			if err := keyfile.WriteFolder(dir, f); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := readErr(s.elsewhere("alice", "bob", "", s.keys["bob"]), "INBOX", m); err == nil {
+				t.Fatal("bob read through a copy that is not of the folder key")
+			}
+			if err := setACL(t, st, "INBOX", "user=bob lr\n"); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := readErr(s.elsewhere("alice", "bob", "", s.keys["bob"]), "INBOX", m); err != nil || !strings.Contains(got, "for bob") {
+				t.Fatalf("after the owner's ACL write bob reads %q, %v", got, err)
+			}
+		})
+	}
+}
+
+// recipientOf is an identity's public half.
+func recipientOf(t *testing.T, id age.Identity) age.Recipient {
+	t.Helper()
+	r, err := keyfile.ParseRecipient(keyfile.PublicOf(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
 }

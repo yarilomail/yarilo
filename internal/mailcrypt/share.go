@@ -33,6 +33,8 @@ type Accessor struct {
 type Grantee struct {
 	ID   string
 	Root string
+	// Renew makes the grantee's copies afresh, those already there too.
+	Renew bool
 }
 
 // Grantee kinds, the closed set of the share metric's kind label.
@@ -152,7 +154,9 @@ func (r *Ring) SyncSharesForMove(ref FolderRef) ([]ShareLoss, error) {
 // read right, under user_key: password (the caller attaches it only then). A grantee
 // in require whose copy cannot be made refuses the call before anything is
 // read or written, key or no key; any other such grantee is skipped and
-// counted. The caller holds the owner's thread lock; the keys are unwrapped
+// counted. A grantee marked Renew gets its copies made afresh from the
+// folder keys, so an ACL write by the owner repairs a copy its reader cannot
+// open (§14.4). The caller holds the owner's thread lock; the keys are unwrapped
 // through ref (the owner's key, or the accessor's copy when one grants on a
 // folder shared with them).
 func (r *Ring) SyncShares(ref FolderRef, grantees []Grantee, require map[string]bool) error {
@@ -178,7 +182,7 @@ func (r *Ring) SyncShares(ref FolderRef, grantees []Grantee, require map[string]
 	if p := syncPause.Load(); p != nil {
 		(*p)(ref.Folder)
 	}
-	if r.inStep(f, grantees) {
+	if !renews(grantees) && r.inStep(f, grantees) {
 		// The copies already match: nothing to unwrap or write, which is the
 		// usual case for the folders an ACL write reaches.
 		return nil
@@ -189,6 +193,16 @@ func (r *Ring) SyncShares(ref FolderRef, grantees []Grantee, require map[string]
 	}
 	_, err = r.syncShares(ref, f, ids, grantees)
 	return err
+}
+
+// renews reports whether a grantee's copies are to be made afresh.
+func renews(grantees []Grantee) bool {
+	for _, g := range grantees {
+		if g.Renew {
+			return true
+		}
+	}
+	return false
 }
 
 // syncPause runs between a sync's read of the key file and its write, for a
@@ -234,6 +248,12 @@ func (r *Ring) inStep(f *keyfile.Folder, grantees []Grantee) bool {
 // syncShares is SyncShares on f as read, with its keys unwrapped; it reports
 // whether it wrote the file.
 func (r *Ring) syncShares(ref FolderRef, f *keyfile.Folder, ids map[string]age.Identity, grantees []Grantee) (bool, error) {
+	renew := map[string]bool{}
+	for _, g := range grantees {
+		if g.Renew {
+			renew[g.ID] = true
+		}
+	}
 	targets := make(map[string]age.Recipient, len(grantees))
 	for _, g := range grantees {
 		rcpt, err := r.refusal(g)
@@ -249,7 +269,14 @@ func (r *Ring) syncShares(ref FolderRef, f *keyfile.Folder, ids map[string]age.I
 	}
 	var keep, drop []keyfile.Share
 	have := map[[2]string]bool{}
+	renewed := false
 	for _, sh := range f.Shares {
+		if _, ok := targets[sh.Grantee]; ok && renew[sh.Grantee] {
+			// Made again from the folder key below: an ACL write by the
+			// owner repairs a copy the reader cannot open (§14.4).
+			renewed = true
+			continue
+		}
 		if _, ok := targets[sh.Grantee]; ok && sh.Wrap == keyfile.WrapUser && ids[sh.Key] != nil {
 			keep = append(keep, sh)
 			have[[2]string{sh.Grantee, sh.Key}] = true
@@ -257,7 +284,7 @@ func (r *Ring) syncShares(ref FolderRef, f *keyfile.Folder, ids map[string]age.I
 		}
 		drop = append(drop, sh)
 	}
-	changed := len(drop) > 0
+	changed := len(drop) > 0 || renewed
 	for _, g := range grantees {
 		to, ok := targets[g.ID]
 		if !ok {
