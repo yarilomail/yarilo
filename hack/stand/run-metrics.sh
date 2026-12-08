@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Lock and thread metrics over a run: every 30 s, from every yarilo container's
 # /metrics through the API server's pod proxy, the series a run report shows.
 # Sourced by accept.sh, which starts the sampler when the run's window opens
