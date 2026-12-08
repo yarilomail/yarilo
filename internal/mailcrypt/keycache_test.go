@@ -91,8 +91,8 @@ func TestKeyCacheKeepsTheHeaderMACCheck(t *testing.T) {
 func TestKeyCacheExpiresAndEvicts(t *testing.T) {
 	l, ci, kc := hybridLayer(t)
 	now := time.Unix(1_000_000, 0)
-	kc.now = func() time.Time { return now }
-	kc.limit = 2
+	kc.store.now = func() time.Time { return now }
+	kc.store.limit = 2
 	a, b, c := sealed(t, l, []byte("a")), sealed(t, l, []byte("b")), sealed(t, l, []byte("c"))
 	want := int32(0)
 	step := func(body []byte, unwraps bool) {
@@ -115,8 +115,8 @@ func TestKeyCacheExpiresAndEvicts(t *testing.T) {
 	step(b, false)
 	step(c, false)
 	step(a, true)
-	if len(kc.entries) != 2 || len(kc.order) != 2 {
-		t.Fatalf("entries %d, order %d, want 2 and 2", len(kc.entries), len(kc.order))
+	if len(kc.store.entries) != 2 || len(kc.store.order) != 2 {
+		t.Fatalf("entries %d, order %d, want 2 and 2", len(kc.store.entries), len(kc.store.order))
 	}
 }
 
@@ -125,8 +125,8 @@ func TestKeyCacheExpiresAndEvicts(t *testing.T) {
 func TestKeyCacheUnwrapsAnExpiredKeyOnce(t *testing.T) {
 	l, ci, kc := hybridLayer(t)
 	now := time.Unix(1_000_000, 0)
-	kc.now = func() time.Time { return now }
-	kc.limit = 2
+	kc.store.now = func() time.Time { return now }
+	kc.store.limit = 2
 	a, b := sealed(t, l, []byte("a")), sealed(t, l, []byte("b"))
 	open(t, l, a)
 	now = now.Add(cacheTTL)
@@ -165,7 +165,7 @@ func TestStanzaKeyCoversEveryField(t *testing.T) {
 	base := func() []*age.Stanza {
 		return []*age.Stanza{{Type: "X25519", Args: []string{"ab", "c"}, Body: []byte("body")}}
 	}
-	seen := map[[32]byte]string{stanzaKey(base()): "base"}
+	seen := map[[32]byte]string{stanzaKey(nil, base()): "base"}
 	for name, change := range map[string]func(s []*age.Stanza) []*age.Stanza{
 		"type":       func(s []*age.Stanza) []*age.Stanza { s[0].Type = "X25519x"; return s },
 		"arg":        func(s []*age.Stanza) []*age.Stanza { s[0].Args[1] = "d"; return s },
@@ -175,7 +175,7 @@ func TestStanzaKeyCoversEveryField(t *testing.T) {
 		"second":     func(s []*age.Stanza) []*age.Stanza { return append(s, &age.Stanza{Type: "X25519"}) },
 		"type split": func(s []*age.Stanza) []*age.Stanza { s[0].Type = "X2551"; s[0].Args[0] = "9ab"; return s },
 	} {
-		k := stanzaKey(change(base()))
+		k := stanzaKey(nil, change(base()))
 		if prev, dup := seen[k]; dup {
 			t.Errorf("%s gives the key of %s", name, prev)
 		}

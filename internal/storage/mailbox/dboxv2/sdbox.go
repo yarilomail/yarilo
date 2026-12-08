@@ -134,6 +134,9 @@ type userMailbox struct {
 	// user_key: password (UnlockUser); nil otherwise. Never shared with
 	// another handle (MAILCRYPT §14.4).
 	userKey atomic.Pointer[agekey.Identity]
+	// fileKeys are the file keys this session unwrapped through folder keys
+	// under user_key: password; they go with userKey (docs-internal#398).
+	fileKeys atomic.Pointer[mailcrypt.FileKeys]
 	// shares: who reads this store, when it is another user's (MAILCRYPT §14.7).
 	shares mailcrypt.SessionShares
 	// aclPlace is where this store's ACL files live, for a first key's readers.
@@ -1241,6 +1244,7 @@ func (u *userMailbox) cryptRef(folder string) mailcrypt.FolderRef {
 	ref := mailcrypt.FolderRef{User: u.username, Root: u.StoreRoot(), Dir: u.CryptFolderDir(folder)}
 	if k := u.userKey.Load(); k != nil {
 		ref.Key = *k
+		ref.FileKeys = u.fileKeys.Load()
 	}
 	if mailbox.IsSharedByAll(u.lockUser) {
 		// A public namespace's keys belong to the store, not to whoever
@@ -1325,8 +1329,9 @@ func (u *userMailbox) UnlockUser(password []byte, create bool) (release func(), 
 	if err != nil || id == nil {
 		return func() {}, err
 	}
+	u.fileKeys.Store(mailcrypt.NewFileKeys())
 	u.userKey.Store(&id)
-	return func() { u.userKey.Store(nil) }, nil
+	return func() { u.userKey.Store(nil); u.fileKeys.Store(nil) }, nil
 }
 
 // crypt is the crypt layer's view of the folder whose keys are in dir.
