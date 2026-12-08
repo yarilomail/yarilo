@@ -1,0 +1,15 @@
+## The folder-key window's B arms: each folder sealed to its own key, the user
+## keys wrapped to the server key. The two files differ in the key mode alone.
+## The Secrets are made for the window by hack/stand/mailcrypt-keys.sh and
+## deleted after it.
+mailCrypt:
+  secretName: yarilo-mail-crypt-window
+  userKeySecretName: yarilo-mail-crypt-window-server
+storage:
+  mail_crypt:
+    write: age
+    public_key: ""
+    keys: folder
+    user_key: server
+    reference_keys:
+      - /etc/yarilo/mail-crypt/reference.pem
