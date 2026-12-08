@@ -130,6 +130,12 @@ func TestADeliveryCostsNothingAFolderMessage(t *testing.T) {
 	if testing.Short() {
 		t.Skip("fills two folders a driver")
 	}
+	// Under the race detector every allocation is the detector's too, and
+	// the 36,000 deliveries took 266 of the package's 276 s, past the gate's
+	// 10 min on a slower runner. The plain run of the gate measures it.
+	if raceDetector {
+		t.Skip("allocations under the race detector measure the detector; the plain run measures a delivery")
+	}
 	for _, d := range costDrivers {
 		t.Run(d.name, func(t *testing.T) {
 			small, large := deliveryCost(t, d, costSmall), deliveryCost(t, d, costLarge)
