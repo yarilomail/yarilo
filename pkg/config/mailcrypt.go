@@ -136,12 +136,17 @@ func checkFolderKeys(m MailCryptConfig) error {
 // save, and a file dict on the mail volume, which would put the unwrapped
 // user key beside the mail it opens.
 func checkUserKeyStore(cfg *Config) error {
-	m := cfg.Storage.MailCrypt
-	// Under keys: global too: the dict's keys read the folder keys a store
-	// already has (§14.6).
-	if m.UserKey != "none" {
+	if cfg.Storage.MailCrypt.UserKey != "none" {
 		return nil
 	}
+	return cfg.UserKeyDictUnfit()
+}
+
+// UserKeyDictUnfit says why dicts.metadata cannot keep user keys, nil when it
+// can: there is one, and it lies neither in the user's home nor under any
+// path of the mail volume (MAILCRYPT §14.4). The loader refuses user_key: none
+// on it; the ring reads no key from a dict it names unfit, under any user_key.
+func (cfg *Config) UserKeyDictUnfit() error {
 	dc, ok := cfg.Dicts["metadata"]
 	if !ok {
 		return fmt.Errorf("config: storage.mail_crypt.user_key: none keeps the user keys in dicts.metadata, and there is none")

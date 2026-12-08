@@ -160,7 +160,7 @@ func main() {
 		slog.Error("dicts.metadata", "err", err)
 		os.Exit(1)
 	}
-	mailboxbuild.SetMetadataDict(metadataDict)
+	mailboxbuild.SetMetadataDict(cfg, metadataDict)
 	// The readers of a folder's first key under user_key: password
 	// (MAILCRYPT §14.7).
 	if err := mailboxbuild.SetShareReaders(cfg.ACL, store.CryptRoot); err != nil {
