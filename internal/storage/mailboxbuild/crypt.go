@@ -64,12 +64,14 @@ func buildCryptLayer(sc config.StorageConfig) (*mailcrypt.Layer, error) {
 	return mailcrypt.New(o), nil
 }
 
-// metadataDict is the process's METADATA dict, for user keys under
-// user_key: none; set by the process once it has opened its dicts, after the
-// store is built.
+// metadataDict is the process's METADATA dict, for user keys; set by the
+// process once it has opened its dicts, after the store is built.
+// metadataUnfit is why it cannot keep a user key (config.UserKeyDictUnfit),
+// nil when it can: an unfit dict holds no key, under any user_key.
 var (
-	metadataMu   sync.RWMutex
-	metadataDict dict.Dict
+	metadataMu    sync.RWMutex
+	metadataDict  dict.Dict
+	metadataUnfit error
 )
 
 // keyLocker is the process's lock service, for a key file rewritten where
@@ -113,10 +115,11 @@ func keyLock(owner string, fn func() error) error {
 	return ferr
 }
 
-// SetMetadataDict gives the crypt layer the process's METADATA dict.
-func SetMetadataDict(d dict.Dict) {
+// SetMetadataDict gives the crypt layer the process's METADATA dict, and
+// whether cfg lets it keep user keys (MAILCRYPT §14.4).
+func SetMetadataDict(cfg *config.Config, d dict.Dict) {
 	metadataMu.Lock()
-	metadataDict = d
+	metadataDict, metadataUnfit = d, cfg.UserKeyDictUnfit()
 	metadataMu.Unlock()
 }
 
@@ -127,18 +130,24 @@ const userKeyEntry = "priv/vendor/yarilo/pvt/crypt/user-key"
 
 type metadataUserKeys struct{}
 
-func (metadataUserKeys) dict() (dict.Dict, error) {
+// dict is the process's METADATA dict; unfit is why it holds no user key.
+func (metadataUserKeys) dict() (d dict.Dict, unfit, err error) {
 	metadataMu.RLock()
 	defer metadataMu.RUnlock()
-	if metadataDict == nil {
-		return nil, errors.New("storage.mail_crypt.user_key: none needs the metadata dict, and this process has none")
+	if metadataUnfit != nil {
+		return nil, metadataUnfit, nil
 	}
-	return metadataDict, nil
+	if metadataDict == nil {
+		return nil, nil, errors.New("storage.mail_crypt.user_key: none needs the metadata dict, and this process has none")
+	}
+	return metadataDict, nil, nil
 }
 
+// Get answers no key from an unfit dict: none is kept there, and asking it
+// would need a home a delivery or a job does not carry (MAILCRYPT §14.4).
 func (m metadataUserKeys) Get(user string) (string, bool, error) {
-	d, err := m.dict()
-	if err != nil {
+	d, unfit, err := m.dict()
+	if err != nil || unfit != nil {
 		return "", false, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -153,9 +162,12 @@ func (m metadataUserKeys) Get(user string) (string, bool, error) {
 // Set commits before it returns: a folder key wrapped to this user key is
 // written only after it (§14.3).
 func (m metadataUserKeys) Set(user, identity string) error {
-	d, err := m.dict()
+	d, unfit, err := m.dict()
 	if err != nil {
 		return err
+	}
+	if unfit != nil {
+		return fmt.Errorf("storage.mail_crypt: a user key goes to dicts.metadata only where none could: %w", unfit)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -176,9 +188,9 @@ func (m metadataUserKeys) Set(user, identity string) error {
 // Delete removes the user's entry once a protect has moved the key to the
 // user key file; it commits before it returns.
 func (m metadataUserKeys) Delete(user string) error {
-	d, err := m.dict()
-	if err != nil {
-		return err
+	d, unfit, err := m.dict()
+	if err != nil || unfit != nil {
+		return err // an unfit dict holds no key to delete
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
