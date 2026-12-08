@@ -9,8 +9,7 @@ import (
 	"time"
 )
 
-// Two samples of two pods; backend-1 is replaced between them (a new port
-// line), so its counters count from its own first sample.
+// Two samples of two pods, both there from the run's first sample.
 const runMetricsFixture = `2026-12-07T10:00:00Z yarilo-backend-0:8080 yarilo_locks_client_holds_lost_total{class="mbox",reason="expired"} 2
 2026-12-07T10:00:00Z yarilo-backend-0:8080 yarilo_locks_client_renew_retried_total{class="mbox"} 5
 2026-12-07T10:00:00Z yarilo-backend-0:8080 yarilo_locks_client_hold_oldest_seconds{class="mbox"} 1.5
@@ -34,7 +33,7 @@ func runMetrics(t *testing.T, script string, env ...string) string {
 	return string(out)
 }
 
-// The summary reads counters as last minus first per series and the oldest
+// The summary reads counters as last minus base per series and the oldest
 // hold as the largest value seen, under the caller's set -e and pipefail.
 func TestTheRunMetricsSummaryReadsTheSamples(t *testing.T) {
 	f := filepath.Join(t.TempDir(), "m")
@@ -45,11 +44,11 @@ func TestTheRunMetricsSummaryReadsTheSamples(t *testing.T) {
 	for _, want := range []string{
 		"-- samples: 2, from 2026-12-07T10:00:00Z to 2026-12-07T10:00:30Z\n",
 		"expired 3\n",
-		"-- renewals retried (last minus first, summed)\n4\n",
+		"-- renewals retried (last minus base, summed)\n4\n",
 		"mbox 1.5\n",
-		"threads_leave_skipped_total: summed over pods and labels, last value, and last minus first\nlast 103, grew 3\n",
-		"threads_left_on_read_total: summed over pods and labels, last value, and last minus first\nlast 7, grew 0\n",
-		"threads_expunge_not_recorded_total: summed over pods and labels, last value, and last minus first\nlast 0, grew 0\n",
+		"threads_leave_skipped_total: summed over pods and labels, last value, and last minus base\nlast 103, grew 3\n",
+		"threads_left_on_read_total: summed over pods and labels, last value, and last minus base\nlast 7, grew 0\n",
+		"threads_expunge_not_recorded_total: summed over pods and labels, last value, and last minus base\nlast 0, grew 0\n",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("summary lacks %q:\n%s", want, got)
@@ -132,6 +131,42 @@ func TestTheAcceptanceRunCarriesItsMetricsAndFetchTimes(t *testing.T) {
 	} {
 		if !strings.Contains(src, want) {
 			t.Errorf("accept.sh lacks %q", want)
+		}
+	}
+}
+
+// A series that first shows in a later sample counts all it holds, its base
+// being 0; one there from the run's first sample counts its growth alone. The
+// later series may be of a metric no series carried at the first sample
+// (reviewer, 2026-12-08).
+func TestASeriesFromALaterSampleCountsWhole(t *testing.T) {
+	const fixture = `2026-12-07T10:00:00Z yarilo-backend-0:8080 yarilo_locks_client_renew_retried_total{class="mbox"} 5
+2026-12-07T10:00:00Z yarilo-backend-0:8080 yarilo_threads_leave_skipped_total{reason="x"} 100
+2026-12-07T10:00:30Z yarilo-backend-0:8080 yarilo_locks_client_renew_retried_total{class="mbox"} 9
+2026-12-07T10:00:30Z yarilo-backend-0:8080 yarilo_threads_leave_skipped_total{reason="x"} 103
+2026-12-07T10:00:30Z yarilo-backend-2:8080 yarilo_locks_client_renew_retried_total{class="mbox"} 6
+2026-12-07T10:00:30Z yarilo-backend-2:8080 yarilo_locks_client_holds_lost_total{class="mbox",reason="expired"} 2
+2026-12-07T10:01:00Z yarilo-backend-0:8080 yarilo_locks_client_renew_retried_total{class="mbox"} 9
+2026-12-07T10:01:00Z yarilo-backend-0:8080 yarilo_threads_leave_skipped_total{reason="x"} 103
+2026-12-07T10:01:00Z yarilo-backend-2:8080 yarilo_locks_client_renew_retried_total{class="mbox"} 7
+2026-12-07T10:01:00Z yarilo-backend-2:8080 yarilo_locks_client_holds_lost_total{class="mbox",reason="expired"} 3
+2026-12-07T10:01:00Z yarilo-backend-2:8080 yarilo_threads_leave_skipped_total{reason="x"} 4
+`
+	f := filepath.Join(t.TempDir(), "m")
+	if err := os.WriteFile(f, []byte(fixture), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := runMetrics(t, `run_metrics_summary "$F"`, "F="+f)
+	for _, want := range []string{
+		// backend-0 grew 4, backend-2 came later and counts all 7.
+		"-- renewals retried (last minus base, summed)\n11\n",
+		// No holds-lost series at the first sample: backend-2's 3 is all the run's.
+		"expired 3\n",
+		// backend-0 grew 3, backend-2's 4 counts whole.
+		"threads_leave_skipped_total: summed over pods and labels, last value, and last minus base\nlast 107, grew 7\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("summary lacks %q:\n%s", want, got)
 		}
 	}
 }
