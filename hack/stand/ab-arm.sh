@@ -199,6 +199,7 @@ overlay_allows() {
     notls) echo '^internalTLS(\.enabled)?$' ;;
     no-protocol-rule) echo '^components(\.auth)?$' ;;
     mailcrypt-keys|mailcrypt-write) echo '^(mailCrypt(\.secretName)?|storage(\.mail_crypt)?)$' ;;
+    mailcrypt-folder-a|mailcrypt-folder-b) echo '^(mailCrypt(\.secretName|\.userKeySecretName)?|storage(\.mail_crypt)?)$' ;;
     locks-cpu) echo '^components(\.locks)?$' ;;
     lmtp-nocpu) echo '^components(\.lmtp)?$' ;;
     *) return 1 ;;
