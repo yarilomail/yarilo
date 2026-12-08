@@ -66,6 +66,9 @@ type cryptRequest struct {
 	Folders   []string `json:"folders"`
 	DryRun    bool     `json:"dry_run"`
 	To        string   `json:"to"`
+	// From "plain" takes plaintext bodies only: plain → sealed, the one
+	// direction user_key: password runs (MAILCRYPT §14.8, §14.9).
+	From string `json:"from"`
 	// Rate is the most messages a second this job rewrites; 0 is no bound.
 	Rate int `json:"rate"`
 	// SkipNoHome ends the job as skipped for an account that has no mail home
@@ -195,9 +198,19 @@ func (s *Server) handleCryptStart(kind cryptKind) http.HandlerFunc {
 				apiError(w, "rate: a negative rate means nothing", http.StatusBadRequest)
 				return
 			}
-			// The job opens each body to seal it again, and under user_key:
-			// password nothing here holds the key (MAILCRYPT §14.4).
-			if s.opts.Crypt.PasswordMode() {
+			switch req.From {
+			case "", "plain":
+			default:
+				apiError(w, fmt.Sprintf("from: %q is not plain", req.From), http.StatusBadRequest)
+				return
+			}
+			if req.From == "plain" && req.To != "age" {
+				apiError(w, "from plain goes to age", http.StatusBadRequest)
+				return
+			}
+			// Every direction but plain → sealed opens a sealed body, and under
+			// user_key: password nothing here holds the key (MAILCRYPT §14.4).
+			if s.opts.Crypt.PasswordMode() && req.From != "plain" {
 				apiError(w, "reencrypt: password mode: the user's key opens only with the password", http.StatusConflict)
 				return
 			}
@@ -329,6 +342,10 @@ func (s *Server) runCryptJob(ctx context.Context, job *cryptJob, req cryptReques
 		job.State = "cancelled"
 	case req.SkipNoHome && errors.Is(err, errNoMailHome):
 		job.State, job.Error = "skipped", err.Error()
+	case errors.Is(err, mailcrypt.ErrNoUserKey):
+		// user_key: password: the first login makes the key; nothing to
+		// seal to until then (MAILCRYPT §14.8).
+		job.State, job.Error = "skipped", req.User+": no user key yet, the first login creates it"
 	case err != nil:
 		job.State, job.Error = "failed", err.Error()
 	default:
@@ -351,6 +368,15 @@ func (s *Server) runCryptJob(ctx context.Context, job *cryptJob, req cryptReques
 			delete(s.crypt.byUser, k)
 		}
 	})
+}
+
+// wants is what the request rewrites: needsRewrite, plaintext alone with
+// from plain.
+func (req cryptRequest) wants(st mailcrypt.State) bool {
+	if req.From == "plain" && st != mailcrypt.StatePlain {
+		return false
+	}
+	return needsRewrite(st, req.To)
 }
 
 // needsRewrite is what a re-encryption to "to" rewrites; StateNoKey is left.
@@ -453,6 +479,9 @@ func (s *Server) walkCryptNamespace(ctx context.Context, job *cryptJob, req cryp
 		// one; under keys: global one sealed to a folder key goes to the
 		// global key (MAILCRYPT §14.9).
 		view, err := s.cryptFolderView(layer, bundle, e.Name, rw != nil || sp != nil)
+		if errors.Is(err, mailcrypt.ErrNoUserKey) {
+			return err
+		}
 		if err != nil {
 			slog.Error("backendapi/crypt: folder key unreadable", "user", req.User, "namespace", ns, "folder", e.Name, "err", err)
 			job.folderFailed(row, err)
@@ -512,7 +541,7 @@ func (s *Server) walkCryptNamespace(ctx context.Context, job *cryptJob, req cryp
 				// Under folder keys each folder's reference gets a record of
 				// its own, sealed to that folder's key (MAILCRYPT §14.9); the
 				// rest is rewritten by the store, file by file, below.
-				if sp != nil && view.FolderKeys() && needsRewrite(st, req.To) {
+				if sp != nil && view.FolderKeys() && req.wants(st) {
 					if err := limiter.Wait(ctx); err != nil {
 						return err
 					}
@@ -524,7 +553,7 @@ func (s *Server) walkCryptNamespace(ctx context.Context, job *cryptJob, req cryp
 				}
 				continue
 			}
-			if !needsRewrite(st, req.To) {
+			if !req.wants(st) {
 				continue
 			}
 			if err := limiter.Wait(ctx); err != nil {

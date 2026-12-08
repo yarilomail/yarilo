@@ -176,6 +176,12 @@ func (f *formsRig) folderTextUID(l *mailcrypt.Layer, name string, m *mailbox.Mes
 	f.t.Helper()
 	b := f.backend(l).OpenUser(f.info)
 	defer b.Close() //nolint:errcheck
+	return f.textThrough(b, name, m)
+}
+
+// textThrough is message m of folder read through the open store b.
+func (f *formsRig) textThrough(b mailbox.UserMailbox, name string, m *mailbox.MessageMeta) string {
+	f.t.Helper()
 	idx := file.New().OpenUser(f.info)
 	defer idx.Close() //nolint:errcheck
 	rc, err := mailboxbaseOpen(b, idx).OpenMessage(name, m)

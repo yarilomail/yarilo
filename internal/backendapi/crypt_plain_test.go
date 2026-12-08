@@ -2,6 +2,7 @@ package backendapi
 
 import (
 	"bytes"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -67,5 +68,33 @@ func TestReencryptSealsPlainMailToFolderKeys(t *testing.T) {
 				t.Fatalf("a second run rewrote %d", v.Rewritten)
 			}
 		})
+	}
+}
+
+// from plain takes plaintext alone: under user_key: server, with a body
+// sealed to the global key beside it, only the plaintext is sealed to the
+// folder's key and the global one is left as it was.
+func TestReencryptFromPlainLeavesSealedMail(t *testing.T) {
+	f := newFormsRig(t, "server")
+	g, _ := age.GenerateX25519Identity()
+	saveWith(t, f.backend(mailcrypt.New(mailcrypt.Options{Recipients: []age.Recipient{g.Recipient()}})), f.info,
+		"Subject: global\r\n\r\nsealed to the global key\r\n")
+	saveWith(t, f.backend(mailcrypt.New(mailcrypt.Options{})), f.info, "Subject: plain\r\n\r\nstored in the clear\r\n")
+	folder := f.folderLayer(g)
+	_, before := f.bodies(folder, "")
+	ts := f.serverOver(folder)
+	if code, out := doJSON(t, ts, http.MethodPost, "/api/backend/crypt/reencrypt", "",
+		map[string]any{"user": "alice@example.com", "to": "age", "from": "plain"}); code != http.StatusAccepted {
+		t.Fatalf("start: %d %s", code, out)
+	}
+	if v := pollCryptJob(t, ts.URL, "alice@example.com"); v.Rewritten != 1 || v.Failed != 0 {
+		t.Fatalf("from plain: %+v", v)
+	}
+	_, after := f.bodies(folder, "")
+	if !bytes.Equal(before[1], after[1]) {
+		t.Fatal("from plain rewrote the body sealed to the global key")
+	}
+	if mailcrypt.Classify(after[2]) != mailcrypt.Age {
+		t.Fatal("from plain left the plaintext")
 	}
 }

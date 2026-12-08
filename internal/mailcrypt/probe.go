@@ -176,3 +176,14 @@ func SealedTo(body Body, id age.Identity) (bool, error) {
 	}
 	return false, nil
 }
+
+// Stanzas counts the recipient stanzas of an age body's header.
+func Stanzas(body Body) (int, error) {
+	hdr, err := age.ExtractHeader(io.NewSectionReader(body, 0, body.Size()))
+	if err != nil {
+		return 0, fmt.Errorf("mailcrypt/probe: %w", err)
+	}
+	rec := &stanzaRecorder{}
+	_, _ = age.DecryptHeader(hdr, rec)
+	return len(rec.stanzas), nil
+}

@@ -181,6 +181,7 @@ func cryptStart(kind string, args []string) error {
 	detach := fs.Bool("detach", false, "return once the job has started")
 	dryRun := fs.Bool("dry-run", false, "report what would be done, write nothing")
 	to := fs.String("to", "age", "age or plain")
+	from := fs.String("from", "", "plain: seal plaintext only, the one direction user_key: password runs")
 	all := fs.Bool("all", false, "every user user/iterate lists, then the public namespace")
 	jobs := fs.Int("jobs", 2, "with --all: users at once")
 	rate := fs.Int("rate", 100, "messages a second rewritten, shared by the jobs running at once; 0 is no bound")
@@ -203,7 +204,7 @@ func cryptStart(kind string, args []string) error {
 		}
 		base := map[string]any{}
 		if kind == "reencrypt" {
-			base["dry_run"], base["to"] = *dryRun, *to
+			base["dry_run"], base["to"], base["from"] = *dryRun, *to, *from
 		}
 		return cryptAll(kind, base, *jobs, *rate, *public)
 	}
@@ -215,6 +216,7 @@ func cryptStart(kind string, args []string) error {
 	if kind == "reencrypt" {
 		req["dry_run"] = *dryRun
 		req["to"] = *to
+		req["from"] = *from
 		req["rate"] = *rate
 	}
 	if _, err := backendAPIPost(cryptJobPath(kind), req); err != nil {

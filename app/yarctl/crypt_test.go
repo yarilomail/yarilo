@@ -370,3 +370,39 @@ func TestUserKeyPasswordReadsStdin(t *testing.T) {
 		t.Fatalf("%d requests, want three", calls)
 	}
 }
+
+// --from plain reaches the job's request, for one user and for --all.
+func TestCryptReencryptSendsFrom(t *testing.T) {
+	var mu sync.Mutex
+	var froms []any
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/backend/user/iterate":
+			_, _ = io.WriteString(w, `{"users":["a@x"]}`)
+		case "/api/backend/crypt/reencrypt":
+			var req map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			mu.Lock()
+			froms = append(froms, req["from"])
+			mu.Unlock()
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = io.WriteString(w, `{}`)
+		case "/api/backend/crypt/job":
+			_, _ = io.WriteString(w, `{"kind":"reencrypt","user":"a@x","state":"done"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+	oldRoute, oldBackend := routeByUser, backendAPIURL
+	defer func() { routeByUser, backendAPIURL = oldRoute, oldBackend }()
+	routeByUser, backendAPIURL = false, ts.URL
+	for _, args := range [][]string{{"--from", "plain", "a@x"}, {"--from", "plain", "--all", "--public", ""}} {
+		if _, err := captureStd(t, func() error { return cryptStart("reencrypt", args) }); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	if len(froms) != 2 || froms[0] != "plain" || froms[1] != "plain" {
+		t.Fatalf("from in the requests: %v", froms)
+	}
+}

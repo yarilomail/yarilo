@@ -299,3 +299,6 @@ func TestProtectLeavesAnOldPasswordKey(t *testing.T) {
 }
 
 func (f *formsRig) inboxDir() string { return f.inbox }
+
+// storeTop is the root the rig's resolver places users under.
+func (f *formsRig) storeTop() string { return filepath.Dir(filepath.Dir(f.info.Home)) }

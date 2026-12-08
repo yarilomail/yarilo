@@ -14,6 +14,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/agestream"
 	"github.com/yarilomail/yarilo/v2/pkg/filelock"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
@@ -42,6 +43,9 @@ func bodyRewrite(l *mailcrypt.Layer, to string) mailbox.BodyRewrite {
 // shared by several folders is sealed once, for the first, and each other
 // folder's record re-wraps that one's header (MAILCRYPT §14.9).
 func bodyRewriteFrom(l *mailcrypt.Layer, to string, sealed *sealedSource) mailbox.BodyRewrite {
+	if l.Locked() {
+		return lockedSeal(l)
+	}
 	var want []byte
 	var wantLen int64
 	return mailbox.BodyRewrite{
@@ -128,6 +132,56 @@ func rewrapFill(l *mailcrypt.Layer, src mailbox.RawBody, dst io.Writer, want *[]
 	}
 	*want, *wantLen = h.Sum(nil), n
 	return n, true, nil
+}
+
+// lockedSeal seals a plaintext body for a folder view whose key the job
+// cannot open: user_key: password, plain → sealed (MAILCRYPT §14.4, §14.9).
+// Verify cannot decrypt, so it checks what it can without the key: the bytes
+// read back are those written, an age file with one recipient whose header
+// gives the plaintext's size.
+func lockedSeal(l *mailcrypt.Layer) mailbox.BodyRewrite {
+	var outSum []byte
+	var wantLen int64
+	return mailbox.BodyRewrite{
+		Fill: func(src mailbox.RawBody, dst io.Writer) (int64, bool, error) {
+			if isAge(src) {
+				return 0, false, fmt.Errorf("%w: password mode: a sealed body opens only with the password", errRead)
+			}
+			o, err := l.Open(src, nil)
+			if err != nil {
+				return 0, false, fmt.Errorf("%w: %w", errRead, err)
+			}
+			defer o.Close() //nolint:errcheck
+			out := sha256.New()
+			counted := &countWriter{h: sha256.New()}
+			tee := &readErrs{r: io.TeeReader(o, counted)}
+			werr := l.Seal(io.MultiWriter(dst, out), tee)
+			switch {
+			case tee.err != nil:
+				return 0, false, fmt.Errorf("%w: %w", errRead, tee.err)
+			case werr != nil:
+				return 0, false, fmt.Errorf("write: %w", werr)
+			}
+			outSum, wantLen = out.Sum(nil), counted.n
+			return counted.n, true, nil
+		},
+		Verify: func(written mailbox.RawBody) error {
+			h := sha256.New()
+			if _, err := io.Copy(h, io.NewSectionReader(written, 0, written.Size())); err != nil {
+				return fmt.Errorf("%w: %w", errVerify, err)
+			}
+			if !bytes.Equal(h.Sum(nil), outSum) {
+				return fmt.Errorf("%w: the body read back is not the one written", errVerify)
+			}
+			if n, err := agestream.PlainSize(written, written.Size()); err != nil || n != wantLen {
+				return fmt.Errorf("%w: the new body's size %d, want %d (%v)", errVerify, n, wantLen, err)
+			}
+			if n, err := mailcrypt.Stanzas(written); err != nil || n != 1 {
+				return fmt.Errorf("%w: the new body has %d recipients (%v)", errVerify, n, err)
+			}
+			return nil
+		},
+	}
 }
 
 // sealedSource is a body already sealed for another folder's key, and that
@@ -261,7 +315,7 @@ func (s *Server) rewriteStore(ctx context.Context, job *cryptJob, req cryptReque
 					return false, nil
 				}
 				from = st
-				return needsRewrite(st, req.To), nil
+				return req.wants(st), nil
 			},
 			Body:        limitedBody(ctx, bodyRewrite(layer, req.To), limiter),
 			Stop:        ctx.Err,

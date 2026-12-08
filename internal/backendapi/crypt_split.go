@@ -214,7 +214,7 @@ func (s *Server) storePick(ctx context.Context, job *cryptJob, req cryptRequest,
 				return false, nil
 			}
 			*from = st
-			return needsRewrite(st, req.To), nil
+			return req.wants(st), nil
 		}
 		return needs, limitedBody(ctx, bodyRewrite(v, req.To), limiter), true
 	}
