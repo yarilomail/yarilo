@@ -259,8 +259,9 @@ storage:
     ## key, kept wrapped in a file beside its mail (needs write: age and no
     ## public_key for new mail). See the docs.
     keys: global
-    ## Type of the folder and user keys made: x25519 or hybrid.
-    key_type: x25519
+    ## Type of the folder and user keys made: hybrid (post-quantum, the
+    ## default) or x25519.
+    key_type: hybrid
     ## What protects a user's key under keys: folder: server (the server key
     ## pair below wraps it), none (kept in the METADATA dict, off the mail
     ## volume) or password (wrapped with the login password; see the docs).

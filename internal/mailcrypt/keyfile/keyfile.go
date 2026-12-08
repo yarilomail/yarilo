@@ -78,9 +78,72 @@ func (f *Folder) SharesOf(grantee string) []Share {
 	return out
 }
 
-// UnwrapShare opens a copy with the grantee's user key.
-func UnwrapShare(sh Share, with age.Identity) (age.Identity, error) {
-	return unwrapIdentity(sh.Private, with)
+// UnwrapShare opens a copy of one of f's keys with the grantee's user key,
+// and checks it against that key's public half.
+func (f *Folder) UnwrapShare(sh Share, with age.Identity) (age.Identity, error) {
+	id, err := unwrapIdentity(sh.Private, with)
+	if err != nil {
+		return nil, err
+	}
+	for i := range f.Keys {
+		if f.Keys[i].ID == sh.Key {
+			return id, matchPublic(id, f.Keys[i].Public)
+		}
+	}
+	return nil, fmt.Errorf("keyfile: a copy names key %s, which the folder does not have", sh.Key)
+}
+
+// ErrPublicMismatch is a private half whose public half is not the one on
+// file: a damaged or planted key file. Nothing is sealed to such a key.
+var ErrPublicMismatch = errors.New("keyfile: the private half does not match the public half on file")
+
+// PublicOf is the public half of an identity, as a key file stores it.
+func PublicOf(id age.Identity) string {
+	if r := recipientOfIdentity(id); r != nil {
+		return RecipientString(r)
+	}
+	return ""
+}
+
+// RepairPublic sets key keyID's public half to id's, the private half it
+// unwrapped to; false when f has no such key or it already matches.
+func (f *Folder) RepairPublic(keyID string, id age.Identity) bool {
+	pub := PublicOf(id)
+	for i := range f.Keys {
+		if f.Keys[i].ID == keyID && pub != "" && f.Keys[i].Public != pub {
+			f.Keys[i].Public = pub
+			return true
+		}
+	}
+	return false
+}
+
+// RepairPublic sets the public half of the user key on file as old to id's,
+// the active pointer with it; false when there is no such key.
+func (u *User) RepairPublic(old string, id age.Identity) bool {
+	pub := PublicOf(id)
+	if pub == "" || pub == old {
+		return false
+	}
+	for i := range u.Keys {
+		if u.Keys[i].Public == old {
+			u.Keys[i].Public = pub
+			if u.Active == old {
+				u.Active = pub
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// matchPublic checks an unwrapped identity against the public half on file.
+func matchPublic(id age.Identity, public string) error {
+	r := recipientOfIdentity(id)
+	if r == nil || RecipientString(r) != public {
+		return ErrPublicMismatch
+	}
+	return nil
 }
 
 // FolderKey is one key of a folder: its public half, and its private half
@@ -138,6 +201,16 @@ func (u *User) Key(pub string) *UserKey {
 	return nil
 }
 
+// Clone is a copy a caller may change.
+func (u *User) Clone() *User {
+	if u == nil {
+		return nil
+	}
+	c := *u
+	c.Keys = append([]UserKey(nil), u.Keys...)
+	return &c
+}
+
 // Add makes k the active key, keeping every other.
 func (u *User) Add(k UserKey) {
 	u.Keys = append(u.Keys, k)
@@ -170,19 +243,40 @@ func (k *FolderKey) Recipient() (age.Recipient, error) { return parseRecipient(k
 
 // Identity unwraps the key's private half with the user's key.
 func (k *FolderKey) Identity(user age.Identity) (age.Identity, error) {
-	return unwrapIdentity(k.Private, user)
+	id, err := unwrapIdentity(k.Private, user)
+	if err != nil {
+		return nil, err
+	}
+	return id, matchPublic(id, k.Public)
 }
 
-// NewIdentity makes a key of keyType, the identity and its recipient string.
+// NewIdentity makes a key of keyType, the identity and its recipient string;
+// "" is Hybrid, the default.
 func NewIdentity(keyType string) (age.Identity, string, error) {
+	id, pub, err := newIdentity(keyType)
+	if err == nil && TestNewPublic != nil {
+		pub = TestNewPublic(pub)
+	}
+	return id, pub, err
+}
+
+// TestNewPublic replaces a new key's public half. Test seam: the check
+// before a key file is written must catch a pair that does not match.
+var TestNewPublic func(string) string
+
+// CheckPair checks a key's public half against its private half, before the
+// key is written and after it is unwrapped.
+func CheckPair(id age.Identity, public string) error { return matchPublic(id, public) }
+
+func newIdentity(keyType string) (age.Identity, string, error) {
 	switch keyType {
-	case X25519, "":
+	case X25519:
 		id, err := age.GenerateX25519Identity()
 		if err != nil {
 			return nil, "", err
 		}
 		return id, id.Recipient().String(), nil
-	case Hybrid:
+	case Hybrid, "":
 		id, err := age.GenerateHybridIdentity()
 		if err != nil {
 			return nil, "", err
@@ -197,6 +291,9 @@ func NewIdentity(keyType string) (age.Identity, string, error) {
 func NewFolderKey(keyType string, user age.Recipient) (FolderKey, age.Identity, error) {
 	id, pub, err := NewIdentity(keyType)
 	if err != nil {
+		return FolderKey{}, nil, err
+	}
+	if err := CheckPair(id, pub); err != nil {
 		return FolderKey{}, nil, err
 	}
 	priv, err := WrapIdentity(id, user)
@@ -258,6 +355,9 @@ func unwrapIdentity(wrapped string, with age.Identity) (age.Identity, error) {
 	return ids[0], nil
 }
 
+// ParseRecipient parses one public half as a key file stores it.
+func ParseRecipient(s string) (age.Recipient, error) { return parseRecipient(s) }
+
 func parseRecipient(s string) (age.Recipient, error) {
 	rs, err := age.ParseRecipients(bytes.NewReader([]byte(s)))
 	if err != nil || len(rs) != 1 {
@@ -290,7 +390,7 @@ func (u *UserKey) Identity(server []age.Identity) (age.Identity, error) {
 	if err != nil || len(ids) != 1 {
 		return nil, errors.New("keyfile: unwrapped user key does not parse")
 	}
-	return ids[0], nil
+	return ids[0], matchPublic(ids[0], u.Public)
 }
 
 // PasswordWorkFactor is the scrypt cost of a user key under "password":
@@ -343,7 +443,10 @@ func (u *UserKey) IdentityWithPassword(password []byte) (age.Identity, error) {
 	if errors.Is(err, age.ErrIncorrectIdentity) {
 		return nil, ErrWrongPassword
 	}
-	return id, err
+	if err != nil {
+		return nil, err
+	}
+	return id, matchPublic(id, u.Public)
 }
 
 // ReadFolder reads dir's FolderFile; a folder without one answers nil.
@@ -425,6 +528,16 @@ func recipientOfIdentity(id age.Identity) age.Recipient {
 func WriteFolder(dir string, f *Folder) error {
 	f.Version = 1
 	return writeJSON(dir, FolderFile, f)
+}
+
+// RemoveUser removes root's UserFile, when the keys move to the METADATA
+// dict; none there is not an error.
+func RemoveUser(root string) error {
+	err := os.Remove(filepath.Join(root, UserFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 // WriteUser replaces root's UserFile durably.

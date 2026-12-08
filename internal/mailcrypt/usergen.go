@@ -201,7 +201,7 @@ func (r *Ring) rewrapCopies(ref FolderRef, password []byte, dir, active string, 
 		if err != nil {
 			return n, locked, err
 		}
-		id, err := keyfile.UnwrapShare(*sh, user)
+		id, err := f.UnwrapShare(*sh, user)
 		if err != nil {
 			return n, locked, fmt.Errorf("mailcrypt: copy of %s in %s: %w", sh.Key, dir, err)
 		}

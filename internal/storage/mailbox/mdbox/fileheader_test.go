@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 )
 
 // fileHeaderPrefix is the stable start of the dbox v2 file-header line
@@ -142,7 +141,7 @@ func TestReaderAcceptsLegacyAndNewLayout(t *testing.T) {
 	var modern bytes.Buffer
 	modern.Write(buildDboxFileHeader())
 	for _, b := range bodies {
-		modern.Write(buildDboxMessageRecord(b, randomGUID(), "INBOX", messageHeaderSize, time.Time{}))
+		modern.Write(buildDboxMessageRecord(b, randomGUID(), "INBOX", messageHeaderSize))
 	}
 
 	for _, tc := range []struct {

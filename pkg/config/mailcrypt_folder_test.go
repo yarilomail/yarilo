@@ -3,6 +3,8 @@ package config
 import (
 	"bytes"
 	"log/slog"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -141,5 +143,39 @@ func TestAPublicNamespaceIsFoundAtLoad(t *testing.T) {
 	}
 	if cfg.Storage.MailCrypt.PublicNamespace != "Public/" {
 		t.Fatalf("public namespace %q", cfg.Storage.MailCrypt.PublicNamespace)
+	}
+}
+
+// key_type defaults to hybrid in Defaults() and in the chart's values
+// (owner, 2026-12-07); TestFolderKeysAreCheckedAtLoad keeps x25519 valid.
+func TestTheKeyTypeDefaultsToHybrid(t *testing.T) {
+	if got := Defaults().Storage.MailCrypt.KeyType; got != "hybrid" {
+		t.Fatalf("Defaults() key_type %q, want hybrid", got)
+	}
+	values, err := os.ReadFile("../../helm/values.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^    key_type: hybrid$`).Match(values) {
+		t.Fatal("helm/values.yaml does not default key_type to hybrid")
+	}
+}
+
+// user_key: password and none keep their rules under keys: global, where the
+// folder keys a store already has are read with the user's key (MAILCRYPT
+// §14.6): the login pods pass the password, and none needs the dict.
+func TestUserKeyModesUnderKeysGlobal(t *testing.T) {
+	m := MailCryptConfig{Write: "age", Keys: "global", UserKey: "password"}
+	if !m.PasswordMode() {
+		t.Fatal("keys: global, user_key: password is not password mode")
+	}
+	cfg := &Config{Storage: StorageConfig{MailCrypt: m}}
+	if err := checkPasswordMode(cfg); err == nil || !strings.Contains(err.Error(), "internal_tls") {
+		t.Fatalf("password under global without internal TLS: %v", err)
+	}
+	m.UserKey = "none"
+	cfg.Storage.MailCrypt = m
+	if err := checkUserKeyStore(cfg); err == nil || !strings.Contains(err.Error(), "dicts.metadata") {
+		t.Fatalf("none under global without the dict: %v", err)
 	}
 }

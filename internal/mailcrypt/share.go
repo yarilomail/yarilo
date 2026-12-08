@@ -33,6 +33,8 @@ type Accessor struct {
 type Grantee struct {
 	ID   string
 	Root string
+	// Renew makes the grantee's copies afresh, those already there too.
+	Renew bool
 }
 
 // Grantee kinds, the closed set of the share metric's kind label.
@@ -102,18 +104,59 @@ func (r *Ring) userRecipient(g Grantee) (age.Recipient, error) {
 	if g.Root == "" {
 		return nil, nil
 	}
-	u, err := keyfile.ReadUser(g.Root)
+	u, err := r.readUsers(FolderRef{User: g.ID, Root: g.Root})
 	if err != nil || u.ActiveKey() == nil {
 		return nil, err
 	}
 	return u.ActiveKey().Recipient()
 }
 
+// ShareLoss is a reader of a folder who will lose it at the move to
+// user_key: password: anyone, a group, or a user without a mail key, none of
+// whom can hold a copy (§14.7).
+type ShareLoss struct {
+	Grantee string `json:"grantee"`
+	Kind    string `json:"kind"`
+}
+
+// errNoReaderList is a sync in a process that lists no folder readers.
+var errNoReaderList = errors.New("mailcrypt: this process lists no folder readers")
+
+// SyncSharesForMove gives every named reader of ref's folder with a mail key
+// a copy of each of its keys, under the old mode, before a move to
+// user_key: password (crypt shares sync, §14.7, §14.8): after the move only
+// the owner's password could wrap one. The readers it cannot give one are
+// returned. The caller holds the owner's thread lock; the owner's key opens
+// as its protection says, which under server needs the server key.
+func (r *Ring) SyncSharesForMove(ref FolderRef) ([]ShareLoss, error) {
+	if r.o.Readers == nil {
+		return nil, errNoReaderList
+	}
+	grantees, err := r.o.Readers(ref)
+	if err != nil {
+		return nil, err
+	}
+	var losses []ShareLoss
+	for _, g := range grantees {
+		_, err := r.refusal(g)
+		var refused *ShareRefusedError
+		switch {
+		case errors.As(err, &refused):
+			losses = append(losses, ShareLoss{Grantee: g.ID, Kind: refused.Kind})
+		case err != nil:
+			return nil, err
+		}
+	}
+	return losses, r.SyncShares(ref, grantees, nil)
+}
+
 // SyncShares makes the folder's copies match grantees, those holding the
 // read right, under user_key: password (the caller attaches it only then). A grantee
 // in require whose copy cannot be made refuses the call before anything is
 // read or written, key or no key; any other such grantee is skipped and
-// counted. The caller holds the owner's thread lock; the keys are unwrapped
+// counted. A grantee marked Renew gets its copies made afresh from the
+// folder keys, so an ACL write by the owner repairs a copy its reader cannot
+// open (§14.4). The caller holds the owner's thread lock; the keys are unwrapped
 // through ref (the owner's key, or the accessor's copy when one grants on a
 // folder shared with them).
 func (r *Ring) SyncShares(ref FolderRef, grantees []Grantee, require map[string]bool) error {
@@ -139,7 +182,7 @@ func (r *Ring) SyncShares(ref FolderRef, grantees []Grantee, require map[string]
 	if p := syncPause.Load(); p != nil {
 		(*p)(ref.Folder)
 	}
-	if r.inStep(f, grantees) {
+	if !renews(grantees) && r.inStep(f, grantees) {
 		// The copies already match: nothing to unwrap or write, which is the
 		// usual case for the folders an ACL write reaches.
 		return nil
@@ -150,6 +193,16 @@ func (r *Ring) SyncShares(ref FolderRef, grantees []Grantee, require map[string]
 	}
 	_, err = r.syncShares(ref, f, ids, grantees)
 	return err
+}
+
+// renews reports whether a grantee's copies are to be made afresh.
+func renews(grantees []Grantee) bool {
+	for _, g := range grantees {
+		if g.Renew {
+			return true
+		}
+	}
+	return false
 }
 
 // syncPause runs between a sync's read of the key file and its write, for a
@@ -195,6 +248,12 @@ func (r *Ring) inStep(f *keyfile.Folder, grantees []Grantee) bool {
 // syncShares is SyncShares on f as read, with its keys unwrapped; it reports
 // whether it wrote the file.
 func (r *Ring) syncShares(ref FolderRef, f *keyfile.Folder, ids map[string]age.Identity, grantees []Grantee) (bool, error) {
+	renew := map[string]bool{}
+	for _, g := range grantees {
+		if g.Renew {
+			renew[g.ID] = true
+		}
+	}
 	targets := make(map[string]age.Recipient, len(grantees))
 	for _, g := range grantees {
 		rcpt, err := r.refusal(g)
@@ -210,7 +269,14 @@ func (r *Ring) syncShares(ref FolderRef, f *keyfile.Folder, ids map[string]age.I
 	}
 	var keep, drop []keyfile.Share
 	have := map[[2]string]bool{}
+	renewed := false
 	for _, sh := range f.Shares {
+		if _, ok := targets[sh.Grantee]; ok && renew[sh.Grantee] {
+			// Made again from the folder key below: an ACL write by the
+			// owner repairs a copy the reader cannot open (§14.4).
+			renewed = true
+			continue
+		}
 		if _, ok := targets[sh.Grantee]; ok && sh.Wrap == keyfile.WrapUser && ids[sh.Key] != nil {
 			keep = append(keep, sh)
 			have[[2]string{sh.Grantee, sh.Key}] = true
@@ -218,7 +284,7 @@ func (r *Ring) syncShares(ref FolderRef, f *keyfile.Folder, ids map[string]age.I
 		}
 		drop = append(drop, sh)
 	}
-	changed := len(drop) > 0
+	changed := len(drop) > 0 || renewed
 	for _, g := range grantees {
 		to, ok := targets[g.ID]
 		if !ok {
@@ -302,7 +368,23 @@ func (r *Ring) accessorKey(ref FolderRef, f *keyfile.Folder, keyID string) (age.
 		if err != nil {
 			return nil, err
 		}
-		return keyfile.UnwrapShare(sh, with)
+		id, err := f.UnwrapShare(sh, with)
+		if mismatched(id, err) == nil {
+			return id, err
+		}
+		// The copy is not of the folder key: made again from the key itself.
+		metricKeyUnwrap.WithLabelValues("copy", "public_mismatch").Inc()
+		rcpt := recipientOf(with)
+		if sh.User != "" {
+			if r2, perr := keyfile.ParseRecipient(sh.User); perr == nil {
+				rcpt = r2
+			}
+		}
+		fid, rerr := r.recreateCopy(ref, a.User, keyID, rcpt)
+		if rerr != nil {
+			return nil, errors.Join(keyfile.ErrPublicMismatch, rerr)
+		}
+		return fid, nil
 	}
 	return nil, ErrNoShareCopy
 }
@@ -335,9 +417,10 @@ func (s *SessionShares) Apply(ref *FolderRef) {
 	}
 }
 
-// SyncShares is Ring.SyncShares under folder keys; nothing otherwise.
+// SyncShares is Ring.SyncShares while a ring reads folder keys, under
+// either keys setting (§14.6); nothing otherwise.
 func (l *Layer) SyncShares(ref FolderRef, grantees []Grantee, require map[string]bool) error {
-	if !l.FolderKeys() || l.keyless {
+	if l.readRing() == nil {
 		return nil
 	}
 	return l.o.Ring.SyncShares(ref, grantees, require)
@@ -346,7 +429,7 @@ func (l *Layer) SyncShares(ref FolderRef, grantees []Grantee, require map[string
 // Sharing reports whether copies decide access to another user's folder:
 // folder keys under user_key: password.
 func (l *Layer) Sharing() bool {
-	return l.FolderKeys() && !l.keyless && l.o.Ring.Sharing()
+	return l.readRing() != nil && l.o.Ring.Sharing()
 }
 
 // KindFolder is the share metric's kind for a count of folders.

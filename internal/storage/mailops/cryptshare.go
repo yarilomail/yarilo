@@ -1,6 +1,8 @@
 package mailops
 
 import (
+	"slices"
+
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
@@ -39,12 +41,16 @@ type KeyShares struct {
 func (k *KeyShares) Hold(_ string, fn func() error) error { return k.o.underKeyLock(k.box, fn) }
 
 // Sync makes folder's copies match readers.
-func (k *KeyShares) Sync(folder string, readers, require []string) error {
+func (k *KeyShares) Sync(folder string, readers, require, renew []string) error {
 	req := make(map[string]bool, len(require))
 	for _, r := range require {
 		req[r] = true
 	}
-	return k.keys.SyncKeyShares(folder, Grantees(readers, k.roots), req)
+	gs := Grantees(readers, k.roots)
+	for i := range gs {
+		gs[i].Renew = slices.Contains(renew, gs[i].ID)
+	}
+	return k.keys.SyncKeyShares(folder, gs, req)
 }
 
 // Folders are the store's folders.

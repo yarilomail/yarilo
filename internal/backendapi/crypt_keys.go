@@ -3,9 +3,12 @@ package backendapi
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+
+	"filippo.io/age"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/keyfile"
@@ -26,6 +29,7 @@ func (s *Server) registerCryptKeyRoutes() {
 	s.mux.Handle("POST /api/backend/crypt/folder-key/generate", s.middleware(s.handleFolderKeyGenerate))
 	s.mux.Handle("GET /api/backend/crypt/folder-key", s.middleware(s.handleFolderKeyList))
 	s.mux.Handle("POST /api/backend/crypt/folder-key/export", s.middleware(s.handleFolderKeyExport))
+	s.mux.Handle("POST /api/backend/crypt/folder-key/drop", s.middleware(s.handleFolderKeyDrop))
 }
 
 // cryptKeyRequest is the body of every key command.
@@ -36,8 +40,10 @@ type cryptKeyRequest struct {
 	Password  string   `json:"password"`
 	// RewrapFolders is user-key generate --rewrap-folders.
 	RewrapFolders bool `json:"rewrap_folders"`
-	// Confirm is export --confirm.
+	// Confirm is export --confirm and drop --confirm.
 	Confirm bool `json:"confirm"`
+	// Key is the folder key id folder-key drop removes.
+	Key string `json:"key"`
 }
 
 // decodeKeyRequest reads the body by hand, with an error text of its own: the
@@ -497,4 +503,112 @@ func (s *Server) handleFolderKeyExport(w http.ResponseWriter, r *http.Request) {
 	}
 	slog.Info("backendapi: folder keys exported", "user", req.User, "folder", folder, "keys", ids, "request_id", uc.requestID)
 	apiJSON(w, map[string]any{"user": req.User, "folder": folder, "request_id": uc.requestID, "keys": keys})
+}
+
+// handleFolderKeyDrop removes an old folder key and every sharee's copy
+// (MAILCRYPT §14.9), after counting, under the owner's thread lock, the
+// messages sealed to it: the folder's, and on mdbox the records expunged but
+// not yet purged. 200 dropped; 409 messages are sealed to it, it is the active
+// key, or the user key that opens it is locked; 404 no such key.
+func (s *Server) handleFolderKeyDrop(w http.ResponseWriter, r *http.Request) {
+	req, ok := decodeKeyRequest(w, r)
+	if !ok {
+		return
+	}
+	ring := s.keyRing(w)
+	if ring == nil {
+		return
+	}
+	switch {
+	case len(req.Folders) != 1:
+		apiError(w, "folder-key drop takes one folder", http.StatusBadRequest)
+		return
+	case req.Key == "":
+		apiError(w, "folder-key drop needs the key id (crypt folder-key list)", http.StatusBadRequest)
+		return
+	case !req.Confirm:
+		apiError(w, "folder-key drop removes a key for good: send confirm", http.StatusBadRequest)
+		return
+	}
+	uc, b, ok := s.keyBundle(w, req, true)
+	if !ok {
+		return
+	}
+	defer uc.Close()
+	folder := mailbox.NormalizeName(req.Folders[0], s.skipNFC())
+	exists, err := b.box.FolderExists(folder)
+	if err != nil {
+		keyError(w, req.User, "folder-key drop", err)
+		return
+	}
+	if !exists {
+		apiError(w, req.User+": "+errFolderNotFound.Error()+": "+folder, http.StatusNotFound)
+		return
+	}
+	ref, _ := cryptRefOf(b, folder)
+	ops := mailops.New(mailops.Config{Protocol: "backend-api", Locker: s.opts.Locker}, b.mbox, b.info)
+	err = ops.HoldKeys(b.mbox)(func() error {
+		return ring.DropFolderKey(ref, req.Key, []byte(req.Password), func(id age.Identity) (int, error) {
+			return sealedToKey(b, folder, id)
+		})
+	})
+	var sealed *mailcrypt.SealedToKeyError
+	switch {
+	case err == nil:
+		slog.Info("backendapi: folder key dropped", "user", req.User, "folder", folder, "key", req.Key)
+		apiJSON(w, map[string]any{"user": req.User, "folder": folder, "dropped": req.Key})
+	case errors.As(err, &sealed):
+		apiError(w, fmt.Sprintf("%s: messages are sealed to this key: %d", req.User, sealed.N), http.StatusConflict)
+	case errors.Is(err, mailcrypt.ErrActiveFolderKey):
+		apiError(w, req.User+": the folder's active key is not dropped; generate a new one first", http.StatusConflict)
+	case errors.Is(err, mailcrypt.ErrNoSuchFolderKey):
+		apiError(w, req.User+": the folder has no key "+req.Key, http.StatusNotFound)
+	default:
+		keyError(w, req.User, "folder-key drop", err)
+	}
+}
+
+// sealedToKey counts folder's messages one of whose stanzas id opens, and on
+// a store with records no folder references (mdbox: expunged, not yet
+// purged) those records too: a body there can still come back.
+func sealedToKey(b *nsBundle, folder string, id age.Identity) (int, error) {
+	f, err := b.mbox.Folder(folder, 0)
+	if err != nil {
+		return 0, err
+	}
+	msgs, err := b.mbox.Messages(f.ID, mailbox.SeqSet{{From: 1, To: 0}})
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, m := range msgs {
+		body, err := b.mbox.RawMessage(folder, m)
+		if errors.Is(err, mailbox.ErrExpunged) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		yes, err := mailcrypt.SealedTo(body, id)
+		_ = body.Close()
+		if err != nil {
+			return 0, err
+		}
+		if yes {
+			n++
+		}
+	}
+	if ur, ok := mailbox.Driver(b.box).(mailbox.UnreferencedRawReader); ok {
+		err := ur.RawUnreferenced(func(_ uint32, body mailbox.RawBody) error {
+			yes, err := mailcrypt.SealedTo(body, id)
+			if yes {
+				n++
+			}
+			return err
+		})
+		if err != nil {
+			return 0, err
+		}
+	}
+	return n, nil
 }

@@ -139,6 +139,7 @@ func New(cfg *config.Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("backend: locks_client: %w", err)
 	}
+	mailboxbuild.SetKeyLocker(locker)
 	mbox := buildMailbox(cfg.Storage, locker)
 
 	// ---- dicts ----

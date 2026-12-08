@@ -628,6 +628,11 @@ func (u *userMailbox) SaveReceived(folder string, r io.Reader, _ uint32, _ int64
 // place writes the record at the end of the chosen m.<N> and registers it, all
 // under the caller's map lock hold.
 func (u *userMailbox) place(p *mdboxmap.Placement, folder string, body []byte, guid [16]byte, received time.Time, recLen uint32) (uint32, error) {
+	return u.placeSized(p, folder, body, guid, received, recLen, recSizes{})
+}
+
+// placeSized is place keeping the sizes a re-placed record carries over.
+func (u *userMailbox) placeSized(p *mdboxmap.Placement, folder string, body []byte, guid [16]byte, received time.Time, recLen uint32, keep recSizes) (uint32, error) {
 	fileID := p.HighestFileID()
 	if fileID == 0 {
 		fileID = 1
@@ -682,7 +687,7 @@ func (u *userMailbox) place(p *mdboxmap.Placement, folder string, body []byte, g
 			return 0, fmt.Errorf("mdbox/save: m.%d: %w", fileID, err)
 		}
 	}
-	msgRecord := buildDboxMessageRecord(body, guid, folder, hdrSize, received)
+	msgRecord := buildDboxMessageRecordSized(body, guid, folder, hdrSize, received, keep)
 	// The dbox file-header line is a file-level header: emit it only for the first
 	// record in a new physical file (offset 0). Appended records start directly at
 	// their message header, matching the dbox v2 layout.
@@ -1219,11 +1224,11 @@ func buildDboxFileHeader() []byte {
 }
 
 // buildDboxMessageRecord packs body into one dbox v2 record without the file
-// header line. Compaction must pass the source trailer's guid, origMailbox and
-// received date, or they do not survive the move; a zero received is now.
+// header line, received now. Compaction passes the source trailer's fields
+// through buildDboxMessageRecordSized, or they do not survive the move.
 // origMailbox is framed as a line, safe as a folder name holds no newline.
-func buildDboxMessageRecord(body []byte, guid [16]byte, origMailbox string, hdrSize int, received time.Time) []byte {
-	return buildDboxMessageRecordSized(body, guid, origMailbox, hdrSize, received, recSizes{})
+func buildDboxMessageRecord(body []byte, guid [16]byte, origMailbox string, hdrSize int) []byte {
+	return buildDboxMessageRecordSized(body, guid, origMailbox, hdrSize, time.Time{}, recSizes{})
 }
 
 // recSizes are a record's V and Z as its old trailer gave them; zero derives
@@ -1282,13 +1287,13 @@ func buildDboxMessageRecordSized(body []byte, guid [16]byte, origMailbox string,
 // of a single-message file, and of the legacy per-record layout the reader
 // still accepts.
 func buildDboxRecord(body []byte, guid [16]byte, origMailbox string) []byte {
-	return append(buildDboxFileHeader(), buildDboxMessageRecord(body, guid, origMailbox, messageHeaderSize, time.Time{})...)
+	return append(buildDboxFileHeader(), buildDboxMessageRecord(body, guid, origMailbox, messageHeaderSize)...)
 }
 
 // dboxRecordLen is what the record will occupy, for the rotation arithmetic
 // that runs before the target file is known.
 func dboxRecordLen(body []byte, guid [16]byte, origMailbox string, hdrSize int) int {
-	return len(buildDboxMessageRecord(body, guid, origMailbox, hdrSize, time.Time{}))
+	return len(buildDboxMessageRecord(body, guid, origMailbox, hdrSize))
 }
 
 // fileHeaderSizeOf reads M from an open file's first line.

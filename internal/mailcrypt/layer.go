@@ -37,9 +37,13 @@ type Options struct {
 	ReferenceKeys []*ecdh.PrivateKey
 	// Cache holds decrypted reference-format bodies; nil streams them.
 	Cache *Cache
-	// Ring holds folder keys under keys: folder; nil is keys: global, where
-	// every folder's view is the layer itself.
+	// Ring holds folder keys under keys: folder. Under keys: global it is
+	// nil, or reads the folder keys a store already has (RingReadOnly).
 	Ring *Ring
+	// RingReadOnly is keys: global with a Ring: folder keys open the mail
+	// sealed to them (§14.6), none is made and the layer seals to
+	// Recipients.
+	RingReadOnly bool
 
 	// ids are Identities as configured, outside the key cache: Probe asks
 	// which one opens a stanza, which the cache does not answer.
@@ -82,7 +86,7 @@ func New(o Options) *Layer {
 	}
 	// Under folder keys only a view seals: a caller that skipped For or
 	// ForUser is refused, never written plaintext.
-	return &Layer{o: o, noKey: o.Ring != nil}
+	return &Layer{o: o, noKey: o.Ring != nil && !o.RingReadOnly}
 }
 
 // Keyless is the layer of a process that reads sizes and never a body: it
@@ -109,7 +113,24 @@ func (l *Layer) KeyRing() *Ring {
 }
 
 // FolderKeys reports whether the layer seals each folder to its own key.
-func (l *Layer) FolderKeys() bool { return l != nil && l.o.Ring != nil }
+func (l *Layer) FolderKeys() bool { return l != nil && l.o.Ring != nil && !l.o.RingReadOnly }
+
+// Locked reports whether a folder view cannot open what its folder key
+// sealed: user_key: password with no session holding the key. It seals.
+func (l *Layer) Locked() bool { return l != nil && l.locked }
+
+// ReadsFolderKeys reports whether folder keys are read: under keys: folder,
+// and under keys: global with a read-only ring (§14.6).
+func (l *Layer) ReadsFolderKeys() bool { return l.readRing() != nil }
+
+// readRing is the ring folder keys are read through, under either keys
+// setting; nil when there is none.
+func (l *Layer) readRing() *Ring {
+	if l == nil || l.keyless {
+		return nil
+	}
+	return l.o.Ring
+}
 
 // EnsureFolderKey makes ref's key when it has none; the caller holds the
 // owner's thread lock. Under global keys it does nothing.
@@ -148,27 +169,38 @@ func (l *Layer) EnsureUserKey(ref FolderRef) error {
 	return l.o.Ring.EnsureUserKey(ref)
 }
 
-// PasswordMode reports whether user keys open only with the login password.
+// PasswordMode reports whether user keys open only with the login password,
+// under keys: folder or, with folder keys to read, keys: global (§14.6).
 func (l *Layer) PasswordMode() bool {
-	return l.FolderKeys() && !l.keyless && l.o.Ring.o.UserKey == "password"
+	return l.readRing() != nil && l.o.Ring.o.UserKey == "password"
 }
 
 // UnlockUser opens ref's user key with the login password, for the session or
 // request that brought it to keep in its FolderRefs (MAILCRYPT §14.4). With
 // create, a user with no key gets one, and the caller holds the owner's
 // thread lock; without it such a user answers ErrNoUserKey. Outside password
-// mode it answers nil.
+// mode, and under keys: global for a user with no key, it answers nil.
 func (l *Layer) UnlockUser(ref FolderRef, password []byte, create bool) (age.Identity, error) {
 	if !l.PasswordMode() {
 		return nil, nil
 	}
+	if l.o.RingReadOnly {
+		// Under keys: global no user key is made: a user without one never
+		// had folder keys to read.
+		id, err := l.o.Ring.Unlock(ref, password, false)
+		if errors.Is(err, ErrNoUserKey) {
+			return nil, nil
+		}
+		return id, err
+	}
 	return l.o.Ring.Unlock(ref, password, create)
 }
 
-// ChangeUserPassword re-wraps ref's user key from old to new under user_key:
-// password (Ring.ChangePassword); the caller holds the owner's thread lock.
+// ChangeUserPassword changes, clears or protects ref's user key by its own
+// protection, whatever user_key says (Ring.ChangePassword); the caller holds
+// the owner's thread lock.
 func (l *Layer) ChangeUserPassword(ref FolderRef, old, new []byte) error {
-	if !l.PasswordMode() {
+	if l.o.Ring == nil {
 		return ErrNoPasswordKey
 	}
 	return l.o.Ring.ChangePassword(ref, old, new)
@@ -229,24 +261,31 @@ func (l *Layer) ForUser(ref FolderRef) (*Layer, error) {
 // with every key of the folder and the global identities (mail sealed before
 // the move to folder keys), and refuses a seal while the folder has no key.
 func (l *Layer) For(ref FolderRef) (*Layer, error) {
-	if !l.FolderKeys() || l.keyless {
+	if l.readRing() == nil {
 		return l, nil
 	}
 	f, err := l.o.Ring.folder(ref.Dir)
 	if err != nil {
 		return nil, err
 	}
+	if l.o.RingReadOnly && (f == nil || len(f.Keys) == 0) {
+		return l, nil
+	}
 	o := l.o
-	o.Recipients = nil
 	v := &Layer{driver: l.driver, base: l.Base()}
-	if k := f.ActiveKey(); k != nil {
-		r, err := k.Recipient()
-		if err != nil {
-			return nil, err
+	// Under keys: global the view seals to the global recipients; the
+	// folder's keys only read.
+	if !l.o.RingReadOnly {
+		o.Recipients = nil
+		if k := f.ActiveKey(); k != nil {
+			r, err := k.Recipient()
+			if err != nil {
+				return nil, err
+			}
+			o.Recipients = []age.Recipient{r}
+		} else {
+			v.noKey = true
 		}
-		o.Recipients = []age.Recipient{r}
-	} else {
-		v.noKey = true
 	}
 	ids, oldKeys, err := l.o.Ring.folderIdentities(ref, f)
 	if oldKeys {
@@ -262,6 +301,8 @@ func (l *Layer) For(ref FolderRef) (*Layer, error) {
 	}
 	if len(ids) > 0 {
 		o.Identities = append(append([]age.Identity(nil), ids...), l.o.Identities...)
+		// Probe tells the active folder key from the others by these.
+		o.ids = append(append([]age.Identity(nil), ids...), l.o.ids...)
 	}
 	v.o = o
 	return v, nil

@@ -64,6 +64,30 @@ func Rewrap(from, to *Layer, sealed []byte, plain []byte) (*Sealed, error) {
 	return &Sealed{Bytes: out.Bytes(), Size: int64(len(plain)), LFNoCR: lf}, nil
 }
 
+// FolderView reports whether l is a folder's view (For) that differs from the
+// layer: folder keys seal or read in it.
+func (l *Layer) FolderView() bool { return l != nil && l.base != nil }
+
+// RewrapBody writes src, an age body this view opens, with a new header for
+// the view's recipients; the payload is copied as it is (MAILCRYPT §14.5,
+// §14.9).
+func (l *Layer) RewrapBody(dst io.Writer, src io.Reader) error {
+	if l == nil || l.keyless || l.noKey || len(l.o.Recipients) == 0 {
+		return ErrNoFolderKey
+	}
+	return agestream.Rewrap(dst, src, l.identities(), l.o.Recipients...)
+}
+
+// RewrapFromLayer is RewrapBody for a body from's identities open: a
+// plaintext record shared by several folders, sealed once for one folder and
+// re-wrapped for each other (MAILCRYPT §14.9).
+func (l *Layer) RewrapFromLayer(dst io.Writer, src io.Reader, from *Layer) error {
+	if l == nil || l.keyless || l.noKey || len(l.o.Recipients) == 0 {
+		return ErrNoFolderKey
+	}
+	return agestream.Rewrap(dst, src, from.identities(), l.o.Recipients...)
+}
+
 // WriteSealed writes s as it is, after checking that this folder's view opens
 // it: a body sealed for another key is never stored where nobody can read it.
 func (l *Layer) WriteSealed(dst io.Writer, s *Sealed) error {

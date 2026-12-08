@@ -397,6 +397,10 @@ type StoreRewrite struct {
 	File func(FileRewrite)
 	// Stop is asked before each file; an error ends the pass with it.
 	Stop func() error
+	// Pick, when set, chooses each record's rewrite by the folder its
+	// trailer names and the references it has (MAILCRYPT §14.9); ok false
+	// carries the record over as it is. Needs and Body are not used then.
+	Pick func(storageKey uint32, folder string, refs int) (needs func(RawBody) (bool, error), body BodyRewrite, ok bool)
 	// LeftoverAge sweeps, before the pass, the rewrite's own temp files
 	// older than it: what a pass killed between its holds left. Zero sweeps
 	// nothing; no storage file is ever swept.

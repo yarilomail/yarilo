@@ -17,13 +17,17 @@ var (
 		Name: "mailbox_crypt_keys_generated_total",
 		Help: "Keys made under keys: folder, by kind (folder, user) and reason: first (a folder's at its first save, a user's at its first folder key, upload or login), new_user_key (a folder's active key replaced because the user key it was wrapped to is no longer the user's), command (crypt folder-key or user-key generate).",
 	}, []string{"kind", "reason"})
+	metricKeysDropped = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "mailbox_crypt_folder_keys_dropped_total",
+		Help: "Old folder keys removed by crypt folder-key drop, with every sharee's copy, after no message was found sealed to them.",
+	})
 	metricShares = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "mailbox_crypt_shares_total",
-		Help: "Copies of folder keys for grantees (§14.7), by op (grant, revoke, refused, missing: a first save that could not make one; failed: a folder whose copies could not be synced after an ACL write, kind folder) and grantee kind (user, keyless, anyone, group, folder).",
+		Help: "Copies of folder keys for grantees (§14.7), by op (grant, revoke, refused, missing: a first save that could not make one; failed: a folder whose copies could not be synced after an ACL write, kind folder; lost: a reader crypt shares sync found will lose the folder at the move to password) and grantee kind (user, keyless, anyone, group, folder).",
 	}, []string{"op", "kind"})
 	metricKeyUnwrap = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "mailbox_crypt_key_unwrap_total",
-		Help: "Keys unwrapped from the key files, past the caches, by kind (folder, user) and result: ok, old_user_key (a folder key wrapped to a user key the user no longer has), wrong_password, failed.",
+		Help: "Keys unwrapped from the key files, past the caches, by kind (folder, user) and result: ok, old_user_key (a folder key wrapped to a user key the user no longer has), wrong_password, public_mismatch (the private half unwrapped does not match the public half on file), failed.",
 	}, []string{"kind", "result"})
 	metricRewrapped = promauto.NewCounter(prometheus.CounterOpts{
 		Name: "mailbox_crypt_rewrapped_total",
@@ -185,3 +189,7 @@ func CountReencryptNoKey(driver string) { metricReencryptNoKey.WithLabelValues(d
 // CountLocked counts a body path could not open because the user's key is
 // locked (user_key: password); path is fts, backend_api, rebuild or fill.
 func CountLocked(path string) { metricLocked.WithLabelValues(path).Inc() }
+
+// CountShareLoss counts a reader a shares sync found will lose a folder at
+// the move to user_key: password, by kind (anyone, group, keyless).
+func CountShareLoss(kind string) { metricShares.WithLabelValues("lost", kind).Inc() }

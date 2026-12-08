@@ -27,22 +27,6 @@ func readPasswordLine(in io.Reader) (string, error) {
 	return line, nil
 }
 
-func dispatchCryptFolderKey(args []string, in io.Reader) error {
-	if len(args) == 0 {
-		return errors.New("usage: yarctl backend crypt folder-key generate|list|export ...")
-	}
-	switch args[0] {
-	case "generate":
-		return cryptFolderKeyGenerate(args[1:])
-	case "list":
-		return cryptFolderKeyList(args[1:])
-	case "export":
-		return cryptFolderKeyExport(args[1:], in)
-	default:
-		return fmt.Errorf("unknown crypt folder-key command %q - available: generate, list, export", args[0])
-	}
-}
-
 func cryptFolderKeyGenerate(args []string) error {
 	fs := flag.NewFlagSet("crypt folder-key generate", flag.ContinueOnError)
 	ns := fs.String("namespace", "", "the namespace (default: personal)")
@@ -97,6 +81,31 @@ func cryptFolderKeyExport(args []string, in io.Reader) error {
 		req["password"] = pw
 	}
 	data, err := backendAPIPost("/api/backend/crypt/folder-key/export", req)
+	return printOutput(data, err, nil)
+}
+
+// cryptFolderKeyDrop removes an old folder key once no message is sealed to
+// it (MAILCRYPT §14.9); the server counts again under the folder's lock.
+func cryptFolderKeyDrop(args []string, in io.Reader) error {
+	fs := flag.NewFlagSet("crypt folder-key drop", flag.ContinueOnError)
+	ns := fs.String("namespace", "", "the namespace (default: personal)")
+	confirm := fs.Bool("confirm", false, "remove the key for good")
+	pwIn := fs.Bool("password-stdin", false, "the owner's password, one line on stdin (a password-protected key)")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() != 3 || !*confirm {
+		return errors.New("usage: yarctl backend crypt folder-key drop <user> <folder> <key> --confirm [--password-stdin] [--namespace NS]")
+	}
+	req := map[string]any{"user": fs.Arg(0), "namespace": *ns, "folders": []string{fs.Arg(1)}, "key": fs.Arg(2), "confirm": true}
+	if *pwIn {
+		pw, err := readPasswordLine(in)
+		if err != nil {
+			return err
+		}
+		req["password"] = pw
+	}
+	data, err := backendAPIPost("/api/backend/crypt/folder-key/drop", req)
 	return printOutput(data, err, nil)
 }
 

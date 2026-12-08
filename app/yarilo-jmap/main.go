@@ -287,6 +287,7 @@ func buildStorage(cfg *config.Config, intTLS *tls.Config) (*jmap.Storage, error)
 	if err != nil {
 		return nil, err
 	}
+	mailboxbuild.SetKeyLocker(locker)
 	// A nil locker would silently downgrade the subscription and special-use
 	// reads to unlocked ones. Every deployment configures locks_client, so an
 	// absent one is a misconfiguration to fail on, not to work around.

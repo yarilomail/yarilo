@@ -14,6 +14,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
+	"github.com/yarilomail/yarilo/v2/internal/storage/mailops"
 	"github.com/yarilomail/yarilo/v2/pkg/config"
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
@@ -36,6 +37,7 @@ func (s *Server) registerCryptRoutes() {
 	s.mux.Handle("GET /api/backend/crypt/keys", s.middleware(s.handleCryptKeys))
 	s.mux.Handle("POST /api/backend/crypt/status", s.middleware(s.handleCryptStart(cryptStatus)))
 	s.mux.Handle("POST /api/backend/crypt/reencrypt", s.middleware(s.handleCryptStart(cryptReencrypt)))
+	s.mux.Handle("POST /api/backend/crypt/shares/sync", s.middleware(s.handleCryptStart(cryptShares)))
 	s.mux.Handle("GET /api/backend/crypt/job", s.middleware(s.handleCryptJob))
 	s.mux.Handle("DELETE /api/backend/crypt/job", s.middleware(s.handleCryptCancel))
 	s.mux.Handle("POST /api/backend/crypt/user-key/password", s.middleware(s.handleUserKeyPassword))
@@ -50,7 +52,13 @@ type cryptKind string
 const (
 	cryptStatus    cryptKind = "status"
 	cryptReencrypt cryptKind = "reencrypt"
+	// cryptShares is crypt shares sync: key copies for every named reader,
+	// made under the old mode before a move to user_key: password (§14.7).
+	cryptShares cryptKind = "shares"
 )
+
+// cryptKinds are every kind, in the order cryptJobFor looks for the last.
+var cryptKinds = []cryptKind{cryptStatus, cryptReencrypt, cryptShares}
 
 type cryptRequest struct {
 	User      string   `json:"user"`
@@ -58,6 +66,9 @@ type cryptRequest struct {
 	Folders   []string `json:"folders"`
 	DryRun    bool     `json:"dry_run"`
 	To        string   `json:"to"`
+	// From "plain" takes plaintext bodies only: plain → sealed, the one
+	// direction user_key: password runs (MAILCRYPT §14.8, §14.9).
+	From string `json:"from"`
 	// Rate is the most messages a second this job rewrites; 0 is no bound.
 	Rate int `json:"rate"`
 	// SkipNoHome ends the job as skipped for an account that has no mail home
@@ -99,6 +110,17 @@ type cryptJob struct {
 	Failed       int
 	// FoldersFailed are folders that could not be opened.
 	FoldersFailed int
+	// Synced and Losing are a shares sync's: folders whose copies match their
+	// readers, and the readers who will lose a folder at the move.
+	Synced int
+	Losing []cryptShareLoss
+	// LeftNoFolder are mdbox records with no reference whose trailer names a
+	// folder that no longer exists: left as they are (MAILCRYPT §14.9).
+	LeftNoFolder int
+	leftKeys     map[uint32]bool
+	// RefcountLeft are mdbox records a split stopped after its repoint left
+	// with a count only a storage rebuild corrects (MAILCRYPT §14.9).
+	RefcountLeft int
 
 	cancel context.CancelFunc
 	done   chan struct{} // closed when the job ends
@@ -127,7 +149,16 @@ func (j *cryptJob) snapshot() map[string]any {
 		"would_rewrite": j.WouldRewrite, "rewritten": j.Rewritten, "skipped": j.Skipped,
 		"no_key": j.NoKey, "failed": j.Failed,
 		"folders_failed": j.FoldersFailed,
+		"synced":         j.Synced, "losing": append([]cryptShareLoss{}, j.Losing...),
+		"left_no_folder": j.LeftNoFolder, "refcount_left": j.RefcountLeft,
 	}
+}
+
+// cryptShareLoss is one folder a reader will lose at the move to password.
+type cryptShareLoss struct {
+	Namespace string `json:"namespace"`
+	Folder    string `json:"folder"`
+	mailcrypt.ShareLoss
 }
 
 func copyCounts(m map[string]int) map[string]int {
@@ -167,14 +198,34 @@ func (s *Server) handleCryptStart(kind cryptKind) http.HandlerFunc {
 				apiError(w, "rate: a negative rate means nothing", http.StatusBadRequest)
 				return
 			}
-			// The job opens each body to seal it again, and under user_key:
-			// password nothing here holds the key (MAILCRYPT §14.4).
-			if s.opts.Crypt.PasswordMode() {
+			switch req.From {
+			case "", "plain":
+			default:
+				apiError(w, fmt.Sprintf("from: %q is not plain", req.From), http.StatusBadRequest)
+				return
+			}
+			if req.From == "plain" && req.To != "age" {
+				apiError(w, "from plain goes to age", http.StatusBadRequest)
+				return
+			}
+			// Every direction but plain → sealed opens a sealed body, and under
+			// user_key: password nothing here holds the key (MAILCRYPT §14.4).
+			if s.opts.Crypt.PasswordMode() && req.From != "plain" {
 				apiError(w, "reencrypt: password mode: the user's key opens only with the password", http.StatusConflict)
 				return
 			}
-			if req.To == "age" && !s.opts.Crypt.Writes() {
+			if req.To == "age" && !s.opts.Crypt.Writes() && !s.opts.Crypt.FolderKeys() {
 				apiError(w, "to age: storage.mail_crypt.write is off, there is no key to write to", http.StatusBadRequest)
+				return
+			}
+		}
+		if kind == cryptShares {
+			if s.opts.Crypt.KeyRing() == nil {
+				apiError(w, "the key commands need storage.mail_crypt keys: folder", http.StatusConflict)
+				return
+			}
+			if s.opts.Crypt.PasswordMode() {
+				apiError(w, "shares sync: password mode: the server holds no owner's key; sync before the move", http.StatusConflict)
 				return
 			}
 		}
@@ -230,7 +281,7 @@ func (s *Server) cryptJobFor(user string, kind cryptKind) *cryptJob {
 		return s.crypt.byUser[jobKey(user, kind)]
 	}
 	var last *cryptJob
-	for _, k := range []cryptKind{cryptStatus, cryptReencrypt} {
+	for _, k := range cryptKinds {
 		if j := s.crypt.byUser[jobKey(user, k)]; j != nil && (last == nil || j.Started.After(last.Started)) {
 			last = j
 		}
@@ -291,6 +342,10 @@ func (s *Server) runCryptJob(ctx context.Context, job *cryptJob, req cryptReques
 		job.State = "cancelled"
 	case req.SkipNoHome && errors.Is(err, errNoMailHome):
 		job.State, job.Error = "skipped", err.Error()
+	case errors.Is(err, mailcrypt.ErrNoUserKey):
+		// user_key: password: the first login makes the key; nothing to
+		// seal to until then (MAILCRYPT §14.8).
+		job.State, job.Error = "skipped", req.User+": no user key yet, the first login creates it"
 	case err != nil:
 		job.State, job.Error = "failed", err.Error()
 	default:
@@ -313,6 +368,15 @@ func (s *Server) runCryptJob(ctx context.Context, job *cryptJob, req cryptReques
 			delete(s.crypt.byUser, k)
 		}
 	})
+}
+
+// wants is what the request rewrites: needsRewrite, plaintext alone with
+// from plain.
+func (req cryptRequest) wants(st mailcrypt.State) bool {
+	if req.From == "plain" && st != mailcrypt.StatePlain {
+		return false
+	}
+	return needsRewrite(st, req.To)
 }
 
 // needsRewrite is what a re-encryption to "to" rewrites; StateNoKey is left.
@@ -349,6 +413,9 @@ func (s *Server) walkCrypt(ctx context.Context, job *cryptJob, req cryptRequest)
 		return err
 	}
 	defer uc.Close()
+	if job.Kind == cryptShares {
+		return s.walkShares(ctx, job, req, uc)
+	}
 	for _, ns := range s.cryptNamespaces(req.Namespace) {
 		if err := s.walkCryptNamespace(ctx, job, req, uc, ns); err != nil {
 			return err
@@ -378,15 +445,26 @@ func (s *Server) walkCryptNamespace(ctx context.Context, job *cryptJob, req cryp
 	writing := job.Kind == cryptReencrypt && !req.DryRun
 	var rw mailbox.RecordRewriter
 	var sw mailbox.StoreRewriter
+	var sp recordSplitter
 	if writing {
 		rw, _ = mailbox.Driver(bundle.box).(mailbox.RecordRewriter)
 		sw, _ = mailbox.Driver(bundle.box).(mailbox.StoreRewriter)
+		sp, _ = mailbox.Driver(bundle.box).(recordSplitter)
 		if rw == nil && sw == nil {
 			return fmt.Errorf("crypt: re-encryption of %s stores is not implemented yet", driver)
+		}
+		if sw != nil && s.opts.Crypt.FolderKeys() && sp == nil {
+			return fmt.Errorf("crypt: %s stores share records between folders and this one splits none", driver)
+		}
+	}
+	if sp != nil {
+		if err := s.resumeSplit(ctx, job, req, sp, bundle); err != nil {
+			return fmt.Errorf("crypt: %s: resume a stopped split: %w", ns, err)
 		}
 	}
 	layer := s.opts.Crypt.WithoutCache()
 	limiter := jobLimiter(req.Rate)
+	firsts := firstSplits{}
 	entries, err := bundle.box.ListFolders()
 	if err != nil {
 		return fmt.Errorf("crypt: %s: list folders: %w", ns, err)
@@ -396,6 +474,19 @@ func (s *Server) walkCryptNamespace(ctx context.Context, job *cryptJob, req cryp
 			continue
 		}
 		row := job.addFolder(ns, e.Name)
+		// The folder's view: under folder keys a body sealed to the global key
+		// or to an older folder key is another key's, and goes to the active
+		// one; under keys: global one sealed to a folder key goes to the
+		// global key (MAILCRYPT §14.9).
+		view, err := s.cryptFolderView(layer, bundle, e.Name, rw != nil || sp != nil)
+		if errors.Is(err, mailcrypt.ErrNoUserKey) {
+			return err
+		}
+		if err != nil {
+			slog.Error("backendapi/crypt: folder key unreadable", "user", req.User, "namespace", ns, "folder", e.Name, "err", err)
+			job.folderFailed(row, err)
+			continue
+		}
 		if rw != nil {
 			if n, err := rw.SweepRewriteTemps(e.Name, 2*cryptJobLease); err != nil {
 				return fmt.Errorf("crypt: %s %s: %w", ns, e.Name, err)
@@ -433,7 +524,7 @@ func (s *Server) walkCryptNamespace(ctx context.Context, job *cryptJob, req cryp
 				job.count(row, 0, err, req.To)
 				continue
 			}
-			st, perr := layer.Probe(b)
+			st, perr := view.Probe(b)
 			_ = b.Close()
 			if perr != nil {
 				slog.Warn("backendapi/crypt: message unreadable", "user", req.User, "namespace", ns, "folder", e.Name, "uid", m.UID, "err", perr)
@@ -447,9 +538,22 @@ func (s *Server) walkCryptNamespace(ctx context.Context, job *cryptJob, req cryp
 				continue
 			}
 			if rw == nil {
-				continue // rewritten by the store, file by file, below
+				// Under folder keys each folder's reference gets a record of
+				// its own, sealed to that folder's key (MAILCRYPT §14.9); the
+				// rest is rewritten by the store, file by file, below.
+				if sp != nil && view.FolderKeys() && req.wants(st) {
+					if err := limiter.Wait(ctx); err != nil {
+						return err
+					}
+					out, err := s.splitRecord(ctx, view, sp, bundle, driver, req, ns, e.Name, folder.ID, m, st, firsts)
+					job.rewrote(row, out)
+					if err != nil {
+						return err
+					}
+				}
+				continue
 			}
-			if !needsRewrite(st, req.To) {
+			if !req.wants(st) {
 				continue
 			}
 			if err := limiter.Wait(ctx); err != nil {
@@ -460,7 +564,7 @@ func (s *Server) walkCryptNamespace(ctx context.Context, job *cryptJob, req cryp
 				got, err := bundle.mbox.Messages(folderID, mailbox.SeqSet{{From: uid, To: uid}})
 				return len(got) == 1, err
 			}
-			out, err := rewriteBody(layer, rw, driver, req.User, ns, e.Name, m, st, req.To, recorded)
+			out, err := rewriteBody(view, rw, driver, req.User, ns, e.Name, m, st, req.To, recorded)
 			job.rewrote(row, out)
 			if err != nil {
 				return err
@@ -481,7 +585,27 @@ func (s *Server) walkCryptNamespace(ctx context.Context, job *cryptJob, req cryp
 	if sw == nil {
 		return nil
 	}
-	return s.rewriteStore(ctx, job, req, ns, driver, sw, layer, limiter)
+	var pick storePicker
+	if layer.ReadsFolderKeys() {
+		pick = s.storePick(ctx, job, req, layer, bundle, entries, limiter)
+	}
+	return s.rewriteStore(ctx, job, req, ns, driver, sw, layer, limiter, pick)
+}
+
+// cryptFolderView is layer's view of folder. With ensure, a folder with no
+// key yet under folder keys gets one first, under the owner's thread lock.
+func (s *Server) cryptFolderView(layer *mailcrypt.Layer, b *nsBundle, folder string, ensure bool) (*mailcrypt.Layer, error) {
+	ref, ok := cryptRefOf(b, folder)
+	if !ok {
+		return layer, nil
+	}
+	if ensure && layer.NeedsFolderKey(ref) {
+		ops := mailops.New(mailops.Config{Protocol: "backend-api", Locker: s.opts.Locker}, b.mbox, b.info)
+		if err := ops.HoldKeys(b.mbox)(func() error { return layer.EnsureFolderKey(ref) }); err != nil {
+			return nil, err
+		}
+	}
+	return layer.For(ref)
 }
 
 // jobLimiter is one token a message; a zero rate is no bound.

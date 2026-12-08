@@ -3,6 +3,7 @@ package mailcrypt
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 
 	"filippo.io/age"
@@ -217,4 +218,69 @@ func (r *Ring) RewrapUserKey(ref FolderRef) (bool, error) {
 	metricRewrapped.Inc()
 	r.forget(ref)
 	return true, nil
+}
+
+// ErrActiveFolderKey is a drop of the folder's active key: new mail is
+// sealed to it, so a new key is made first (folder-key generate).
+var ErrActiveFolderKey = errors.New("mailcrypt: the folder's active key is not dropped; generate a new one first")
+
+// ErrNoSuchFolderKey is a drop of a key id the folder does not have.
+var ErrNoSuchFolderKey = errors.New("mailcrypt: the folder has no such key")
+
+// SealedToKeyError is a drop refused because messages are still sealed to
+// the key.
+type SealedToKeyError struct{ N int }
+
+func (e *SealedToKeyError) Error() string {
+	return fmt.Sprintf("mailcrypt: messages are sealed to this key: %d", e.N)
+}
+
+// DropFolderKey removes one of ref's folder keys, its private half and every
+// sharee's copy, once sealed, given the key opened, counts no message sealed
+// to it (MAILCRYPT §14.9). The key opens as an export opens it: under a
+// password key only with password. The active key is never dropped, and an
+// old key is never dropped by a re-encryption, only by this command. The
+// caller holds the owner's thread lock, the one every key file rewrite and
+// every first save takes, so the count and the rewrite see the same folder.
+func (r *Ring) DropFolderKey(ref FolderRef, keyID string, password []byte, sealed func(age.Identity) (int, error)) error {
+	f, err := keyfile.ReadFolder(ref.Dir)
+	if err != nil {
+		return err
+	}
+	if f == nil || len(f.Keys) == 0 {
+		return ErrNoFolderKeyFile
+	}
+	if keyID == f.Active {
+		return ErrActiveFolderKey
+	}
+	at := slices.IndexFunc(f.Keys, func(k keyfile.FolderKey) bool { return k.ID == keyID })
+	if at < 0 {
+		return ErrNoSuchFolderKey
+	}
+	k := &f.Keys[at]
+	user, err := r.namedUserKey(ref, k.User, password)
+	if err != nil {
+		return err
+	}
+	id, err := k.Identity(user)
+	if err != nil {
+		return fmt.Errorf("mailcrypt: folder key %s: %w", k.ID, err)
+	}
+	n, err := sealed(id)
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		return &SealedToKeyError{N: n}
+	}
+	f.Keys = slices.Delete(f.Keys, at, at+1)
+	f.Shares = slices.DeleteFunc(f.Shares, func(sh keyfile.Share) bool { return sh.Key == keyID })
+	if err := keyfile.WriteFolder(ref.Dir, f); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	r.folders.removePrefix(ref.Dir)
+	r.mu.Unlock()
+	metricKeysDropped.Inc()
+	return nil
 }
