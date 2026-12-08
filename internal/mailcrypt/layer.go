@@ -300,7 +300,13 @@ func (l *Layer) For(ref FolderRef) (*Layer, error) {
 		return nil, err
 	}
 	if len(ids) > 0 {
-		o.Identities = append(append([]age.Identity(nil), ids...), l.o.Identities...)
+		// Each open of a body unwraps its file key, which the folder's keys do
+		// only through a cache (docs-internal#398).
+		folderIDs := ids
+		if store := l.o.Ring.fileKeysFor(ref); store != nil {
+			folderIDs = []age.Identity{&keyCache{ids: ids, store: store, scope: folderScope(f)}}
+		}
+		o.Identities = append(append([]age.Identity(nil), folderIDs...), l.o.Identities...)
 		// Probe tells the active folder key from the others by these.
 		o.ids = append(append([]age.Identity(nil), ids...), l.o.ids...)
 	}

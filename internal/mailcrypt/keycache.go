@@ -16,12 +16,21 @@ import (
 const keyCacheSize = 65536
 
 // keyCache is an age identity that remembers each file key it unwraps, by
-// the SHA-256 of the recipient stanzas, for cacheTTL: the hybrid unwrap is
-// the cost of opening a small body, and one body is opened many times. Only
-// keys that unwrapped are held; age checks the header MAC after Unwrap, so a
-// cached key opens nothing a fresh unwrap would refuse.
+// the SHA-256 of its scope and the recipient stanzas, for cacheTTL: the
+// hybrid unwrap is the cost of opening a small body, and one body is opened
+// many times. Only keys that unwrapped are held; age checks the header MAC
+// after Unwrap, so a cached key opens nothing a fresh unwrap would refuse.
+// The entries live in a keyStore, which several views may share: a folder's
+// view scopes its entries by the folder's key ids, so it is answered only
+// with keys its own identities unwrapped (docs-internal#398).
 type keyCache struct {
 	ids   []age.Identity
+	store *keyStore
+	scope []byte
+}
+
+// keyStore holds unwrapped file keys, at most limit, each for ttl.
+type keyStore struct {
 	ttl   time.Duration
 	limit int
 	now   func() time.Time
@@ -36,15 +45,28 @@ type keyEntry struct {
 	expires time.Time
 }
 
-func newKeyCache(ids []age.Identity, limit int, ttl time.Duration) *keyCache {
-	return &keyCache{ids: ids, ttl: ttl, limit: limit, now: time.Now, entries: map[[32]byte]keyEntry{}}
+func newKeyStore(limit int, ttl time.Duration) *keyStore {
+	return &keyStore{ttl: ttl, limit: limit, now: time.Now, entries: map[[32]byte]keyEntry{}}
 }
+
+func newKeyCache(ids []age.Identity, limit int, ttl time.Duration) *keyCache {
+	return &keyCache{ids: ids, store: newKeyStore(limit, ttl)}
+}
+
+// FileKeys is a session's store of unwrapped file keys under user_key:
+// password: it lives as long as the session holds its user key, and no other
+// user's view reads it (docs-internal#398). Nil holds nothing.
+type FileKeys struct{ s *keyStore }
+
+// NewFileKeys is a session's store, made when it unlocks its user key and
+// dropped when it lets the key go.
+func NewFileKeys() *FileKeys { return &FileKeys{s: newKeyStore(keyCacheSize, cacheTTL)} }
 
 // Unwrap returns the cached file key of stanzas, or the first identity's
 // that unwraps them.
 func (c *keyCache) Unwrap(stanzas []*age.Stanza) ([]byte, error) {
-	id := stanzaKey(stanzas)
-	if key, ok := c.get(id); ok {
+	id := stanzaKey(c.scope, stanzas)
+	if key, ok := c.store.get(id); ok {
 		metricKeyCache.WithLabelValues("hit").Inc()
 		return key, nil
 	}
@@ -57,13 +79,13 @@ func (c *keyCache) Unwrap(stanzas []*age.Stanza) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		c.put(id, key)
+		c.store.put(id, key)
 		return key, nil
 	}
 	return nil, age.ErrIncorrectIdentity
 }
 
-func (c *keyCache) get(id [32]byte) ([]byte, bool) {
+func (c *keyStore) get(id [32]byte) ([]byte, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, ok := c.entries[id]
@@ -73,7 +95,7 @@ func (c *keyCache) get(id [32]byte) ([]byte, bool) {
 	return slices.Clone(e.key), true
 }
 
-func (c *keyCache) put(id [32]byte, key []byte) {
+func (c *keyStore) put(id [32]byte, key []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
@@ -95,8 +117,9 @@ func (c *keyCache) put(id [32]byte, key []byte) {
 	c.order = append(c.order, id)
 }
 
-// stanzaKey digests every field of every stanza, each length-prefixed.
-func stanzaKey(stanzas []*age.Stanza) [32]byte {
+// stanzaKey digests the scope and every field of every stanza, each
+// length-prefixed.
+func stanzaKey(scope []byte, stanzas []*age.Stanza) [32]byte {
 	h := sha256.New()
 	field := func(b []byte) {
 		var n [8]byte
@@ -104,6 +127,7 @@ func stanzaKey(stanzas []*age.Stanza) [32]byte {
 		h.Write(n[:])
 		h.Write(b)
 	}
+	field(scope)
 	for _, s := range stanzas {
 		field([]byte(s.Type))
 		var n [8]byte

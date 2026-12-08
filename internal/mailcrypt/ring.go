@@ -31,6 +31,9 @@ type FolderRef struct {
 	// Key is the user key the session or request holds, under user_key:
 	// password: the only way that mode opens anything. Nil elsewhere.
 	Key age.Identity
+	// FileKeys is the session's store of unwrapped file keys under
+	// user_key: password, nil elsewhere (docs-internal#398).
+	FileKeys *FileKeys
 	// Public is a public namespace's folder: its keys belong to the store
 	// (User is the store's name), and under user_key: password the server
 	// key wraps them (owner, 2026-12-06).
@@ -96,6 +99,9 @@ type Ring struct {
 	// userFiles is each user key file's public half as last read, by store root.
 	userFiles *ringCache[userFileEntry]
 	folders   *ringCache[folderEntry] // by folder directory
+	// fileKeys are the file keys folder views unwrapped under user_key:
+	// server and none, scoped by each folder's key ids (docs-internal#398).
+	fileKeys *keyStore
 	// derive bounds the derivations at once under "password".
 	derive chan struct{}
 	// unlocked spares a login the derivation for ringCacheTTL under
@@ -162,7 +168,32 @@ func newRingWith(o RingOptions, limit int, now func() time.Time) *Ring {
 		unlocked: newRingCache[unlockedKey](limit, ttl, now), macKey: secret,
 		folders:   newRingCache[folderEntry](limit, ttl, now),
 		userFiles: newRingCache[userFileEntry](limit, ttl, now),
+		fileKeys:  newKeyStore(keyCacheSize, cacheTTL),
 		derive:    make(chan struct{}, n)}
+}
+
+// fileKeysFor is the store a folder view's unwrapped file keys go to: the
+// process's under user_key: server and none, the session's under password,
+// where none outlives the session's key or reaches another user; nil when
+// the ref carries no session store (docs-internal#398).
+func (r *Ring) fileKeysFor(ref FolderRef) *keyStore {
+	if r.o.UserKey != "password" {
+		return r.fileKeys
+	}
+	if ref.FileKeys == nil {
+		return nil
+	}
+	return ref.FileKeys.s
+}
+
+// folderScope names a folder's keys, the scope of their cached file keys.
+func folderScope(f *keyfile.Folder) []byte {
+	var b []byte
+	for i := range f.Keys {
+		b = append(b, f.Keys[i].ID...)
+		b = append(b, 0)
+	}
+	return b
 }
 
 // folder reads ref's key file, again only when its size or mtime moved.
