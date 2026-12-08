@@ -154,6 +154,7 @@ func TestReencryptSplitsMdboxRecordsPerFolder(t *testing.T) {
 	if v := f.reencrypt(folder); v.Rewritten != 0 || v.Failed != 0 {
 		t.Fatalf("a third run: %+v", v)
 	}
+	f.readersRead(noGlobal, "after the split", "INBOX", "A", "B")
 
 	// folder → global.
 	if v := f.reencrypt(f.globalLayer(g, "server", true)); v.Failed != 0 {
@@ -169,6 +170,7 @@ func TestReencryptSplitsMdboxRecordsPerFolder(t *testing.T) {
 	if text := f.folderTextUID(onlyGlobal, "INBOX", f.metas("INBOX")[0]); !strings.Contains(text, "sealed before the form") {
 		t.Fatalf("INBOX's own message after folder → global: %q", text)
 	}
+	f.readersRead(onlyGlobal, "after folder → global", "INBOX", "A", "B")
 }
 
 // folderTextUID is message m of folder read through l.

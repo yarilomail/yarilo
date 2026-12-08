@@ -79,6 +79,7 @@ func testReencryptDirections(t *testing.T, driver string) {
 	if text := f.folderText(f.layer("server", true), "Work"); !strings.Contains(text, "no key yet") {
 		t.Fatalf("Work, given its first key by the run, without the global key: %q", text)
 	}
+	f.readersRead(f.layer("server", true), "after the move to folder keys", "INBOX", "Work")
 	text, after := f.bodies(f.layer("server", true), "")
 	if len(text) != 2 || !strings.Contains(text[0], "sealed before the form") || !strings.Contains(text[1], "sealed to the global key") {
 		t.Fatalf("after the move to the active key, without the global key: %q", text)
@@ -109,6 +110,7 @@ func testReencryptDirections(t *testing.T, driver string) {
 			t.Fatalf("message %d: the payload was re-encrypted on the way to the global key", i+1)
 		}
 	}
+	f.readersRead(f.globalLayer(g, "server", false), "after folder → global", "INBOX", "Work")
 }
 
 // folderText is the first message of folder read through l.
@@ -133,4 +135,27 @@ func (f *formsRig) folderText(l *mailcrypt.Layer, name string) string {
 	defer rc.Close() //nolint:errcheck
 	got, _ := io.ReadAll(rc)
 	return string(got)
+}
+
+// readerText is message m of alice's folder as bob, a reader the ACL names,
+// reads it through l: his handle on her store carries him as the accessor.
+func (f *formsRig) readerText(l *mailcrypt.Layer, name string, m *mailbox.MessageMeta) string {
+	f.t.Helper()
+	b := f.backend(l).OpenUser(f.info)
+	defer b.Close() //nolint:errcheck
+	mailbox.Driver(b).(interface{ SetCryptAccessor(*mailcrypt.Accessor) }).SetCryptAccessor(
+		&mailcrypt.Accessor{User: "bob@example.com", Root: f.t.TempDir()})
+	return f.textThrough(b, name, m)
+}
+
+// readersRead fails unless bob reads every message of folders through l.
+func (f *formsRig) readersRead(l *mailcrypt.Layer, want string, folders ...string) {
+	f.t.Helper()
+	for _, name := range folders {
+		for _, m := range f.metas(name) {
+			if got := f.readerText(l, name, m); strings.HasPrefix(got, "error:") || !strings.Contains(got, "\r\n\r\n") {
+				f.t.Fatalf("bob reads %s uid %d %s: %q", name, m.UID, want, got)
+			}
+		}
+	}
 }
