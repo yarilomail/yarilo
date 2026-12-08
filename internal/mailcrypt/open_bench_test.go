@@ -111,5 +111,23 @@ func BenchmarkOpen(b *testing.B) {
 			}
 			openBench(b, view)
 		})
+		b.Run("public-password/"+kt, func(b *testing.B) {
+			server, sr := benchIdentity(b, kt)
+			l := New(Options{Ring: newRingWith(RingOptions{KeyType: kt, UserKey: "password", PasswordDerivations: 1,
+				ServerRecipient: sr, ServerIdentities: []age.Identity{server}}, 16, time.Now)})
+			root := b.TempDir()
+			ref := FolderRef{User: "public", Root: root, Dir: filepath.Join(root, "Shared"), Folder: "Shared", Public: true}
+			if err := os.MkdirAll(ref.Dir, 0o700); err != nil {
+				b.Fatal(err)
+			}
+			if err := l.EnsureFolderKey(ref); err != nil {
+				b.Fatal(err)
+			}
+			view, err := l.For(ref)
+			if err != nil {
+				b.Fatal(err)
+			}
+			openBench(b, view)
+		})
 	}
 }

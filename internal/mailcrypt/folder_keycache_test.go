@@ -105,3 +105,95 @@ func TestUnderPasswordTheFileKeysGoWithTheSession(t *testing.T) {
 		t.Fatal("a ref with no store went through a cache")
 	}
 }
+
+// storeLen is how many file keys the ring's process store holds.
+func storeLen(r *Ring) int {
+	r.fileKeys.mu.Lock()
+	defer r.fileKeys.mu.Unlock()
+	return len(r.fileKeys.entries)
+}
+
+// The store follows what opens the folder's keys, not user_key
+// (reviewer, 2026-12-09). Under user_key: server a user whose key is still
+// under a password opens it with the session's key: the file keys go to the
+// session's store and none to the process's, so after the session ends
+// neither holds them.
+func TestAPasswordKeyUnderServerCachesInTheSessionAlone(t *testing.T) {
+	server, _ := age.GenerateX25519Identity()
+	root := t.TempDir()
+	inbox := folderRef(t, root, "u@x", "INBOX")
+	pw := New(Options{Ring: newRingWith(RingOptions{KeyType: keyfile.X25519, UserKey: "password", PasswordDerivations: 1}, 16, time.Now)})
+	key, err := pw.UnlockUser(inbox, []byte("pw"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pw.EnsureFolderKey(inbox); err != nil {
+		t.Fatal(err)
+	}
+	ring := newRingWith(RingOptions{KeyType: keyfile.X25519, UserKey: "server",
+		ServerRecipient: server.Recipient(), ServerIdentities: []age.Identity{server}}, 16, time.Now)
+	l := New(Options{Ring: ring})
+	fk := NewFileKeys()
+	ref := inbox
+	ref.Key, ref.FileKeys = key, fk
+	v, err := l.For(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed := sealOpen(t, v, "mail")
+	for range 2 {
+		if got, err := openView(v, sealed); err != nil || got != "mail" {
+			t.Fatalf("open with the session's key: %q %v", got, err)
+		}
+	}
+	fk.s.mu.Lock()
+	inSession := len(fk.s.entries)
+	fk.s.mu.Unlock()
+	if inSession != 1 || storeLen(ring) != 0 {
+		t.Fatalf("session store %d, process store %d; want 1 and 0", inSession, storeLen(ring))
+	}
+}
+
+// Under user_key: password a user whose key is still under the server key,
+// and a public folder, open their keys with no session key: their file keys
+// go to the process's store, and a second open is a hit.
+func TestUnderPasswordAServerKeyAndAPublicFolderCacheInTheProcess(t *testing.T) {
+	server, _ := age.GenerateX25519Identity()
+	o := RingOptions{KeyType: keyfile.X25519, UserKey: "password", PasswordDerivations: 1,
+		ServerRecipient: server.Recipient(), ServerIdentities: []age.Identity{server}}
+	for _, c := range []string{"a server key", "a public folder"} {
+		t.Run(c, func(t *testing.T) {
+			root := t.TempDir()
+			ref := folderRef(t, root, "u@x", "INBOX")
+			if c == "a public folder" {
+				ref.User, ref.Public = "public", true
+			} else {
+				so := o
+				so.UserKey = "server"
+				if err := New(Options{Ring: newRingWith(so, 16, time.Now)}).EnsureUserKey(ref); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ring := newRingWith(o, 16, time.Now)
+			l := New(Options{Ring: ring})
+			if err := l.EnsureFolderKey(ref); err != nil {
+				t.Fatal(err)
+			}
+			v, err := l.For(ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sealed := sealOpen(t, v, "mail")
+			if _, err := openView(v, sealed); err != nil {
+				t.Fatal(err)
+			}
+			hits := cacheCount("hit")
+			if got, err := openView(v, sealed); err != nil || got != "mail" || cacheCount("hit")-hits != 1 {
+				t.Fatalf("second open: %q %v, hits %v", got, err, cacheCount("hit")-hits)
+			}
+			if storeLen(ring) != 1 {
+				t.Fatalf("process store holds %d, want 1", storeLen(ring))
+			}
+		})
+	}
+}

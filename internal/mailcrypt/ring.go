@@ -172,12 +172,14 @@ func newRingWith(o RingOptions, limit int, now func() time.Time) *Ring {
 		derive:    make(chan struct{}, n)}
 }
 
-// fileKeysFor is the store a folder view's unwrapped file keys go to: the
-// process's under user_key: server and none, the session's under password,
-// where none outlives the session's key or reaches another user; nil when
-// the ref carries no session store (docs-internal#398).
+// fileKeysFor is the store a folder view's unwrapped file keys go to, by
+// what opens the folder's keys, not by user_key: a ref that carries the
+// session's key keeps them in the session's store, where none outlives that
+// key or reaches another user, and none when it carries no store; any other
+// (the server key, the METADATA dict, a public folder) in the process's
+// (docs-internal#398).
 func (r *Ring) fileKeysFor(ref FolderRef) *keyStore {
-	if r.o.UserKey != "password" {
+	if ref.Key == nil {
 		return r.fileKeys
 	}
 	if ref.FileKeys == nil {
