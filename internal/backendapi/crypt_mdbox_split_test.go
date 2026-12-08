@@ -368,3 +368,117 @@ func TestSessionReadsAcrossASplit(t *testing.T) {
 		})
 	}
 }
+
+// copyWithin copies m inside its own folder, as an mdbox COPY does: a new row
+// naming the same record, one more reference on it.
+func (f *formsRig) copyWithin(l *mailcrypt.Layer, name string, m *mailbox.MessageMeta) {
+	f.t.Helper()
+	box := f.backend(l).OpenUser(f.info)
+	defer box.Close() //nolint:errcheck
+	if _, err := box.(interface {
+		Copy(string, string, string, uint32) (string, error)
+	}).Copy(name, strconv.FormatUint(uint64(m.MapUID), 10), name, 0); err != nil {
+		f.t.Fatal(err)
+	}
+	idx := file.New().OpenUser(f.info)
+	defer idx.Close() //nolint:errcheck
+	folder, err := idx.OpenFolder(name, 0)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	uid, err := idx.AllocateUID(folder.ID)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	c := *m
+	c.UID = uid
+	if err := idx.AppendMessage(folder.ID, &c); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// A message twice in one folder, both rows naming one record: a split stopped
+// after placing its new record, on each uid in turn, then the run again; and
+// a copy inside the folder made between the stop and the second run. Every
+// row reads after the second run and after purge, and purge leaves no
+// record without a reference (MAILCRYPT §14.9, reviewer 2026-12-08).
+func TestMdboxSplitStoppedOnEachRowOfOneFolder(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		stopAt   int // the split, counted from 1, stopped after placing
+		copyLate bool
+	}{
+		{"stop on the first uid", 1, false},
+		{"stop on the second uid", 2, false},
+		{"stop on the first uid, copy before the second run", 1, true},
+		{"stop on the second uid, copy before the second run", 2, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFormsRigOn(t, "mdbox", "server")
+			g, _ := age.GenerateX25519Identity()
+			plain := mailcrypt.New(mailcrypt.Options{Recipients: []age.Recipient{g.Recipient()}})
+			saveWith(t, f.backend(plain), f.info, "Subject: twice\r\n\r\ntwice in one folder\r\n")
+			f.copyWithin(plain, "INBOX", f.metas("INBOX")[1])
+			folder := f.folderLayer(g)
+			ts := f.serverOver(folder)
+
+			splits := 0
+			mdbox.TestSplitCrash = func(stage string) bool {
+				if stage != "placing" {
+					return false
+				}
+				splits++
+				if splits != c.stopAt {
+					return false
+				}
+				req, _ := http.NewRequestWithContext(context.Background(), http.MethodDelete,
+					ts.URL+"/api/backend/crypt/job?user=alice@example.com&kind=reencrypt", nil)
+				if resp, err := http.DefaultClient.Do(req); err == nil {
+					resp.Body.Close() //nolint:errcheck
+				}
+				return true
+			}
+			t.Cleanup(func() { mdbox.TestSplitCrash = nil })
+			if code, out := doJSON(t, ts, http.MethodPost, "/api/backend/crypt/reencrypt", "", map[string]any{"user": "alice@example.com", "to": "age"}); code != http.StatusAccepted {
+				t.Fatalf("reencrypt: %d %s", code, out)
+			}
+			if v := waitCryptJob(t, ts.URL, "alice@example.com"); v.State != "cancelled" {
+				t.Fatalf("the stopped run: %+v", v)
+			}
+			mdbox.TestSplitCrash = nil
+			if c.copyLate {
+				ms := f.metas("INBOX")
+				f.copyWithin(folder, "INBOX", ms[len(ms)-1])
+			}
+
+			readAll := func(l *mailcrypt.Layer, when string) {
+				t.Helper()
+				for _, m := range f.metas("INBOX")[1:] {
+					if got := f.folderTextUID(l, "INBOX", m); !strings.Contains(got, "twice in one folder") {
+						t.Fatalf("INBOX uid %d %s: %q", m.UID, when, got)
+					}
+				}
+			}
+			readAll(folder, "after the stop")
+			if v := f.reencrypt(folder); v.Failed != 0 {
+				t.Fatalf("the second run: %+v", v)
+			}
+			noGlobal := f.layer("server", true)
+			readAll(noGlobal, "after the second run")
+			if code, out := f.apiOver(folder)("/api/backend/mdbox/purge", map[string]any{}); code != http.StatusOK {
+				t.Fatalf("purge: %d %s", code, out)
+			}
+			readAll(noGlobal, "after purge")
+			if un := f.unreferenced(folder); len(un) != 0 {
+				t.Fatalf("records with no reference after purge: %v", un)
+			}
+			rows := map[uint32]bool{}
+			for _, m := range f.metas("INBOX")[1:] {
+				rows[m.MapUID] = true
+			}
+			if want := len(f.metas("INBOX")) - 1; len(rows) != want {
+				t.Fatalf("%d rows share %d records after the run", want, len(rows))
+			}
+		})
+	}
+}

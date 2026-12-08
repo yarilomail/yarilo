@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/mdbox/mdboxmap"
+	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
@@ -42,12 +43,15 @@ func (u *userMailbox) SplitRecord(folder string, m *mailbox.MessageMeta, body []
 		return fmt.Errorf("mdbox/split: map_uid %d: %w", m.MapUID, err)
 	}
 	j := splitJournal{Folder: folder, UID: m.UID, Old: m.MapUID, GUID: hex.EncodeToString(entry.GUID[:]), Stage: splitPlacing}
-	if err := u.writeSplitJournal(j); err != nil {
-		return err
-	}
 	recLen := uint32(dboxRecordLen(body, entry.GUID, folder, messageHeaderSizeLegacy))
 	var newUID uint32
 	if err := mp.Place(func(p *mdboxmap.Placement) error {
+		// Under the map's hold: every record above Below is placed after
+		// the journal, the new one among them (§14.9).
+		j.Below = p.NextMapUID()
+		if err := u.writeSplitJournal(j); err != nil {
+			return err
+		}
 		var perr error
 		newUID, perr = u.placeSized(p, folder, body, entry.GUID, tr.internalDate, recLen, recSizes{v: tr.vsize})
 		return perr
@@ -87,15 +91,15 @@ func (u *userMailbox) PendingSplit() (string, bool, error) {
 }
 
 // ResumeSplit finishes what a stopped split left (MAILCRYPT §14.9); the
-// caller holds the folder's lock. current answers the map_uid the folder's
-// index names for a uid. Before the repoint was marked, the old record's
-// reference is known to be whole: a new record its folder does not name
-// gives its reference back, and when the folder names the new one the old
-// record loses the reference the split took over. After the mark nothing
-// tells whether that happened, so the count is left and reported as one:
-// at worst a record only a storage rebuild reclaims, as after a stopped
-// expunge.
-func (u *userMailbox) ResumeSplit(current func(folder string, uid uint32) (uint32, bool, error)) (refcountLeft int, err error) {
+// caller holds the folder's lock. rows answers the folder's index rows, uid
+// to map_uid, read once. Before the repoint was marked, the old record's
+// reference is known to be whole: a record placed after the journal with the
+// split's GUID and folder that no row of the folder names gives its
+// reference back, and when the journal's row names a record placed after it,
+// the old record loses the reference the split moved. After the mark nothing
+// tells whether that happened, so the count is left and reported as one: at
+// worst a record only a storage rebuild reclaims, as after a stopped expunge.
+func (u *userMailbox) ResumeSplit(rows func(folder string) (map[uint32]uint32, error)) (refcountLeft int, err error) {
 	j, ok, err := u.readSplitJournal()
 	if err != nil || !ok {
 		return 0, err
@@ -105,9 +109,13 @@ func (u *userMailbox) ResumeSplit(current func(folder string, uid uint32) (uint3
 			"user", u.username, "folder", j.Folder, "uid", j.UID, "map_uid", j.Old)
 		return 1, u.removeSplitJournal()
 	}
-	cur, named, err := current(j.Folder, j.UID)
+	byUID, err := rows(j.Folder)
 	if err != nil {
 		return 0, err
+	}
+	named := make(map[uint32]bool, len(byUID))
+	for _, k := range byUID {
+		named[k] = true
 	}
 	mp, err := u.openMap()
 	if err != nil {
@@ -115,7 +123,7 @@ func (u *userMailbox) ResumeSplit(current func(folder string, uid uint32) (uint3
 	}
 	var orphans []uint32
 	if err := mp.EachRecordReloaded(func(e mdboxmap.MapEntry) error {
-		if e.UID <= j.Old || e.RefCount == 0 || (named && e.UID == cur) || hex.EncodeToString(e.GUID[:]) != j.GUID {
+		if e.UID < j.Below || e.RefCount == 0 || named[e.UID] || hex.EncodeToString(e.GUID[:]) != j.GUID {
 			return nil
 		}
 		if tr, terr := u.trailerOf(e); terr == nil && tr.origMailbox == j.Folder {
@@ -130,7 +138,7 @@ func (u *userMailbox) ResumeSplit(current func(folder string, uid uint32) (uint3
 			return 0, fmt.Errorf("mdbox/split: resume: release %v: %w", orphans, err)
 		}
 	}
-	if named && cur != j.Old {
+	if cur, ok := byUID[j.UID]; ok && cur != j.Old && cur >= j.Below {
 		if err := mp.UpdateRefcounts([]uint32{j.Old}, -1); err != nil {
 			return 0, fmt.Errorf("mdbox/split: resume: unreference map_uid %d: %w", j.Old, err)
 		}
@@ -150,8 +158,11 @@ type splitJournal struct {
 	Folder string `json:"folder"`
 	UID    uint32 `json:"uid"`
 	Old    uint32 `json:"old"`
-	GUID   string `json:"guid"`
-	Stage  string `json:"stage"`
+	// Below is the map's next map_uid when the journal was written: the new
+	// record, and any orphan of this split, is at or above it.
+	Below uint32 `json:"below"`
+	GUID  string `json:"guid"`
+	Stage string `json:"stage"`
 }
 
 func (u *userMailbox) splitJournalPath() string { return filepath.Join(u.home, splitJournalFile) }
@@ -176,6 +187,10 @@ func (u *userMailbox) writeSplitJournal(j splitJournal) error {
 	}
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("mdbox/split: journal: %w", err)
+	}
+	// Under the map's hold: the hold must still be ours before it shows.
+	if err := locks.Check(); err != nil {
+		return err
 	}
 	if err := os.Rename(tmp, u.splitJournalPath()); err != nil {
 		return fmt.Errorf("mdbox/split: journal: %w", err)

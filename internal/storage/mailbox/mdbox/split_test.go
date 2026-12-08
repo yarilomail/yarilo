@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
+	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/mdbox/mdboxmap"
 	"github.com/yarilomail/yarilo/v2/pkg/locks/lockstest"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
@@ -85,7 +86,7 @@ func TestResumeSplitBeforeTheMark(t *testing.T) {
 	if err := u.writeSplitJournal(j); err != nil {
 		t.Fatal(err)
 	}
-	left, err := u.ResumeSplit(func(string, uint32) (uint32, bool, error) { return placed, true, nil })
+	left, err := u.ResumeSplit(func(string) (map[uint32]uint32, error) { return map[uint32]uint32{m.UID: placed}, nil })
 	if err != nil || left != 0 {
 		t.Fatalf("resume: %d %v", left, err)
 	}
@@ -98,5 +99,74 @@ func TestResumeSplitBeforeTheMark(t *testing.T) {
 	}
 	if _, ok, _ := u.PendingSplit(); ok {
 		t.Fatal("the journal stays after the resume")
+	}
+}
+
+// The resume's two guards, each alone (MAILCRYPT §14.9). A record of the same
+// message placed before the journal that no row of the folder names (a copy
+// another folder shares, its trailer naming this one) is below the journal's
+// mark and keeps its reference; a record placed after it that another row of
+// the folder names keeps its reference too. Only the split's orphan, above
+// the mark and named by no row, gives its reference back.
+func TestResumeSplitReleasesOnlyItsOrphan(t *testing.T) {
+	for _, guard := range []string{"below the mark", "named by another row"} {
+		t.Run(guard, func(t *testing.T) {
+			u := lockedMdbox(t, t.TempDir(), "", lockstest.Server(t)(), mailcrypt.New(mailcrypt.Options{}))
+			body := "Subject: s\r\n\r\nsplit me\r\n"
+			name, _, guid, err := u.Save("INBOX", bytes.NewBufferString(body), 1, int64(len(body)), nil, nil, [16]byte{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			key, _ := strconv.ParseUint(name, 10, 32)
+			m := &mailbox.MessageMeta{UID: 1, MapUID: uint32(key), GUID: guid}
+			mp, _ := u.openMap()
+			refs := func(k uint32) int {
+				e, _, _ := mp.LookupReloaded(k)
+				return int(e.RefCount)
+			}
+			var kept uint32
+			if guard == "below the mark" {
+				// The same message saved again into INBOX, its record then
+				// shared by another folder alone.
+				n, _, _, err := u.Save("INBOX", bytes.NewBufferString(body), 2, int64(len(body)), nil, nil, guid)
+				if err != nil {
+					t.Fatal(err)
+				}
+				k, _ := strconv.ParseUint(n, 10, 32)
+				kept = uint32(k)
+			}
+			var placed uint32
+			TestSplitCrash = func(stage string) bool { return stage == splitPlacing }
+			t.Cleanup(func() { TestSplitCrash = nil })
+			_ = u.SplitRecord("INBOX", m, []byte(body), func(k uint32) error { placed = k; return nil })
+			TestSplitCrash = nil
+			j, _, _ := u.readSplitJournal()
+			// The crash came before the repoint: placed is the newest record.
+			mp.EachRecordReloaded(func(e mdboxmap.MapEntry) error { //nolint:errcheck
+				if e.UID >= j.Below {
+					placed = e.UID
+				}
+				return nil
+			})
+			rows := map[uint32]uint32{1: m.MapUID}
+			orphan := placed
+			if guard == "named by another row" {
+				kept = placed
+				rows[7] = placed // a copy inside the folder, made before the resume
+				orphan = 0
+			}
+			if _, err := u.ResumeSplit(func(string) (map[uint32]uint32, error) { return rows, nil }); err != nil {
+				t.Fatal(err)
+			}
+			if refs(kept) != 1 {
+				t.Fatalf("the record the guard keeps (%d) has %d refs", kept, refs(kept))
+			}
+			if orphan != 0 && refs(orphan) != 0 {
+				t.Fatalf("the split's orphan (%d) keeps %d refs", orphan, refs(orphan))
+			}
+			if refs(m.MapUID) != 1 {
+				t.Fatalf("the old record has %d refs, want its one", refs(m.MapUID))
+			}
+		})
 	}
 }

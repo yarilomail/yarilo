@@ -21,7 +21,7 @@ import (
 type recordSplitter interface {
 	SplitRecord(folder string, m *mailbox.MessageMeta, body []byte, repoint func(storageKey uint32) error) error
 	PendingSplit() (folder string, ok bool, err error)
-	ResumeSplit(current func(folder string, uid uint32) (uint32, bool, error)) (refcountLeft int, err error)
+	ResumeSplit(rows func(folder string) (map[uint32]uint32, error)) (refcountLeft int, err error)
 }
 
 // resumeSplit finishes a split a stopped run left, under its folder's lock
@@ -37,16 +37,20 @@ func (s *Server) resumeSplit(ctx context.Context, job *cryptJob, req cryptReques
 		return fmt.Errorf("crypt: %s: folder lock: %w", folder, err)
 	}
 	defer h.Release() //nolint:errcheck
-	left, err := sp.ResumeSplit(func(name string, uid uint32) (uint32, bool, error) {
+	left, err := sp.ResumeSplit(func(name string) (map[uint32]uint32, error) {
 		f, err := b.mbox.Folder(name, 0)
 		if err != nil {
-			return 0, false, nil //nolint:nilerr // a folder gone names nothing
+			return nil, nil //nolint:nilerr // a folder gone names nothing
 		}
-		got, err := b.mbox.Messages(f.ID, mailbox.SeqSet{{From: uid, To: uid}})
-		if err != nil || len(got) != 1 {
-			return 0, false, err
+		msgs, err := b.mbox.Messages(f.ID, mailbox.SeqSet{{From: 1, To: 0}})
+		if err != nil {
+			return nil, err
 		}
-		return got[0].MapUID, true, nil
+		out := make(map[uint32]uint32, len(msgs))
+		for _, m := range msgs {
+			out[m.UID] = m.MapUID
+		}
+		return out, nil
 	})
 	if err != nil {
 		return err
