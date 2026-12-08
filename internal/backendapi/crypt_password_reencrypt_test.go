@@ -8,6 +8,7 @@ import (
 	"filippo.io/age"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/keyfile"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
@@ -123,5 +124,45 @@ func TestPasswordModeSkipsAUserWithoutAKey(t *testing.T) {
 	v := waitCryptJob(t, ts.URL, "bob@example.com")
 	if v.State != "skipped" || !strings.Contains(v.Error, "no user key yet") || v.Rewritten != 0 {
 		t.Fatalf("a user without a key: %+v", v)
+	}
+}
+
+// A user key file whose public half is another whole key's: the login under
+// user_key: password opens the key, rewrites the public half from it, and the
+// next delivery, to a folder whose key is made then, seals so that the owner
+// reads it (reviewer, 2026-12-08).
+func TestLoginRewritesAForeignPublicHalf(t *testing.T) {
+	f := newFormsRigOn(t, "maildir", "password")
+	f.keyLock = true
+	u, _ := keyfile.ReadUser(f.root)
+	good := u.Active
+	other, _ := age.GenerateX25519Identity()
+	u.Keys[0].Public, u.Active = other.Recipient().String(), other.Recipient().String()
+	if err := keyfile.WriteUser(f.root, u); err != nil {
+		t.Fatal(err)
+	}
+	b := f.backend(f.layer("password", false)).OpenUser(f.info)
+	rel, err := b.(interface {
+		UnlockUser([]byte, bool) (func(), error)
+	}).UnlockUser([]byte("pw"), false)
+	if err != nil {
+		t.Fatalf("login with a foreign public half on file: %v", err)
+	}
+	rel()
+	b.Close() //nolint:errcheck
+	if u, _ := keyfile.ReadUser(f.root); u.Active != good || u.Keys[0].Public != good {
+		t.Fatalf("after the login the file says %s / %s, want %s", u.Active, u.Keys[0].Public, good)
+	}
+
+	// The delivery: no session key, a folder with no key yet.
+	l := f.layer("password", false)
+	box := f.backend(l).OpenUser(f.info)
+	if err := box.(interface{ EnsureFolderKey(string) error }).EnsureFolderKey("Fresh"); err != nil {
+		t.Fatal(err)
+	}
+	box.Close() //nolint:errcheck
+	saveIn(t, f.backend(l), f.info, "Fresh", "Subject: after\r\n\r\ndelivered after the repair\r\n")
+	if got := f.readWithPassword("Fresh", f.metas("Fresh")[0]); !strings.Contains(got, "delivered after the repair") {
+		t.Fatalf("the owner reads the next delivery: %q", got)
 	}
 }

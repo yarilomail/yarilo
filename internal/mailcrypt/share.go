@@ -341,7 +341,23 @@ func (r *Ring) accessorKey(ref FolderRef, f *keyfile.Folder, keyID string) (age.
 		if err != nil {
 			return nil, err
 		}
-		return f.UnwrapShare(sh, with)
+		id, err := f.UnwrapShare(sh, with)
+		if mismatched(id, err) == nil {
+			return id, err
+		}
+		// The copy is not of the folder key: made again from the key itself.
+		metricKeyUnwrap.WithLabelValues("copy", "public_mismatch").Inc()
+		rcpt := recipientOf(with)
+		if sh.User != "" {
+			if r2, perr := keyfile.ParseRecipient(sh.User); perr == nil {
+				rcpt = r2
+			}
+		}
+		fid, rerr := r.recreateCopy(ref, a.User, keyID, rcpt)
+		if rerr != nil {
+			return nil, errors.Join(keyfile.ErrPublicMismatch, rerr)
+		}
+		return fid, nil
 	}
 	return nil, ErrNoShareCopy
 }

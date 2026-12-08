@@ -3,17 +3,16 @@ package mailboxbuild
 import (
 	"context"
 	"errors"
-	"time"
-
 	"fmt"
 	"log/slog"
 	"os"
 	"sync"
-
-	"github.com/yarilomail/yarilo/v2/pkg/dict"
+	"time"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/pkg/config"
+	"github.com/yarilomail/yarilo/v2/pkg/dict"
+	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/quota"
 )
 
@@ -50,6 +49,7 @@ func buildCryptLayer(sc config.StorageConfig) (*mailcrypt.Layer, error) {
 	k := sc.MailCryptKeys()
 	k.UserKeyStore = metadataUserKeys{}
 	k.Readers = shareReaders
+	k.KeyLock = keyLock
 	o, err := mailcrypt.LoadKeys(k)
 	if err != nil {
 		return nil, fmt.Errorf("storage.mail_crypt.%w", err)
@@ -71,6 +71,47 @@ var (
 	metadataMu   sync.RWMutex
 	metadataDict dict.Dict
 )
+
+// keyLocker is the process's lock service, for a key file rewritten where
+// its public half is found not to match its private half; set by the
+// process once it has one.
+var (
+	keyLockerMu sync.RWMutex
+	keyLocker   locks.Locker
+)
+
+// SetKeyLocker gives the crypt layer the process's lock service.
+func SetKeyLocker(l locks.Locker) {
+	keyLockerMu.Lock()
+	keyLocker = l
+	keyLockerMu.Unlock()
+}
+
+var errNoKeyLocker = errors.New("storage.mail_crypt: this process holds no lock service")
+
+// keyLock runs fn under the owner's thread lock, the one lock of every key
+// file rewrite (MAILCRYPT §14.3), as mailops takes it.
+func keyLock(owner string, fn func() error) error {
+	keyLockerMu.RLock()
+	l := keyLocker
+	keyLockerMu.RUnlock()
+	if l == nil {
+		return errNoKeyLocker
+	}
+	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), "crypt-key-repair"), 10*time.Second)
+	defer cancel()
+	var ferr error
+	run := func(context.Context) error { ferr = fn(); return nil }
+	key, who := locks.ThreadsKey(owner), locks.Owner(owner, "crypt-key-repair")
+	err := locks.WithLock(ctx, l, key, who, 15*time.Second, 5*time.Second, run)
+	if errors.Is(err, locks.ErrBusy) {
+		err = locks.WithLockWaiting(ctx, l, key, who, 15*time.Second, 5*time.Second, 2*time.Second, run)
+	}
+	if err != nil {
+		return fmt.Errorf("storage.mail_crypt: key lock: %w", err)
+	}
+	return ferr
+}
 
 // SetMetadataDict gives the crypt layer the process's METADATA dict.
 func SetMetadataDict(d dict.Dict) {

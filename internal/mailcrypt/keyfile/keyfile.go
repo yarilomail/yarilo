@@ -97,6 +97,46 @@ func (f *Folder) UnwrapShare(sh Share, with age.Identity) (age.Identity, error) 
 // file: a damaged or planted key file. Nothing is sealed to such a key.
 var ErrPublicMismatch = errors.New("keyfile: the private half does not match the public half on file")
 
+// PublicOf is the public half of an identity, as a key file stores it.
+func PublicOf(id age.Identity) string {
+	if r := recipientOfIdentity(id); r != nil {
+		return RecipientString(r)
+	}
+	return ""
+}
+
+// RepairPublic sets key keyID's public half to id's, the private half it
+// unwrapped to; false when f has no such key or it already matches.
+func (f *Folder) RepairPublic(keyID string, id age.Identity) bool {
+	pub := PublicOf(id)
+	for i := range f.Keys {
+		if f.Keys[i].ID == keyID && pub != "" && f.Keys[i].Public != pub {
+			f.Keys[i].Public = pub
+			return true
+		}
+	}
+	return false
+}
+
+// RepairPublic sets the public half of the user key on file as old to id's,
+// the active pointer with it; false when there is no such key.
+func (u *User) RepairPublic(old string, id age.Identity) bool {
+	pub := PublicOf(id)
+	if pub == "" || pub == old {
+		return false
+	}
+	for i := range u.Keys {
+		if u.Keys[i].Public == old {
+			u.Keys[i].Public = pub
+			if u.Active == old {
+				u.Active = pub
+			}
+			return true
+		}
+	}
+	return false
+}
+
 // matchPublic checks an unwrapped identity against the public half on file.
 func matchPublic(id age.Identity, public string) error {
 	r := recipientOfIdentity(id)
@@ -213,6 +253,22 @@ func (k *FolderKey) Identity(user age.Identity) (age.Identity, error) {
 // NewIdentity makes a key of keyType, the identity and its recipient string;
 // "" is Hybrid, the default.
 func NewIdentity(keyType string) (age.Identity, string, error) {
+	id, pub, err := newIdentity(keyType)
+	if err == nil && TestNewPublic != nil {
+		pub = TestNewPublic(pub)
+	}
+	return id, pub, err
+}
+
+// TestNewPublic replaces a new key's public half. Test seam: the check
+// before a key file is written must catch a pair that does not match.
+var TestNewPublic func(string) string
+
+// CheckPair checks a key's public half against its private half, before the
+// key is written and after it is unwrapped.
+func CheckPair(id age.Identity, public string) error { return matchPublic(id, public) }
+
+func newIdentity(keyType string) (age.Identity, string, error) {
 	switch keyType {
 	case X25519:
 		id, err := age.GenerateX25519Identity()
@@ -235,6 +291,9 @@ func NewIdentity(keyType string) (age.Identity, string, error) {
 func NewFolderKey(keyType string, user age.Recipient) (FolderKey, age.Identity, error) {
 	id, pub, err := NewIdentity(keyType)
 	if err != nil {
+		return FolderKey{}, nil, err
+	}
+	if err := CheckPair(id, pub); err != nil {
 		return FolderKey{}, nil, err
 	}
 	priv, err := WrapIdentity(id, user)
@@ -295,6 +354,9 @@ func unwrapIdentity(wrapped string, with age.Identity) (age.Identity, error) {
 	}
 	return ids[0], nil
 }
+
+// ParseRecipient parses one public half as a key file stores it.
+func ParseRecipient(s string) (age.Recipient, error) { return parseRecipient(s) }
 
 func parseRecipient(s string) (age.Recipient, error) {
 	rs, err := age.ParseRecipients(bytes.NewReader([]byte(s)))

@@ -34,6 +34,9 @@ type formsRig struct {
 	server *age.X25519Identity
 	store  *memKeyStore
 	locker locks.Locker
+	// keyLock gives the layer a key lock, so a mismatched public half is
+	// rewritten rather than refused.
+	keyLock bool
 }
 
 // backend is the rig's driver over layer l.
@@ -54,6 +57,9 @@ func (f *formsRig) layer(mode string, withServer bool) *mailcrypt.Layer {
 	}
 	if f.store != nil {
 		o.Store = f.store
+	}
+	if f.keyLock {
+		o.KeyLock = func(_ string, fn func() error) error { return fn() }
 	}
 	return mailcrypt.New(mailcrypt.Options{Ring: mailcrypt.NewRing(o)})
 }

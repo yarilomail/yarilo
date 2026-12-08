@@ -34,6 +34,9 @@ type KeyFiles struct {
 	// Readers lists a folder's readers for the copies of its first key under
 	// "password"; set by the process that opens mail (§14.7).
 	Readers ReadersFunc
+	// KeyLock runs fn under the owner's key-file lock; set by the process
+	// that opens mail, for a key file rewritten where a mismatch is found.
+	KeyLock func(owner string, fn func() error) error
 	// PublicNamespace names a public namespace; under "password" the server
 	// key pair is then read too, for its folders (owner, 2026-12-06).
 	PublicNamespace string
@@ -129,7 +132,7 @@ func Under(dir, root string) bool {
 // ring of folder keys.
 func loadRing(k KeyFiles) (*Ring, error) {
 	ro := RingOptions{KeyType: k.KeyType, UserKey: k.UserKey, Store: k.UserKeyStore,
-		PasswordDerivations: k.PasswordDerivations, Readers: k.Readers}
+		PasswordDerivations: k.PasswordDerivations, Readers: k.Readers, KeyLock: k.KeyLock}
 	if ro.UserKey == "" {
 		ro.UserKey = "server"
 	}

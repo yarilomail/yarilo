@@ -108,6 +108,7 @@ func main() {
 		slog.Error("backend-api: locks client", "err", err)
 		os.Exit(1)
 	}
+	mailboxbuild.SetKeyLocker(locker)
 	defer func() {
 		if locker != nil {
 			_ = locker.Close()

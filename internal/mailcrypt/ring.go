@@ -80,6 +80,9 @@ type RingOptions struct {
 	// Readers lists a folder's readers for the copies its first key is made
 	// with under "password" (§14.7). Set once by the process.
 	Readers ReadersFunc
+	// KeyLock runs fn under the owner's key-file lock, for a key file
+	// rewritten where a mismatch is found; nil leaves the mismatch a refusal.
+	KeyLock func(owner string, fn func() error) error
 }
 
 // Ring holds folder keys: the key files as last read, by directory, and the
@@ -399,6 +402,14 @@ func (r *Ring) folderIdentities(ref FolderRef, f *keyfile.Folder) (_ []age.Ident
 			user, err := r.userIdentityFor(ref, k.User)
 			if err == nil {
 				id, err = k.Identity(user)
+				if m := mismatched(id, err); m != nil {
+					metricKeyUnwrap.WithLabelValues("folder", "public_mismatch").Inc()
+					if err = r.repairFolderPublic(ref, k.ID, m); err == nil {
+						id = m
+					} else {
+						err = errors.Join(keyfile.ErrPublicMismatch, err)
+					}
+				}
 			}
 			if errors.Is(err, ErrUserKeyLocked) {
 				// A key wrapped to a user key this session cannot open, a
@@ -408,7 +419,7 @@ func (r *Ring) folderIdentities(ref FolderRef, f *keyfile.Folder) (_ []age.Ident
 				continue
 			}
 			if err != nil {
-				metricKeyUnwrap.WithLabelValues("folder", unwrapResult(err)).Inc()
+				countUnwrapFailed("folder", err)
 				return nil, false, fmt.Errorf("mailcrypt: %s, folder %q, key %s: %w", ref.User, ref.Folder, k.ID, err)
 			}
 			metricKeyUnwrap.WithLabelValues("folder", "ok").Inc()
@@ -478,13 +489,21 @@ func (r *Ring) Unlock(ref FolderRef, password []byte, create bool) (age.Identity
 	id, err := a.IdentityWithPassword(password)
 	metricPasswordDerive.Observe(time.Since(start).Seconds())
 	<-r.derive
+	if m := mismatched(id, err); m != nil {
+		metricKeyUnwrap.WithLabelValues("user", "public_mismatch").Inc()
+		if err = r.repairUserPublic(ref, a.Public, m); err == nil {
+			id = m
+		} else {
+			err = errors.Join(keyfile.ErrPublicMismatch, err)
+		}
+	}
 	if errors.Is(err, keyfile.ErrWrongPassword) {
 		metricUserKeyLocked.Inc()
 		metricKeyUnwrap.WithLabelValues("user", "wrong_password").Inc()
 		return nil, err
 	}
 	if err != nil {
-		metricKeyUnwrap.WithLabelValues("user", unwrapResult(err)).Inc()
+		countUnwrapFailed("user", err)
 		return nil, fmt.Errorf("mailcrypt: %s, user key: %w", ref.User, err)
 	}
 	metricKeyUnwrap.WithLabelValues("user", "ok").Inc()
@@ -695,10 +714,10 @@ func (r *Ring) mode(ref FolderRef) string {
 	return r.o.UserKey
 }
 
-// unwrapResult is the unwrap metric's result for a failed unwrap.
-func unwrapResult(err error) string {
-	if errors.Is(err, keyfile.ErrPublicMismatch) {
-		return "public_mismatch"
+// countUnwrapFailed counts a failed unwrap; a public-half mismatch was
+// counted where it was found.
+func countUnwrapFailed(kind string, err error) {
+	if !errors.Is(err, keyfile.ErrPublicMismatch) {
+		metricKeyUnwrap.WithLabelValues(kind, "failed").Inc()
 	}
-	return "failed"
 }

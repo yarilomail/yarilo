@@ -90,6 +90,9 @@ func (r *Ring) addUserKey(ref FolderRef, password []byte) (age.Identity, error) 
 	if err != nil {
 		return nil, err
 	}
+	if err := keyfile.CheckPair(id, pub); err != nil {
+		return nil, fmt.Errorf("mailcrypt: %s, new user key: %w", ref.User, err)
+	}
 	k := keyfile.UserKey{Protection: mode, Public: pub}
 	switch mode {
 	case "password":
@@ -187,8 +190,16 @@ func (r *Ring) userIdentityFor(ref FolderRef, pub string) (age.Identity, error) 
 		return nil, ErrUserKeyLocked
 	}
 	id, err = r.openKey(ref, k, nil)
+	if m := mismatched(id, err); m != nil {
+		metricKeyUnwrap.WithLabelValues("user", "public_mismatch").Inc()
+		if err = r.repairUserPublic(ref, k.Public, m); err == nil {
+			id = m
+		} else {
+			err = errors.Join(keyfile.ErrPublicMismatch, err)
+		}
+	}
 	if err != nil {
-		metricKeyUnwrap.WithLabelValues("user", unwrapResult(err)).Inc()
+		countUnwrapFailed("user", err)
 		return nil, fmt.Errorf("mailcrypt: %s, user key: %w", ref.User, err)
 	}
 	metricKeyUnwrap.WithLabelValues("user", "ok").Inc()
