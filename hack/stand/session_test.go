@@ -159,3 +159,40 @@ if ! found=$(smoke_unreadable u1@d00001.test); then exit 3; fi`
 		t.Fatalf("SMOKE_TIMES: %q, want %q", got, want)
 	}
 }
+
+// Every stand or seed script that talks through stand_session sources
+// session.sh itself: a script run on its own has nothing else that defines it,
+// and the call then answers nothing. crypt-checks.sh did so from 4c46bc4e
+// on, and every MAILCRYPT window's size and reference checks read the empty
+// answer as FAIL.
+func TestEveryStandSessionCallerSourcesTheHelper(t *testing.T) {
+	var scripts []string
+	for _, glob := range []string{"*.sh", "../db/*.sh"} {
+		m, err := filepath.Glob(glob)
+		if err != nil {
+			t.Fatal(err)
+		}
+		scripts = append(scripts, m...)
+	}
+	callers := 0
+	for _, p := range scripts {
+		if filepath.Base(p) == "session.sh" {
+			continue
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src := string(b)
+		if !regexp.MustCompile(`(?m)^[^#\n]*\bstand_session\s`).MatchString(src) {
+			continue
+		}
+		callers++
+		if !regexp.MustCompile(`(?m)^\s*\.\s.*session\.sh"`).MatchString(src) {
+			t.Errorf("%s calls stand_session and does not source session.sh", p)
+		}
+	}
+	if callers < 5 {
+		t.Fatalf("found %d scripts calling stand_session; the scan reads none of them", callers)
+	}
+}

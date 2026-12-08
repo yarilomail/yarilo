@@ -29,6 +29,7 @@
 set -uo pipefail
 
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../sandbox/creds.sh"
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/session.sh"
 ARM="${1:?arm label}"
 OUT="${2:?output directory}"
 NS="${YARILO_NS:-yarilo-sb}"
