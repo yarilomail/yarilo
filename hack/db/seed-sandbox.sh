@@ -5,8 +5,37 @@
 #
 # Usage:
 #   KUBECONFIG=~/.kube/ihorru-sbox-nc.yaml bash hack/db/seed-sandbox.sh
+#   bash hack/db/seed-sandbox.sh --accounts
+#     prints the accounts it owns, one a line, and touches nothing: what a
+#     tool walks instead of --all, which the stand cannot enumerate
 
 set -euo pipefail
+
+OVER_USER="${OVER_USER:-over@d00001.test}"
+SCRAM_USER="${SCRAM_USER:-scram@d00001.test}"
+NOLOGIN_USER="${NOLOGIN_USER:-nologin@d00001.test}"
+RULE_IMAP_USER="${RULE_IMAP_USER:-ruleimap@d00001.test}"
+RULE_LMTP_USER="${RULE_LMTP_USER:-rulelmtp@d00001.test}"
+# One domain per type: under assignment_policy: domain a single domain puts the
+# whole stand on one backend (#1943). The probes stay on the first one.
+MDBOX_DOMAIN="${MDBOX_DOMAIN:-d00001.test}"
+MAILDIR_DOMAIN="${MAILDIR_DOMAIN:-d00002.test}"
+SDBOX_DOMAIN="${SDBOX_DOMAIN:-d00003.test}"
+# The account numbers of each type, first and last.
+MDBOX_RANGE="1 50"
+MAILDIR_RANGE="51 100"
+SDBOX_RANGE="101 150"
+
+if [ "${1:-}" = "--accounts" ]; then
+  # shellcheck disable=SC2086 # each range is two numbers
+  for n in $(seq $MDBOX_RANGE); do echo "u$n@$MDBOX_DOMAIN"; done
+  # shellcheck disable=SC2086
+  for n in $(seq $MAILDIR_RANGE); do echo "u$n@$MAILDIR_DOMAIN"; done
+  # shellcheck disable=SC2086
+  for n in $(seq $SDBOX_RANGE); do echo "u$n@$SDBOX_DOMAIN"; done
+  printf '%s\n' "$OVER_USER" "$SCRAM_USER" "$NOLOGIN_USER" "$RULE_IMAP_USER" "$RULE_LMTP_USER"
+  exit 0
+fi
 
 DB_NS="${DB_NS:-db}"
 DB_POD="${DB_POD:-mysql-0}"
@@ -14,11 +43,6 @@ KCFG="${KUBECONFIG:-$HOME/.kube/config}"
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../sandbox/creds.sh"
 DB_PASSWORD="$(sandbox_db_password)"
 ACCOUNT_PASSWORD="$(sandbox_password)"
-OVER_USER="${OVER_USER:-over@d00001.test}"
-SCRAM_USER="${SCRAM_USER:-scram@d00001.test}"
-NOLOGIN_USER="${NOLOGIN_USER:-nologin@d00001.test}"
-RULE_IMAP_USER="${RULE_IMAP_USER:-ruleimap@d00001.test}"
-RULE_LMTP_USER="${RULE_LMTP_USER:-rulelmtp@d00001.test}"
 
 mysql_do() {
   kubectl --kubeconfig="$KCFG" exec -i -n "$DB_NS" "$DB_POD" -- \
@@ -40,12 +64,6 @@ QUOTA_OUT=$(mysql_do < "$SCRIPT_DIR/quota-mapped.sql" 2>&1) || {
   exit 1
 }
 echo "$QUOTA_OUT" | grep -v Warning || true
-
-# One domain per type: under assignment_policy: domain a single domain puts the
-# whole stand on one backend (#1943). The probes stay on the first one.
-MDBOX_DOMAIN="${MDBOX_DOMAIN:-d00001.test}"
-MAILDIR_DOMAIN="${MAILDIR_DOMAIN:-d00002.test}"
-SDBOX_DOMAIN="${SDBOX_DOMAIN:-d00003.test}"
 
 # domain_row makes sure a domain exists before accounts point at it.
 domain_row() {
@@ -94,9 +112,12 @@ SEED_OUT=$({
   domain_row "$MDBOX_DOMAIN" cust-00001
   domain_row "$MAILDIR_DOMAIN" cust-00002
   domain_row "$SDBOX_DOMAIN" cust-00003
-  range mdbox mdbox 1 50 "$MDBOX_DOMAIN"
-  range maildir Maildir 51 100 "$MAILDIR_DOMAIN"
-  range sdbox sdbox 101 150 "$SDBOX_DOMAIN"
+  # shellcheck disable=SC2086 # each range is two numbers
+  range mdbox mdbox $MDBOX_RANGE "$MDBOX_DOMAIN"
+  # shellcheck disable=SC2086
+  range maildir Maildir $MAILDIR_RANGE "$MAILDIR_DOMAIN"
+  # shellcheck disable=SC2086
+  range sdbox sdbox $SDBOX_RANGE "$SDBOX_DOMAIN"
   retire_old
 } | mysql_do 2>&1) || {
   echo "$SEED_OUT" >&2

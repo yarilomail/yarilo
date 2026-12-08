@@ -10,8 +10,9 @@
 #     bash hack/stand/mailcrypt-folder-window.sh <image-tag> <out-dir>
 #
 # Every arm wipes and fills its accounts. Both arms seal, so at the end every
-# account is taken back to plaintext while the keys are still mounted, and
-# the keys go only once crypt status --all finds no sealed body left.
+# account the seed owns is taken back to plaintext while the keys are still
+# mounted, and the keys go only once each of them answers, no job failed, no
+# sealed body is left and plaintext bodies were counted.
 
 set -euo pipefail
 
@@ -26,39 +27,79 @@ mkdir -p "$OUT"
 kube() { kubectl --kubeconfig="$KCFG" -n "$NS" --request-timeout=60s "$@"; }
 . "$HERE/deploy.sh"
 
-# yarctl runs in backend-api; -O json gives the --all summary as one object.
-yarctl_all() {
+# yarctl runs in backend-api; -O json prints a job as one object.
+yarctl_json() {
   kube exec yarilo-backend-0 -c yarilo-backend-api -- yarctl -O json backend crypt "$@"
 }
 
-# sealed_left prints the bodies still sealed over every account, from a
-# crypt status --all summary on stdin; it fails when the summary is missing.
-sealed_left() {
-  python3 -I -c '
-import json, sys
-text = sys.stdin.read()
-i = text.find("{\n")
-if i < 0:
-    sys.exit("no summary in the status output")
-s = json.loads(text[i:text.rindex("}") + 1])
-t = s.get("totals") or {}
-print(sum(v for k, v in t.items() if k != "plain"), "sealed of", sum(t.values()), "bodies;", s.get("users"), "users")
-sys.exit(0)
-'
+# The accounts the seed owns: the stand has no userdb enumeration, so a
+# crypt --all reaches none of them (docs-internal#397).
+ACCOUNTS=$(bash "$REPO/hack/db/seed-sandbox.sh" --accounts)
+
+# per_account runs a crypt job for every seeded account, one object per
+# account into $1, "== <user> rc <n>" before each.
+per_account() {
+  local out="$1" u rc
+  shift
+  : > "$out"
+  for u in $ACCOUNTS; do
+    rc=0
+    echo "== $u" >> "$out"
+    yarctl_json "$1" "$u" "${@:2}" >> "$out" 2>&1 || rc=$?
+    echo "== $u rc $rc" >> "$out"
+  done
 }
 
+# tally reads per_account's status output on stdin and prints "sealed N plain
+# N failed N nohome N accounts N"; it exits 1 when an account has no answer.
+tally() {
+  python3 -I -c '
+import json, re, sys
+text = sys.stdin.read()
+blocks = re.split(r"^== (\S+)\n", text, flags=re.M)[1:]
+sealed = plain = failed = nohome = seen = 0
+for user, body in zip(blocks[0::2], blocks[1::2]):
+    if not re.search(r"^== \S+ rc \d+$", body, re.M):
+        sys.exit("no end line for " + user)
+    i = body.find("{")
+    if i < 0:
+        if "no mail home" in body:
+            nohome += 1
+            seen += 1
+            continue
+        sys.exit("no job for " + user + ": " + body.strip()[:200])
+    j = json.loads(body[i:body.rindex("}") + 1])
+    seen += 1
+    if "no mail home" in (j.get("error") or ""):
+        nohome += 1
+        continue
+    if j.get("state") != "done" or j.get("folders_failed") or j.get("failed"):
+        failed += 1
+    for k, v in (j.get("totals") or {}).items():
+        if k == "plain":
+            plain += v
+        else:
+            sealed += v
+print("sealed", sealed, "plain", plain, "failed", failed, "nohome", nohome, "accounts", seen)
+'
+}
 watcher=""
 checks_failed=0
 finish() {
   rc=$?
   [ -n "$watcher" ] && { kill "$watcher" 2>/dev/null || true; wait "$watcher" 2>/dev/null || true; }
-  echo "== every account back to plaintext, the keys still mounted"
+  echo "== every seeded account back to plaintext, the keys still mounted"
   plain=1
-  yarctl_all reencrypt --all --to plain --rate 0 > "$OUT/unseal-all.txt" 2>&1 || plain=0
-  yarctl_all status --all > "$OUT/status-after-unseal.txt" 2>&1 || plain=0
-  left=$(sealed_left < "$OUT/status-after-unseal.txt") || plain=0
-  echo "-- after: ${left:-no summary}"
-  case "$left" in "0 sealed"*) ;; *) plain=0 ;; esac
+  per_account "$OUT/unseal.txt" reencrypt --to plain --rate 0
+  per_account "$OUT/status-after-unseal.txt" status
+  left=$(tally < "$OUT/status-after-unseal.txt") || { left=""; plain=0; }
+  echo "-- after: ${left:-no tally}"
+  # The keys go only on proof: every account answered, no job failed, no
+  # sealed body left, and plaintext bodies counted, so the jobs read mail.
+  set -- $left
+  if [ "${2:-x}" != 0 ] || [ "${4:-0}" -le 0 ] 2>/dev/null || [ "${6:-x}" != 0 ]; then
+    plain=0
+  fi
   echo "== restore: the stand's own values on $TAG"
   mkdir -p "$OUT/deploy-restore"
   if [ "$plain" = 0 ]; then
