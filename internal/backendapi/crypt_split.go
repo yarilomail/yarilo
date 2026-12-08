@@ -75,7 +75,7 @@ func newBytesBody(b []byte) bytesBody {
 // as a new record, the index entry moved to it, and only then does the old
 // record lose the reference.
 func (s *Server) splitRecord(ctx context.Context, view *mailcrypt.Layer, sp recordSplitter, b *nsBundle, driver string,
-	req cryptRequest, ns, folder string, folderID uint64, m *mailbox.MessageMeta, from mailcrypt.State) (rewriteOutcome, error) {
+	req cryptRequest, ns, folder string, folderID uint64, m *mailbox.MessageMeta, from mailcrypt.State, firsts firstSplits) (rewriteOutcome, error) {
 	tails, ok := b.idx.(mailbox.TailRepairer)
 	if !ok {
 		return rewriteFailed, fmt.Errorf("crypt: the %s index moves no record to a new storage key", driver)
@@ -95,7 +95,7 @@ func (s *Server) splitRecord(ctx context.Context, view *mailcrypt.Layer, sp reco
 		mailcrypt.CountReencryptFailed(driver, "vanished")
 		return rewriteSkipped, nil
 	}
-	err = splitOne(view, sp, tails, b, req.To, folder, folderID, got[0])
+	err = splitOne(view, sp, tails, b, req.To, folder, folderID, got[0], firsts)
 	reason := ""
 	switch {
 	case err == nil:
@@ -121,12 +121,31 @@ func (s *Server) splitRecord(ctx context.Context, view *mailcrypt.Layer, sp reco
 	return rewriteFailed, nil
 }
 
-func splitOne(view *mailcrypt.Layer, sp recordSplitter, tails mailbox.TailRepairer, b *nsBundle, to, folder string, folderID uint64, m *mailbox.MessageMeta) error {
+// firstSplits are the shared plaintext records a run has sealed once, by
+// their old storage key: the first folder's new record, which every other
+// folder's record re-wraps (MAILCRYPT §14.9).
+type firstSplits map[uint32]firstSplit
+
+type firstSplit struct {
+	folder string
+	view   *mailcrypt.Layer
+	meta   mailbox.MessageMeta
+}
+
+func splitOne(view *mailcrypt.Layer, sp recordSplitter, tails mailbox.TailRepairer, b *nsBundle, to, folder string, folderID uint64, m *mailbox.MessageMeta, firsts firstSplits) error {
 	raw, err := b.mbox.RawMessage(folder, m)
 	if err != nil {
 		return err
 	}
-	bw := bodyRewrite(view, to)
+	plain := !isAge(raw)
+	var src *sealedSource
+	if first, ok := firsts[m.MapUID]; ok && plain && to == "age" {
+		if body, ferr := b.mbox.RawMessage(first.folder, &first.meta); ferr == nil {
+			defer body.Close() //nolint:errcheck
+			src = &sealedSource{body: body, from: first.view}
+		}
+	}
+	bw := bodyRewriteFrom(view, to, src)
 	var nb bytes.Buffer
 	_, _, err = bw.Fill(raw, &nb)
 	_ = raw.Close()
@@ -140,6 +159,11 @@ func splitOne(view *mailcrypt.Layer, sp recordSplitter, tails mailbox.TailRepair
 		_, err := tails.RepairRecordTails(folderID, map[uint32]mailbox.RecordTail{
 			m.UID: {MapUID: key, SaveDate: m.SaveDate, VSize: m.VSize, GUID: m.GUID},
 		})
+		if err == nil && plain && to == "age" && src == nil {
+			first := *m
+			first.MapUID = key
+			firsts[m.MapUID] = firstSplit{folder: folder, view: view, meta: first}
+		}
 		return err
 	})
 }

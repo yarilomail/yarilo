@@ -34,12 +34,23 @@ const (
 // bodyRewrite is Fill and Verify for one body: the plaintext hashed on the way
 // out of the old body, compared with the hash of the new body read back.
 func bodyRewrite(l *mailcrypt.Layer, to string) mailbox.BodyRewrite {
+	return bodyRewriteFrom(l, to, nil)
+}
+
+// bodyRewriteFrom is bodyRewrite that, given sealed, writes a plaintext body
+// as sealed re-wrapped to l's key instead of sealing it again: a record
+// shared by several folders is sealed once, for the first, and each other
+// folder's record re-wraps that one's header (MAILCRYPT §14.9).
+func bodyRewriteFrom(l *mailcrypt.Layer, to string, sealed *sealedSource) mailbox.BodyRewrite {
 	var want []byte
 	var wantLen int64
 	return mailbox.BodyRewrite{
 		Fill: func(src mailbox.RawBody, dst io.Writer) (int64, bool, error) {
 			if to == "age" && l.FolderView() && isAge(src) {
 				return rewrapFill(l, src, dst, &want, &wantLen)
+			}
+			if to == "age" && sealed != nil && !isAge(src) {
+				return rewrapFillFrom(l, sealed, dst, &want, &wantLen)
 			}
 			o, err := l.Open(src, nil)
 			if err != nil {
@@ -113,6 +124,33 @@ func rewrapFill(l *mailcrypt.Layer, src mailbox.RawBody, dst io.Writer, want *[]
 		return 0, false, fmt.Errorf("%w: %w", errRead, err)
 	}
 	if err := l.RewrapBody(dst, io.NewSectionReader(src, 0, src.Size())); err != nil {
+		return 0, false, fmt.Errorf("write: %w", err)
+	}
+	*want, *wantLen = h.Sum(nil), n
+	return n, true, nil
+}
+
+// sealedSource is a body already sealed for another folder's key, and that
+// folder's view, which opens it.
+type sealedSource struct {
+	body mailbox.RawBody
+	from *mailcrypt.Layer
+}
+
+// rewrapFillFrom writes src.body with a new header for l's key, the payload
+// as it is; the plaintext is read once through src.from for Verify.
+func rewrapFillFrom(l *mailcrypt.Layer, src *sealedSource, dst io.Writer, want *[]byte, wantLen *int64) (int64, bool, error) {
+	o, err := src.from.Open(src.body, nil)
+	if err != nil {
+		return 0, false, fmt.Errorf("%w: %w", errRead, err)
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, o)
+	_ = o.Close()
+	if err != nil {
+		return 0, false, fmt.Errorf("%w: %w", errRead, err)
+	}
+	if err := l.RewrapFromLayer(dst, io.NewSectionReader(src.body, 0, src.body.Size()), src.from); err != nil {
 		return 0, false, fmt.Errorf("write: %w", err)
 	}
 	*want, *wantLen = h.Sum(nil), n

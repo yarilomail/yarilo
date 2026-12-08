@@ -438,6 +438,7 @@ func (s *Server) walkCryptNamespace(ctx context.Context, job *cryptJob, req cryp
 	}
 	layer := s.opts.Crypt.WithoutCache()
 	limiter := jobLimiter(req.Rate)
+	firsts := firstSplits{}
 	entries, err := bundle.box.ListFolders()
 	if err != nil {
 		return fmt.Errorf("crypt: %s: list folders: %w", ns, err)
@@ -515,7 +516,7 @@ func (s *Server) walkCryptNamespace(ctx context.Context, job *cryptJob, req cryp
 					if err := limiter.Wait(ctx); err != nil {
 						return err
 					}
-					out, err := s.splitRecord(ctx, view, sp, bundle, driver, req, ns, e.Name, folder.ID, m, st)
+					out, err := s.splitRecord(ctx, view, sp, bundle, driver, req, ns, e.Name, folder.ID, m, st, firsts)
 					job.rewrote(row, out)
 					if err != nil {
 						return err
