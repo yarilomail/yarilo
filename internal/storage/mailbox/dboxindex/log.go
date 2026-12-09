@@ -513,3 +513,98 @@ func ApplyHeader(base HeaderState, changes []Change) HeaderState {
 	}
 	return out
 }
+
+// Extension header updates: the last intro's header, 16-bit or 32-bit
+// offset and size, then the bytes, padded to four.
+const (
+	typeExtHdrUpdate   = 0x00000100
+	typeExtHdrUpdate32 = 0x00010000
+)
+
+// ExtHeaderFromLog folds a log's updates of extension name's header onto
+// base, the header as the index file has it (nil without one): what the
+// header reads after the log, and whether the log touched it. A folder with
+// no base index yet keeps its extension headers only here (#1564).
+func ExtHeaderFromLog(b []byte, offset int, exts []Extension, name string, base []byte) ([]byte, bool, error) {
+	out := append([]byte(nil), base...)
+	be := binary.BigEndian
+	le := binary.LittleEndian
+	var registry []string
+	for _, e := range exts {
+		registry = append(registry, e.Name)
+	}
+	current, touched := "", false
+	put := func(off, size int, data []byte) {
+		if off < 0 || size < 0 || size > len(data) {
+			return
+		}
+		if need := off + size; need > len(out) {
+			out = append(out, make([]byte, need-len(out))...)
+		}
+		copy(out[off:off+size], data[:size])
+		touched = true
+	}
+	for pos := offset; pos+8 <= len(b); {
+		size := decodeSize(be.Uint32(b[pos:]))
+		if size == 0 {
+			break
+		}
+		if size < 8 || pos+int(size) > len(b) {
+			return out, touched, fmt.Errorf("dboxindex: record at %d claims %d bytes, past the end of a %d-byte file", pos, size, len(b))
+		}
+		recType := le.Uint32(b[pos+4:]) & typeMask
+		data := b[pos+8 : pos+int(size)]
+		switch recType {
+		case typeExtIntro:
+			if len(data) < extIntroFixed {
+				break
+			}
+			nameSize := int(le.Uint16(data[18:]))
+			if extIntroFixed+nameSize > len(data) {
+				break
+			}
+			n := string(data[extIntroFixed : extIntroFixed+nameSize])
+			extID := le.Uint32(data)
+			switch {
+			case n != "":
+				if !slicesContains(registry, n) {
+					registry = append(registry, n)
+				}
+				current = n
+			case int(extID) < len(registry):
+				current = registry[extID]
+			default:
+				current = ""
+			}
+		case typeExtHdrUpdate:
+			for i := 0; current == name && i+4 <= len(data); {
+				off, n := int(le.Uint16(data[i:])), int(le.Uint16(data[i+2:]))
+				if i+4+n > len(data) {
+					break
+				}
+				put(off, n, data[i+4:])
+				i += (4 + n + 3) &^ 3
+			}
+		case typeExtHdrUpdate32:
+			for i := 0; current == name && i+8 <= len(data); {
+				off, n := int(le.Uint32(data[i:])), int(le.Uint32(data[i+4:]))
+				if n < 0 || i+8+n > len(data) {
+					break
+				}
+				put(off, n, data[i+8:])
+				i += (8 + n + 3) &^ 3
+			}
+		}
+		pos += int(size)
+	}
+	return out, touched, nil
+}
+
+func slicesContains(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}

@@ -207,3 +207,7 @@ func (m metadataUserKeys) Delete(user string) error {
 	}
 	return d.Wait(ctx)
 }
+
+// UnderKeyLock runs fn under owner's thread lock, the lock of every key file
+// rewrite (MAILCRYPT §14.3), for a tool that writes key files.
+func UnderKeyLock(owner string, fn func() error) error { return keyLock(owner, fn) }

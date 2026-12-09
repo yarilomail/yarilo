@@ -115,6 +115,10 @@ func LoadKeys(k KeyFiles) (Options, error) {
 		}
 		o.ReferenceKeys = append(o.ReferenceKeys, key)
 	}
+	if o.Ring != nil {
+		// Reference user keys wrapped to these open with them (§14.13).
+		o.Ring.o.ReferenceKeys = o.ReferenceKeys
+	}
 	return o, nil
 }
 

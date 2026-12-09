@@ -155,6 +155,18 @@ func SealedTo(body Body, id age.Identity) (bool, error) {
 	if err != nil && !errors.Is(err, io.EOF) {
 		return false, fmt.Errorf("mailcrypt/probe: %w", err)
 	}
+	if r, ok := id.(refIdentity); ok {
+		// A reference key: a body in the reference's format whose header it
+		// unwraps (§14.2, folder-key drop).
+		if Classify(head[:n]) != Reference {
+			return false, nil
+		}
+		_, err := refstream.NewReader(io.NewSectionReader(body, 0, body.Size()), r.key)
+		if errors.Is(err, refstream.ErrNoKey) {
+			return false, nil
+		}
+		return err == nil, err
+	}
 	if Classify(head[:n]) != Age {
 		return false, nil
 	}

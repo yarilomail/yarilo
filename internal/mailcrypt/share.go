@@ -9,6 +9,7 @@ import (
 	"filippo.io/age"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/keyfile"
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/refstream"
 )
 
 // Copies of folder keys decide who reads another user's folder only under
@@ -229,7 +230,13 @@ func (r *Ring) inStep(f *keyfile.Folder, grantees []Grantee) bool {
 		}
 	}
 	have := map[[2]string]bool{}
+	refShares := 0
 	for _, sh := range f.Shares {
+		if sh.Format == keyfile.FormatReference {
+			// The reference's copies are kept as imported (§14.2).
+			refShares++
+			continue
+		}
 		if !want[sh.Grantee] || sh.Wrap != keyfile.WrapUser {
 			return false
 		}
@@ -237,12 +244,12 @@ func (r *Ring) inStep(f *keyfile.Folder, grantees []Grantee) bool {
 	}
 	for g := range want {
 		for _, k := range f.Keys {
-			if !have[[2]string{g, k.ID}] {
+			if !k.IsReference() && !have[[2]string{g, k.ID}] {
 				return false
 			}
 		}
 	}
-	return len(have) == len(f.Shares)
+	return len(have)+refShares == len(f.Shares)
 }
 
 // syncShares is SyncShares on f as read, with its keys unwrapped; it reports
@@ -271,6 +278,10 @@ func (r *Ring) syncShares(ref FolderRef, f *keyfile.Folder, ids map[string]age.I
 	have := map[[2]string]bool{}
 	renewed := false
 	for _, sh := range f.Shares {
+		if sh.Format == keyfile.FormatReference {
+			keep = append(keep, sh)
+			continue
+		}
 		if _, ok := targets[sh.Grantee]; ok && renew[sh.Grantee] {
 			// Made again from the folder key below: an ACL write by the
 			// owner repairs a copy the reader cannot open (§14.4).
@@ -292,7 +303,8 @@ func (r *Ring) syncShares(ref FolderRef, f *keyfile.Folder, ids map[string]age.I
 		}
 		added := false
 		for _, k := range f.Keys {
-			if have[[2]string{g.ID, k.ID}] {
+			if k.IsReference() || have[[2]string{g.ID, k.ID}] {
+				// No copy of ours is made of a reference key.
 				continue
 			}
 			w, err := keyfile.WrapIdentity(ids[k.ID], to)
@@ -335,6 +347,9 @@ func (r *Ring) readsThroughCopy(ref FolderRef) bool {
 func (r *Ring) keyIdentities(ref FolderRef, f *keyfile.Folder) (map[string]age.Identity, error) {
 	out := make(map[string]age.Identity, len(f.Keys))
 	for i := range f.Keys {
+		if f.Keys[i].IsReference() {
+			continue
+		}
 		var id age.Identity
 		var err error
 		if r.readsThroughCopy(ref) {
@@ -356,8 +371,11 @@ func (r *Ring) keyIdentities(ref FolderRef, f *keyfile.Folder) (map[string]age.I
 // accessorKey opens one folder key through the accessor's own copy.
 func (r *Ring) accessorKey(ref FolderRef, f *keyfile.Folder, keyID string) (age.Identity, error) {
 	a := ref.Accessor
+	if id, ok, err := r.referenceCopy(f, a, keyID); ok || err != nil {
+		return id, err
+	}
 	for _, sh := range f.SharesOf(a.User) {
-		if sh.Key != keyID || sh.Wrap != keyfile.WrapUser {
+		if sh.Key != keyID || sh.Wrap != keyfile.WrapUser || sh.Format == keyfile.FormatReference {
 			continue
 		}
 		var key age.Identity
@@ -438,3 +456,50 @@ const KindFolder = "folder"
 // CountShareSyncFailed counts a folder whose copies could not be synced after
 // an ACL write: its readers may lack a copy until the next key-file write.
 func CountShareSyncFailed() { metricShares.WithLabelValues("failed", KindFolder).Inc() }
+
+// WrapNone is a reference copy for anyone, which the reference keeps
+// unwrapped (§14.2).
+const WrapNone = "none"
+
+// referenceCopy opens the reference's copy of keyID for a: the reader's own,
+// wrapped to their reference user key, else one for anyone; false when the
+// folder has neither.
+func (r *Ring) referenceCopy(f *keyfile.Folder, a *Accessor, keyID string) (age.Identity, bool, error) {
+	var anyone *keyfile.Share
+	for i := range f.Shares {
+		sh := &f.Shares[i]
+		if sh.Key != keyID || sh.Format != keyfile.FormatReference {
+			continue
+		}
+		switch {
+		case sh.Grantee == a.User && sh.Wrap == keyfile.WrapUser:
+			user, err := r.refUserKey(FolderRef{User: a.User, Root: a.Root}, sh.User)
+			if err != nil {
+				return nil, true, err
+			}
+			attr, err := refstream.ParseKeyAttr(sh.Private)
+			if err != nil {
+				return nil, true, err
+			}
+			key, err := attr.Open(nil, user)
+			if err != nil {
+				return nil, true, err
+			}
+			return refIdentity{key: key}, true, nil
+		case sh.Grantee == "anyone" && sh.Wrap == WrapNone:
+			anyone = sh
+		}
+	}
+	if anyone == nil {
+		return nil, false, nil
+	}
+	attr, err := refstream.ParseKeyAttr(anyone.Private)
+	if err != nil {
+		return nil, true, err
+	}
+	key, err := attr.Open(nil, nil)
+	if err != nil {
+		return nil, true, err
+	}
+	return refIdentity{key: key}, true, nil
+}

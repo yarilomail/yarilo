@@ -31,6 +31,11 @@ const (
 	UserFile = "yarilo-crypt-user"
 )
 
+// FormatReference marks a key taken from the reference's store (§14.2,
+// §14.13): its value is the reference's attribute verbatim, opened by the
+// reference's parser, never sealed to. A record without Format is ours.
+const FormatReference = "reference"
+
 // Key types (§14.1, storage.mail_crypt.key_type).
 const (
 	X25519 = "x25519"
@@ -57,6 +62,10 @@ type Share struct {
 	Grantee string `json:"grantee"`
 	Key     string `json:"key"`
 	Wrap    string `json:"wrap"`
+	// Format is FormatReference for a copy the reference made: Private is
+	// its attribute value, wrapped to the reader's reference user key, or
+	// kept as it is for anyone (Wrap "none").
+	Format  string `json:"format,omitempty"`
 	Private string `json:"private,omitempty"`
 	// User is the public half of the grantee's user key Private is wrapped
 	// to; empty in a copy written before it was recorded, which counts as the
@@ -149,7 +158,12 @@ func matchPublic(id age.Identity, public string) error {
 // FolderKey is one key of a folder: its public half, and its private half
 // wrapped to the user's key.
 type FolderKey struct {
-	ID      string `json:"id"`
+	ID string `json:"id"`
+	// Format is FormatReference for a key taken from the reference's store:
+	// ID is its key id, Public its public key attribute, Private its private
+	// key attribute verbatim, User the key id of the reference user key that
+	// wraps it.
+	Format  string `json:"format,omitempty"`
 	Public  string `json:"public"`
 	Private string `json:"private"`
 	// User is the public half of the user key Private is wrapped to, which
@@ -175,10 +189,23 @@ type UserKey struct {
 	// "password" (a key derived from a login password by scrypt, its salt in
 	// Private's header), or "none" (Private is the key itself, kept in the
 	// METADATA dict, never on the mail volume).
+	//
+	// A FormatReference key's Public is its key id and Private its attribute
+	// value: Protection "password" (the login password opens it), "key"
+	// (wrapped to the reference's global key, a reference_keys entry),
+	// "none" (kept in the METADATA dict) or "server" (a none value wrapped
+	// with age to the server key, so it is never plain on the mail volume).
 	Protection string `json:"protection"`
+	Format     string `json:"format,omitempty"`
 	Public     string `json:"public"`
 	Private    string `json:"private,omitempty"`
 }
+
+// IsReference reports whether k was taken from the reference's store.
+func (k *UserKey) IsReference() bool { return k != nil && k.Format == FormatReference }
+
+// IsReference reports whether k was taken from the reference's store.
+func (k *FolderKey) IsReference() bool { return k != nil && k.Format == FormatReference }
 
 // ActiveKey is the active key, nil in an empty file.
 func (u *User) ActiveKey() *UserKey {
@@ -634,4 +661,71 @@ func writeJSON(dir, name string, v any) error {
 	}
 	defer d.Close()
 	return d.Sync()
+}
+
+// WrapText seals text to to with age, base64: a reference user key kept as
+// it is by the reference is wrapped so on the mail volume (§14.2).
+func WrapText(text string, to age.Recipient) (string, error) {
+	var buf bytes.Buffer
+	w, err := age.Encrypt(&buf, to)
+	if err != nil {
+		return "", err
+	}
+	if _, err := io.WriteString(w, text); err != nil {
+		return "", err
+	}
+	if err := w.Close(); err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(buf.Bytes()), nil
+}
+
+// UnwrapText opens what WrapText sealed.
+func UnwrapText(wrapped string, ids []age.Identity) (string, error) {
+	raw, err := base64.StdEncoding.DecodeString(wrapped)
+	if err != nil {
+		return "", fmt.Errorf("keyfile: wrapped value: %w", err)
+	}
+	r, err := age.Decrypt(bytes.NewReader(raw), ids...)
+	if err != nil {
+		return "", fmt.Errorf("keyfile: unwrap value: %w", err)
+	}
+	b, err := io.ReadAll(r)
+	return string(b), err
+}
+
+// AddReference adds a reference user key unless the user has it already; it
+// never becomes the active key.
+func (u *User) AddReference(k UserKey) bool {
+	k.Format = FormatReference
+	if u.Key(k.Public) != nil {
+		return false
+	}
+	u.Keys = append(u.Keys, k)
+	return true
+}
+
+// AddReference adds a reference folder key unless the folder has it already;
+// it never becomes the active key.
+func (f *Folder) AddReference(k FolderKey) bool {
+	k.Format = FormatReference
+	for i := range f.Keys {
+		if f.Keys[i].ID == k.ID {
+			return false
+		}
+	}
+	f.Keys = append(f.Keys, k)
+	return true
+}
+
+// AddReferenceShare adds a reference copy unless the folder has it already.
+func (f *Folder) AddReferenceShare(sh Share) bool {
+	sh.Format = FormatReference
+	for _, o := range f.Shares {
+		if o.Grantee == sh.Grantee && o.Key == sh.Key {
+			return false
+		}
+	}
+	f.Shares = append(f.Shares, sh)
+	return true
 }
