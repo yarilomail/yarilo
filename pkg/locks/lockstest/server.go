@@ -14,6 +14,22 @@ import (
 // dialer: each call is one more process's client, closed with the test.
 func Server(t testing.TB) func() locks.Locker {
 	t.Helper()
+	sock := ServerSocket(t)
+	return func() locks.Locker {
+		c, err := locks.NewClient(context.Background(), locks.DialUnix(sock))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		return c
+	}
+}
+
+// ServerSocket runs the lock service on a unix socket for the test and
+// returns its path, for a program under test that dials from its own config
+// (locks_client.mode: embedded).
+func ServerSocket(t testing.TB) string {
+	t.Helper()
 	// A short directory: a socket path under the test's TempDir can pass the
 	// unix limit on macOS.
 	dir, err := os.MkdirTemp("", "ls")
@@ -32,12 +48,5 @@ func Server(t testing.TB) func() locks.Locker {
 	done := make(chan struct{})
 	go func() { _ = srv.Serve(ctx, ln); close(done) }()
 	t.Cleanup(func() { srv.Close(); cancel(); <-done; _ = backend.Close() })
-	return func() locks.Locker {
-		c, err := locks.NewClient(context.Background(), locks.DialUnix(sock))
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = c.Close() })
-		return c
-	}
+	return sock
 }

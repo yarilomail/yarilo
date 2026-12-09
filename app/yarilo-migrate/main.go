@@ -41,6 +41,8 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxbase"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxbuild"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailops"
+	"github.com/yarilomail/yarilo/v2/internal/userdbinfo"
+	"github.com/yarilomail/yarilo/v2/pkg/config"
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
@@ -229,6 +231,14 @@ func main() {
 		Skipped:   &skippedUsers{},
 	}
 	opts.Locker = copyLocker
+	// With a userdb in the config each account is written with the driver it
+	// names; the copy keeps its own root (--to), so only the driver is taken.
+	closeUserdb, err := userDrivers(cryptCfg, crypt, box, &opts)
+	if err != nil {
+		slog.Error("userdb", "err", err)
+		os.Exit(1)
+	}
+	defer closeUserdb()
 	slog.Info("destination layout", "driver", opts.Driver, "root", resolver.Root,
 		"home_template", resolver.HomeTemplate, "index_path", resolver.DefaultIndexDir,
 		"mail_path", resolver.DefaultMailPath)
@@ -330,6 +340,10 @@ type importOpts struct {
 	// the copy leaves where they are.
 	RefDict string
 	Skipped *skippedUsers
+	// UserDriver is the driver an account's userdb names, "" when it names
+	// none; nil without a userdb. Backend builds the destination for it.
+	UserDriver func(user string) (string, error)
+	Backend    func(driver string) (mailbox.MailboxBackend, error)
 }
 
 // userInfoFor builds the destination account exactly as a session would see it.
@@ -357,6 +371,28 @@ func userInfoFor(resolver *mailbox.Resolver, o importOpts, user string) (*mailbo
 
 func migrateUser(walker sourceWalker, srcRoot string, boxBE mailbox.MailboxBackend, idxBE mailbox.IndexBackend, resolver *mailbox.Resolver, o importOpts, user string) (migrated, skipped int, _ error) {
 	srcHome := userDir(srcRoot, user)
+	// The account is written with the driver its userdb names, which the
+	// server will read it with; --dst serves one whose userdb names none
+	// (docs-internal#403).
+	if o.UserDriver != nil {
+		d, err := o.UserDriver(user)
+		if err != nil {
+			return 0, 0, fmt.Errorf("migrate: userdb %s: %w", user, err)
+		}
+		if d = strings.ToLower(d); d == "dbox" {
+			d = "sdbox"
+		}
+		if d != "" && d != o.Driver {
+			if d != "sdbox" && d != "mdbox" {
+				return 0, 0, fmt.Errorf("migrate: %s: the userdb names %s, and the copy writes sdbox or mdbox", user, d)
+			}
+			be, err := o.Backend(d)
+			if err != nil {
+				return 0, 0, err
+			}
+			boxBE, o.Driver = be, d
+		}
+	}
 	ck, err := sourceKeys(o.RefDict, srcHome, o.Crypt)
 	if err != nil {
 		return 0, 0, fmt.Errorf("migrate: reference keys of %s: %w", user, err)
@@ -557,4 +593,40 @@ func plainSource(crypt *mailcrypt.Layer, body []byte, refKeys []*ecdh.PrivateKey
 	}
 	defer o.Close() //nolint:errcheck
 	return io.ReadAll(o)
+}
+
+// userDrivers gives a copy the userdb of the config, when it names one: each
+// account is written with the driver its userdb names, the destination of
+// --dst (box) serving an account whose userdb names none (docs-internal#403).
+// The returned func closes the userdb client.
+func userDrivers(cfg *config.Config, crypt *mailcrypt.Layer, box mailbox.MailboxBackend, opts *importOpts) (func(), error) {
+	if cfg.BackendAPI.AuthMasterAddr == "" {
+		return func() {}, nil
+	}
+	authcl, err := guidAuthClient(cfg, guidOpts{})
+	if err != nil {
+		return nil, err
+	}
+	backends := map[string]mailbox.MailboxBackend{opts.Driver: box}
+	opts.UserDriver = func(user string) (string, error) {
+		pui, err := authcl.Userdb(context.Background(), user)
+		if err != nil || pui == nil {
+			return "", err
+		}
+		ui := &mailbox.UserInfo{}
+		userdbinfo.Apply(ui, pui, user)
+		return ui.Driver, nil
+	}
+	opts.Backend = func(driver string) (mailbox.MailboxBackend, error) {
+		if be := backends[driver]; be != nil {
+			return be, nil
+		}
+		be, err := pickBackend(driver, crypt)
+		if err != nil {
+			return nil, err
+		}
+		backends[driver] = be
+		return be, nil
+	}
+	return func() { _ = authcl.Close() }, nil
 }
