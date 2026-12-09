@@ -3,6 +3,8 @@ package mailcrypt
 import (
 	"errors"
 	"io"
+	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"filippo.io/age"
@@ -61,7 +63,7 @@ var (
 	}, []string{"driver", "format"})
 	metricFailed = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "mailbox_crypt_failed_total",
-		Help: "Bodies the layer refused, by driver, operation (seal, open, read, size) and reason: no-key, integrity, truncated, unsupported, planted, other.",
+		Help: "Bodies the layer refused, by driver, operation (seal, open, read, size) and reason: no-key, locked (a user key this caller does not hold, or no copy for a reader), integrity (a body that opened and did not verify), truncated, unsupported, planted, other.",
 	}, []string{"driver", "op", "reason"})
 	metricSeconds = promauto.NewHistogramVec(prometheus.HistogramOpts{
 		Name:    "mailbox_crypt_seconds",
@@ -110,6 +112,10 @@ func reason(err error) string {
 	switch {
 	case errors.Is(err, ErrPlanted):
 		return "planted"
+	case errors.Is(err, ErrUserKeyLocked), errors.Is(err, ErrNoShareCopy):
+		// The key is there and this caller holds none of it: under password
+		// a process without the session's key, or a reader without a copy.
+		return "locked"
 	case errors.Is(err, ErrNoKey), errors.Is(err, ErrKeyless), errors.As(err, &noMatch), errors.Is(err, refstream.ErrNoKey):
 		return "no-key"
 	case errors.Is(err, refstream.ErrIntegrity):
@@ -132,8 +138,26 @@ func (l *Layer) countFailure(op string, err error) error {
 			r = "integrity"
 		}
 		metricFailed.WithLabelValues(l.driverName(), op, r).Inc()
+		l.logFailure(op, r, err)
+		if h := failureHook.Load(); h != nil {
+			(*h)(op, r)
+		}
 	}
 	return err
+}
+
+// failureHook is called with each counted failure, for a test that names the
+// callers; nil in a process.
+var failureHook atomic.Pointer[func(op, reason string)]
+
+// HookFailuresForTest calls f with each failure the layer counts; nil stops
+// it. Tests only.
+func HookFailuresForTest(f func(op, reason string)) {
+	if f == nil {
+		failureHook.Store(nil)
+		return
+	}
+	failureHook.Store(&f)
 }
 
 // FailedSize counts a plaintext size that could not be told; the driver
@@ -193,3 +217,23 @@ func CountLocked(path string) { metricLocked.WithLabelValues(path).Inc() }
 // CountShareLoss counts a reader a shares sync found will lose a folder at
 // the move to user_key: password, by kind (anyone, group, keyless).
 func CountShareLoss(kind string) { metricShares.WithLabelValues("lost", kind).Inc() }
+
+// logFailure names the user and the folder of a body that did not open or
+// read: a locked key is what a process without the session's key meets, at
+// Debug; a body that opened and did not verify is damage, at Error.
+func (l *Layer) logFailure(op, reason string, err error) {
+	if op != "open" && op != "read" {
+		return
+	}
+	var user, folder, dir string
+	if l != nil {
+		user, folder, dir = l.user, l.folder, l.dir
+	}
+	attrs := []any{"user", user, "folder", folder, "dir", dir, "driver", l.driverName(), "op", op, "reason", reason, "err", err}
+	switch reason {
+	case "locked":
+		slog.Debug("mailcrypt: a body not opened, its key is locked", attrs...)
+	case "integrity":
+		slog.Error("mailcrypt: a body did not verify", attrs...)
+	}
+}

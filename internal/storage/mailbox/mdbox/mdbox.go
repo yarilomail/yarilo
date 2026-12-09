@@ -1695,6 +1695,16 @@ func (u *userMailbox) crypt(folder string) (*mailcrypt.Layer, error) {
 	return u.b.crypt.For(u.cryptRef(folder))
 }
 
+// CryptKeyLocked reports whether no key of folder opens on this handle
+// (mailcrypt.Layer.KeyLocked), for a reader that decides before it opens.
+func (u *userMailbox) CryptKeyLocked(folder string) (bool, error) {
+	v, err := u.crypt(folder)
+	if err != nil {
+		return false, err
+	}
+	return v.KeyLocked(), nil
+}
+
 // aclPlaceOf is where ui's store keeps its ACL files.
 func aclPlaceOf(ui *mailbox.UserInfo, driver string) mailcrypt.ACLPlace {
 	if ui.Driver != "" {

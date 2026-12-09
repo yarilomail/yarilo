@@ -2395,6 +2395,13 @@ func (u *userMailbox) uidListPath(folder string) string {
 	return filepath.Join(u.controlFolderPath(folder), UIDListFileName)
 }
 
+// UIDListPaths are folder's uidlist as another implementation left it and as
+// this driver keeps it once taken up, the header the same in both
+// (yarilo-migrate --reference-keys reads the folder's GUID from it).
+func (u *userMailbox) UIDListPaths(folder string) []string {
+	return []string{filepath.Join(u.folderPath(folder), LegacyUIDListFileName), u.uidListPath(folder)}
+}
+
 // migrateLegacyUIDList renames the legacy uidlist file (LegacyUIDListFileName)
 // to yarilo-uidlist when the yarilo file is absent. Idempotent.
 // Every path walk in this package goes through these, so a row can count what
@@ -3749,6 +3756,16 @@ func (u *userMailbox) UnlockUser(password []byte, create bool) (release func(), 
 // crypt is the crypt layer's view of folder.
 func (u *userMailbox) crypt(folder string) (*mailcrypt.Layer, error) {
 	return u.b.crypt.For(u.cryptRef(folder))
+}
+
+// CryptKeyLocked reports whether no key of folder opens on this handle
+// (mailcrypt.Layer.KeyLocked), for a reader that decides before it opens.
+func (u *userMailbox) CryptKeyLocked(folder string) (bool, error) {
+	v, err := u.crypt(folder)
+	if err != nil {
+		return false, err
+	}
+	return v.KeyLocked(), nil
 }
 
 // cryptRead is the view for a measure, which fails on its own when the view

@@ -172,7 +172,7 @@ var (
 	// hole, and a silent one is indistinguishable from an empty mailbox.
 	metricIndexSkipped = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "fts_index_skipped_total",
-		Help: "Messages passed over by indexing, by reason. Their content is unsearchable until a rescan.",
+		Help: "Messages passed over by indexing, by reason: read and other are holes, unsearchable until a rescan; locked waits for a key this process does not hold (user_key: password), counted once, and is indexed once the key opens.",
 	}, []string{"reason"})
 	// The reasons are declared up front so the counter reads zero instead of
 	// being absent. A labelled counter with no observation is not exported at
@@ -220,7 +220,7 @@ var (
 func ObserveLockWait(d time.Duration) { metricLockWait.Observe(d.Seconds()) }
 
 func declareSkipReasons() bool {
-	for _, reason := range []string{"read", "other"} {
+	for _, reason := range []string{"read", "locked", "other"} {
 		metricIndexSkipped.WithLabelValues(reason)
 	}
 	return true

@@ -3,10 +3,19 @@ package mailcrypt
 import (
 	"bytes"
 	"crypto/ecdh"
+	"errors"
+	"fmt"
 	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
+
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/keyfile"
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/refstream"
 )
 
 func TestMetrics(t *testing.T) {
@@ -60,5 +69,85 @@ func TestMetrics(t *testing.T) {
 	open(t, ref, stream)
 	if d := testutil.ToFloat64(metricCacheBypass) - bypassBefore; d != 1 {
 		t.Errorf("cache bypass +%v", d)
+	}
+}
+
+// Each refusal is counted under its own reason: a locked user key and a
+// reader without a copy are locked, not integrity, which is left to a body
+// that opened and did not verify (docs-internal#402).
+func TestTheFailureReasons(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{ErrUserKeyLocked, "locked"},
+		{fmt.Errorf("view: %w", ErrNoShareCopy), "locked"},
+		{ErrNoKey, "no-key"},
+		{refstream.ErrIntegrity, "integrity"},
+		{refstream.ErrTruncated, "truncated"},
+		{ErrPlanted, "planted"},
+	} {
+		if got := reason(c.err); got != c.want {
+			t.Errorf("%v: %s, want %s", c.err, got, c.want)
+		}
+	}
+}
+
+// A password view without the session's key counts the open of its mail as
+// locked; a body whose payload was damaged counts as integrity.
+func TestALockedOpenIsNotIntegrity(t *testing.T) {
+	ring := NewRing(RingOptions{KeyType: keyfile.X25519, UserKey: "password"})
+	l := New(Options{Ring: ring}).ForDriver("maildir")
+	root := t.TempDir()
+	inbox := FolderRef{User: "u@x", Root: root, Dir: filepath.Join(root, "INBOX")}
+	os.MkdirAll(inbox.Dir, 0o700) //nolint:errcheck
+	key, err := l.UnlockUser(inbox, []byte("pw"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.EnsureFolderKey(inbox); err != nil {
+		t.Fatal(err)
+	}
+	with := inbox
+	with.Key = key
+	v, _ := l.For(with)
+	sealed := sealOpen(t, v, strings.Repeat("mail ", 100))
+
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	locked0 := testutil.ToFloat64(metricFailed.WithLabelValues("maildir", "open", "locked"))
+	integrity0 := testutil.ToFloat64(metricFailed.WithLabelValues("maildir", "open", "integrity"))
+	bare, _ := l.For(inbox)
+	if _, err := openView(bare, sealed); !errors.Is(err, ErrUserKeyLocked) {
+		t.Fatalf("no session key: %v", err)
+	}
+	if d := testutil.ToFloat64(metricFailed.WithLabelValues("maildir", "open", "locked")) - locked0; d != 1 {
+		t.Fatalf("%v locked opens counted, want 1", d)
+	}
+	damaged := append([]byte(nil), sealed...)
+	damaged[len(damaged)-5] ^= 0xff
+	if _, err := openView(v, damaged); err == nil {
+		t.Fatal("a damaged body opened")
+	}
+	if d := testutil.ToFloat64(metricFailed.WithLabelValues("maildir", "open", "integrity")) +
+		testutil.ToFloat64(metricFailed.WithLabelValues("maildir", "read", "integrity")) - integrity0; d < 1 {
+		t.Fatal("a damaged body was not counted integrity")
+	}
+	var lockedLine, integrityLine string
+	for _, l := range strings.Split(logs.String(), "\n") {
+		switch {
+		case strings.Contains(l, "reason=locked"):
+			lockedLine = l
+		case strings.Contains(l, "reason=integrity"):
+			integrityLine = l
+		}
+	}
+	if !strings.Contains(lockedLine, "level=DEBUG") || !strings.Contains(lockedLine, "user=u@x") || !strings.Contains(lockedLine, inbox.Dir) {
+		t.Fatalf("the locked open's line: %q", lockedLine)
+	}
+	if !strings.Contains(integrityLine, "level=ERROR") || !strings.Contains(integrityLine, "user=u@x") {
+		t.Fatalf("the damaged body's line: %q", integrityLine)
 	}
 }
