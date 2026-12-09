@@ -538,3 +538,18 @@ func (u *userIndex) refuseIfIndexLost(fs *folderState) error {
 			"run it with this user's mailboxes stopped, since a rebuild under live delivery can drop live mail: %w",
 		fs.folder, fs.indexDir, v, mailbox.ErrIndexLost)
 }
+
+// ForeignFolderDir is the directory holding folder's index another
+// implementation wrote, as this index finds it to convert it: under the index
+// root or the mail root, in the folder's leaf or flat in its directory;
+// false when there is none (yarilo-migrate --reference-keys reads the
+// folder's GUID from it).
+func (u *userIndex) ForeignFolderDir(folder string) (string, bool) {
+	dir, _, ok := u.foreignFolderDir(folder)
+	return dir, ok
+}
+
+// ForeignFolderDir forwards to the shared index (userIndex.ForeignFolderDir).
+func (h *userHandle) ForeignFolderDir(folder string) (string, bool) {
+	return h.ui.ForeignFolderDir(folder)
+}

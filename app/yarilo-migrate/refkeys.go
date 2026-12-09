@@ -10,6 +10,7 @@ import (
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/refimport"
+	indexfile "github.com/yarilomail/yarilo/v2/internal/storage/index/file"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxbuild"
 	"github.com/yarilomail/yarilo/v2/pkg/config"
 	"github.com/yarilomail/yarilo/v2/pkg/dict"
@@ -141,7 +142,10 @@ func runReferenceKeys(o refKeysOpts) error {
 		if err != nil {
 			return fmt.Errorf("reference keys %s: %w", user, err)
 		}
-		if err := importUserKeys(ring, boxBE.OpenUser(info), info, driver, o, &st); err != nil {
+		idx := indexfile.New(indexfile.WithLocker(locker), indexfile.WithNoCreate()).OpenUser(info)
+		err = importUserKeys(ring, boxBE.OpenUser(info), idx, info, driver, o, &st)
+		_ = idx.Close()
+		if err != nil {
 			return fmt.Errorf("reference keys %s: %w", user, err)
 		}
 		st.Users++
@@ -158,7 +162,7 @@ type cryptRefs interface {
 	CryptRef(folder string) mailcrypt.FolderRef
 }
 
-func importUserKeys(ring *mailcrypt.Ring, box mailbox.UserMailbox, info *mailbox.UserInfo, driver string, o refKeysOpts, st *refKeysStats) error {
+func importUserKeys(ring *mailcrypt.Ring, box mailbox.UserMailbox, idx mailbox.UserIndex, info *mailbox.UserInfo, driver string, o refKeysOpts, st *refKeysStats) error {
 	defer box.Close() //nolint:errcheck
 	path, err := refimport.DictPath(o.AttributeDict, info.Home)
 	if err != nil {
@@ -184,7 +188,7 @@ func importUserKeys(ring *mailcrypt.Ring, box mailbox.UserMailbox, info *mailbox
 	mapped := map[string]bool{}
 	for _, e := range entries {
 		ref := refs.CryptRef(e.Name)
-		guid, ok, err := folderGUID(driver, ref.Dir)
+		guid, ok, err := folderGUID(driver, box, idx, e.Name)
 		if err != nil {
 			return fmt.Errorf("folder %q: %w", e.Name, err)
 		}
@@ -232,15 +236,39 @@ func importUserKeys(ring *mailcrypt.Ring, box mailbox.UserMailbox, info *mailbox
 	return err
 }
 
-// folderGUID is the folder GUID the reference wrote beside the folder.
-func folderGUID(driver, dir string) (string, bool, error) {
-	switch driver {
-	case "maildir":
-		return refimport.MaildirGUID(dir)
-	case "mdbox":
-		return refimport.DboxGUID(dir, refimport.MdboxHeader)
+// folderGUID is the folder GUID the reference wrote for folder, found where
+// the server itself finds that folder's foreign files: the maildir driver's
+// uidlist paths (before and after it takes the list up), the index's foreign
+// folder directory for sdbox and mdbox (under the index root or the mail
+// root, in the leaf or flat).
+func folderGUID(driver string, box mailbox.UserMailbox, idx mailbox.UserIndex, folder string) (string, bool, error) {
+	if driver == "maildir" {
+		d, ok := mailbox.Driver(box).(interface{ UIDListPaths(string) []string })
+		if !ok {
+			return "", false, fmt.Errorf("the maildir driver names no uidlist path")
+		}
+		for _, p := range d.UIDListPaths(folder) {
+			if guid, ok, err := refimport.UIDListGUID(p); err != nil || ok {
+				return guid, ok, err
+			}
+		}
+		return "", false, nil
 	}
-	return refimport.DboxGUID(dir, refimport.SdboxHeader)
+	f, ok := idx.(interface {
+		ForeignFolderDir(string) (string, bool)
+	})
+	if !ok {
+		return "", false, fmt.Errorf("the index names no foreign folder directory")
+	}
+	dir, found := f.ForeignFolderDir(folder)
+	if !found {
+		return "", false, nil
+	}
+	ext := refimport.SdboxHeader
+	if driver == "mdbox" {
+		ext = refimport.MdboxHeader
+	}
+	return refimport.DboxGUID(dir, ext)
 }
 
 // copyKeys are the reference keys of one source user, opened in memory for

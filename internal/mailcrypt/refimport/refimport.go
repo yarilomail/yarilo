@@ -185,7 +185,13 @@ func Collect(dict map[string]string) *Attrs {
 // MaildirGUID is the folder GUID the reference's uidlist header names, the
 // "G" field of its first line; false without one.
 func MaildirGUID(dir string) (string, bool, error) {
-	f, err := os.Open(filepath.Join(dir, "dovecot-uidlist"))
+	return UIDListGUID(filepath.Join(dir, "dovecot-uidlist"))
+}
+
+// UIDListGUID is the folder GUID a uidlist file's header names, the "G"
+// field of its first line; false without one or without the file.
+func UIDListGUID(path string) (string, bool, error) {
+	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", false, nil
 	}

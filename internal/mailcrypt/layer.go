@@ -82,7 +82,19 @@ type Layer struct {
 	// copy of the key for, answering ErrNoShareCopy (lockErr).
 	locked  bool
 	lockErr error
+	// keyLocked is a view of which no key of the folder opens: the user key
+	// they are wrapped to is locked, or the reader holds no copy. Mail of the
+	// folder sealed to a folder key does not open in it.
+	keyLocked bool
+	// user, folder and dir name a folder view in the log of a refusal.
+	user, folder, dir string
 }
+
+// KeyLocked reports whether no key of the folder opens in this view: under
+// user_key: password a process without the session's key, or a reader
+// without a copy. A caller that would only fail opening the folder's sealed
+// mail decides before it tries (docs-internal#402).
+func (l *Layer) KeyLocked() bool { return l != nil && l.keyLocked }
 
 // Base is the layer a view was taken from, the layer itself when it is one.
 func (l *Layer) Base() *Layer {
@@ -287,7 +299,7 @@ func (l *Layer) For(ref FolderRef) (*Layer, error) {
 		return l, nil
 	}
 	o := l.o
-	v := &Layer{driver: l.driver, base: l.Base()}
+	v := &Layer{driver: l.driver, base: l.Base(), user: ref.User, folder: ref.Folder, dir: ref.Dir}
 	// Under keys: global the view seals to the global recipients; the
 	// folder's keys only read.
 	if !l.o.RingReadOnly {
@@ -314,6 +326,7 @@ func (l *Layer) For(ref FolderRef) (*Layer, error) {
 	if errors.Is(err, ErrUserKeyLocked) || errors.Is(err, ErrNoShareCopy) {
 		// Writes go on: sealing needs the folder's public key alone.
 		v.locked, v.lockErr, ids, err = true, err, nil, nil
+		v.keyLocked = true
 	}
 	if err != nil {
 		return nil, err

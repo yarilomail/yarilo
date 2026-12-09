@@ -199,7 +199,7 @@ func TestReferenceKeysLandInTheFolderTheirGUIDNames(t *testing.T) {
 
 	var st refKeysStats
 	o := refKeysOpts{AttributeDict: defaultAttributeDict}
-	if err := importUserKeys(ring, mailboxbuild.ByDriver("maildir", cfg.Storage, locker).OpenUser(info), info, "maildir", o, &st); err != nil {
+	if err := importUserKeys(ring, mailboxbuild.ByDriver("maildir", cfg.Storage, locker).OpenUser(info), file.New().OpenUser(info), info, "maildir", o, &st); err != nil {
 		t.Fatal(err)
 	}
 	if st.FolderKeys != 1 || st.UserKeys != 1 || st.Unmapped != 1 {

@@ -87,12 +87,18 @@ backend_metrics > "$exposition"
 pods=$(kube get pods -l app.kubernetes.io/component=backend -o name | wc -l | tr -d ' ')
 
 # metrics
+# A locked key is what a process without the session's key meets under
+# user_key: password: counted apart, not a failure. Every other reason is,
+# integrity first among them (docs-internal#402).
 sealed=$(metric_sum "$exposition" mailbox_crypt_sealed_total)
 failures=$(metric_sum "$exposition" mailbox_crypt_failed_total)
-if [ "${sealed:-0}" -gt 0 ] && [ "${failures:-1}" = 0 ]; then
-  verdict metrics pass "sealed $sealed, failed 0, over $pods backend pods"
+locked=$(metric_sum "$exposition" mailbox_crypt_failed_total 'reason="locked"')
+integrity=$(metric_sum "$exposition" mailbox_crypt_failed_total 'reason="integrity"')
+other=$(( ${failures:-0} - ${locked:-0} ))
+if [ "${sealed:-0}" -gt 0 ] && [ -n "$failures" ] && [ "$other" = 0 ]; then
+  verdict metrics pass "sealed $sealed, failed 0 (integrity 0), locked ${locked:-0}, over $pods backend pods"
 else
-  verdict metrics fail "sealed ${sealed:-?}, failed ${failures:-?}, over $pods backend pods"
+  verdict metrics fail "sealed ${sealed:-?}, failed $other (integrity ${integrity:-?}), locked ${locked:-?}, over $pods backend pods"
 fi
 
 # key cache: a line, not a verdict.
