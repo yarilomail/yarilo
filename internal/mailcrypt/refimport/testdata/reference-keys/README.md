@@ -7,7 +7,7 @@ session: the global keys (`keys/`), the login and key passwords
 (`passwords`, `users`). Nothing here existed before.
 
 - Driver sdbox, attribute dict in the file driver's format
-  (`home/<user>/dovecot-attributes`).
+  (one file in each `home/<user>`).
 - Per curve (prime256v1, secp384r1, secp521r1, X25519, X448): a user whose
   key is under NONE (`u-<curve>-none`), one under PASSWORD with the login
   password (`u-<curve>-password`), and a reader (`r-<curve>`).

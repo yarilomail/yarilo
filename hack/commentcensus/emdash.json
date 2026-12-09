@@ -14,5 +14,9 @@
   {
     "file": "pkg/dict/file/file.go",
     "text": "defer os.Remove(tmpName) //nolint:errcheck \u2014 best-effort cleanup if rename succeeds."
+  },
+  {
+    "file": "internal/mailcrypt/refimport/testdata/reference-keys/home/",
+    "text": ""
   }
 ]
