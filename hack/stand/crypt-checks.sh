@@ -20,6 +20,8 @@
 #             of a message header
 #   disk      disk = index for the maildir and sdbox accounts filled
 #   size      RFC822.SIZE of a filled message is its plaintext size
+#   reference-clean  the vector goes through IMAP (STORE \\Deleted, UID EXPUNGE),
+#             and u99 then counts failed 0: no index row left without a file
 #   reference a reference-format file put in a maildir INBOX reads whole and in
 #             part through FETCH; the server sends the plaintext with CRLF line
 #             ends, so size and digests come from testdata SERVED, which a unit
@@ -183,6 +185,30 @@ else
     verdict reference fail "size ${size:-?} (want $want_size), whole $whole (want $want_whole), slice $slice (want $want_slice)"
   fi
 fi
-in_pod "rm -f $home/new/reference-window.$ARM $home/cur/reference-window.$ARM*" || true
+# The vector goes as a client takes a message out, through IMAP, so the index
+# drops its row with the file: a file removed under it left a row a later
+# count read as failed (docs-internal#399). rm is the fallback for a file the
+# index never saw. Then the account is counted: no row without a file.
+if [ -n "$uid" ]; then
+  gone=$(imap_session "a LOGIN u99@d00002.test $PASSWORD\r\nb SELECT INBOX\r\nc UID STORE $uid +FLAGS.SILENT (\\\\Deleted)\r\nd UID EXPUNGE $uid\r\ne LOGOUT\r\n" | tr -d '\r')
+else
+  gone=""
+  in_pod "rm -f $home/new/reference-window.$ARM $home/cur/reference-window.$ARM*" || true
+fi
+files=$(in_pod "ls $home/new $home/cur 2>/dev/null | grep -c 'reference-window\.$ARM' || true")
+count=$(kube exec "$POD" -c yarilo-backend-api -- yarctl -O json backend crypt status u99@d00002.test 2>&1 || true)
+cfailed=$(python3 -I -c '
+import json, sys
+t = sys.stdin.read()
+i = t.find("{")
+print(json.loads(t[i:t.rindex("}") + 1]).get("failed", "") if i >= 0 else "")
+' <<< "$count" 2>/dev/null || true)
+if [ -n "$uid" ] && ! { grep -q '^c OK' <<< "$gone" && grep -q '^d OK' <<< "$gone"; }; then
+  verdict reference-clean fail "uid $uid: the server did not take it out ($(grep -E '^[cd] ' <<< "$gone" | tr '\n' ' '))"
+elif [ "${files:-x}" != 0 ] || [ "${cfailed:-x}" != 0 ]; then
+  verdict reference-clean fail "after the check: ${files:-?} vector files, u99 counted failed ${cfailed:-?}"
+else
+  verdict reference-clean pass "uid ${uid:-none} taken out through IMAP; no vector file, u99 counted failed 0"
+fi
 
 exit "$failed"
