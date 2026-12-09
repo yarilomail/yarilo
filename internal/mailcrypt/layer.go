@@ -48,6 +48,21 @@ type Options struct {
 	// ids are Identities as configured, outside the key cache: Probe asks
 	// which one opens a stanza, which the cache does not answer.
 	ids []age.Identity
+	// sealTo is a folder view's recipient, parsed only when the view seals:
+	// a view built to read never parses the folder's public key. sealPubs
+	// are its text, which Writes and Probe read (docs-internal#399).
+	sealTo   func() ([]age.Recipient, error)
+	sealPubs []string
+}
+
+// recipients are what a body is sealed to: Recipients, or a folder view's,
+// parsed now.
+func (l *Layer) recipients() ([]age.Recipient, error) {
+	o := l.opts()
+	if len(o.Recipients) > 0 || o.sealTo == nil {
+		return o.Recipients, nil
+	}
+	return o.sealTo()
 }
 
 // Layer seals bodies on their way to a storage driver and opens them on the
@@ -278,11 +293,15 @@ func (l *Layer) For(ref FolderRef) (*Layer, error) {
 	if !l.o.RingReadOnly {
 		o.Recipients = nil
 		if k := f.ActiveKey(); k != nil {
-			r, err := k.Recipient()
-			if err != nil {
-				return nil, err
+			ring, dir, key := l.o.Ring, ref.Dir, *k
+			o.sealPubs = []string{key.Public}
+			o.sealTo = func() ([]age.Recipient, error) {
+				r, err := ring.recipientOf(dir, key)
+				if err != nil {
+					return nil, err
+				}
+				return []age.Recipient{r}, nil
 			}
-			o.Recipients = []age.Recipient{r}
 		} else {
 			v.noKey = true
 		}
@@ -341,7 +360,7 @@ func (l *Layer) opts() Options {
 }
 
 // Writes reports whether new bodies are encrypted.
-func (l *Layer) Writes() bool { return len(l.opts().Recipients) > 0 }
+func (l *Layer) Writes() bool { return len(l.opts().Recipients) > 0 || len(l.opts().sealPubs) > 0 }
 
 // Guard refuses a body that starts with either signature and returns a
 // reader of the whole body; a driver that rewrites line ends calls it on the
@@ -398,7 +417,11 @@ func (l *Layer) Encrypt(dst io.Writer, src io.Reader) error {
 		_, err := io.Copy(dst, src)
 		return err
 	}
-	w, err := agestream.NewWriter(dst, l.opts().Recipients...)
+	rcpts, err := l.recipients()
+	if err != nil {
+		return err
+	}
+	w, err := agestream.NewWriter(dst, rcpts...)
 	if err != nil {
 		return err
 	}

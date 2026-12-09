@@ -1,6 +1,7 @@
 package mailcrypt
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -195,5 +196,80 @@ func TestUnderPasswordAServerKeyAndAPublicFolderCacheInTheProcess(t *testing.T) 
 				t.Fatalf("process store holds %d, want 1", storeLen(ring))
 			}
 		})
+	}
+}
+
+// A folder view built to read never parses the folder's public key, the
+// cache cold: only a view that seals does, once for the key file's version
+// (docs-internal#399).
+func TestAReadingViewParsesNoRecipient(t *testing.T) {
+	server, _ := age.GenerateX25519Identity()
+	o := RingOptions{KeyType: keyfile.Hybrid, UserKey: "server",
+		ServerRecipient: server.Recipient(), ServerIdentities: []age.Identity{server}}
+	root := t.TempDir()
+	ref := folderRef(t, root, "u@x", "INBOX")
+	l := New(Options{Ring: newRingWith(o, 16, time.Now)})
+	if err := l.EnsureFolderKey(ref); err != nil {
+		t.Fatal(err)
+	}
+	w, _ := l.For(ref)
+	sealed := sealOpen(t, w, "mail")
+
+	parsed := 0
+	testRecipientParsed = func() { parsed++ }
+	t.Cleanup(func() { testRecipientParsed = nil })
+	cold := New(Options{Ring: newRingWith(o, 16, time.Now)})
+	for range 3 {
+		v, err := cold.For(ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := openView(v, sealed); err != nil || got != "mail" {
+			t.Fatalf("open: %q %v", got, err)
+		}
+	}
+	if parsed != 0 {
+		t.Fatalf("reading views parsed the recipient %d times, want 0", parsed)
+	}
+	for range 3 {
+		v, _ := cold.For(ref)
+		sealOpen(t, v, "again")
+	}
+	if parsed != 1 {
+		t.Fatalf("three sealing views parsed the recipient %d times, want 1", parsed)
+	}
+}
+
+// After folder-key generate the next save seals to the new active key: the
+// parsed recipient of the old one is not held past the key file's change.
+func TestAfterGenerateTheNextSaveSealsToTheNewKey(t *testing.T) {
+	server, _ := age.GenerateX25519Identity()
+	ring := newRingWith(RingOptions{KeyType: keyfile.X25519, UserKey: "server",
+		ServerRecipient: server.Recipient(), ServerIdentities: []age.Identity{server}}, 16, time.Now)
+	l := New(Options{Ring: ring})
+	root := t.TempDir()
+	ref := folderRef(t, root, "u@x", "INBOX")
+	if err := l.EnsureFolderKey(ref); err != nil {
+		t.Fatal(err)
+	}
+	v, _ := l.For(ref)
+	sealOpen(t, v, "before") // the old key's recipient parsed and kept
+	if _, err := ring.GenerateFolderKey(ref); err != nil {
+		t.Fatal(err)
+	}
+	f, _ := keyfile.ReadFolder(ref.Dir)
+	active := f.ActiveKey()
+	user, err := ring.userIdentityFor(ref, active.User)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := active.Identity(user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2, _ := l.For(ref)
+	after := sealOpen(t, v2, "after")
+	if ok, err := SealedTo(benchBody{bytes.NewReader(after)}, id); err != nil || !ok {
+		t.Fatalf("the save after generate is not sealed to the new active key: %v %v", ok, err)
 	}
 }

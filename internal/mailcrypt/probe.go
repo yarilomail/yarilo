@@ -89,7 +89,7 @@ func (l *Layer) probeAge(body Body) (State, error) {
 	switch {
 	case byCurrent == 0 && byOther == 0:
 		return StateNoKey, nil
-	case byOther > 0 || byNone > 0 || byCurrent != len(l.opts().Recipients):
+	case byOther > 0 || byNone > 0 || byCurrent != len(l.sealedToText()):
 		return StateOtherKey, nil
 	}
 	// The header's MAC, which the per-stanza unwraps do not check.
@@ -110,12 +110,7 @@ func opensWithAny(ids []age.Identity, stanzas []*age.Stanza) bool {
 
 // currentIdentities are the identities whose recipient is in public_key.
 func (l *Layer) currentIdentities() []age.Identity {
-	want := make([]string, 0, len(l.opts().Recipients))
-	for _, r := range l.opts().Recipients {
-		if s, ok := recipientString(r); ok {
-			want = append(want, s)
-		}
-	}
+	want := l.sealedToText()
 	var out []age.Identity
 	for _, id := range l.opts().ids {
 		if s, ok := identityRecipient(id); ok && slices.Contains(want, s) {
@@ -186,4 +181,20 @@ func Stanzas(body Body) (int, error) {
 	rec := &stanzaRecorder{}
 	_, _ = age.DecryptHeader(hdr, rec)
 	return len(rec.stanzas), nil
+}
+
+// sealedToText are the recipients a body is sealed to, as text: a folder
+// view's without parsing its public key.
+func (l *Layer) sealedToText() []string {
+	o := l.opts()
+	if len(o.Recipients) == 0 {
+		return o.sealPubs
+	}
+	out := make([]string, 0, len(o.Recipients))
+	for _, r := range o.Recipients {
+		if s, ok := recipientString(r); ok {
+			out = append(out, s)
+		}
+	}
+	return out
 }
