@@ -1,0 +1,37 @@
+dovecot_config_version = 2.4.0
+dovecot_storage_version = 2.4.0
+base_dir = /vec/run
+state_dir = /vec/state
+log_path = /vec/log
+info_log_path = /vec/log
+mail_driver = sdbox
+mail_path = ~/mail
+first_valid_uid = 1
+passdb passwd-file {
+  passwd_file_path = /vec/users
+}
+userdb passwd-file {
+  passwd_file_path = /vec/users
+}
+mail_plugins {
+  acl = yes
+  mail_crypt = yes
+  mail_crypt_acl = yes
+}
+acl_driver = vfile
+mail_attribute {
+  dict file {
+    path = %{home}/dovecot-attributes
+  }
+}
+crypt_acl_require_secure_key_sharing = no
+crypt_write_algorithm = aes-256-gcm-sha256
+crypt_user_key_curve = X448
+crypt_user_key_require_encrypted = no
+protocols =
+default_login_user = vmail
+default_internal_user = vmail
+default_internal_group = vmail
+crypt_user_key_encryption_key main {
+  crypt_private_key_file = /vec/keys/X448.pem
+}
