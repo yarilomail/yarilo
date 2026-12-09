@@ -196,3 +196,32 @@ func TestEveryStandSessionCallerSourcesTheHelper(t *testing.T) {
 		t.Fatalf("found %d scripts calling stand_session; the scan reads none of them", callers)
 	}
 }
+
+// The reference check takes its vector out through IMAP, so the index drops
+// the row with the file; rm only for a file the index never saw (no uid). It
+// then counts u99 and holds that to failed 0 (docs-internal#399).
+func TestTheReferenceCheckTakesItsVectorOutThroughIMAP(t *testing.T) {
+	b, err := os.ReadFile("crypt-checks.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(b)
+	expunge := strings.Index(src, "UID EXPUNGE $uid")
+	rm := strings.Index(src, `in_pod "rm -f $home/new/reference-window`)
+	guard := strings.Index(src, `if [ -n "$uid" ]; then`)
+	if guard < 0 {
+		t.Fatal("the uid guard is gone")
+	}
+	elseAt := strings.Index(src[guard:], "\nelse\n")
+	fiAt := strings.Index(src[guard:], "\nfi\n")
+	switch {
+	case expunge < 0:
+		t.Fatal("the reference check takes no vector out through UID EXPUNGE")
+	case rm < 0 || elseAt < 0 || fiAt < 0:
+		t.Fatal("the rm fallback or its branch is gone")
+	case !(expunge < guard+elseAt && guard+elseAt < rm && rm < guard+fiAt):
+		t.Fatal("rm runs outside the branch for a vector the index never saw")
+	case !strings.Contains(src, "verdict reference-clean") || !strings.Contains(src, `"${cfailed:-x}" != 0`):
+		t.Fatal("no reference-clean verdict holding u99's count to failed 0")
+	}
+}
