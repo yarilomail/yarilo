@@ -687,8 +687,24 @@ func (r *Ring) ChangePassword(ref FolderRef, old, new []byte) error {
 	var active age.Identity
 	for i := range u.Keys {
 		k := &u.Keys[i]
+		if k.IsReference() && k.Protection == "password" {
+			// The route carries an imported key with the user's own: opened
+			// with the old password, kept under the new one or, cleared,
+			// under the server key (reviewer, 2026-12-09). One the old
+			// password does not open is left as it is, as an old key of ours.
+			value, err := r.referenceValue(k, old)
+			if errors.Is(err, keyfile.ErrWrongPassword) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if err := r.rewrapReference(k, value, new); err != nil {
+				return err
+			}
+			continue
+		}
 		if k.Protection != "password" || k.IsReference() {
-			// A reference key stays as the reference wrapped it (§14.2).
 			continue
 		}
 		r.derive <- struct{}{}
@@ -730,7 +746,22 @@ func (r *Ring) protect(ref FolderRef, u *keyfile.User, password []byte) error {
 	var active age.Identity
 	for i := range u.Keys {
 		k := &u.Keys[i]
-		if k.Protection == "password" || k.IsReference() {
+		if k.IsReference() {
+			if k.Protection != "server" && k.Protection != "none" {
+				// A key wrapped to the reference's global key, or already
+				// under a password, stays as it is.
+				continue
+			}
+			value, err := r.referenceValue(k, nil)
+			if err != nil {
+				return err
+			}
+			if err := r.rewrapReference(k, value, password); err != nil {
+				return err
+			}
+			continue
+		}
+		if k.Protection == "password" {
 			continue
 		}
 		id, err := r.openKey(FolderRef{User: ref.User, Root: ref.Root}, k, nil)

@@ -352,3 +352,35 @@ func CurveName(c ecdh.Curve) string {
 	}
 	return "unknown"
 }
+
+// NoneAttr writes k as an unprotected version 2 key attribute, the form a
+// reference key takes inside our own wrapping once a password change
+// carried it (§14.2).
+func NoneAttr(k *ecdh.PrivateKey) (string, error) {
+	var oid string
+	for o, c := range curveByOID {
+		if c == k.Curve() {
+			oid = o
+		}
+	}
+	if oid == "" {
+		return "", fmt.Errorf("refstream/key: curve: %w", ErrUnsupported)
+	}
+	v := k.Bytes()
+	if k.Curve() != ecdh.X25519() {
+		b := v
+		for len(b) > 0 && b[0] == 0 {
+			b = b[1:]
+		}
+		if len(b) > 0 && b[0]&0x80 != 0 {
+			b = append([]byte{0}, b...)
+		}
+		v = binary.BigEndian.AppendUint32(nil, uint32(len(b)))
+		v = append(v, b...)
+	}
+	id, err := KeyIDHex(k.PublicKey())
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("2:%s:0:%s:%s", oid, hex.EncodeToString(v), id), nil
+}

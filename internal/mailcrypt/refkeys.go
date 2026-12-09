@@ -4,6 +4,7 @@ import (
 	"crypto/ecdh"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 
 	"filippo.io/age"
@@ -81,18 +82,12 @@ func (r *Ring) HoldReferenceKeys(ref FolderRef, password []byte, fk *FileKeys) (
 		if !k.IsReference() || k.Protection != "password" {
 			continue
 		}
-		a, err := refstream.ParseKeyAttr(k.Private)
+		key, err := r.openReferencePassword(k, password)
 		if err == nil {
-			var key *ecdh.PrivateKey
-			r.derive <- struct{}{}
-			key, err = a.Open(password, nil)
-			<-r.derive
-			if err == nil {
-				fk.ref.put(k.Public, key)
-				metricKeyUnwrap.WithLabelValues("reference_user", "ok").Inc()
-				opened++
-				continue
-			}
+			fk.ref.put(k.Public, key)
+			metricKeyUnwrap.WithLabelValues("reference_user", "ok").Inc()
+			opened++
+			continue
 		}
 		metricKeyUnwrap.WithLabelValues("reference_user", "locked").Inc()
 		locked++
@@ -255,4 +250,78 @@ func OpenReferenceUserKeys(userKeys map[string]string, folderKeys []string, glob
 		out = append(out, k)
 	}
 	return out, nil
+}
+
+// openReferencePassword opens a reference user key under "password": the
+// value as the reference wrote it, or the value our password wrapping holds
+// once a password change carried it (§14.2). keyfile.ErrWrongPassword when
+// password does not open it.
+func (r *Ring) openReferencePassword(k *keyfile.UserKey, password []byte) (*ecdh.PrivateKey, error) {
+	value, err := r.referenceValue(k, password)
+	if err != nil {
+		return nil, err
+	}
+	a, err := refstream.ParseKeyAttr(value)
+	if err != nil {
+		return nil, err
+	}
+	return a.Open(nil, nil)
+}
+
+// referenceValue is a reference user key's value unprotected, by the
+// protection its record names: a password one opened with password, a
+// server one with the server key, a none one as it is. A "key" one, wrapped
+// to the reference's global key, stays as it is and is not asked for here.
+func (r *Ring) referenceValue(k *keyfile.UserKey, password []byte) (string, error) {
+	switch k.Protection {
+	case "password":
+		if !strings.HasPrefix(k.Private, "2:") {
+			r.derive <- struct{}{}
+			defer func() { <-r.derive }()
+			return keyfile.UnwrapTextWithPassword(k.Private, password)
+		}
+		a, err := refstream.ParseKeyAttr(k.Private)
+		if err != nil {
+			return "", err
+		}
+		r.derive <- struct{}{}
+		key, err := a.Open(password, nil)
+		<-r.derive
+		if errors.Is(err, refstream.ErrKeyIDMismatch) || errors.Is(err, refstream.ErrPasswordNeeded) {
+			return "", keyfile.ErrWrongPassword
+		}
+		if err != nil {
+			return "", err
+		}
+		return refstream.NoneAttr(key)
+	case "server":
+		if len(r.o.ServerIdentities) == 0 {
+			return "", ErrServerKeyMissing
+		}
+		return keyfile.UnwrapText(k.Private, r.o.ServerIdentities)
+	case "none":
+		return k.Private, nil
+	}
+	return "", fmt.Errorf("mailcrypt: reference user key protection %q", k.Protection)
+}
+
+// rewrapReference keeps a reference user key's value under password when
+// one is given, else under the server key, else unwrapped for the METADATA
+// dict: our layer around the reference's value, which keeps its format and
+// its mark (§14.2).
+func (r *Ring) rewrapReference(k *keyfile.UserKey, value string, password []byte) error {
+	var err error
+	switch {
+	case len(password) > 0:
+		r.derive <- struct{}{}
+		k.Private, err = keyfile.WrapTextWithPassword(value, password)
+		<-r.derive
+		k.Protection = "password"
+	case r.o.ServerRecipient != nil:
+		k.Private, err = keyfile.WrapText(value, r.o.ServerRecipient)
+		k.Protection = "server"
+	default:
+		k.Private, k.Protection = value, "none"
+	}
+	return err
 }

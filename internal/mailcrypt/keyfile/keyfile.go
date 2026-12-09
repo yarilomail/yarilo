@@ -729,3 +729,49 @@ func (f *Folder) AddReferenceShare(sh Share) bool {
 	f.Shares = append(f.Shares, sh)
 	return true
 }
+
+// WrapTextWithPassword seals text under password with age's scrypt
+// recipient, as a user key of ours is: a reference user key carried through
+// a password change (§14.2).
+func WrapTextWithPassword(text string, password []byte) (string, error) {
+	r, err := age.NewScryptRecipient(string(password))
+	if err != nil {
+		return "", errors.New("keyfile: an empty password wraps nothing")
+	}
+	r.SetWorkFactor(PasswordWorkFactor)
+	var buf bytes.Buffer
+	w, err := age.Encrypt(&buf, r)
+	if err != nil {
+		return "", err
+	}
+	if _, err := io.WriteString(w, text); err != nil {
+		return "", err
+	}
+	if err := w.Close(); err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(buf.Bytes()), nil
+}
+
+// UnwrapTextWithPassword opens what WrapTextWithPassword sealed;
+// ErrWrongPassword when password does not.
+func UnwrapTextWithPassword(wrapped string, password []byte) (string, error) {
+	i, err := age.NewScryptIdentity(string(password))
+	if err != nil {
+		return "", ErrWrongPassword
+	}
+	i.SetMaxWorkFactor(PasswordWorkFactor)
+	raw, err := base64.StdEncoding.DecodeString(wrapped)
+	if err != nil {
+		return "", fmt.Errorf("keyfile: wrapped value: %w", err)
+	}
+	r, err := age.Decrypt(bytes.NewReader(raw), i)
+	if errors.Is(err, age.ErrIncorrectIdentity) {
+		return "", ErrWrongPassword
+	}
+	if err != nil {
+		return "", err
+	}
+	b, err := io.ReadAll(r)
+	return string(b), err
+}
