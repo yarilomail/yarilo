@@ -66,7 +66,10 @@ func newLayoutRig(t *testing.T, driver string) *layoutRig {
 	// The mail root is the home's <driver> directory, as the driver lays it
 	// out for an account whose userdb names no mail path.
 	info := &mailbox.UserInfo{Username: importUser, Home: home, Driver: driver, Separator: "/"}
-	return &layoutRig{t: t, sc: sc, info: info, mailRoot: filepath.Join(home, driver)}
+	// The directory is the driver's own, as the stand's rows name it; maildir
+	// spells it with a capital (a case-blind disk hides the difference).
+	root := map[string]string{"maildir": "Maildir", "sdbox": "sdbox", "mdbox": "mdbox"}[driver]
+	return &layoutRig{t: t, sc: sc, info: info, mailRoot: filepath.Join(home, root)}
 }
 
 func (r *layoutRig) store() mailbox.UserMailbox {
