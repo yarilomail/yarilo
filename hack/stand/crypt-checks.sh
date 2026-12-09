@@ -66,13 +66,24 @@ else
   verdict check fail "$(echo "$out" | tail -1)"
 fi
 
-# Every backend pod's exposition, every container's telemetry port from one
-# per pod (a pod shares its network namespace): an arm's sessions land on
-# either pod, and each pod started with this arm, so the sums are the arm's.
+# Every backend pod's exposition, from the telemetry ports its spec names
+# (tel-*), one container's each; a pod shares its network namespace, so one
+# exec reaches them all. An arm's sessions land on either pod, and each pod
+# started with this arm, so the sums are the arm's. A named port that does
+# not answer fails the scrape.
 backend_metrics() {
-  local pod
+  local pod ports
   for pod in $(kube get pods -l app.kubernetes.io/component=backend -o name | cut -d/ -f2); do
-    POD="$pod" in_pod 'for p in $(seq 8080 8090); do wget -qO- -T 5 http://127.0.0.1:$p/metrics 2>/dev/null; done' || true
+    ports=$(kube get pod "$pod" -o jsonpath='{range .spec.containers[*].ports[*]}{.name} {.containerPort}{"\n"}{end}' |
+      awk '$1 ~ /^tel-/ { printf "%s ", $2 }')
+    if [ -z "$ports" ]; then
+      echo "crypt-checks: $pod names no tel-* port" >&2
+      return 1
+    fi
+    POD="$pod" in_pod "for p in $ports; do wget -qO- -T 5 http://127.0.0.1:\$p/metrics || exit 1; done" || {
+      echo "crypt-checks: $pod: a telemetry port of $ports did not answer" >&2
+      return 1
+    }
   done
 }
 # metric_sum <exposition file> <name> [<label selector>]: the sum of the
@@ -83,7 +94,9 @@ metric_sum() {
     END { printf "%d", s }' "$1"
 }
 exposition="$OUT/metrics-$ARM.txt"
-backend_metrics > "$exposition"
+if ! backend_metrics > "$exposition"; then
+  verdict metrics fail "the telemetry scrape failed"
+fi
 pods=$(kube get pods -l app.kubernetes.io/component=backend -o name | wc -l | tr -d ' ')
 
 # metrics

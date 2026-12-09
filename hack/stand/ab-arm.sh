@@ -199,7 +199,7 @@ overlay_allows() {
     notls) echo '^internalTLS(\.enabled)?$' ;;
     no-protocol-rule) echo '^components(\.auth)?$' ;;
     mailcrypt-keys|mailcrypt-write) echo '^(mailCrypt(\.secretName)?|storage(\.mail_crypt)?)$' ;;
-    mailcrypt-folder-a|mailcrypt-folder-b) echo '^(mailCrypt(\.secretName|\.userKeySecretName)?|storage(\.mail_crypt)?)$' ;;
+    mailcrypt-folder-a|mailcrypt-folder-b|mailcrypt-folder-p) echo '^(mailCrypt(\.secretName|\.userKeySecretName)?|storage(\.mail_crypt)?)$' ;;
     locks-cpu) echo '^components(\.locks)?$' ;;
     lmtp-nocpu) echo '^components(\.lmtp)?$' ;;
     *) return 1 ;;
@@ -558,6 +558,23 @@ case "$left" in
   "") echo "ab-arm: could not read the start inventory" >&2; exit 1 ;;
   *) echo "ab-arm: the wipe left $left behind; this arm would start from more than the last one" >&2; exit 1 ;;
 esac
+
+# Under user_key: password the first login makes a user's key and a delivery
+# to a user with none is answered 451, so every account logs in before the
+# seed delivers. The seed's other accounts keep their homes across arms; the
+# keys an earlier arm made under another user_key would answer for them here.
+if [ "${YARILO_ARM_LOGIN_FIRST:-0}" = "1" ]; then
+  step "login"
+  for pod in $(kube get pods -l app.kubernetes.io/component=backend -o name | cut -d/ -f2); do
+    for u in scram nologin ruleimap rulelmtp; do
+      kube exec "$pod" -c yarilo-imap -- rm -rf "/var/mail/vhosts/$MDBOX_DOMAIN/$u@$MDBOX_DOMAIN" >/dev/null
+    done
+  done
+  NS="$NS" KCFG="$KCFG" bash "$REPO/hack/stand/password-login.sh" "$OUT" "$ARM" || {
+    echo "ab-arm: the login step failed ($OUT/password-login-$ARM.txt)" >&2
+    exit 1
+  }
+fi
 
 # The seed delivers over LMTP, so it needs the pods serving, not merely Running.
 for attempt in 1 2 3 4 5; do
