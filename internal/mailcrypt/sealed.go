@@ -46,11 +46,15 @@ func SealedOf(r io.Reader) *Sealed {
 // and the payload as it is; plain is its plaintext, read by the caller, for
 // the sizes. A body from does not open is refused.
 func Rewrap(from, to *Layer, sealed []byte, plain []byte) (*Sealed, error) {
-	if to == nil || to.noKey || len(to.o.Recipients) == 0 {
+	if to == nil || to.noKey || !to.Writes() {
 		return nil, ErrNoFolderKey
 	}
+	rcpts, err := to.recipients()
+	if err != nil {
+		return nil, err
+	}
 	var out bytes.Buffer
-	if err := agestream.Rewrap(&out, bytes.NewReader(sealed), from.identities(), to.o.Recipients...); err != nil {
+	if err := agestream.Rewrap(&out, bytes.NewReader(sealed), from.identities(), rcpts...); err != nil {
 		return nil, err
 	}
 	var lf int64
@@ -72,20 +76,28 @@ func (l *Layer) FolderView() bool { return l != nil && l.base != nil }
 // the view's recipients; the payload is copied as it is (MAILCRYPT §14.5,
 // §14.9).
 func (l *Layer) RewrapBody(dst io.Writer, src io.Reader) error {
-	if l == nil || l.keyless || l.noKey || len(l.o.Recipients) == 0 {
+	if l == nil || l.keyless || l.noKey || !l.Writes() {
 		return ErrNoFolderKey
 	}
-	return agestream.Rewrap(dst, src, l.identities(), l.o.Recipients...)
+	rcpts, err := l.recipients()
+	if err != nil {
+		return err
+	}
+	return agestream.Rewrap(dst, src, l.identities(), rcpts...)
 }
 
 // RewrapFromLayer is RewrapBody for a body from's identities open: a
 // plaintext record shared by several folders, sealed once for one folder and
 // re-wrapped for each other (MAILCRYPT §14.9).
 func (l *Layer) RewrapFromLayer(dst io.Writer, src io.Reader, from *Layer) error {
-	if l == nil || l.keyless || l.noKey || len(l.o.Recipients) == 0 {
+	if l == nil || l.keyless || l.noKey || !l.Writes() {
 		return ErrNoFolderKey
 	}
-	return agestream.Rewrap(dst, src, from.identities(), l.o.Recipients...)
+	rcpts, err := l.recipients()
+	if err != nil {
+		return err
+	}
+	return agestream.Rewrap(dst, src, from.identities(), rcpts...)
 }
 
 // WriteSealed writes s as it is, after checking that this folder's view opens

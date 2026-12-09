@@ -147,7 +147,48 @@ type folderEntry struct {
 	size  int64
 	f     *keyfile.Folder
 	ids   map[string]age.Identity // unwrapped, by key id
+	// rcpts are the public keys parsed, by key id, once for this version of
+	// the file (docs-internal#399).
+	rcpts map[string]age.Recipient
 }
+
+// recipientOf is key k's public key, parsed once for the version of dir's
+// key file in the cache; a file changed since is read again first.
+func (r *Ring) recipientOf(dir string, k keyfile.FolderKey) (age.Recipient, error) {
+	if _, err := r.folder(dir); err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	e, ok := r.folders.get(dir)
+	if ok {
+		if rc, hit := e.rcpts[k.ID]; hit {
+			r.mu.Unlock()
+			return rc, nil
+		}
+	}
+	r.mu.Unlock()
+	if testRecipientParsed != nil {
+		testRecipientParsed()
+	}
+	rc, err := k.Recipient()
+	if err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	if e, ok := r.folders.get(dir); ok && e.rcpts != nil {
+		for i := range e.f.Keys {
+			if e.f.Keys[i].ID == k.ID && e.f.Keys[i].Public == k.Public {
+				e.rcpts[k.ID] = rc
+			}
+		}
+	}
+	r.mu.Unlock()
+	return rc, nil
+}
+
+// testRecipientParsed runs before each parse of a folder's public key. Test
+// seam: a view that only reads parses none.
+var testRecipientParsed func()
 
 // NewRing returns a ring for o.
 func NewRing(o RingOptions) *Ring {
@@ -221,7 +262,7 @@ func (r *Ring) folder(dir string) (*keyfile.Folder, error) {
 		return nil, err
 	}
 	r.mu.Lock()
-	r.folders.put(dir, folderEntry{mtime: st.ModTime(), size: st.Size(), f: f, ids: map[string]age.Identity{}})
+	r.folders.put(dir, folderEntry{mtime: st.ModTime(), size: st.Size(), f: f, ids: map[string]age.Identity{}, rcpts: map[string]age.Recipient{}})
 	r.mu.Unlock()
 	return f, nil
 }
@@ -727,7 +768,7 @@ func (r *Ring) accessorIdentities(ref FolderRef, f *keyfile.Folder) ([]age.Ident
 			r.mu.Lock()
 			e, ok := r.folders.get(cacheKey)
 			if !ok || e.f != f {
-				e = folderEntry{f: f, ids: map[string]age.Identity{}}
+				e = folderEntry{f: f, ids: map[string]age.Identity{}, rcpts: map[string]age.Recipient{}}
 				r.folders.put(cacheKey, e)
 			}
 			e.ids[k.ID] = id
