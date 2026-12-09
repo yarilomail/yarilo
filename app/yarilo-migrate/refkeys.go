@@ -82,8 +82,9 @@ type refKeysStats struct {
 	UserKeys     int
 	PasswordKeys int
 	SkippedNone  int
-	// Unmapped are folder GUIDs of the dict that no folder of the store
-	// names: folders deleted in the reference, whose keys are not taken.
+	// Mapped are folder GUIDs of the dict a folder of the store names;
+	// Unmapped those none names, whose keys are not taken: any fails the run.
+	Mapped   int
 	Unmapped int
 	Refused  int
 }
@@ -122,39 +123,73 @@ func runReferenceKeys(o refKeysOpts) error {
 		defer authcl.Close() //nolint:errcheck
 	}
 	resolver := layoutResolver(cfg, o.Root, o.Template)
-	driver := strings.ToLower(o.Driver)
-	if driver == "" {
-		driver = strings.ToLower(cfg.Storage.MailDriver)
+	// The run's driver serves only an account whose userdb names none: each
+	// account is opened with the driver its own userdb names, as the server
+	// opens it (docs-internal#403).
+	fallback := strings.ToLower(o.Driver)
+	if fallback == "" {
+		fallback = strings.ToLower(cfg.Storage.MailDriver)
 	}
-	switch driver {
-	case "maildir", "sdbox", "dbox", "mdbox":
-	default:
-		return fmt.Errorf("unknown storage driver %q (want maildir|sdbox|mdbox)", driver)
-	}
-	boxBE := mailboxbuild.ByDriver(driver, cfg.Storage, locker)
+	backends := map[string]mailbox.MailboxBackend{}
 	users, err := guidUsers(resolver.Root, resolver.HomeTemplate, o.User)
 	if err != nil {
 		return err
 	}
 	var st refKeysStats
+	var failed []string
 	for _, user := range users {
 		info, err := guidUserInfo(resolver, authcl, o.guidOpts, user)
 		if err != nil {
 			return fmt.Errorf("reference keys %s: %w", user, err)
 		}
-		idx := indexfile.New(indexfile.WithLocker(locker), indexfile.WithNoCreate()).OpenUser(info)
-		err = importUserKeys(ring, boxBE.OpenUser(info), idx, info, driver, o, &st)
-		_ = idx.Close()
+		driver, err := accountDriver(info, authcl != nil, fallback)
 		if err != nil {
 			return fmt.Errorf("reference keys %s: %w", user, err)
+		}
+		be := backends[driver]
+		if be == nil {
+			be = mailboxbuild.ByDriver(driver, cfg.Storage, locker)
+			backends[driver] = be
+		}
+		idx := indexfile.New(indexfile.WithLocker(locker), indexfile.WithNoCreate()).OpenUser(info)
+		err = importUserKeys(ring, be.OpenUser(info), idx, info, driver, o, &st)
+		_ = idx.Close()
+		if err != nil {
+			// The other accounts go on; the run fails at the end, naming each.
+			slog.Error("reference keys: an account not taken", "user", user, "driver", driver, "err", err)
+			failed = append(failed, user+": "+err.Error())
+			continue
 		}
 		st.Users++
 	}
 	slog.Info("reference keys imported", "users", st.Users, "user_keys", st.UserKeys,
 		"password_keys", st.PasswordKeys, "skipped_none", st.SkippedNone,
-		"folder_keys", st.FolderKeys, "copies", st.Copies, "unmapped_folders", st.Unmapped,
-		"refused", st.Refused, "dry_run", o.DryRun)
+		"folder_keys", st.FolderKeys, "copies", st.Copies,
+		"mapped_folders", st.Mapped, "unmapped_folders", st.Unmapped,
+		"refused", st.Refused, "failed_users", len(failed), "dry_run", o.DryRun)
+	switch {
+	case len(failed) > 0:
+		return fmt.Errorf("reference keys: %d accounts not taken: %s", len(failed), strings.Join(failed, "; "))
+	case st.Unmapped > 0:
+		return fmt.Errorf("reference keys: %d folder GUIDs of the dicts name no folder of the store; their keys are not taken", st.Unmapped)
+	}
 	return nil
+}
+
+// accountDriver is the driver an account is opened with: the one its userdb
+// names, else the run's (--driver, storage.mail_driver).
+func accountDriver(info *mailbox.UserInfo, fromUserdb bool, fallback string) (string, error) {
+	driver := fallback
+	if fromUserdb && info.Driver != "" {
+		driver = strings.ToLower(info.Driver)
+	}
+	switch driver {
+	case "maildir", "sdbox", "dbox", "mdbox":
+	default:
+		return "", fmt.Errorf("unknown storage driver %q (want maildir|sdbox|mdbox)", driver)
+	}
+	info.Driver = driver
+	return driver, nil
 }
 
 // cryptRefs is what a driver's store handle answers about a folder's keys.
@@ -206,11 +241,22 @@ func importUserKeys(ring *mailcrypt.Ring, box mailbox.UserMailbox, idx mailbox.U
 		}
 		folders = append(folders, rf)
 	}
+	withKeys, unmapped := 0, 0
 	for guid, fa := range attrs.Folders {
-		if !mapped[guid] && (len(fa.Keys) > 0 || len(fa.Copies) > 0) {
-			st.Unmapped++
-			slog.Info("reference keys: no folder names this GUID", "user", info.Username, "guid", guid, "keys", len(fa.Keys))
+		if len(fa.Keys) == 0 && len(fa.Copies) == 0 {
+			continue
 		}
+		withKeys++
+		if !mapped[guid] {
+			unmapped++
+			slog.Error("reference keys: no folder of the store names this GUID; its keys are not taken",
+				"user", info.Username, "driver", driver, "guid", guid, "keys", len(fa.Keys))
+		}
+	}
+	st.Mapped += withKeys - unmapped
+	st.Unmapped += unmapped
+	if withKeys > 0 && unmapped == withKeys {
+		return fmt.Errorf("none of the %d folder GUIDs the reference's keys are under names a folder of the store (driver %s)", withKeys, driver)
 	}
 	if o.DryRun {
 		slog.Info("would import reference keys", "user", info.Username, "user_keys", len(attrs.UserKeys), "folders", len(folders))
