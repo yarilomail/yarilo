@@ -56,7 +56,12 @@ func newKeyCache(ids []age.Identity, limit int, ttl time.Duration) *keyCache {
 // FileKeys is a session's store of unwrapped file keys under user_key:
 // password: it lives as long as the session holds its user key, and no other
 // user's view reads it (docs-internal#398). Nil holds nothing.
-type FileKeys struct{ s *keyStore }
+type FileKeys struct {
+	s *keyStore
+	// ref are the reference's password user keys the session opened at
+	// login (Ring.HoldReferenceKeys).
+	ref sessionRef
+}
 
 // NewFileKeys is a session's store, made when it unlocks its user key and
 // dropped when it lets the key go.

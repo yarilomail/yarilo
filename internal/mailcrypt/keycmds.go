@@ -9,6 +9,7 @@ import (
 	"filippo.io/age"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/keyfile"
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/refstream"
 )
 
 // ErrNoFolderKeyFile is a folder with no key yet.
@@ -29,6 +30,10 @@ type UserKeyInfo struct {
 type UserKeyItem struct {
 	Public     string `json:"public"`
 	Protection string `json:"protection"`
+	// Format is "reference" for a key taken from the reference's store,
+	// with its curve; empty for ours.
+	Format string `json:"format,omitempty"`
+	Curve  string `json:"curve,omitempty"`
 }
 
 // FolderKeyInfo is what crypt folder-key list shows: never key material.
@@ -37,6 +42,26 @@ type FolderKeyInfo struct {
 	Keys   []string `json:"keys"`
 	// Sharees are the users holding copies, under password.
 	Sharees []string `json:"sharees,omitempty"`
+	// Reference are the folder's keys taken from the reference's store,
+	// among Keys.
+	Reference []ReferenceKeyItem `json:"reference,omitempty"`
+}
+
+// ReferenceKeyItem is a reference key in a list: never key material.
+type ReferenceKeyItem struct {
+	ID         string `json:"id"`
+	Curve      string `json:"curve"`
+	Protection string `json:"protection"`
+}
+
+// referenceCurve names a reference key's curve, "" when its value does not
+// parse.
+func referenceCurve(value string) string {
+	a, err := refstream.ParseKeyAttr(value)
+	if err != nil {
+		return ""
+	}
+	return refstream.CurveName(a.Curve)
 }
 
 // UserKey reports ref's user keys: each with the protection its entry
@@ -52,7 +77,14 @@ func (r *Ring) UserKey(ref FolderRef) (UserKeyInfo, error) {
 		out.Protection = a.Protection
 	}
 	for _, k := range u.Keys {
-		out.Keys = append(out.Keys, UserKeyItem{Public: k.Public, Protection: k.Protection})
+		item := UserKeyItem{Public: k.Public, Protection: k.Protection}
+		if k.IsReference() {
+			item.Format = keyfile.FormatReference
+			if k.Protection != "server" {
+				item.Curve = referenceCurve(k.Private)
+			}
+		}
+		out.Keys = append(out.Keys, item)
 	}
 	return out, nil
 }
@@ -66,6 +98,9 @@ func (r *Ring) FolderKeys(dir string) (*FolderKeyInfo, error) {
 	out := &FolderKeyInfo{Active: f.Active}
 	for _, k := range f.Keys {
 		out.Keys = append(out.Keys, k.ID)
+		if k.IsReference() {
+			out.Reference = append(out.Reference, ReferenceKeyItem{ID: k.ID, Curve: referenceCurve(k.Private), Protection: "key"})
+		}
 	}
 	seen := map[string]bool{}
 	for _, sh := range f.Shares {
@@ -125,7 +160,10 @@ func (r *Ring) OpenUserKeyFor(ref FolderRef, password []byte) (age.Identity, str
 // ExportedKey is one exported private key, in age's text form.
 type ExportedKey struct {
 	ID     string `json:"id"`
-	Secret string `json:"secret"`
+	Secret string `json:"secret,omitempty"`
+	// NotExported says why a key is named without its secret: a key taken
+	// from the reference's store is not exported (§14.2).
+	NotExported string `json:"not_exported,omitempty"`
 }
 
 // ExportUserKey is ref's user key, opened as OpenUserKeyFor opens it.
@@ -159,6 +197,10 @@ func (r *Ring) ExportFolderKeys(ref FolderRef, password []byte) ([]ExportedKey, 
 	out := make([]ExportedKey, 0, len(f.Keys))
 	for i := range f.Keys {
 		k := &f.Keys[i]
+		if k.IsReference() {
+			out = append(out, ExportedKey{ID: k.ID, NotExported: "reference key"})
+			continue
+		}
 		user, err := r.namedUserKey(ref, k.User, password)
 		if errors.Is(err, ErrUserKeyLocked) || errors.Is(err, keyfile.ErrWrongPassword) {
 			continue
@@ -199,6 +241,19 @@ func (r *Ring) RewrapUserKey(ref FolderRef) (bool, error) {
 		}
 		if r.o.ServerRecipient == nil || len(r.o.ServerIdentities) == 0 {
 			return false, ErrServerKeyMissing
+		}
+		if k.IsReference() {
+			// Only our age layer around the reference's value moves to the
+			// new server key; the value stays as the reference wrote it.
+			text, err := keyfile.UnwrapText(k.Private, r.o.ServerIdentities)
+			if err != nil {
+				return false, err
+			}
+			if k.Private, err = keyfile.WrapText(text, r.o.ServerRecipient); err != nil {
+				return false, err
+			}
+			changed = true
+			continue
 		}
 		id, err := k.Identity(r.o.ServerIdentities)
 		if err != nil {
@@ -258,13 +313,19 @@ func (r *Ring) DropFolderKey(ref FolderRef, keyID string, password []byte, seale
 		return ErrNoSuchFolderKey
 	}
 	k := &f.Keys[at]
-	user, err := r.namedUserKey(ref, k.User, password)
-	if err != nil {
-		return err
-	}
-	id, err := k.Identity(user)
-	if err != nil {
-		return fmt.Errorf("mailcrypt: folder key %s: %w", k.ID, err)
+	var id age.Identity
+	if k.IsReference() {
+		if id, err = r.refFolderKey(ref, k); err != nil {
+			return fmt.Errorf("mailcrypt: reference folder key %s: %w", k.ID, err)
+		}
+	} else {
+		user, err := r.namedUserKey(ref, k.User, password)
+		if err != nil {
+			return err
+		}
+		if id, err = k.Identity(user); err != nil {
+			return fmt.Errorf("mailcrypt: folder key %s: %w", k.ID, err)
+		}
 	}
 	n, err := sealed(id)
 	if err != nil {

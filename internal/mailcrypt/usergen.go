@@ -153,7 +153,8 @@ func (r *Ring) rewrapFolderKeys(ref FolderRef, password []byte, dir, active stri
 	n, locked := 0, 0
 	for i := range f.Keys {
 		k := &f.Keys[i]
-		if k.User == active {
+		if k.User == active || k.IsReference() {
+			// A reference key stays wrapped as the reference wrapped it.
 			continue
 		}
 		user, err := r.namedUserKey(ref, k.User, password)

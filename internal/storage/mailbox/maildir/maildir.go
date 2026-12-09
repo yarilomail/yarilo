@@ -3741,7 +3741,7 @@ func (u *userMailbox) UnlockUser(password []byte, create bool) (release func(), 
 	if err != nil || id == nil {
 		return func() {}, err
 	}
-	u.fileKeys.Store(mailcrypt.NewFileKeys())
+	u.fileKeys.Store(u.b.crypt.SessionFileKeys(u.cryptRef("INBOX"), password))
 	u.userKey.Store(&id)
 	return func() { u.userKey.Store(nil); u.fileKeys.Store(nil) }, nil
 }

@@ -1,6 +1,7 @@
 package mailcrypt
 
 import (
+	"crypto/ecdh"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -78,6 +79,9 @@ type RingOptions struct {
 	ServerRecipient age.Recipient
 	// ServerIdentities unwrap user keys under "server".
 	ServerIdentities []age.Identity
+	// ReferenceKeys are the reference's global keys (reference_keys), which
+	// open reference user keys wrapped to them (§14.13).
+	ReferenceKeys []*ecdh.PrivateKey
 	// Store keeps user keys under "none".
 	Store UserKeyStore
 	// Readers lists a folder's readers for the copies its first key is made
@@ -472,6 +476,21 @@ func (r *Ring) folderIdentities(ref FolderRef, f *keyfile.Folder) (_ []age.Ident
 			id = e.ids[k.ID]
 		}
 		r.mu.Unlock()
+		if id == nil && k.IsReference() {
+			var err error
+			if id, err = r.refFolderKey(ref, k); err != nil {
+				if refLocked(err) {
+					// Its mail answers as locked; the rest opens.
+					metricKeyUnwrap.WithLabelValues("reference_folder", "locked").Inc()
+					oldKeys = true
+					continue
+				}
+				countUnwrapFailed("reference_folder", err)
+				return nil, false, fmt.Errorf("mailcrypt: %s, folder %q, reference key %s: %w", ref.User, ref.Folder, k.ID, err)
+			}
+			metricKeyUnwrap.WithLabelValues("reference_folder", "ok").Inc()
+			r.cacheFolderIdentity(ref, k, id)
+		}
 		if id == nil {
 			user, err := r.userIdentityFor(ref, k.User)
 			if err == nil {
@@ -506,6 +525,20 @@ func (r *Ring) folderIdentities(ref FolderRef, f *keyfile.Folder) (_ []age.Ident
 		out = append(out, id)
 	}
 	return out, oldKeys, nil
+}
+
+// cacheFolderIdentity keeps a reference folder key opened for the version of
+// the key file in the cache, unless it was opened from the session's own
+// password key: such a key stays with the session (§14.4).
+func (r *Ring) cacheFolderIdentity(ref FolderRef, k *keyfile.FolderKey, id age.Identity) {
+	if u, err := r.readUsers(ref); err != nil || u.Key(k.User) == nil || u.Key(k.User).Protection == "password" {
+		return
+	}
+	r.mu.Lock()
+	if e, ok := r.folders.get(ref.Dir); ok {
+		e.ids[k.ID] = id
+	}
+	r.mu.Unlock()
 }
 
 func recipientOf(id age.Identity) age.Recipient {
@@ -654,7 +687,24 @@ func (r *Ring) ChangePassword(ref FolderRef, old, new []byte) error {
 	var active age.Identity
 	for i := range u.Keys {
 		k := &u.Keys[i]
-		if k.Protection != "password" {
+		if k.IsReference() && k.Protection == "password" {
+			// The route carries an imported key with the user's own: opened
+			// with the old password, kept under the new one or, cleared,
+			// under the server key (reviewer, 2026-12-09). One the old
+			// password does not open is left as it is, as an old key of ours.
+			value, err := r.referenceValue(k, old)
+			if errors.Is(err, keyfile.ErrWrongPassword) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if err := r.rewrapReference(k, value, new); err != nil {
+				return err
+			}
+			continue
+		}
+		if k.Protection != "password" || k.IsReference() {
 			continue
 		}
 		r.derive <- struct{}{}
@@ -696,6 +746,21 @@ func (r *Ring) protect(ref FolderRef, u *keyfile.User, password []byte) error {
 	var active age.Identity
 	for i := range u.Keys {
 		k := &u.Keys[i]
+		if k.IsReference() {
+			if k.Protection != "server" && k.Protection != "none" {
+				// A key wrapped to the reference's global key, or already
+				// under a password, stays as it is.
+				continue
+			}
+			value, err := r.referenceValue(k, nil)
+			if err != nil {
+				return err
+			}
+			if err := r.rewrapReference(k, value, password); err != nil {
+				return err
+			}
+			continue
+		}
 		if k.Protection == "password" {
 			continue
 		}

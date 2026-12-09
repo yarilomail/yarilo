@@ -318,6 +318,14 @@ func (l *Layer) For(ref FolderRef) (*Layer, error) {
 	if err != nil {
 		return nil, err
 	}
+	ids, refKeys := splitReference(ids)
+	if len(refKeys) > 0 {
+		// The folder's reference keys open its reference-format mail. Such a
+		// view streams it: the cache answers by the body alone, and would
+		// hand one session's plaintext to a view without the key.
+		o.ReferenceKeys = append(append([]*ecdh.PrivateKey(nil), refKeys...), l.o.ReferenceKeys...)
+		o.Cache = nil
+	}
 	if len(ids) > 0 {
 		// Each open of a body unwraps its file key, which the folder's keys do
 		// only through a cache (docs-internal#398).
@@ -474,6 +482,11 @@ func (l *Layer) Open(body Body, closer io.Closer) (Opened, error) {
 		o = newOpened(ra, size, closer)
 	case Reference:
 		if o, err = l.openReference(body, closer); err != nil {
+			if errors.Is(err, ErrNoKey) {
+				// A reference key of the folder this view could not open
+				// leaves its mail locked, not keyless (§14.13).
+				err = l.lockedOr(err)
+			}
 			return nil, l.countFailure("open", err)
 		}
 	default:

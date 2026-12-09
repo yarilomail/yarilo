@@ -23,6 +23,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
 	"flag"
 	"fmt"
 	"io"
@@ -32,6 +33,8 @@ import (
 	"strings"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/refimport"
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/refstream"
 	indexfile "github.com/yarilomail/yarilo/v2/internal/storage/index/file"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/dboxv2"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/mdbox"
@@ -61,6 +64,9 @@ var (
 	flagOffline   = flag.Bool("offline", false, "resolve per-user paths from flags instead of userdb (--guid-backfill); for a stopped store")
 	flagIndexTmpl = flag.String("index-template", "", "offline stand-in for the userdb INDEX= override, e.g. %h/index (--offline)")
 	flagMailTmpl  = flag.String("mail-template", "", "offline stand-in for the userdb mail_path override, e.g. %h/maildir (--offline)")
+
+	flagRefKeys = flag.Bool("reference-keys", false, "take the reference's folder and user keys into the key files of a store served in place, instead of converting")
+	flagRefDict = flag.String("reference-attribute-dict", defaultAttributeDict, "the reference's attribute dict, file:<path> with %h for the user's home; another driver is refused")
 )
 
 func main() {
@@ -86,6 +92,32 @@ func main() {
 			DryRun:     *flagDry,
 		}); err != nil {
 			slog.Error("guid backfill failed", "err", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	if *flagRefKeys {
+		if *flagLocksConf == "" {
+			fmt.Fprintln(os.Stderr,
+				"usage: yarilo-migrate --reference-keys --config <yarilo.yaml> [--reference-attribute-dict file:%h/dovecot-attributes] [--driver d] [--root path] [--home-template t] [--user u@d] [--dry-run]")
+			os.Exit(1)
+		}
+		if err := runReferenceKeys(refKeysOpts{
+			guidOpts: guidOpts{
+				ConfigPath: *flagLocksConf,
+				Driver:     *flagDriver,
+				Root:       *flagRoot,
+				Template:   *flagHomeTmpl,
+				User:       *flagUser,
+				Offline:    *flagOffline,
+				IndexTmpl:  *flagIndexTmpl,
+				MailTmpl:   *flagMailTmpl,
+				DryRun:     *flagDry,
+			},
+			AttributeDict: *flagRefDict,
+		}); err != nil {
+			slog.Error("reference keys failed", "err", err)
 			os.Exit(1)
 		}
 		return
@@ -151,6 +183,23 @@ func main() {
 		slog.Error("config", "err", err)
 		os.Exit(1)
 	}
+	if _, err := refimport.DictPath(*flagRefDict, "/"); err != nil {
+		slog.Error("reference attribute dict", "err", err)
+		os.Exit(1)
+	}
+	copyLocker, err := guidLocker(cryptCfg)
+	if err != nil {
+		slog.Error("locks client", "err", err)
+		os.Exit(1)
+	}
+	// The METADATA dict and the lock service, as the backend has them: under
+	// keys: folder a folder's key is made before its first save (§14.13).
+	closeDict, err := setupCrypt(cryptCfg, copyLocker)
+	if err != nil {
+		slog.Error("crypt", "err", err)
+		os.Exit(1)
+	}
+	defer closeDict()
 	crypt := mailboxbuild.CryptLayer(cryptCfg.Storage)
 	box, err := pickBackend(*flagDst, crypt)
 	if err != nil {
@@ -176,13 +225,10 @@ func main() {
 		IndexTmpl: *flagIndexTmpl,
 		MailTmpl:  *flagMailTmpl,
 		Crypt:     crypt,
+		RefDict:   *flagRefDict,
+		Skipped:   &skippedUsers{},
 	}
-	if lcfg, lerr := guidConfig(*flagLocksConf); lerr == nil {
-		if opts.Locker, err = guidLocker(lcfg); err != nil {
-			slog.Error("locks client", "err", err)
-			os.Exit(1)
-		}
-	}
+	opts.Locker = copyLocker
 	slog.Info("destination layout", "driver", opts.Driver, "root", resolver.Root,
 		"home_template", resolver.HomeTemplate, "index_path", resolver.DefaultIndexDir,
 		"mail_path", resolver.DefaultMailPath)
@@ -219,7 +265,15 @@ func main() {
 		}
 		return
 	}
-	slog.Info("migration complete", "migrated", migrated, "skipped", skipped, "src", *flagSrc, "dst", *flagDst)
+	slog.Info("migration complete", "migrated", migrated, "skipped", skipped, "src", *flagSrc, "dst", *flagDst,
+		"users_skipped_password_key", opts.Skipped.Password)
+}
+
+// skippedUsers counts the users a copy left where they are.
+type skippedUsers struct {
+	// Password are users whose reference key a password protects: a copy
+	// has no login to open it (§14.13).
+	Password int
 }
 
 // importResolver builds the destination layout from the same config the
@@ -272,6 +326,10 @@ type importOpts struct {
 	// Locker serializes the drop of a user's count summary with the
 	// services' writers; nil without a locks_client config.
 	Locker locks.Locker
+	// RefDict is the reference's attribute dict; Skipped counts the users
+	// the copy leaves where they are.
+	RefDict string
+	Skipped *skippedUsers
 }
 
 // userInfoFor builds the destination account exactly as a session would see it.
@@ -299,6 +357,19 @@ func userInfoFor(resolver *mailbox.Resolver, o importOpts, user string) (*mailbo
 
 func migrateUser(walker sourceWalker, srcRoot string, boxBE mailbox.MailboxBackend, idxBE mailbox.IndexBackend, resolver *mailbox.Resolver, o importOpts, user string) (migrated, skipped int, _ error) {
 	srcHome := userDir(srcRoot, user)
+	ck, err := sourceKeys(o.RefDict, srcHome, o.Crypt)
+	if err != nil {
+		return 0, 0, fmt.Errorf("migrate: reference keys of %s: %w", user, err)
+	}
+	if ck.skip {
+		// The reference protects this user's key with a password; a copy
+		// has no login. The mail stays where it is, and the run counts it.
+		slog.Warn("migrate: user skipped, the reference's key is protected by a password", "user", user)
+		if o.Skipped != nil {
+			o.Skipped.Password++
+		}
+		return 0, 0, nil
+	}
 	info, err := userInfoFor(resolver, o, user)
 	if err != nil {
 		return 0, 0, err
@@ -324,6 +395,11 @@ func migrateUser(walker sourceWalker, srcRoot string, boxBE mailbox.MailboxBacke
 
 	createdFolders := map[string]bool{"INBOX": true}
 	folders := map[string]*mailbox.Folder{}
+	if !*flagDry {
+		if err := ensureFolderKey(o.Crypt, box, user, "INBOX"); err != nil {
+			return 0, 0, fmt.Errorf("folder key %s/INBOX: %w", user, err)
+		}
+	}
 
 	// Folders first, messages after. A folder holding no mail is still the
 	// user's, and creating destination folders lazily under the first message
@@ -341,6 +417,9 @@ func migrateUser(walker sourceWalker, srcRoot string, boxBE mailbox.MailboxBacke
 			if err := box.Create(name); err != nil {
 				return 0, 0, fmt.Errorf("create %s/%s: %w", user, name, err)
 			}
+			if err := ensureFolderKey(o.Crypt, box, user, name); err != nil {
+				return 0, 0, fmt.Errorf("folder key %s/%s: %w", user, name, err)
+			}
 			if _, err := mbox.Folder(name, uint32(os.Getpid())); err != nil {
 				return 0, 0, fmt.Errorf("openfolder %s/%s: %w", user, name, err)
 			}
@@ -354,7 +433,7 @@ func migrateUser(walker sourceWalker, srcRoot string, boxBE mailbox.MailboxBacke
 		// live session would create, since the drivers no longer normalise on
 		// their own (#1113).
 		msg.Folder = mailbox.NormalizeName(msg.Folder, info.SkipNFCNormalize)
-		body, err := plainSource(o.Crypt, msg.Body)
+		body, err := plainSource(o.Crypt, msg.Body, ck.keys)
 		if err != nil {
 			return fmt.Errorf("open %s/%s: %w", user, msg.Folder, err)
 		}
@@ -363,6 +442,11 @@ func migrateUser(walker sourceWalker, srcRoot string, boxBE mailbox.MailboxBacke
 		if !createdFolders[msg.Folder] {
 			if err := box.Create(msg.Folder); err != nil {
 				return fmt.Errorf("create %s/%s: %w", user, msg.Folder, err)
+			}
+			if !*flagDry {
+				if err := ensureFolderKey(o.Crypt, box, user, msg.Folder); err != nil {
+					return fmt.Errorf("folder key %s/%s: %w", user, msg.Folder, err)
+				}
 			}
 			createdFolders[msg.Folder] = true
 		}
@@ -452,10 +536,20 @@ func maildirFlags(filename string) []string {
 }
 
 // plainSource is a source body as plaintext: an encrypted one decrypted with
-// the configured keys, a plaintext one as it is.
-func plainSource(crypt *mailcrypt.Layer, body []byte) ([]byte, error) {
-	if mailcrypt.Classify(body) == mailcrypt.Plain {
+// the configured keys, and a reference-format one also with the user's
+// reference keys opened for the copy; a plaintext one as it is.
+func plainSource(crypt *mailcrypt.Layer, body []byte, refKeys []*ecdh.PrivateKey) ([]byte, error) {
+	switch mailcrypt.Classify(body) {
+	case mailcrypt.Plain:
 		return body, nil
+	case mailcrypt.Reference:
+		if len(refKeys) > 0 {
+			r, err := refstream.NewReader(bytes.NewReader(body), append(append([]*ecdh.PrivateKey(nil), refKeys...), crypt.GlobalReferenceKeys()...)...)
+			if err != nil {
+				return nil, err
+			}
+			return io.ReadAll(r)
+		}
 	}
 	o, err := crypt.Open(bytes.NewReader(body), nil)
 	if err != nil {
