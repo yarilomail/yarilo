@@ -18,7 +18,8 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/refstream"
 )
 
-// The reference's own vectors (MAILCRYPT §14.12), made on the stand by the
+// The reference's own vectors (MAILCRYPT §14.12, the session report in
+// docs-internal), made on the stand by the
 // reference with keys and passwords made for them: per curve a user whose
 // key is under NONE and one under PASSWORD, folder keys wrapped to it in
 // INBOX and Work (two in Work, one no longer active), one message each, and
@@ -181,8 +182,17 @@ func TestTheReferencesVectorsReadInPlace(t *testing.T) {
 						}
 						got, _ := io.ReadAll(o)
 						o.Close()
-						if !bytes.Contains(got, []byte("vector body "+user+" "+name+" ")) {
-							t.Fatalf("%s %s reads %q", name, filepath.Base(f), got)
+						// The message as it was saved: msg/<user>-<folder>-<n>,
+						// n the sdbox file's uid. The reference keeps it with LF
+						// line ends on disk, so CRLF is compared as LF.
+						n := strings.TrimPrefix(filepath.Base(f), "u.")
+						want, err := os.ReadFile(filepath.Join(vectorDir, "msg", user+"-"+name+"-"+n))
+						if err != nil {
+							t.Fatal(err)
+						}
+						want = bytes.ReplaceAll(want, []byte("\r\n"), []byte("\n"))
+						if !bytes.Equal(got, want) {
+							t.Fatalf("%s %s reads %q, saved %q", name, filepath.Base(f), got, want)
 						}
 						read++
 					}

@@ -35,6 +35,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 // Block is one comment block the pass has to read.
@@ -471,7 +472,7 @@ func emDashes(root, allowPath string) ([]string, error) {
 }
 
 func dashLines(name string, src []byte, allowed map[dashAllowance]bool) []string {
-	if !bytes.Contains(src, []byte(emDash)) || pathAllowed(name, allowed) {
+	if !bytes.Contains(src, []byte(emDash)) || pathAllowed(name, allowed) || !isText(src) {
 		return nil
 	}
 	var found []string
@@ -482,6 +483,13 @@ func dashLines(name string, src []byte, allowed map[dashAllowance]bool) []string
 		}
 	}
 	return found
+}
+
+// isText reports whether src reads as text: no NUL byte and valid UTF-8.
+// A binary file, sealed mail among them, holds the dash's bytes by chance,
+// and is not read for it.
+func isText(src []byte) bool {
+	return bytes.IndexByte(src, 0) < 0 && utf8.Valid(src)
 }
 
 func pathAllowed(name string, allowed map[dashAllowance]bool) bool {
