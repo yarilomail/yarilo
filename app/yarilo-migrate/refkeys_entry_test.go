@@ -18,7 +18,6 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/refstream"
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/refstream/refkeytest"
 	"github.com/yarilomail/yarilo/v2/internal/storage/index/file"
-	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/dboxref"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxbase"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxbuild"
 	"github.com/yarilomail/yarilo/v2/internal/userdbinfo"
@@ -224,15 +223,13 @@ func (r *entryRig) maildirStore(user string, orphan bool) {
 	os.WriteFile(filepath.Join(r.home(user), defaultDictFile), []byte(keyDict(r.t, guid, folder, orphan)), 0o600)                //nolint:errcheck
 }
 
-// mdboxIndex is the reference's own mdbox index of INBOX and a dict with a
-// folder key under its GUID.
-func (r *entryRig) mdboxIndex(user string) {
+// mdboxVectors puts the reference's own mdbox store at user's home: INBOX
+// with one message, Work with one and a second Work key with one under it,
+// the dict at the home's root.
+func (r *entryRig) mdboxVectors(user string) {
 	r.t.Helper()
-	leaf := filepath.Join(r.home(user), "mdbox", "mailboxes", "INBOX", "dbox-Mails")
-	os.MkdirAll(leaf, 0o700)                                                          //nolint:errcheck
-	os.WriteFile(filepath.Join(leaf, "dovecot.index"), dboxref.IndexBase(r.t), 0o600) //nolint:errcheck
-	folder, _ := ecdh.P256().GenerateKey(rand.Reader)
-	os.WriteFile(filepath.Join(r.home(user), defaultDictFile), []byte(keyDict(r.t, "f98916129422936a3d5c0000983eaf89", folder, false)), 0o600) //nolint:errcheck
+	vec := filepath.Join("..", "..", "internal", "mailcrypt", "refimport", "testdata", "reference-keys", "mdbox", "m-prime256v1-none")
+	copyDir(r.t, vec, r.home(user))
 }
 
 // --reference-keys through its entry, on a config like the stand's, which
@@ -249,7 +246,7 @@ func TestReferenceKeysTakeEachAccountsOwnDriver(t *testing.T) {
 			})
 			r.sdboxVectors("s@d1.test", "sdbox")
 			r.maildirStore("m@d1.test", false)
-			r.mdboxIndex("x@d1.test")
+			r.mdboxVectors("x@d1.test")
 			for _, u := range []string{"s@d1.test", "m@d1.test", "x@d1.test"} {
 				if err := r.run(u, ""); err != nil {
 					t.Fatalf("%s: %v", u, err)
@@ -269,17 +266,16 @@ func TestReferenceKeysTakeEachAccountsOwnDriver(t *testing.T) {
 			if got := r.read("m@d1.test", "", "INBOX"); len(got) != 1 || len(got[0]) != 16 {
 				t.Fatalf("maildir INBOX reads %q", got)
 			}
-			// mdbox: no reference mdbox store with sealed mail is in testdata;
-			// the folder is found and its key lands in its key file.
-			keyFiles := 0
-			filepath.Walk(r.home("x@d1.test"), func(p string, fi os.FileInfo, err error) error { //nolint:errcheck
-				if err == nil && fi.Name() == "yarilo-crypt-keys" {
-					keyFiles++
+			for folder, n := range map[string]int{"INBOX": 1, "Work": 2} {
+				got := r.read("x@d1.test", "", folder)
+				if len(got) != n {
+					t.Fatalf("mdbox %s: %d messages, want %d", folder, len(got), n)
 				}
-				return nil
-			})
-			if keyFiles != 1 {
-				t.Fatalf("mdbox: %d folder key files, want 1", keyFiles)
+				for _, b := range got {
+					if !strings.Contains(b, "reference body m-prime256v1-none "+folder+" ") {
+						t.Fatalf("mdbox %s reads %q", folder, b)
+					}
+				}
 			}
 		})
 	}

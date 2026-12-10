@@ -20,6 +20,19 @@ The session, its configuration and its output: docs-internal#401.
 - `passwords`: the login password of each curve's users, which is the key
   password of the PASSWORD users.
 
+- `mdbox/m-prime256v1-none`: one user's mdbox store, made by the reference
+  server 2.4.5 on the stand on 2026-12-10 with docs-internal's
+  `tools/reference-store/make-store.sh`, in a pod of its own, the running
+  server not touched; its key and the user key (prime256v1, under NONE)
+  were made in that session. The home as the reference left it: the dict
+  at its root, the mail under `mdbox/` (the map and `storage/m.1`, each
+  folder's index log). INBOX with one message, Work with one, a second
+  Work key and one message under it. Each body is
+  `reference body m-prime256v1-none <folder> <n>`. Read by
+  `app/yarilo-migrate` `TestReferenceKeysTakeEachAccountsOwnDriver`: the
+  keys imported through the migrator's entry, every message read through
+  the mdbox driver.
+
 Read by `internal/mailcrypt/refvectors_test.go`:
 `TestTheReferencesVectorsReadInPlace` reads `home/`, `msg/` and
 `passwords`; `TestTheReferencesSharedCopiesOpen` reads `home/`.
