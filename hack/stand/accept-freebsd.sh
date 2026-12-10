@@ -22,11 +22,20 @@ VERSION="${1:?module version}"
 VERSION="${VERSION#v}"
 SMOKE_SRC="${2:?smoketest binary}"
 OUT="${3:?output directory}"
-PORT="${ACCEPT_PORT:-/usr/ports/mail/yarilo}"
+# The owner's port is only read: the run builds in a copy of it, removed at
+# the end with its work directory and the distfiles it fetched.
+PORT_SRC="${ACCEPT_PORT_SRC:-/usr/ports/mail/yarilo}"
+PORT="${ACCEPT_PORT:-/usr/ports/mail/yarilo-accept}"
+# Space on / the run may keep: its own evidence in the output directory.
+SPACE_LOSS_MAX_MB="${ACCEPT_SPACE_LOSS_MAX_MB:-100}"
 CONF="${ACCEPT_CONF:-/usr/local/etc/yarilo/yarilo.yaml}"
 RCCONF="${ACCEPT_RCCONF:-/etc/rc.conf.d/yarilo}"
 SECRETS="${ACCEPT_SECRETS:-/root/run.secrets}"
 CLIENT="${ACCEPT_CLIENT_USER:-support}"
+# The trees whose file list must be the same after the run as before it,
+# the output directory aside. Files new under the ports tree are the run's
+# and are removed; new files elsewhere fail the space row.
+SCAN_DIRS="${ACCEPT_SCAN_DIRS:-/usr/ports /usr/local /root /tmp /home/$CLIENT}"
 CA="${ACCEPT_CA:-/home/$CLIENT/host-cert.pem}"
 IMAPTEST="${ACCEPT_IMAPTEST:-/home/$CLIENT/imaptest/src/imaptest}"
 MBOX="${ACCEPT_MBOX:-/home/$CLIENT/test.mbox}"
@@ -49,6 +58,46 @@ DISK_MIN_FREE_PCT="${ACCEPT_DISK_MIN_FREE_PCT:-25}"
 # A run never writes over another run's evidence.
 [ -e "$OUT" ] && { echo "accept-freebsd: $OUT exists; pick a new directory" >&2; exit 2; }
 [ "$(id -u)" = 0 ] || { echo "accept-freebsd: run as root" >&2; exit 2; }
+# real_path prints a path with its links, dots and trailing slash resolved;
+# the last part need not exist.
+real_path() {
+  if [ -d "$1" ]; then (cd "$1" && pwd -P); return; fi
+  local d
+  d=$(cd "$(dirname "$1")" 2>/dev/null && pwd -P) || return 1
+  printf '%s/%s\n' "${d%/}" "$(basename "$1")"
+}
+# copy_refused prints why $1 may not be the run's copy of the port $2, or
+# nothing: the copy is removed with rm -rf, so it is never the port, inside
+# it or around it, and never a directory the run did not make, which carries
+# the run's mark file.
+copy_refused() {
+  local c p
+  if ! c=$(real_path "$1"); then
+    echo "its parent directory does not exist"
+    return 0
+  fi
+  if ! p=$(real_path "$2"); then
+    echo "the port $2 does not exist"
+    return 0
+  fi
+  case "$c/" in "$p"/*) echo "it is the port or inside it"; return 0 ;; esac
+  case "$p/" in "$c"/*) echo "the port is inside it"; return 0 ;; esac
+  if [ -L "${1%/}" ] || { [ -e "$1" ] && [ ! -f "$1/.accept-freebsd-copy" ]; }; then
+    echo "it exists and the run did not make it"
+  fi
+}
+# outside_port prints the paths read on stdin that are not under the port $1.
+outside_port() {
+  local p f d
+  p=$(real_path "$1")
+  while IFS= read -r f; do
+    d=$(real_path "$(dirname "$f")" 2>/dev/null) || d=$(dirname "$f")
+    case "$d/" in "$p"/*) continue ;; esac
+    printf '%s\n' "$f"
+  done
+}
+why=$(copy_refused "$PORT" "$PORT_SRC")
+[ -z "$why" ] || { echo "accept-freebsd: refusing the port copy $PORT: $why" >&2; exit 2; }
 mkdir -p "$OUT/logs"
 : > "$OUT/verdict.txt"
 FAILS=0
@@ -202,7 +251,94 @@ restore() {
   install -m "$rc_mode" -o "$rc_owner" -g "$rc_group" "$OUT/rc.conf.start" "$RCCONF"
   service yarilo restart > /dev/null 2>&1 || true
 }
-trap restore EXIT
+# The copy builds as the owner's port does: the same PKGORIGIN, so the same
+# distfile and module-cache directories, whatever the copy's own path.
+MAKE_ARGS="BATCH=yes PKGORIGIN=$(cd "$PORT_SRC" && make -V PKGORIGIN)"
+# list_sizes prints "size<TAB>path" for every file and link under the given
+# directories but the output directory, sorted by path. The size comes first,
+# so a path with a blank or a tab still parses; a link counts its own size,
+# not its target's; a file gone between find and stat leaves no line.
+list_sizes() {
+  { find "$@" -xdev \( -type f -o -type l \) -exec stat -f '%z%t%N' {} + 2> /dev/null || true; } |
+    awk -v o="$OUT/" '{ t = index($0, "\t"); if (t < 2) next; if (index(substr($0, t + 1), o) == 1) next; print }' |
+    LC_ALL=C sort -t "$(printf '\t')" -k2
+}
+# shellcheck disable=SC2086
+file_list() { list_sizes $SCAN_DIRS; }
+# list_paths prints a list's paths alone, sorted for comm.
+list_paths() { cut -f2- "$1" | LC_ALL=C sort; }
+# new_paths prints the paths of the second list that the first has not.
+new_paths() { LC_ALL=C comm -13 <(list_paths "$1") <(list_paths "$2"); }
+# size_sum prints the bytes a list adds up to.
+size_sum() { awk -F'\t' '{ s += $1 } END { printf "%.0f\n", s }' "$1"; }
+# growth_bytes prints what the files grew by from the first list to the
+# second; below zero when the run removed more than it left.
+growth_bytes() { echo $(($(size_sum "$2") - $(size_sum "$1"))); }
+# space_kept says ok for a growth up to the threshold in MB; a run may remove
+# files, so a growth below zero is ok too.
+space_kept() { if [ "$1" -le $(($2 * 1048576)) ]; then echo ok; else echo fail; fi; }
+file_list > "$OUT/files.before"
+# The package installed before the run, kept as a file and put back from it
+# at the end, with no rebuild.
+PKG_BEFORE=$(pkg info -x '^yarilo-[0-9]' 2>/dev/null | head -1)
+PKG_FILE=""
+if [ -n "$PKG_BEFORE" ]; then
+  mkdir -p "$OUT/pkg"
+  pkg create -o "$OUT/pkg" "$PKG_BEFORE" > "$OUT/logs/pkg-create.log" 2>&1 || true
+  PKG_FILE=$(ls "$OUT/pkg/$PKG_BEFORE".* 2>/dev/null | head -1)
+  [ -n "$PKG_FILE" ] || { echo "accept-freebsd: could not keep $PKG_BEFORE as a file (logs/pkg-create.log)" >&2; exit 2; }
+fi
+PKG_RESTORED=1
+# put_back reinstalls the package of before the run from its file.
+put_back() {
+  [ -n "$PKG_FILE" ] || return 0
+  local got
+  got=$(pkg info -x '^yarilo-[0-9]' 2>/dev/null | head -1)
+  if [ "$got" != "$PKG_BEFORE" ]; then
+    { [ -z "$got" ] || pkg delete -y "$got"; } > "$OUT/logs/pkg-restore.log" 2>&1 || true
+    pkg add "$PKG_FILE" >> "$OUT/logs/pkg-restore.log" 2>&1 || true
+    service yarilo restart > /dev/null 2>&1 || true
+  fi
+  got=$(pkg info -x '^yarilo-[0-9]' 2>/dev/null | head -1)
+  if [ "$got" = "$PKG_BEFORE" ]; then
+    # Kept only while it may still be needed, on every way out.
+    rm -f "$PKG_FILE"
+  else
+    PKG_RESTORED=0
+  fi
+}
+# cleanup removes what the run added: the port copy, and every file under
+# the ports tree that was not in the list before the run, outside the
+# owner's port, which is only read. Nothing is removed when the package could
+# not be put back.
+cleanup() {
+  [ "$PKG_RESTORED" = 1 ] || return 0
+  if [ -f "$PORT/.accept-freebsd-copy" ]; then rm -rf "$PORT"; fi
+  file_list > "$OUT/files.after-run"
+  new_paths "$OUT/files.before" "$OUT/files.after-run" | grep '^/usr/ports/' | outside_port "$PORT_SRC" | while IFS= read -r f; do
+    chmod u+w "$(dirname "$f")" 2>/dev/null || true
+    rm -f "$f"
+  done
+  find /usr/ports/distfiles -mindepth 1 -type d -empty -delete 2>/dev/null || true
+}
+trap 'restore; put_back; cleanup' EXIT
+
+echo "== disk"
+# A precondition: a run on a fuller disk is not judged (#2715).
+# Every file system the mail, the state and the logs live on, and / (the
+# figures in #2715 are df /), each once.
+free=$(df -kP / /var/mail/vhosts /var/db/yarilo /var/log/yarilo 2>/dev/null | awk 'NR > 1 && !seen[$6]++ {
+  printf "%s%s %d%%", sep, $6, 100 - $5; sep = ", "
+  if (100 - $5 < min || min == "") min = 100 - $5
+} END {print "|" min}')
+if [ -n "${free#*|}" ] && [ "${free#*|}" -ge "$DISK_MIN_FREE_PCT" ]; then
+  verdict "free space at least ${DISK_MIN_FREE_PCT} %" ok "${free%|*} free"
+else
+  verdict "free space at least ${DISK_MIN_FREE_PCT} %" fail "${free%|*} free"
+  echo "accept-freebsd: version=$VERSION fails=$FAILS skips=$SKIPS"
+  exit 1
+fi
+
 
 echo "== clock"
 # chronyd when it runs (the host steps a paused VM's clock with it), else ntpd.
@@ -219,30 +355,63 @@ else
   verdict "clock in sync" fail "$src offset '${off:-none}' ms, date $(date -u +%FT%TZ)"
 fi
 
-echo "== disk"
-# Every file system the mail, the state and the logs live on, and / (the
-# figures in #2715 are df /), each once.
-free=$(df -kP / /var/mail/vhosts /var/db/yarilo /var/log/yarilo 2>/dev/null | awk 'NR > 1 && !seen[$6]++ {
-  printf "%s%s %d%%", sep, $6, 100 - $5; sep = ", "
-  if (100 - $5 < min || min == "") min = 100 - $5
-} END {print "|" min}')
-if [ -n "${free#*|}" ] && [ "${free#*|}" -ge "$DISK_MIN_FREE_PCT" ]; then
-  verdict "free space at least ${DISK_MIN_FREE_PCT} %" ok "${free%|*} free"
+echo "== certificate"
+# The server's self-signed certificate, and the client's copy of it: a lapsed
+# one fails every TLS row of the suite, so it is renewed here, before them.
+# The key stays the one on file and is never printed.
+CERT_DAYS_MIN="${ACCEPT_CERT_DAYS_MIN:-1}"
+cert=$(awk '$1 == "ssl_server_cert_file:" {print $2; exit}' "$CONF")
+key=$(awk '$1 == "ssl_server_key_file:" {print $2; exit}' "$CONF")
+if [ -z "$cert" ] || [ -z "$key" ] || [ ! -s "$cert" ] || [ ! -s "$key" ]; then
+  verdict "server certificate valid" fail "no ssl_server_cert_file or ssl_server_key_file in $CONF, or the file is missing"
+  echo "accept-freebsd: version=$VERSION fails=$FAILS skips=$SKIPS"
+  exit 1
+fi
+if openssl x509 -in "$cert" -noout -checkend $((CERT_DAYS_MIN * 86400)) > /dev/null 2>&1; then
+  verdict "server certificate valid" ok "until $(openssl x509 -in "$cert" -noout -enddate | cut -d= -f2)"
 else
-  verdict "free space at least ${DISK_MIN_FREE_PCT} %" fail "${free%|*} free"
+  was=$(openssl x509 -in "$cert" -noout -enddate 2>/dev/null | cut -d= -f2)
+  subj=$(openssl x509 -in "$cert" -noout -subject -nameopt RFC2253 2>/dev/null | sed 's/^subject=//')
+  san=$(openssl x509 -in "$cert" -noout -ext subjectAltName 2>/dev/null | sed -n 2p | tr -d ' ' | sed 's/IPAddress:/IP:/g')
+  new="$OUT/cert.new.pem"
+  if [ -n "$subj" ] && [ -n "$san" ] &&
+    openssl req -new -x509 -key "$key" -days 365 -subj "/${subj//,//}" -addext "subjectAltName=$san" -out "$new" > "$OUT/logs/cert-renew.log" 2>&1 &&
+    openssl x509 -in "$new" -noout -checkend 86400 > /dev/null 2>&1; then
+    set -- $(stat -f '%Su %Sg %Lp' "$cert")
+    install -m "$3" -o "$1" -g "$2" "$new" "$cert"
+    install -m 0644 -o "$CLIENT" -g "$(id -gn "$CLIENT")" "$new" "$CA"
+    service yarilo restart > /dev/null 2>&1 || true
+    verdict "server certificate valid" ok "renewed: was until $was, now until $(openssl x509 -in "$cert" -noout -enddate | cut -d= -f2) ($subj, $san), server and $CA; yarilo restarted"
+  else
+    verdict "server certificate valid" fail "until ${was:-unreadable}, and a new one could not be made (logs/cert-renew.log)"
+    echo "accept-freebsd: version=$VERSION fails=$FAILS skips=$SKIPS"
+    exit 1
+  fi
 fi
 
 echo "== port"
+rm -rf "$PORT"
+cp -Rp "$PORT_SRC" "$PORT"
+: > "$PORT/.accept-freebsd-copy"
+rm -rf "$PORT/work"
+cp "$PORT/Makefile" "$OUT/Makefile.before"
+sed -i '' "s/^DISTVERSION=.*/DISTVERSION=	$VERSION/" "$PORT/Makefile"
 if [ "${ACCEPT_SKIP_BUILD:-0}" != 1 ]; then
-  dist="/usr/ports/distfiles/go/mail_yarilo/yarilo-v$VERSION"
-  cp "$PORT/Makefile" "$OUT/Makefile.before"
+  dist="/usr/ports/distfiles/$(cd "$PORT" && make $MAKE_ARGS -V DIST_SUBDIR)"
   mkdir -p "$dist"
+  # A failed download ends the run with one row naming it; the exit trap
+  # still puts the package and the config back.
   for ext in mod zip; do
-    [ -s "$dist/v$VERSION.$ext" ] || fetch -q -o "$dist/v$VERSION.$ext" "https://proxy.golang.org/github.com/yarilomail/yarilo/v2/@v/v$VERSION.$ext"
+    [ -s "$dist/v$VERSION.$ext" ] && continue
+    if ! fetch -q -o "$dist/v$VERSION.$ext" "https://proxy.golang.org/github.com/yarilomail/yarilo/v2/@v/v$VERSION.$ext" > "$OUT/logs/port-fetch.log" 2>&1; then
+      rm -f "$dist/v$VERSION.$ext"
+      verdict "port builds" fail "v$VERSION.$ext not fetched: $(tr '\n' ' ' < "$OUT/logs/port-fetch.log" | cut -c1-200)"
+      echo "accept-freebsd: version=$VERSION fails=$FAILS skips=$SKIPS"
+      exit 1
+    fi
   done
-  sed -i '' "s/^DISTVERSION=.*/DISTVERSION=	$VERSION/" "$PORT/Makefile"
   rc=0
-  (cd "$PORT" && make BATCH=yes clean makesum build stage check-plist stage-qa) > "$OUT/logs/port-build.log" 2>&1 || rc=$?
+  (cd "$PORT" && make $MAKE_ARGS clean makesum build stage check-plist stage-qa) > "$OUT/logs/port-build.log" 2>&1 || rc=$?
   [ "$rc" = 0 ] && verdict "port builds" ok "make build stage check-plist stage-qa" || verdict "port builds" fail "rc=$rc (logs/port-build.log)"
   grep -q 'No pkg-plist issues found' "$OUT/logs/port-build.log" && verdict "check-plist clean" ok "no pkg-plist issues" ||
     verdict "check-plist clean" fail "logs/port-build.log"
@@ -250,12 +419,12 @@ if [ "${ACCEPT_SKIP_BUILD:-0}" != 1 ]; then
   [ -z "$notes" ] && verdict "stage-qa notes" ok "only the libxapian LIB_DEPENDS note" ||
     verdict "stage-qa notes" fail "$(echo "$notes" | tr '\n' ' ' | cut -c1-300)"
   rc=0
-  (cd "$PORT" && make BATCH=yes deinstall install) > "$OUT/logs/port-install.log" 2>&1 || rc=$?
+  (cd "$PORT" && make $MAKE_ARGS deinstall install) > "$OUT/logs/port-install.log" 2>&1 || rc=$?
   [ "$rc" = 0 ] && verdict "port installs" ok "deinstall install" || verdict "port installs" fail "rc=$rc (logs/port-install.log)"
 fi
 # The port names the package: it splits a version at letter/digit borders.
-port_ver=$(cd "$PORT" && make -V DISTVERSION)
-want_pkg=$(cd "$PORT" && make -V PKGNAME)
+port_ver=$(cd "$PORT" && make $MAKE_ARGS -V DISTVERSION)
+want_pkg=$(cd "$PORT" && make $MAKE_ARGS -V PKGNAME)
 got_pkg=$(pkg info -x '^yarilo-[0-9]' 2>/dev/null | head -1)
 [ "$port_ver" = "$VERSION" ] && [ "$got_pkg" = "$want_pkg" ] && verdict "installed version" ok "$got_pkg" ||
   verdict "installed version" fail "port DISTVERSION '$port_ver' (want '$VERSION'), installed '$got_pkg', port names '$want_pkg'"
@@ -549,6 +718,29 @@ cmp -s "$OUT/imap-start.nofts" "$OUT/imap-start.nofts-end" && verdict "no restar
 echo "== restore"
 trap - EXIT
 restore
+put_back
+# The supervisor brings its components up after the restart; counted once
+# they had the time, as for the config row below.
+sleep 6
+if [ "$PKG_RESTORED" = 1 ]; then
+  verdict "package of before put back" ok "${PKG_BEFORE:-none} from ${PKG_FILE:-no file}, $(running) running"
+else
+  verdict "package of before put back" fail "$PKG_FILE not reinstalled (logs/pkg-restore.log), the file is kept there; nothing removed"
+fi
+cleanup
+file_list > "$OUT/files.after"
+new_paths "$OUT/files.before" "$OUT/files.after" > "$OUT/files.new"
+new=$(wc -l < "$OUT/files.new" | tr -d ' ')
+# What the run left is what the files under SCAN_DIRS grew by, by their
+# sizes; the report directory is not in the lists, and the free space on /
+# is not read: other files there change for reasons of their own.
+grew=$(growth_bytes "$OUT/files.before" "$OUT/files.after")
+figures="files under $SCAN_DIRS: $(($(size_sum "$OUT/files.before") / 1048576)) MB before, $(($(size_sum "$OUT/files.after") / 1048576)) MB after, grew $((grew / 1048576)) MB"
+if [ "$PKG_RESTORED" = 1 ] && [ "$(space_kept "$grew" "$SPACE_LOSS_MAX_MB")" = ok ] && [ "$new" = 0 ]; then
+  verdict "space on / kept" ok "$figures; no file under $SCAN_DIRS that was not there before"
+else
+  verdict "space on / kept" fail "$figures; $new new files (files.new): $(head -3 "$OUT/files.new" | tr '\n' ' ')"
+fi
 sleep 6
 n=$(running)
 cmp -s "$OUT/yarilo.yaml.start" "$CONF" && [ "$n" = "$((PROCS - 1))" ] && verdict "run config restored" ok "$n running" ||
