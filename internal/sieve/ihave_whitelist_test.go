@@ -29,7 +29,7 @@ func TestIhaveAtDeliveryHoldsToSieveExtensions(t *testing.T) {
 		if err := store.SetActive(ctx, "u1", home, "t"); err != nil {
 			t.Fatal(err)
 		}
-		r, err := e.Filter(ctx, baseOpts("u1", home))
+		r, err := e.filterSend(ctx, baseOpts("u1", home))
 		if err != nil {
 			t.Fatal(err)
 		}

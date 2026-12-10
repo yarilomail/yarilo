@@ -74,7 +74,7 @@ func TestFromEnvelopeRecipientIsTheOnlyWayOut(t *testing.T) {
 				IdentityAliases: []string{"sales@example.com"},
 				MsgRaw:          []byte("From: bob@ext.test\r\nTo: " + to + "\r\nSubject: hi\r\n\r\nHello.\r\n"),
 			}
-			if _, err := e.Filter(ctx, opts); err != nil {
+			if _, err := e.filterSend(ctx, opts); err != nil {
 				t.Fatal(err)
 			}
 			if len(msgs) != 1 {

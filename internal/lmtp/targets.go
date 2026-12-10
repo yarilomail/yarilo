@@ -2,6 +2,7 @@ package lmtp
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -127,5 +128,33 @@ func keepFlags(deliveries []sieve.Delivery, folder string) []string {
 			return d.Flags
 		}
 	}
+	return nil
+}
+
+// dispatchSieve runs the script's outward actions once its saves are written:
+// the redirects and pipes, then, with the delivery accepted, the vacation
+// replies, notifications and reports. A redirect or pipe without :copy that
+// did not go out brings the message to the default folder when the script
+// stored it nowhere; when that is refused and nothing went out, the delivery
+// is refused and nothing is sent.
+func (s *session) dispatchSieve(ctx context.Context, ops *mailops.Ops, rcptMbox mailbox.Box, fopts sieve.FilterOptions,
+	r *sieve.FilterResult, rcpt, folder string, msg []byte, username string, storedNowhere bool) error {
+	taken := s.opts.SieveEngine.SendTaken(ctx, fopts, r)
+	if taken.KeepBack && storedNowhere {
+		slog.Info("lmtp: a redirect of the sieve script did not go out, delivering to the default mailbox", "rcpt", rcpt)
+		keep := []target{{d: sieve.Delivery{Folder: folder}, mbox: rcptMbox,
+			rel: s.defaultMailbox(rcptMbox, folder, ""), close: func() {}}}
+		if err := s.saveAll(ops, rcptMbox, keep, msg, username); err != nil {
+			if !taken.Sent {
+				return err
+			}
+			// The message went out elsewhere: the delivery stands.
+			slog.Warn("lmtp: the default mailbox refused the kept copy; the message went out elsewhere",
+				"rcpt", rcpt, "err", err)
+		}
+	} else if storedNowhere && !taken.Sent && !taken.KeepBack {
+		slog.Info("lmtp: sieve discard", "rcpt", rcpt)
+	}
+	s.opts.SieveEngine.SendNotices(ctx, fopts, r)
 	return nil
 }

@@ -74,20 +74,9 @@ type Quota struct {
 	planned    quota.Usage
 	plannedLim quota.Limits
 	plannedSet bool
-	// counted is the delivery's usage, counted once: by the check before the
-	// filter, and used again by the check of each save.
+	// counted is the delivery's usage, counted once at its first check and
+	// used again by the check of each later save.
 	counted *quota.Usage
-}
-
-// PrecheckDelivery checks a delivery to folder before its filter runs, so a
-// filter does not act on a message the quota refuses. It counts the usage the
-// saves are then checked with, and fires no warning.
-func (q *Quota) PrecheckDelivery(folder string, bytes int64) error {
-	if !q.delivery {
-		return q.CheckSave(folder, bytes)
-	}
-	_, _, err := q.checkPlan(folder, bytes)
-	return err
 }
 
 // CheckPlanned is CheckSave for one save of a delivery that may save the same

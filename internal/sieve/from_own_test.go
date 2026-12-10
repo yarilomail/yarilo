@@ -72,7 +72,7 @@ func TestTheReplyFromIsAlwaysTheUsersOwn(t *testing.T) {
 			for _, l := range labels {
 				before[l] = testutil.ToFloat64(metricFromRefused.WithLabelValues(l))
 			}
-			if _, err := e.Filter(ctx, opts); err != nil {
+			if _, err := e.filterSend(ctx, opts); err != nil {
 				t.Fatal(err)
 			}
 			if !strings.Contains(msg, tc.want) {
