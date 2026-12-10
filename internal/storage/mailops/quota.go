@@ -66,6 +66,80 @@ type Quota struct {
 	// rowTried are the folders whose rows this session has had written once:
 	// one whose row cannot be written (sizeless) is not tried at every command.
 	rowTried map[string]bool
+	// pending is what this delivery has already checked and not yet written:
+	// a later target of the same message is checked with it counted.
+	pending quota.Usage
+	// planned is the delivery's usage before its first planned save and the
+	// limits it was checked against, for the warnings once the saves are written.
+	planned    quota.Usage
+	plannedLim quota.Limits
+	plannedSet bool
+	// counted is the delivery's usage, counted once: by the check before the
+	// filter, and used again by the check of each save.
+	counted *quota.Usage
+}
+
+// PrecheckDelivery checks a delivery to folder before its filter runs, so a
+// filter does not act on a message the quota refuses. It counts the usage the
+// saves are then checked with, and fires no warning.
+func (q *Quota) PrecheckDelivery(folder string, bytes int64) error {
+	if !q.delivery {
+		return q.CheckSave(folder, bytes)
+	}
+	_, _, err := q.checkPlan(folder, bytes)
+	return err
+}
+
+// CheckPlanned is CheckSave for one save of a delivery that may save the same
+// message to several folders: the saves already planned are counted, and the
+// warnings wait for CommitPlanned.
+func (q *Quota) CheckPlanned(folder string, bytes int64) error {
+	if !q.delivery {
+		return q.CheckSave(folder, bytes)
+	}
+	u, lim, err := q.checkPlan(folder, bytes)
+	if err != nil || u == nil {
+		return err
+	}
+	if !q.plannedSet {
+		q.planned, q.plannedLim, q.plannedSet = *u, lim, true
+	}
+	q.pending.StorageBytes += bytes
+	q.pending.Messages++
+	return nil
+}
+
+// checkPlan is one delivery check against folder, with the planned saves
+// counted; it returns the usage before them, or nil when no limit applies.
+func (q *Quota) checkPlan(folder string, bytes int64) (*quota.Usage, quota.Limits, error) {
+	if !q.cfg.Engine || q.user == nil {
+		return nil, quota.Limits{}, nil
+	}
+	if ms := q.cfg.MailSize; ms > 0 && bytes > ms {
+		return nil, quota.Limits{}, &RefusedError{Reason: RefusedMailSize, Size: bytes, Max: ms}
+	}
+	if mmc := q.cfg.Policy.MailboxMessageCount; mmc > 0 {
+		if cur, ok := q.folderMessageCount(folder); ok && cur+1 > mmc {
+			return nil, quota.Limits{}, &RefusedError{Reason: RefusedMessageCount}
+		}
+	}
+	return q.deliveryUsage(folder, bytes)
+}
+
+// CommitPlanned runs the warnings and the mirror once for the planned saves,
+// now written, and forgets them.
+func (q *Quota) CommitPlanned() {
+	if q.plannedSet {
+		after := quota.Usage{StorageBytes: q.planned.StorageBytes + q.pending.StorageBytes,
+			Messages: q.planned.Messages + q.pending.Messages}
+		q.fireDelivery(q.plannedLim, q.planned, after)
+	}
+	q.ClearPending()
+}
+
+// ClearPending forgets the planned saves: given up.
+func (q *Quota) ClearPending() {
+	q.pending, q.planned, q.plannedLim, q.plannedSet = quota.Usage{}, quota.Usage{}, quota.Limits{}, false
 }
 
 func newQuota(cfg QuotaConfig, box mailbox.Box, user *mailbox.UserInfo, delivery bool) *Quota {
@@ -205,28 +279,48 @@ func (q *Quota) CheckUpload(bytes int64) error {
 // checkDelivery is the delivery limit: storage grace applies, and the
 // warnings and the mirror take the accepted size here.
 func (q *Quota) checkDelivery(folder string, bytes int64) error {
+	u, lim, err := q.deliveryUsage(folder, bytes)
+	if err != nil || u == nil {
+		return err
+	}
+	q.fireDelivery(lim, *u, quota.Usage{StorageBytes: u.StorageBytes + bytes, Messages: u.Messages + 1})
+	return nil
+}
+
+// deliveryUsage checks one delivery save against folder's limits, with the
+// saves already planned counted; it returns the usage before them and the
+// account's limits, or nil when no limit applies.
+func (q *Quota) deliveryUsage(folder string, bytes int64) (*quota.Usage, quota.Limits, error) {
 	if len(q.user.QuotaRules) == 0 {
-		return nil
+		return nil, quota.Limits{}, nil
 	}
 	lim := q.Limits()
 	effLim, ignore := lim.EffectiveLimits(folder)
 	effLim = q.cfg.Policy.Scale(effLim)
 	if ignore || effLim.Unlimited() {
-		return nil
+		return nil, quota.Limits{}, nil
 	}
-	names := mailbox.SelectableNames(q.deliveryFolders())
-	u := q.countFilled(names, lim)
-	if quota.IsOverWithGrace(u, effLim, bytes, 1, q.cfg.Policy.StorageGrace) {
-		return &RefusedError{Reason: RefusedOverQuota}
+	if q.counted == nil {
+		u := q.countFilled(mailbox.SelectableNames(q.deliveryFolders()), lim)
+		q.counted = &u
 	}
-	if len(q.cfg.Policy.Warnings) > 0 || q.cfg.Clone != nil {
-		after := quota.Usage{StorageBytes: u.StorageBytes + bytes, Messages: u.Messages + 1}
-		if len(q.cfg.Policy.Warnings) > 0 {
-			q.cfg.Warner.Fire(q.user.Username, q.user.Home, q.cfg.Policy.Warnings, q.cfg.Policy.Scale(lim), u, after)
-		}
+	u := *q.counted
+	with := quota.Usage{StorageBytes: u.StorageBytes + q.pending.StorageBytes, Messages: u.Messages + q.pending.Messages}
+	if quota.IsOverWithGrace(with, effLim, bytes, 1, q.cfg.Policy.StorageGrace) {
+		return nil, quota.Limits{}, &RefusedError{Reason: RefusedOverQuota}
+	}
+	return &u, lim, nil
+}
+
+// fireDelivery runs the warnings and the mirror for a delivery that took the
+// usage from before to after.
+func (q *Quota) fireDelivery(lim quota.Limits, before, after quota.Usage) {
+	if len(q.cfg.Policy.Warnings) > 0 {
+		q.cfg.Warner.Fire(q.user.Username, q.user.Home, q.cfg.Policy.Warnings, q.cfg.Policy.Scale(lim), before, after)
+	}
+	if q.cfg.Clone != nil {
 		q.cfg.Clone.Mirror(q.user.Username, after)
 	}
-	return nil
 }
 
 // rows is the account's summary less the folders this session changed and

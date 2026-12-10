@@ -2,7 +2,6 @@
 package lmtp
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -283,13 +282,9 @@ func (s *session) mailopsConfig() mailops.Config {
 	}
 }
 
-// quotaCheck answers a delivery the quota refuses; the size refusal is
-// permanent and keeps its own text.
-func (s *session) quotaCheck(ops *mailops.Ops, folder string, size int64) *goSmtp.SMTPError {
-	var refused *mailops.RefusedError
-	if !errors.As(ops.Quota.CheckSave(folder, size), &refused) {
-		return nil
-	}
+// quotaRefusal is the answer to a delivery the quota refused; the size
+// refusal is permanent and keeps its own text.
+func (s *session) quotaRefusal(refused *mailops.RefusedError) *goSmtp.SMTPError {
 	switch refused.Reason {
 	case mailops.RefusedMailSize:
 		return &goSmtp.SMTPError{Code: 552, EnhancedCode: goSmtp.EnhancedCode{5, 2, 3}, Message: refused.Error()}
@@ -742,17 +737,22 @@ func (s *session) deliverRcpt(rcpt string, data []byte, status goSmtp.StatusColl
 	rcptMbox := mailboxbase.Open(rcptBox, rcptIdx, mailboxbase.SaveOnly(), mailboxbase.WithAuto(s.personalAuto(userInfo)))
 	rcptBox.Init() //nolint:errcheck // idempotent; provisioned in rcptLocal
 
+	// Checked before the filter, so a script does not send its messages for a
+	// delivery the quota refuses; the saves are checked with the usage counted
+	// here.
 	ops := mailops.NewDelivery(s.mailopsConfig(), rcptMbox, userInfo)
-	if err := s.quotaCheck(ops, folder, int64(len(msg))); err != nil {
-		slog.Warn("lmtp: delivery rejected by quota", "rcpt", rcpt, "user", username, "folder", folder, "err", err.Message)
+	var refused *mailops.RefusedError
+	if errors.As(ops.Quota.PrecheckDelivery(folder, int64(len(msg))), &refused) {
+		slog.Warn("lmtp: delivery rejected by quota", "rcpt", rcpt, "user", username, "folder", folder, "err", refused.Error())
 		rcptBox.Close() //nolint:errcheck
 		rcptIdx.Close() //nolint:errcheck
-		setStatus(status, rcpt, deliveryStart, err)
+		setStatus(status, rcpt, deliveryStart, s.quotaRefusal(refused))
 		return
 	}
 
 	deliveries := []sieve.Delivery{{Folder: folder}}
 	deliverMsg := msg
+	scripted := false // the deliveries come from a script, not the default
 	if s.opts.SieveEngine != nil {
 		fopts := sieve.FilterOptions{
 			Username: username,
@@ -804,43 +804,30 @@ func (s *session) deliverRcpt(rcpt string, data []byte, status goSmtp.StatusColl
 			return
 		} else {
 			deliveries = result.Deliveries
+			scripted = true
 		}
 		if result != nil && result.Message != nil {
 			deliverMsg = result.Message
 		}
 	}
 
-	var deliverErr error
-	for _, d := range deliveries {
-		// Route each delivery through the recipient's namespaces so a
-		// namespace-prefixed target (e.g. Sieve fileinto "Public/News")
-		// lands in that namespace's storage, not the recipient's own store.
-		_, tMbox, rel, closeTarget := s.deliveryTarget(userInfo, rcptBox, rcptMbox, d.Folder, true)
-		if d.Create {
-			if err := ops.CreateFolder(tMbox, rel, d.Folder); err != nil {
-				slog.Warn("lmtp: create folder", "folder", d.Folder, "err", err)
-			}
-		} else if rel != "INBOX" {
-			// The Box makes a configured mailbox here; any other missing
-			// folder is the two lda_mailbox knobs' to make, or INBOX's.
-			if exists, _ := tMbox.FolderExists(rel); !exists {
-				if s.opts.Config.LDAMailboxAutocreate {
-					s.ldaCreate(userInfo, tMbox, d.Folder, rel)
-				} else {
-					fallback := s.defaultMailbox(rcptMbox, folder, d.Folder)
-					slog.Info("lmtp: target folder does not exist, delivering to the default mailbox",
-						"rcpt", rcpt, "folder", d.Folder, "default", fallback)
-					closeTarget()
-					tMbox, rel, closeTarget = rcptMbox, fallback, func() {}
-				}
-			}
-		}
-		_, _, _, err := deliverOne(ops, tMbox, rel, bytes.NewReader(deliverMsg), int64(len(deliverMsg)), username, s.from, d.Flags)
-		closeTarget()
-		if err != nil {
-			deliverErr = err
-			break
-		}
+	targets := s.resolveTargets(ops, userInfo, rcptBox, rcptMbox, rcpt, folder, deliveries)
+	deliverErr := s.saveAll(ops, rcptMbox, targets, deliverMsg, username)
+	if deliverErr != nil && scripted {
+		// Nothing the script saved stays; the message goes where it would have
+		// gone with no script, checked against that folder's quota.
+		slog.Warn("lmtp: a save of the sieve script failed, delivering to the default mailbox",
+			"rcpt", rcpt, "err", deliverErr)
+		keep := []target{{d: sieve.Delivery{Folder: folder, Flags: keepFlags(deliveries, folder)},
+			mbox: rcptMbox, rel: s.defaultMailbox(rcptMbox, folder, ""), close: func() {}}}
+		deliverErr = s.saveAll(ops, rcptMbox, keep, deliverMsg, username)
+	}
+	if errors.As(deliverErr, &refused) {
+		rcptBox.Close() //nolint:errcheck
+		rcptIdx.Close() //nolint:errcheck
+		slog.Warn("lmtp: delivery rejected by quota", "rcpt", rcpt, "user", username, "err", refused.Error())
+		setStatus(status, rcpt, deliveryStart, s.quotaRefusal(refused))
+		return
 	}
 	rcptBox.Close() //nolint:errcheck
 	rcptIdx.Close() //nolint:errcheck

@@ -61,7 +61,7 @@ func UsageDelta(m *mailbox.MessageMeta) uint32 {
 }
 
 // Save stores and records one message in folder of box, which may be another
-// namespace's, then runs the hooks; a delivery's quota ran before its filter.
+// namespace's, then runs the hooks; a delivery's quota ran before its writes.
 func (o *Ops) Save(box mailbox.Box, folder string, f *mailbox.Folder, req SaveRequest) (Saved, error) {
 	if !o.Quota.delivery && !req.QuotaChecked {
 		qf := req.QuotaFolder
