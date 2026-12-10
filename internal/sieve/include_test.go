@@ -62,7 +62,7 @@ func TestIncludeAtDelivery(t *testing.T) {
 			if err := store.SetActive(ctx, "u1", home, "main"); err != nil {
 				t.Fatal(err)
 			}
-			res, err := e.Filter(ctx, baseOpts("u1", home))
+			res, err := e.filterSend(ctx, baseOpts("u1", home))
 			if c.err != "" {
 				if err == nil || !strings.Contains(err.Error(), c.err) {
 					t.Fatalf("err = %v, want one naming %s", err, c.err)
@@ -155,7 +155,7 @@ func TestIncludeGlobal(t *testing.T) {
 			if err := store.SetActive(ctx, "u1", home, "main"); err != nil {
 				t.Fatal(err)
 			}
-			res, err := e.Filter(ctx, baseOpts("u1", home))
+			res, err := e.filterSend(ctx, baseOpts("u1", home))
 			if c.err != "" {
 				if err == nil || !strings.Contains(err.Error(), c.err) {
 					t.Fatalf("err = %v, want one naming %s", err, c.err)

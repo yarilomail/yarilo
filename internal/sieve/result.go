@@ -62,6 +62,8 @@ type FilterResult struct {
 	// discarded: the script ran discard, so a redirect refused by the send
 	// limit does not bring the implicit keep back.
 	discarded bool
+	// pipeExec runs the pipes at dispatch.
+	pipeExec interp.PipeExecutor
 	// Message is the substituted message bytes when a script rewrote the
 	// message (vnd.yarilo.filter, or RFC 5703 replace / enclose). Nil means the
 	// message is unchanged and the caller should deliver the original.

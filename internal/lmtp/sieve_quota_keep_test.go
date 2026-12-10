@@ -6,13 +6,17 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
 	goSmtp "github.com/emersion/go-smtp"
+
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/yarilomail/yarilo/v2/internal/sieve"
 	fileindex "github.com/yarilomail/yarilo/v2/internal/storage/index/file"
@@ -46,6 +50,12 @@ type sieveQuotaCase struct {
 	tempfail bool
 	public   bool            // a public namespace "Public/" in its own maildir store
 	warnings []quota.Warning // the quota_warning rules
+	noScript bool            // alice has no script
+	pipes    bool            // the pipe extension, with the programs ok and fail
+	refuse   bool            // the relay refuses every recipient
+	// failFirst: every save of the first delivery fails; the same message is
+	// then delivered again with the saves working.
+	failFirst bool
 }
 
 type sieveQuotaResult struct {
@@ -53,7 +63,29 @@ type sieveQuotaResult struct {
 	copies    map[string]int // folder -> messages
 	public    map[string]int // public folder -> messages
 	redirects string
-	warnings  int // quota warnings fired
+	warnings  int      // quota warnings fired
+	logs      string   // the server's log
+	replies   []string // every delivery's reply, failFirst's first
+	counted   float64  // folders counted for the quota, over the deliveries
+	folders   int      // the folders of alice's mailbox
+}
+
+// foldersCounted is every folder count the quota has made so far.
+func foldersCounted(t *testing.T) float64 {
+	t.Helper()
+	mfs, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var n float64
+	for _, mf := range mfs {
+		if mf.GetName() == "mailbox_folder_count_rows_total" {
+			for _, m := range mf.GetMetric() {
+				n += m.GetCounter().GetValue()
+			}
+		}
+	}
+	return n
 }
 
 // syncBuffer is a log sink the server's goroutines write to.
@@ -100,7 +132,7 @@ func countFolders(t *testing.T, mb mailbox.Box) map[string]int {
 
 func runSieveQuota(t *testing.T, driver string, newBox func() mailbox.MailboxBackend, c sieveQuotaCase) sieveQuotaResult {
 	t.Helper()
-	relay := &replyRelay{}
+	relay := &replyRelay{refuse: c.refuse}
 	rs := goSmtp.NewServer(relay)
 	rs.Domain = "relay.test"
 	rl, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
@@ -120,15 +152,29 @@ func runSieveQuota(t *testing.T, driver string, newBox func() mailbox.MailboxBac
 	box.Close() //nolint:errcheck
 	st := sieve.NewScriptStore("fs", "", nil, nil)
 	ctx := context.Background()
-	if err := st.SaveScript(ctx, info.Username, home, "s", []byte(c.script)); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.SetActive(ctx, info.Username, home, "s"); err != nil {
-		t.Fatal(err)
+	if !c.noScript {
+		if err := st.SaveScript(ctx, info.Username, home, "s", []byte(c.script)); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SetActive(ctx, info.Username, home, "s"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	scfg := config.Defaults().Sieve
 	scfg.Enabled = true
 	scfg.SubmissionHost, scfg.SubmissionSSL, scfg.SubmissionTimeout = rl.Addr().String(), "no", 5
+	if c.pipes {
+		bin := filepath.Join(dir, "pipe-bin")
+		if err := os.MkdirAll(bin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for name, body := range map[string]string{"ok": "#!/bin/sh\ncat >/dev/null\n", "fail": "#!/bin/sh\ncat >/dev/null\nexit 1\n"} {
+			if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil { //nolint:gosec
+				t.Fatal(err)
+			}
+		}
+		scfg.PipeBinDir, scfg.PipeSocketDir, scfg.GlobalExtensions = bin, "", nil
+	}
 
 	logs := &syncBuffer{}
 	prev := slog.Default()
@@ -165,20 +211,39 @@ func runSieveQuota(t *testing.T, driver string, newBox func() mailbox.MailboxBac
 	t.Cleanup(func() { ln.Close() }) //nolint:errcheck
 	go func() { _ = srv.Serve(ln) }()
 
-	conn, sc := dialLMTP(t, ln.Addr().String())
-	sendLHLO(t, conn, sc)
-	resp := deliver(t, conn, sc, "bob@ext.test", "alice@example.com", bigMsg)
-	if len(resp) == 0 {
-		t.Fatal("no reply to DATA")
+	var replies []string
+	countedBefore := foldersCounted(t)
+	send := func() {
+		conn, sc := dialLMTP(t, ln.Addr().String())
+		defer conn.Close() //nolint:errcheck
+		sendLHLO(t, conn, sc)
+		resp := deliver(t, conn, sc, "bob@ext.test", "alice@example.com", bigMsg)
+		if len(resp) == 0 {
+			t.Fatal("no reply to DATA")
+		}
+		replies = append(replies, resp[0])
 	}
+	if c.failFirst {
+		orig := saveOne
+		saveOne = func(*mailops.Ops, mailbox.Box, string, io.ReadSeeker, int64, string, string, []string) (uint32, mailbox.Folder, [16]byte, error) {
+			return 0, mailbox.Folder{}, [16]byte{}, errors.New("injected write failure")
+		}
+		send()
+		saveOne = orig
+	}
+	send()
 
-	res := sieveQuotaResult{reply: resp[0], redirects: relay.to(),
-		warnings: strings.Count(logs.String(), "quota warning crossed")}
+	res := sieveQuotaResult{reply: replies[len(replies)-1], replies: replies, redirects: relay.to(),
+		warnings: strings.Count(logs.String(), "quota warning crossed"), logs: logs.String(), counted: foldersCounted(t) - countedBefore}
 	ub := newBox().OpenUser(info)
 	defer ub.Close() //nolint:errcheck
 	idx := fileindex.New().OpenUser(info)
 	defer idx.Close() //nolint:errcheck
-	res.copies = countFolders(t, mailboxbase.Open(ub, idx))
+	own := mailboxbase.Open(ub, idx)
+	res.copies = countFolders(t, own)
+	if entries, err := own.ListFolders(); err == nil {
+		res.folders = len(entries)
+	}
 	if c.public {
 		pi := &mailbox.UserInfo{Username: info.Username, Home: home, MailPath: publicDir}
 		pb := maildir.New().OpenUser(pi)
@@ -351,19 +416,129 @@ func TestAQuotaWarningFiresOnceForWhatTheDeliveryWrote(t *testing.T) {
 	}
 }
 
-// A mailbox already over its quota refuses the delivery before the script
-// runs: the script sends nothing, so the sender gets no forward or reply
-// beside the refusal.
-func TestAFullMailboxRefusesBeforeTheScriptSendsAnything(t *testing.T) {
+// A full mailbox whose script replies and keeps: the keep is refused, so the
+// delivery is refused and the reply is not sent. With room, the same script
+// sends it, so the test sees a reply that goes out.
+func TestARefusedDeliverySendsNoVacationReply(t *testing.T) {
+	script := `require "vacation"; vacation :days 1 "away"; keep;`
+	for _, d := range quotaDrivers {
+		t.Run(d.name+"/full", func(t *testing.T) {
+			r := runSieveQuota(t, d.name, d.new, sieveQuotaCase{rules: []string{"*:storage=1K"}, script: script})
+			if !strings.HasPrefix(r.reply, "552") || total(r.copies) != 0 || r.redirects != "" {
+				t.Fatalf("reply %q, copies %v, sent to %q; want 552, no copy, nothing sent", r.reply, r.copies, r.redirects)
+			}
+		})
+		t.Run(d.name+"/room", func(t *testing.T) {
+			r := runSieveQuota(t, d.name, d.new, sieveQuotaCase{rules: []string{"*:storage=100K"}, script: script})
+			if !strings.HasPrefix(r.reply, "250") || r.copies["INBOX"] != 1 || r.redirects != "bob@ext.test" {
+				t.Fatalf("reply %q, copies %v, sent to %q; want 250, one copy, the reply to bob", r.reply, r.copies, r.redirects)
+			}
+		})
+	}
+}
+
+// A full mailbox whose script only redirects stores nothing, so its quota has
+// nothing to refuse: the message is forwarded and the delivery accepted.
+func TestAFullMailboxThatOnlyRedirectsForwards(t *testing.T) {
 	for _, d := range quotaDrivers {
 		t.Run(d.name, func(t *testing.T) {
 			r := runSieveQuota(t, d.name, d.new, sieveQuotaCase{
-				rules:  []string{"*:storage=1K"},
-				script: `redirect "carol@ext.test"; keep;`,
-			})
-			if !strings.HasPrefix(r.reply, "552") || total(r.copies) != 0 || r.redirects != "" {
-				t.Fatalf("reply %q, copies %v, redirected to %q; want 552, no copy, no redirect", r.reply, r.copies, r.redirects)
+				rules: []string{"*:storage=1K"}, script: `redirect "carol@ext.test";`})
+			if !strings.HasPrefix(r.reply, "250") || total(r.copies) != 0 || r.redirects != "carol@ext.test" {
+				t.Fatalf("reply %q, copies %v, redirected to %q; want 250, no copy, one redirect", r.reply, r.copies, r.redirects)
 			}
 		})
+	}
+}
+
+// Every save fails and there is no way out: the delivery is deferred and the
+// script sends nothing; the retry sends its redirect once.
+func TestAFailedDeliverySendsNothingAndItsRetrySendsOnce(t *testing.T) {
+	for _, d := range quotaDrivers {
+		t.Run(d.name, func(t *testing.T) {
+			r := runSieveQuota(t, d.name, d.new, sieveQuotaCase{
+				rules:     []string{"*:storage=100K"},
+				script:    `require "copy"; redirect :copy "carol@ext.test"; keep;`,
+				failFirst: true,
+			})
+			if !strings.HasPrefix(r.replies[0], "4") {
+				t.Fatalf("first reply %q; want a temporary failure", r.replies[0])
+			}
+			if !strings.HasPrefix(r.reply, "250") || r.copies["INBOX"] != 1 || total(r.copies) != 1 || r.redirects != "carol@ext.test" {
+				t.Fatalf("retry reply %q, copies %v, redirected to %q; want 250, one copy, one redirect over both", r.reply, r.copies, r.redirects)
+			}
+		})
+	}
+}
+
+// The script's save is refused and the message falls back to the default
+// folder: the delivery is accepted, so its redirect goes out, once.
+func TestAFallbackDeliverySendsTheRedirectOnce(t *testing.T) {
+	for _, d := range quotaDrivers {
+		t.Run(d.name, func(t *testing.T) {
+			r := runSieveQuota(t, d.name, d.new, sieveQuotaCase{
+				rules:  []string{"*:storage=100K", "Other:storage=1K"},
+				script: `require ["copy", "fileinto", "mailbox"]; redirect :copy "carol@ext.test"; fileinto :create "Other";`,
+			})
+			if !strings.HasPrefix(r.reply, "250") || r.copies["INBOX"] != 1 || total(r.copies) != 1 || r.redirects != "carol@ext.test" {
+				t.Fatalf("reply %q, copies %v, redirected to %q; want 250, one copy in INBOX, one redirect", r.reply, r.copies, r.redirects)
+			}
+		})
+	}
+}
+
+// A script that only redirects, and the redirect does not go out: the
+// message is kept in the default folder and the delivery accepted.
+func TestARedirectThatDidNotGoOutKeepsTheMessage(t *testing.T) {
+	for _, d := range quotaDrivers {
+		t.Run(d.name, func(t *testing.T) {
+			r := runSieveQuota(t, d.name, d.new, sieveQuotaCase{
+				rules: []string{"*:storage=100K"}, script: `redirect "carol@ext.test";`, refuse: true})
+			if !strings.HasPrefix(r.reply, "250") || r.copies["INBOX"] != 1 || total(r.copies) != 1 {
+				t.Fatalf("reply %q, copies %v; want 250 and one copy in INBOX", r.reply, r.copies)
+			}
+		})
+	}
+}
+
+// A delivery with no script counts the account's usage once: each folder
+// once.
+func TestADeliveryWithoutAScriptCountsTheUsageOnce(t *testing.T) {
+	for _, d := range quotaDrivers {
+		t.Run(d.name, func(t *testing.T) {
+			r := runSieveQuota(t, d.name, d.new, sieveQuotaCase{rules: []string{"*:storage=100K"}, noScript: true})
+			if !strings.HasPrefix(r.reply, "250") || r.copies["INBOX"] != 1 || r.folders == 0 || r.counted != float64(r.folders) {
+				t.Fatalf("reply %q, copies %v, folders counted %v of %d; want 250, one copy, each folder counted once", r.reply, r.copies, r.counted, r.folders)
+			}
+		})
+	}
+}
+
+// A pipe without :try whose program fails is an error of the script, logged
+// as one. It runs once the delivery is accepted, so the saves the script made
+// stand; with none, the message is kept in the default folder. A pipe that
+// runs takes the message over, and a :try pipe that fails is only noted.
+func TestAFailedPipeAfterTheSaves(t *testing.T) {
+	cases := []struct {
+		name, script string
+		copies       map[string]int
+		errLogged    bool
+	}{
+		{"fails-alone", `require "vnd.yarilo.pipe"; pipe "fail";`, map[string]int{"INBOX": 1}, true},
+		{"fails-beside-fileinto", `require ["vnd.yarilo.pipe", "fileinto", "mailbox"]; pipe "fail"; fileinto :create "Other";`, map[string]int{"Other": 1}, true},
+		{"try-fails", `require "vnd.yarilo.pipe"; pipe :try "fail";`, map[string]int{"INBOX": 1}, false},
+		{"runs", `require "vnd.yarilo.pipe"; pipe "ok";`, map[string]int{}, false},
+	}
+	for _, d := range quotaDrivers {
+		for _, c := range cases {
+			t.Run(d.name+"/"+c.name, func(t *testing.T) {
+				r := runSieveQuota(t, d.name, d.new, sieveQuotaCase{rules: []string{"*:storage=100K"}, script: c.script, pipes: true})
+				errLogged := strings.Contains(r.logs, `level=ERROR msg="sieve: pipe failed"`)
+				if !strings.HasPrefix(r.reply, "250") || !maps.Equal(r.copies, c.copies) || errLogged != c.errLogged {
+					t.Fatalf("reply %q, copies %v, error logged %v; want 250, copies %v, error logged %v",
+						r.reply, r.copies, errLogged, c.copies, c.errLogged)
+				}
+			})
+		}
 	}
 }

@@ -32,7 +32,7 @@ func deliverTo(t *testing.T, e *Engine, home, subject string) {
 	opts := baseOpts("u1", home)
 	opts.EnvFrom = "bob@ext.test"
 	opts.MsgRaw = []byte("From: bob@ext.test\r\nTo: u1@example.com\r\nSubject: " + subject + "\r\n\r\nHello.\r\n")
-	if _, err := e.Filter(context.Background(), opts); err != nil {
+	if _, err := e.filterSend(context.Background(), opts); err != nil {
 		t.Fatal(err)
 	}
 }

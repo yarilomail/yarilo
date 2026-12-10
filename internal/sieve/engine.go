@@ -332,54 +332,14 @@ func (e *Engine) runScript(ctx context.Context, script *gosieve.Script, opts Fil
 		result.Message = rd.FilteredMessage
 	}
 
-	pe := rd.PipeExecutor
+	// A :try pipe without :copy takes the message over; the keep comes back
+	// at dispatch when the pipe fails.
 	for _, p := range result.Pipes {
-		if err := pe.Pipe(ctx, p.ProgramName, p.Args, bytes.NewReader(opts.MsgRaw)); err != nil {
-			if p.Try {
-				slog.Info("sieve: pipe failed (try)", "user", opts.Username, "program", p.ProgramName, "err", err)
-			} else {
-				return nil, fmt.Errorf("sieve/engine: pipe %q: %w", p.ProgramName, err)
-			}
-		} else if p.Try && !p.Copy {
-			// Successful :try non-copy pipe takes over delivery; cancel implicit keep.
+		if p.Try && !p.Copy {
 			result.Deliveries = removeImplicitKeep(result.Deliveries)
 		}
 	}
-
-	if e.sender != nil {
-		// A redirect skipped as a duplicate or a loop, or over the send limit,
-		// is not sent. When any redirect that cancelled the implicit keep is
-		// skipped, the keep comes back and the message stays where it is, so
-		// a skipped address still has a copy even when others went out.
-		refusedMove := false
-		for _, r := range result.Redirects {
-			if !e.redirectOne(ctx, opts, hdr, r.Address) {
-				refusedMove = refusedMove || !r.Copy
-			}
-		}
-		if refusedMove && !result.discarded && len(result.Deliveries) == 0 {
-			result.Deliveries = append(result.Deliveries, Delivery{Folder: "INBOX", Implicit: true, FromKeep: true})
-		}
-		for _, resp := range result.VacationReplies {
-			if err := e.sender.sendVacation(ctx, e.store, opts, hdr, resp); err != nil {
-				slog.Error("sieve: vacation failed", "user", opts.Username, "err", err)
-			}
-		}
-		for _, n := range result.Notifications {
-			if err := e.sender.sendNotify(ctx, opts, hdr, n); err != nil {
-				slog.Error("sieve: notify failed", "user", opts.Username, "method", n.Method, "err", err)
-			}
-		}
-		for _, rep := range result.Reports {
-			if !e.sendLimit.allow(ctx, opts.Username, opts.HomeDir, "report") {
-				continue
-			}
-			if err := e.sender.sendReport(ctx, opts, rep); err != nil {
-				slog.Error("sieve: report failed", "user", opts.Username, "to", rep.Target, "err", err)
-			}
-		}
-	}
-
+	result.pipeExec = rd.PipeExecutor
 	return result, nil
 }
 
@@ -663,6 +623,10 @@ func (r *FilterResult) absorb(other *FilterResult) {
 	r.VacationReplies = append(r.VacationReplies, other.VacationReplies...)
 	r.Notifications = append(r.Notifications, other.Notifications...)
 	r.Reports = append(r.Reports, other.Reports...)
+	if other.pipeExec != nil {
+		r.pipeExec = other.pipeExec
+	}
+	r.discarded = r.discarded || other.discarded
 	if other.Message != nil {
 		r.Message = other.Message
 	}

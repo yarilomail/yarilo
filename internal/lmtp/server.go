@@ -737,24 +737,21 @@ func (s *session) deliverRcpt(rcpt string, data []byte, status goSmtp.StatusColl
 	rcptMbox := mailboxbase.Open(rcptBox, rcptIdx, mailboxbase.SaveOnly(), mailboxbase.WithAuto(s.personalAuto(userInfo)))
 	rcptBox.Init() //nolint:errcheck // idempotent; provisioned in rcptLocal
 
-	// Checked before the filter, so a script does not send its messages for a
-	// delivery the quota refuses; the saves are checked with the usage counted
-	// here.
+	// The quota is checked at the saves, with the usage counted once. The
+	// script's messages go out only once the delivery is accepted, so a
+	// refused or failed delivery sends nothing.
 	ops := mailops.NewDelivery(s.mailopsConfig(), rcptMbox, userInfo)
-	var refused *mailops.RefusedError
-	if errors.As(ops.Quota.PrecheckDelivery(folder, int64(len(msg))), &refused) {
-		slog.Warn("lmtp: delivery rejected by quota", "rcpt", rcpt, "user", username, "folder", folder, "err", refused.Error())
-		rcptBox.Close() //nolint:errcheck
-		rcptIdx.Close() //nolint:errcheck
-		setStatus(status, rcpt, deliveryStart, s.quotaRefusal(refused))
-		return
-	}
 
 	deliveries := []sieve.Delivery{{Folder: folder}}
 	deliverMsg := msg
 	scripted := false // the deliveries come from a script, not the default
+	var (
+		fopts    sieve.FilterOptions
+		result   *sieve.FilterResult
+		sieveCtx context.Context
+	)
 	if s.opts.SieveEngine != nil {
-		fopts := sieve.FilterOptions{
+		fopts = sieve.FilterOptions{
 			Username: username,
 			HomeDir:  userInfo.Home,
 			EnvFrom:  s.from,
@@ -781,9 +778,11 @@ func (s *session) deliverRcpt(rcpt string, data []byte, status goSmtp.StatusColl
 		}
 		// Sieve takes this user's script and duplicate locks; they announce the
 		// delivery, not the process (#1672).
-		sieveCtx := locks.WithID(context.Background(), userInfo.LockID())
-		result, ferr := s.opts.SieveEngine.Filter(sieveCtx, fopts)
+		sieveCtx = locks.WithID(context.Background(), userInfo.LockID())
+		var ferr error
+		result, ferr = s.opts.SieveEngine.Filter(sieveCtx, fopts)
 		if ferr != nil {
+			result = nil
 			slog.Error("lmtp: sieve filter error, using implicit keep", "rcpt", rcpt, "err", ferr)
 		} else if result == nil {
 			if ierr := s.opts.SieveEngine.InitUser(sieveCtx, username, userInfo.Home); ierr != nil {
@@ -796,12 +795,6 @@ func (s *session) deliverRcpt(rcpt string, data []byte, status goSmtp.StatusColl
 			slog.Info("lmtp: sieve rejected", "rcpt", rcpt, "reason", result.Reject.Reason)
 			setStatus(status, rcpt, deliveryStart, &goSmtp.SMTPError{Code: code, EnhancedCode: enh, Message: result.Reject.Reason})
 			return
-		} else if len(result.Deliveries) == 0 {
-			rcptBox.Close() //nolint:errcheck
-			rcptIdx.Close() //nolint:errcheck
-			slog.Info("lmtp: sieve discard", "rcpt", rcpt)
-			setStatus(status, rcpt, deliveryStart, nil)
-			return
 		} else {
 			deliveries = result.Deliveries
 			scripted = true
@@ -813,7 +806,7 @@ func (s *session) deliverRcpt(rcpt string, data []byte, status goSmtp.StatusColl
 
 	targets := s.resolveTargets(ops, userInfo, rcptBox, rcptMbox, rcpt, folder, deliveries)
 	deliverErr := s.saveAll(ops, rcptMbox, targets, deliverMsg, username)
-	if deliverErr != nil && scripted {
+	if deliverErr != nil && scripted && len(deliveries) > 0 {
 		// Nothing the script saved stays; the message goes where it would have
 		// gone with no script, checked against that folder's quota.
 		slog.Warn("lmtp: a save of the sieve script failed, delivering to the default mailbox",
@@ -822,6 +815,10 @@ func (s *session) deliverRcpt(rcpt string, data []byte, status goSmtp.StatusColl
 			mbox: rcptMbox, rel: s.defaultMailbox(rcptMbox, folder, ""), close: func() {}}}
 		deliverErr = s.saveAll(ops, rcptMbox, keep, deliverMsg, username)
 	}
+	if deliverErr == nil && result != nil {
+		deliverErr = s.dispatchSieve(sieveCtx, ops, rcptMbox, fopts, result, rcpt, folder, deliverMsg, username, len(deliveries) == 0)
+	}
+	var refused *mailops.RefusedError
 	if errors.As(deliverErr, &refused) {
 		rcptBox.Close() //nolint:errcheck
 		rcptIdx.Close() //nolint:errcheck
