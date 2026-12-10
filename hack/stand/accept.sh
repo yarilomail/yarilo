@@ -509,6 +509,18 @@ echo "sdbox: $SDBOX_AGED; maildir: $MAILDIR_AGED" | tee "$OUT/aged-before.txt"
 
 uid_pairs | sort > "$OUT/uid-pairs-before.txt"
 
+echo "== over@ over quota"
+# The OVERQUOTA row needs the account past its limit, and a run that empties the
+# seeded homes leaves it empty: fill it here rather than trust the stand
+# (docs-internal#413).
+if over=$(KCFG="$KUBECONFIG" YARILO_NS="$NS" bash "$REPO/hack/db/fill-over-quota.sh" 2> "$OUT/over-quota.err" | tee "$OUT/over-quota.txt" | tail -1) &&
+  case "$over" in "over quota: "*) true ;; *) false ;; esac; then
+  over=${over#over quota: }
+  verdict "over@ over quota" ok "${over% (+*}"
+else
+  verdict "over@ over quota" fail "$(tr '\r\n' '  ' < "$OUT/over-quota.err" | cut -c1-400)"
+fi
+
 echo "== smoketest"
 for user in u1@d00001.test u51@d00002.test u101@d00003.test; do
   dir=$(mktemp -d)
