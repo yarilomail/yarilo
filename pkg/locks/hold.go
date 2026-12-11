@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -25,6 +26,9 @@ type Held struct {
 	opened   time.Time
 	// gid is the goroutine that took it, whose body Check speaks for.
 	gid uint64
+	// lostOpen marks a hold counted in openHolds.lostOpen; guarded by
+	// openHolds.mu.
+	lostOpen bool
 
 	stop     chan struct{}
 	done     chan struct{}
@@ -89,6 +93,9 @@ func (h *Held) lose(err error, reason string) {
 		h.mu.Lock()
 		h.err = err
 		h.mu.Unlock()
+		// Counted before lost closes: a Check that sees the hold lost also
+		// sees the count, so it does not take the fast path past it.
+		openHolds.markLost(h)
 		clientHoldsLost.WithLabelValues(resourceClass(h.resource), reason).Inc()
 		close(h.lost)
 	})
@@ -101,15 +108,23 @@ func (h *Held) lose(err error, reason string) {
 // renewal that went through (#2835).
 func startHold(ctx context.Context, l Locker, lock Lock, resource string, ttl, every time.Duration) *Held {
 	h := &Held{
-		l: l, lock: lock, resource: resource, ttl: ttl, every: every, opened: time.Now(), gid: goID(),
+		l: l, lock: lock, resource: resource, ttl: ttl, every: every, opened: time.Now(),
 		stop: make(chan struct{}), done: make(chan struct{}), lost: make(chan struct{}),
 	}
 	// A service that restarted with fresh state grants the resource again at
 	// once; the hold ends when the client learns it, not at the next renew.
+	// The client read the taker's goroutine when it granted the lock; the
+	// hold takes that one rather than unwinding the stack again.
 	var restarted <-chan struct{}
+	gid, known := uint64(0), false
 	if c, ok := l.(*Client); ok {
 		restarted = c.lostSince(lock.Generation)
+		gid, known = c.holderOf(lock.ID)
 	}
+	if !known {
+		gid = goID()
+	}
+	h.gid = gid
 	holdCtx := context.WithoutCancel(ctx)
 	openHolds.add(h)
 	go h.renew(holdCtx, restarted)
@@ -176,7 +191,14 @@ var ErrHoldLost = errors.New("locks: the lock is no longer held")
 // right before the step that makes its write visible (a file's rename, a
 // journal commit, a map change) and writes nothing when it errors (#2835).
 // A goroutine that holds nothing, as without a lock service, passes.
+//
+// While no hold of this process is lost, which is nearly always, it answers
+// at once without reading the goroutine: reading it unwinds the stack, and
+// Check runs before every visible write.
 func Check() error {
+	if openHolds.lostOpen.Load() == 0 {
+		return nil
+	}
 	gid := goID()
 	openHolds.mu.RLock()
 	defer openHolds.mu.RUnlock()
@@ -268,6 +290,20 @@ type holdRegistry struct {
 	mu          sync.RWMutex
 	held        map[*Held]struct{}
 	byGoroutine map[uint64]map[*Held]struct{}
+	// lostOpen is how many holds are lost and not yet released: Check's
+	// fast path while it is zero.
+	lostOpen atomic.Int64
+}
+
+// markLost counts h as lost while it is open; a hold already released is
+// not counted.
+func (r *holdRegistry) markLost(h *Held) {
+	r.mu.Lock()
+	if _, open := r.held[h]; open && !h.lostOpen {
+		h.lostOpen = true
+		r.lostOpen.Add(1)
+	}
+	r.mu.Unlock()
 }
 
 var (
@@ -290,6 +326,10 @@ func (r *holdRegistry) add(h *Held) {
 func (r *holdRegistry) forget(h *Held) {
 	r.mu.Lock()
 	delete(r.held, h)
+	if h.lostOpen {
+		h.lostOpen = false
+		r.lostOpen.Add(-1)
+	}
 	if m := r.byGoroutine[h.gid]; m != nil {
 		delete(m, h)
 		if len(m) == 0 {

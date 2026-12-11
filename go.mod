@@ -1,6 +1,6 @@
 module github.com/yarilomail/yarilo/v2
 
-go 1.27.4
+go 1.27.5
 
 require (
 	filippo.io/age v1.4.0
@@ -32,7 +32,7 @@ require (
 	github.com/redis/go-redis/v9 v9.24.1
 	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/crypto v0.60.0
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 	golang.org/x/sys v0.50.0
 	golang.org/x/text v0.44.0
 	golang.org/x/time v0.16.0
