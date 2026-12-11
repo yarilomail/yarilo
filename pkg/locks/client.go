@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -77,6 +78,10 @@ type Client struct {
 	// normal Acquire (ErrBusy + retry until release).
 	holdsMu sync.RWMutex
 	holds   map[uint64]map[string]hold // goID → resource → hold
+	// holders is the goroutine each held lock was granted to, by lock ID:
+	// the release and the hold read it there instead of unwinding the
+	// stack again.
+	holders map[string]uint64
 
 	// gen is the lock service generation last seen at a handshake; genDone
 	// closes when a handshake names another, which ends every hold granted
@@ -160,6 +165,7 @@ func NewClient(ctx context.Context, dial Dialer, opts ...ClientOption) (*Client,
 		poolSize:     defaultPoolSize,
 		waitPoolSize: defaultWaitPoolSize,
 		holds:        make(map[uint64]map[string]hold),
+		holders:      make(map[string]uint64),
 		closed:       make(chan struct{}),
 	}
 	for _, opt := range opts {
@@ -610,14 +616,28 @@ func (c *Client) recordHold(resource, lockID string, mode HoldMode) {
 		c.holds[gid] = make(map[string]hold)
 	}
 	c.holds[gid][resource] = hold{id: lockID, mode: mode}
+	c.holders[lockID] = gid
 }
 
-// dropHoldByID removes the calling goroutine's resource→ID entry matching
-// lockID. No-op if the ID was not tracked.
+// holderOf is the goroutine lockID was granted to, false for a lock this
+// client does not track.
+func (c *Client) holderOf(lockID string) (uint64, bool) {
+	c.holdsMu.RLock()
+	defer c.holdsMu.RUnlock()
+	gid, ok := c.holders[lockID]
+	return gid, ok
+}
+
+// dropHoldByID removes the resource→ID entry matching lockID from the
+// goroutine it was granted to. No-op if the ID was not tracked.
 func (c *Client) dropHoldByID(lockID string) {
-	gid := goID()
 	c.holdsMu.Lock()
 	defer c.holdsMu.Unlock()
+	gid, ok := c.holders[lockID]
+	if !ok {
+		return
+	}
+	delete(c.holders, lockID)
 	m, ok := c.holds[gid]
 	if !ok {
 		return
@@ -633,10 +653,15 @@ func (c *Client) dropHoldByID(lockID string) {
 	}
 }
 
+// goIDReads counts goID calls, for the test that Check without a lost hold
+// does not read the goroutine.
+var goIDReads atomic.Int64
+
 // goID returns the current goroutine's ID by parsing the runtime.Stack header.
 // Used to track lock ownership per goroutine so the HoldsResource re-entrancy
 // short-circuit applies only to the goroutine that took the lock.
 func goID() uint64 {
+	goIDReads.Add(1)
 	var buf [64]byte
 	n := runtime.Stack(buf[:], false)
 	// Header is "goroutine 12345 [...]"; skip "goroutine ".
