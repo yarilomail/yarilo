@@ -9,17 +9,37 @@ import (
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
-// wholeMessageRange is BODY[]<n.m>: a byte range of the whole message, which
-// a RangeReader answers without reading the bytes before it.
-func wholeMessageRange(s *imaplib.FetchItemBodySection) bool {
-	return s.Partial != nil && s.Specifier == imaplib.PartSpecifierNone && len(s.Part) == 0 &&
+// wholeMessage is BODY[] or BODY[]<n.m>: the stored stream as it is served,
+// CRLF already, never parsed into a header and a body and written back. A
+// parse writes an empty header as CRLF, so a body of 0 bytes was served as 2
+// against an RFC822.SIZE of 0. A RangeReader answers a range without reading
+// the bytes before it.
+func wholeMessage(s *imaplib.FetchItemBodySection) bool {
+	return s.Specifier == imaplib.PartSpecifierNone && len(s.Part) == 0 &&
 		len(s.HeaderFields) == 0 && len(s.HeaderFieldsNot) == 0
+}
+
+// all is the partial of a whole message read to its end.
+var all = &imaplib.SectionPartial{Size: -1}
+
+func orAll(p *imaplib.SectionPartial) *imaplib.SectionPartial {
+	if p == nil {
+		return all
+	}
+	return p
 }
 
 // readRange answers as the library's partial extraction does: nil past the
 // end, the range clamped to what the message holds.
 func readRange(r mailbox.RangeReader, p *imaplib.SectionPartial) []byte {
 	total := r.Size()
+	if sr, ok := r.(mailbox.SizeReader); ok {
+		// A body whose size is not known is not served as one of 0 bytes.
+		var err error
+		if total, err = sr.SizeErr(); err != nil {
+			return nil
+		}
+	}
 	if p.Offset > total {
 		return nil
 	}

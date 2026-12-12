@@ -3463,10 +3463,10 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 				break
 			}
 			var extracted []byte
-			if rr, ok := rc.(mailbox.RangeReader); ok && wholeMessageRange(section) {
-				extracted = readRange(rr, section.Partial)
-			} else if wholeMessageRange(section) {
-				extracted = readStreamRange(rc, section.Partial)
+			if rr, ok := rc.(mailbox.RangeReader); ok && wholeMessage(section) {
+				extracted = readRange(rr, orAll(section.Partial))
+			} else if wholeMessage(section) {
+				extracted = readStreamRange(rc, orAll(section.Partial))
 			} else {
 				extracted = imapserver.ExtractBodySection(rc, section)
 			}

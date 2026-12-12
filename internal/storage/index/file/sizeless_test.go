@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
@@ -83,16 +85,18 @@ func TestTheSearchForSizelessRecordsReadsNoFolder(t *testing.T) {
 }
 
 // A record without a size holds the aggregate until the driver fills it, and
-// says so with the user, the folder and the uid: the cost it puts on every
-// count is visible, not inferred.
+// says so with the user, the folder and the uid at Debug, with a counter: the
+// folder heals it on its own, so it is not a warning, and the cost it puts on
+// every count is still visible, not inferred.
 func TestARecordWithoutASizeIsNamedInTheLog(t *testing.T) {
 	home := movedFolder(t, 10)
 	h, f := acceptOpen(t, home)
 	defer h.Close() //nolint:errcheck
 	var buf bytes.Buffer
 	was := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	defer slog.SetDefault(was)
+	before := testutil.ToFloat64(metricVsizeStopped)
 	uid, err := h.AllocateUID(f.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -100,8 +104,11 @@ func TestARecordWithoutASizeIsNamedInTheLog(t *testing.T) {
 	if err := h.AppendMessage(f.ID, &mailbox.MessageMeta{UID: uid, GUID: [16]byte{9}}); err != nil {
 		t.Fatal(err)
 	}
+	if d := testutil.ToFloat64(metricVsizeStopped) - before; d < 1 {
+		t.Errorf("fileindex_vsize_stopped_total +%v", d)
+	}
 	line := buf.String()
-	for _, want := range []string{"holds the folder's size aggregate", `"user":"` + testUser + `"`, `"folder":"INBOX"`, fmt.Sprintf(`"uid":%d`, uid)} {
+	for _, want := range []string{`"level":"DEBUG"`, "holds the folder's size aggregate", `"user":"` + testUser + `"`, `"folder":"INBOX"`, fmt.Sprintf(`"uid":%d`, uid)} {
 		if !strings.Contains(line, want) {
 			t.Errorf("the log says %q, want %s in it", line, want)
 		}

@@ -197,6 +197,18 @@ func (c *countingOpened) ReadAt(p []byte, off int64) (int, error) {
 	return n, err
 }
 
+// SizeErr is the body's size or why it is not known, counted as a read
+// failure; a body that cannot fail answers its Size.
+func (c *countingOpened) SizeErr() (int64, error) {
+	sr, ok := c.Opened.(interface{ SizeErr() (int64, error) })
+	if !ok {
+		return c.Opened.Size(), nil
+	}
+	n, err := sr.SizeErr()
+	c.note(err)
+	return n, err
+}
+
 // CountReencrypted counts one message rewritten from state from.
 func CountReencrypted(driver string, from State) {
 	metricReencrypted.WithLabelValues(driver, from.String()).Inc()
