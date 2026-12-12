@@ -3045,30 +3045,12 @@ func (s *session) Search(kind imapserver.NumKind, criteria *imaplib.SearchCriter
 		if kind == imapserver.NumKindUID {
 			s.savedSearchUIDs = uidHits
 		} else {
-			// Sequence-number SEARCH still saves UIDs (RFC 5182 §2.1).
+			// Sequence-number SEARCH still saves UIDs (RFC 5182 §2.1). The
+			// set is the one the scan above answered with: a second scan
+			// could match differently, and did, on a body it could not read.
 			var saved imaplib.UIDSet
-			for i, m := range msgs {
-				matchCrit, needRaw := criteria, needsBody
-				if ftsF != nil {
-					if !ftsF.Covered[m.UID] {
-						continue
-					}
-					if ftsF.Verify[m.UID] {
-						needRaw = true
-					} else {
-						matchCrit, needRaw = ftsF.Rest, ftsF.RestNeedsBody
-					}
-				}
-				var raw []byte
-				if needRaw && s.readableSelected(m) {
-					if rc, err := s.fetchSelected(m); err == nil {
-						raw, _ = io.ReadAll(rc)
-						rc.Close()
-					}
-				}
-				if search.Match(uint32(i+1), s.recentMeta(m), matchCrit, raw) {
-					saved.AddNum(imaplib.UID(m.UID))
-				}
+			for _, uid := range matchedOrder {
+				saved.AddNum(imaplib.UID(uid))
 			}
 			s.savedSearchUIDs = saved
 		}

@@ -1056,7 +1056,14 @@ func (s *session) cmdTop(arg string) {
 		return
 	}
 	defer rc.Close()
-	data, _ := io.ReadAll(rc)
+	// A body that does not read to its end is not served in part: TOP
+	// answers as RETR does.
+	data, err := io.ReadAll(rc)
+	if err != nil {
+		slog.Error("pop3: top read", "uid", m.UID, "err", err)
+		s.writeErr("read error")
+		return
+	}
 	s.ok("")
 	writeTopLines(s.conn, data, n)
 }
