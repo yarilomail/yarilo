@@ -602,9 +602,11 @@ func (fs *folderState) vsizeForget(seq int, uid uint32) {
 }
 
 // logVsizeStop names the record that holds the aggregate: until its size is
-// filled, every count reads the records above it.
+// filled, every count reads the records above it. The folder fills it from
+// the store on its own, so this is Debug with a counter, not a warning.
 func (fs *folderState) logVsizeStop(uid uint32) {
-	slog.Warn("fileindex: a record without a size holds the folder's size aggregate",
+	metricVsizeStopped.Inc()
+	slog.Debug("fileindex: a record without a size holds the folder's size aggregate",
 		"user", fs.user, "folder", fs.folder, "uid", uid)
 }
 

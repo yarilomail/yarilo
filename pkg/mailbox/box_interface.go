@@ -159,3 +159,10 @@ type RangeReader interface {
 	io.ReaderAt
 	Size() int64
 }
+
+// SizeReader is a body whose size can fail to be known, as one that is
+// decrypted to its end to count it: SizeErr answers why, where Size can
+// only answer 0.
+type SizeReader interface {
+	SizeErr() (int64, error)
+}

@@ -3045,30 +3045,12 @@ func (s *session) Search(kind imapserver.NumKind, criteria *imaplib.SearchCriter
 		if kind == imapserver.NumKindUID {
 			s.savedSearchUIDs = uidHits
 		} else {
-			// Sequence-number SEARCH still saves UIDs (RFC 5182 §2.1).
+			// Sequence-number SEARCH still saves UIDs (RFC 5182 §2.1). The
+			// set is the one the scan above answered with: a second scan
+			// could match differently, and did, on a body it could not read.
 			var saved imaplib.UIDSet
-			for i, m := range msgs {
-				matchCrit, needRaw := criteria, needsBody
-				if ftsF != nil {
-					if !ftsF.Covered[m.UID] {
-						continue
-					}
-					if ftsF.Verify[m.UID] {
-						needRaw = true
-					} else {
-						matchCrit, needRaw = ftsF.Rest, ftsF.RestNeedsBody
-					}
-				}
-				var raw []byte
-				if needRaw && s.readableSelected(m) {
-					if rc, err := s.fetchSelected(m); err == nil {
-						raw, _ = io.ReadAll(rc)
-						rc.Close()
-					}
-				}
-				if search.Match(uint32(i+1), s.recentMeta(m), matchCrit, raw) {
-					saved.AddNum(imaplib.UID(m.UID))
-				}
+			for _, uid := range matchedOrder {
+				saved.AddNum(imaplib.UID(uid))
 			}
 			s.savedSearchUIDs = saved
 		}
@@ -3463,14 +3445,20 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 				break
 			}
 			var extracted []byte
-			if rr, ok := rc.(mailbox.RangeReader); ok && wholeMessageRange(section) {
-				extracted = readRange(rr, section.Partial)
-			} else if wholeMessageRange(section) {
-				extracted = readStreamRange(rc, section.Partial)
+			var rerr error
+			if rr, ok := rc.(mailbox.RangeReader); ok && wholeMessage(section) {
+				extracted, rerr = readRange(rr, orAll(section.Partial))
+			} else if wholeMessage(section) {
+				extracted, rerr = readStreamRange(rc, orAll(section.Partial))
 			} else {
-				extracted = imapserver.ExtractBodySection(rc, section)
+				src := &bodyReadErr{r: rc}
+				extracted, rerr = imapserver.ExtractBodySection(src, section), src.err
 			}
 			rc.Close()
+			if rerr != nil {
+				mark("body["+string(section.Specifier)+"]", rerr)
+				break
+			}
 			if extracted == nil {
 				// The section could not be produced: since #1377 the library
 				// serves a message whose header it cannot parse, so what is
@@ -3517,8 +3505,12 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 				mark("binary[]", ferr)
 				break
 			}
-			body, _ := io.ReadAll(rc)
+			body, rerr := io.ReadAll(rc)
 			rc.Close()
+			if rerr != nil {
+				mark("binary[]", rerr)
+				break
+			}
 			decoded, derr := binarySection(body, section.Part)
 			if derr != nil {
 				binaryErr = derr
@@ -3541,8 +3533,12 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 				mark("binary.size[]", ferr)
 				break
 			}
-			body, _ := io.ReadAll(rc)
+			body, rerr := io.ReadAll(rc)
 			rc.Close()
+			if rerr != nil {
+				mark("binary.size[]", rerr)
+				break
+			}
 			decoded, derr := binarySection(body, section.Part)
 			if derr != nil {
 				binaryErr = derr
