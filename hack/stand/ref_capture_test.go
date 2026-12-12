@@ -22,7 +22,7 @@ func TestRefCaptureReadsTheFetch(t *testing.T) {
 		if err := os.WriteFile(f, []byte(tc.resp), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		out, err := exec.Command("bash", "-c", `. ./ref-capture.sh && refcap_parts "$1"`, "bash", f).CombinedOutput()
+		out, err := exec.CommandContext(t.Context(), "bash", "-c", `. ./ref-capture.sh && refcap_parts "$1"`, "bash", f).CombinedOutput()
 		if err != nil {
 			t.Fatalf("%v: %s", err, out)
 		}

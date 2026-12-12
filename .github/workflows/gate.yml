@@ -339,6 +339,18 @@ jobs:
       - name: Test the stand scripts
         run: go test ./hack/stand/...
 
+      ## Lint runs only when code changes, so a pull request of scripts alone
+      ## would carry the stand's Go tests past it (yarilo#2878).
+      - name: Install golangci-lint
+        run: |
+          want=v2.15.0
+          if ! golangci-lint version 2>/dev/null | grep -qE "version v?${want#v} built with $(go env GOVERSION) "; then
+            go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$want
+          fi
+
+      - name: Lint the stand scripts
+        run: golangci-lint run ./hack/stand/...
+
   ## Every shell script a pull request changes, whatever else it changes: the
   ## scripts' own job runs only when they are all it changes, and a script
   ## beside code went unchecked (yarilo#2844, #2839).
