@@ -62,6 +62,38 @@ on a failed arm keeps the stand as the snapshot shows it.
 | `YARILO_ARM_OVERLAY` | - | a second values file from `helm_values/values-sandbox-<name>.yaml` |
 | `YARILO_ARM_BLOCKPROFILE` | 0 | the profiling overlay; this makes the arm a latency arm, not a throughput one |
 | `YARILO_ARM_CHART` | this checkout | a checkout whose `helm/` and `helm_values/` the arm deploys; checked clean and named in the arm's output as `-- chart:` |
+| `YARILO_ARM_CLIENTS` | 50 | imaptest clients, as in `hack/imaptest/job.yaml`; imaptest runs a closed loop, so fewer clients do not by themselves unload the node (docs-internal#421) |
+
+### What an arm captures
+
+Every run of a type, beside the backend CPU profile from 20 s for 40 s:
+
+- `loginprofile-<arm>-<type>-<pod>-req40s.pprof`: a CPU profile of every
+  imap-login, auth and director pod over the same 40 s, and
+  `loginmetrics-<arm>-<type>-{before,after}-<pod>.txt`, their `/metrics` either
+  side of the run. Read with `wget` inside the pod.
+
+With `YARILO_ARM_BLOCKPROFILE=1` or an overlay named `blockprofile*`, also:
+
+- `block-…` and `loginblock-…`: block profiles of the backend and the login
+  path pods from 20 s for 40 s, inside the load.
+- `loginmetrics-<arm>-<type>-blk{0,1}-<pod>.txt` at 20 s and 60 s, with the
+  times in `blkwin-…`: the logins inside the block window, so blocked time
+  reads per login.
+- `sched-<arm>-<type>-{20s,60s}.txt`: a one-second `/debug/pprof/trace` of
+  every backend pod at 20 s and 60 s, read by `schedwait` into runnable-to-
+  running waits (count, p50, p99, max, sum), beside `logins_bracket`, the
+  `backend_preamble` logins across the trace. The image does not publish
+  `/sched/latencies:seconds`, and this is the same quantity. It is a rough
+  figure: one second on one pod, and two seconds of the same arm have differed
+  by 1.5×. The tracer is on for those two seconds only. The traces stay as
+  `schedtrace-…out`.
+
+`schedwait` must be on the runner's PATH:
+
+```
+(cd hack/stand/schedwait && GOOS=linux go build -o ~/bin/schedwait .)
+```
 
 ### A release's arm
 
@@ -107,6 +139,9 @@ the ones allowed for it. An overlay is never deployed on its own.
   rule adds to every login. It repeats the whole list because helm replaces
   lists, so keep it in step with `values-sandbox.yaml`: the only difference is
   those two lines.
+- `blockprofile-auth248`: the block profile overlay with auth as 2.4.8
+  deployed it on the stand, one replica and the in-process cache, so a B arm
+  can be read with the 2.4.8 auth topology (docs-internal#421).
 
 ## The MAILCRYPT window
 
