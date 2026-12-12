@@ -3463,14 +3463,20 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 				break
 			}
 			var extracted []byte
+			var rerr error
 			if rr, ok := rc.(mailbox.RangeReader); ok && wholeMessage(section) {
-				extracted = readRange(rr, orAll(section.Partial))
+				extracted, rerr = readRange(rr, orAll(section.Partial))
 			} else if wholeMessage(section) {
-				extracted = readStreamRange(rc, orAll(section.Partial))
+				extracted, rerr = readStreamRange(rc, orAll(section.Partial))
 			} else {
-				extracted = imapserver.ExtractBodySection(rc, section)
+				src := &bodyReadErr{r: rc}
+				extracted, rerr = imapserver.ExtractBodySection(src, section), src.err
 			}
 			rc.Close()
+			if rerr != nil {
+				mark("body["+string(section.Specifier)+"]", rerr)
+				break
+			}
 			if extracted == nil {
 				// The section could not be produced: since #1377 the library
 				// serves a message whose header it cannot parse, so what is
@@ -3517,8 +3523,12 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 				mark("binary[]", ferr)
 				break
 			}
-			body, _ := io.ReadAll(rc)
+			body, rerr := io.ReadAll(rc)
 			rc.Close()
+			if rerr != nil {
+				mark("binary[]", rerr)
+				break
+			}
 			decoded, derr := binarySection(body, section.Part)
 			if derr != nil {
 				binaryErr = derr
@@ -3541,8 +3551,12 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 				mark("binary.size[]", ferr)
 				break
 			}
-			body, _ := io.ReadAll(rc)
+			body, rerr := io.ReadAll(rc)
 			rc.Close()
+			if rerr != nil {
+				mark("binary.size[]", rerr)
+				break
+			}
 			decoded, derr := binarySection(body, section.Part)
 			if derr != nil {
 				binaryErr = derr

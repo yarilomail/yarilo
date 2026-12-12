@@ -30,18 +30,18 @@ func orAll(p *imaplib.SectionPartial) *imaplib.SectionPartial {
 }
 
 // readRange answers as the library's partial extraction does: nil past the
-// end, the range clamped to what the message holds.
-func readRange(r mailbox.RangeReader, p *imaplib.SectionPartial) []byte {
+// end, the range clamped to what the message holds. A body that cannot be
+// read, or whose size is not known, is an error, not a body of 0 bytes.
+func readRange(r mailbox.RangeReader, p *imaplib.SectionPartial) ([]byte, error) {
 	total := r.Size()
 	if sr, ok := r.(mailbox.SizeReader); ok {
-		// A body whose size is not known is not served as one of 0 bytes.
 		var err error
 		if total, err = sr.SizeErr(); err != nil {
-			return nil
+			return nil, err
 		}
 	}
 	if p.Offset > total {
-		return nil
+		return nil, nil
 	}
 	n := total - p.Offset
 	if p.Size >= 0 && p.Size < n {
@@ -50,29 +50,41 @@ func readRange(r mailbox.RangeReader, p *imaplib.SectionPartial) []byte {
 	buf := make([]byte, n)
 	got, err := r.ReadAt(buf, p.Offset)
 	if err != nil && !errors.Is(err, io.EOF) {
-		return nil
+		return nil, err
 	}
-	return buf[:got]
+	return buf[:got], nil
 }
 
 // readStreamRange is readRange over a body with no random access: the bytes
 // before the range are read and dropped, nothing is parsed, so the range of a
 // body that is not a parsable message is still the range (#2581).
-func readStreamRange(r io.Reader, p *imaplib.SectionPartial) []byte {
+func readStreamRange(r io.Reader, p *imaplib.SectionPartial) ([]byte, error) {
 	skipped, err := io.CopyN(io.Discard, r, p.Offset)
-	if skipped < p.Offset {
-		return nil
-	}
 	if err != nil && !errors.Is(err, io.EOF) {
-		return nil
+		return nil, err
+	}
+	if skipped < p.Offset {
+		return nil, nil
 	}
 	src := r
 	if p.Size >= 0 {
 		src = io.LimitReader(r, p.Size)
 	}
-	out, err := io.ReadAll(src)
-	if err != nil {
-		return nil
+	return io.ReadAll(src)
+}
+
+// bodyReadErr keeps the first error a body's reader met that is not its end, so
+// a section the library extracts from a body that failed under it is an
+// error, not what was read before the failure.
+type bodyReadErr struct {
+	r   io.Reader
+	err error
+}
+
+func (e *bodyReadErr) Read(p []byte) (int, error) {
+	n, err := e.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) && e.err == nil {
+		e.err = err
 	}
-	return out
+	return n, err
 }

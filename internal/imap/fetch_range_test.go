@@ -38,7 +38,7 @@ func TestRangeAnswersAsTheLibrary(t *testing.T) {
 		}
 		want := imapserver.ExtractBodySection(bytes.NewReader(msg), section)
 		rr := &countingRange{Reader: bytes.NewReader(msg)}
-		got := readRange(rr, &p)
+		got, _ := readRange(rr, &p)
 		if !bytes.Equal(got, want) || (got == nil) != (want == nil) {
 			t.Fatalf("<%d.%d>: %d bytes (nil %v), library %d (nil %v)", p.Offset, p.Size, len(got), got == nil, len(want), want == nil)
 		}
@@ -68,7 +68,7 @@ func (noSize) SizeErr() (int64, error) { return 0, errors.New("does not decrypt 
 // A body whose size is not known is not served as one of 0 bytes.
 func TestRangeOfABodyWithNoSizeIsNotServed(t *testing.T) {
 	r := noSize{bytes.NewReader([]byte("From: a@b\r\n\r\nbody\r\n"))}
-	if got := readRange(r, &imaplib.SectionPartial{Size: -1}); got != nil {
-		t.Fatalf("served %q", got)
+	if got, err := readRange(r, &imaplib.SectionPartial{Size: -1}); got != nil || err == nil {
+		t.Fatalf("served %q, %v", got, err)
 	}
 }

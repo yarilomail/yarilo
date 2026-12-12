@@ -20,7 +20,7 @@ type fetchBody struct {
 
 func (b *fetchBody) open() (io.ReadCloser, error) {
 	if b.rr != nil {
-		return bodyView{io.NewSectionReader(b.rr, 0, b.rr.Size())}, nil
+		return b.view()
 	}
 	rc, err := b.s.fetchSelected(b.m)
 	if err != nil {
@@ -31,7 +31,21 @@ func (b *fetchBody) open() (io.ReadCloser, error) {
 		return rc, nil
 	}
 	b.rc, b.rr = rc, rr
-	return bodyView{io.NewSectionReader(rr, 0, rr.Size())}, nil
+	return b.view()
+}
+
+// view is a reader over the shared body, at the size the body answers: a
+// body whose size is not known, as one that does not decrypt to its end, is
+// an error for this message, not a body of 0 bytes.
+func (b *fetchBody) view() (io.ReadCloser, error) {
+	size := b.rr.Size()
+	if sr, ok := b.rr.(mailbox.SizeReader); ok {
+		var err error
+		if size, err = sr.SizeErr(); err != nil {
+			return nil, err
+		}
+	}
+	return bodyView{io.NewSectionReader(b.rr, 0, size)}, nil
 }
 
 func (b *fetchBody) close() {
