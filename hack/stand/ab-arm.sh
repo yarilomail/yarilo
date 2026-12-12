@@ -188,6 +188,7 @@ BLOCKPROFILE="${YARILO_ARM_BLOCKPROFILE:-0}"
 # with: an arm whose config nobody can name is not a comparison (#1875).
 OVERLAY_NAME="${YARILO_ARM_OVERLAY:-}"
 [ "$BLOCKPROFILE" = "1" ] && OVERLAY_NAME="blockprofile"
+[[ "$OVERLAY_NAME" == blockprofile* ]] && BLOCKPROFILE=1
 overlay_args=()
 
 # The keys each overlay is allowed to carry, as an extended regex over the
@@ -195,6 +196,7 @@ overlay_args=()
 overlay_allows() {
   case "$1" in
     blockprofile) echo '^telemetry(\.pprof)?$' ;;
+    blockprofile-auth248) echo '^(telemetry(\.pprof)?|components(\.auth)?)$' ;;
     fsync-never) echo '^storage(\.mail_fsync)?$' ;;
     notls) echo '^internalTLS(\.enabled)?$' ;;
     no-protocol-rule) echo '^components(\.auth)?$' ;;
@@ -246,6 +248,9 @@ KEEP_STORE="${YARILO_ARM_KEEP_STORE:-0}"
 # REPEATS runs each type more than once in one arm, so the first run can be
 # told from the ones after it -- the only way a cold listing is visible (#1714).
 REPEATS="${YARILO_ARM_REPEATS:-1}"
+# CLIENTS is the imaptest connection count, 50 as in job.yaml: a lower one
+# prices a login on a node that is not saturated.
+CLIENTS="${YARILO_ARM_CLIENTS:-50}"
 
 # dict_ops prints the dict service's operation counters, one per line. Read
 # either side of a run, the difference is what that run asked of the service.
@@ -369,11 +374,12 @@ block_profile() { retry_capture block "$1" "${2:-40}"; }
 # cpu_profile is the same capture against the CPU endpoint, which needs no
 # overlay: pprof is on in the sandbox values with the block rate at zero.
 cpu_profile() { retry_capture profile "$1" "${2:-40}"; }
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/login-capture.sh"
 
 step "deploy"
 # The knobs beside the tag, so a window says what kind of arm it is: a quick
 # arm's numbers are per-login ratios, not throughput (README.md).
-echo "== arm $ARM: $TAG types=[$TYPES] fill=$FILL"
+echo "== arm $ARM: $TAG types=[$TYPES] fill=$FILL clients=$CLIENTS"
 . "$REPO/hack/stand/deploy.sh"
 mkdir -p "$OUT/deploy-$ARM"
 # GOMAXPROCS in the yarilo-lmtp container alone: the chart's extraEnv reaches
@@ -667,9 +673,11 @@ for type in $TYPES; do
   manifest="$OUT/job-$ARM-$name.yaml"
   sed -e "s/- users=1-20/- users=$range/" \
       -e "s/- user=u%d@d00001.test/- user=u%d@$domain/" \
+      -e "s/- clients=50\$/- clients=$CLIENTS/" \
       "$REPO/hack/imaptest/job.yaml" > "$manifest"
-  if ! grep -q -- "- users=$range" "$manifest" || ! grep -q -- "- user=u%d@$domain" "$manifest"; then
-    echo "ab-arm: the range or the domain did not substitute; hack/imaptest/job.yaml no longer carries 'users=1-20' and 'user=u%d@d00001.test'" >&2
+  if ! grep -q -- "- users=$range" "$manifest" || ! grep -q -- "- user=u%d@$domain" "$manifest" ||
+    ! grep -q -- "- clients=$CLIENTS\$" "$manifest"; then
+    echo "ab-arm: the range, the domain or the clients did not substitute; hack/imaptest/job.yaml no longer carries 'users=1-20', 'user=u%d@d00001.test' and 'clients=50'" >&2
     exit 1
   fi
   # The watcher runs beside the job: a stall captured after the run is one
@@ -696,10 +704,25 @@ for type in $TYPES; do
   # is a share of this file, and a share needs no second arm to compare with.
   ( sleep 20; cpu_profile "$ARM-$name" 40 ) &
   cpucapture=$!
+  login_metrics "$ARM-$name-before" || exit 1
+  ( sleep 20; login_cpu_profile "$ARM-$name" 40 ) &
+  logincapture=$!
   if [ "$BLOCKPROFILE" = "1" ]; then
     dict_ops > "$OUT/dict-$ARM-$name-before.txt" || exit 1
-    ( sleep 70; block_profile "$ARM-$name" 40 ) &
+    # Block profiles run beside the CPU profile, inside the load; the login
+    # counters either side of the window turn blocked seconds into a per-login wait.
+    ( sleep 20; block_profile "$ARM-$name" 40 ) &
     capture=$!
+    ( sleep 20; login_profile block "$ARM-$name" 40 ) &
+    logincapture_block=$!
+    ( sleep 20; date -u +%T.%N > "$OUT/blkwin-$ARM-$name-0.txt"; login_metrics "$ARM-$name-blk0" ) &
+    blk0=$!
+    ( sleep 60; date -u +%T.%N > "$OUT/blkwin-$ARM-$name-1.txt"; login_metrics "$ARM-$name-blk1" ) &
+    blk1=$!
+    ( sleep 20; sched_capture "$ARM-$name-20s" ) &
+    sched0=$!
+    ( sleep 60; sched_capture "$ARM-$name-60s" ) &
+    sched1=$!
   fi
   KUBECONFIG="$KCFG" YARILO_NS="$NS" bash "$REPO/hack/stand/run-job.sh" imaptest "$manifest" "$OUT/ab-$ARM-$name.log" 900
   lock_classes > "$OUT/locks-$ARM-$name-after.txt"
@@ -712,7 +735,14 @@ for type in $TYPES; do
     echo "ab-arm: the CPU capture failed for $name; this arm cannot price a read" >&2
     exit 1
   fi
+  wait "$logincapture" || { echo "ab-arm: the login-path CPU capture failed for $name" >&2; exit 1; }
+  login_metrics "$ARM-$name-after" || exit 1
   if [ "$BLOCKPROFILE" = "1" ]; then
+    wait "$blk0" || echo "ab-arm: login counters at the block window start failed for $name" >&2
+    wait "$blk1" || echo "ab-arm: login counters at the block window end failed for $name" >&2
+    wait "$sched0" || { echo "ab-arm: the scheduler trace at 20 s failed for $name" >&2; exit 1; }
+    wait "$sched1" || { echo "ab-arm: the scheduler trace at 60 s failed for $name" >&2; exit 1; }
+    wait "$logincapture_block" || { echo "ab-arm: the login-path block capture failed for $name" >&2; exit 1; }
     if ! wait "$capture"; then
       echo "ab-arm: the block capture failed for $name; this arm has no latency number" >&2
       exit 1

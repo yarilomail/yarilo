@@ -351,6 +351,11 @@ jobs:
       - name: Lint the stand scripts
         run: golangci-lint run ./hack/stand/...
 
+      ## schedwait is a module of its own, so neither step above reaches it.
+      - name: Build schedwait
+        working-directory: hack/stand/schedwait
+        run: go vet ./... && go build -o /dev/null .
+
   ## Every shell script a pull request changes, whatever else it changes: the
   ## scripts' own job runs only when they are all it changes, and a script
   ## beside code went unchecked (yarilo#2844, #2839).
