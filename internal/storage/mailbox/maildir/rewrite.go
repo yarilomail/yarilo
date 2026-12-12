@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/yarilomail/yarilo/v2/pkg/filelock"
+	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
@@ -137,6 +138,11 @@ func (u *userMailbox) swapHeld(folder, base, tmp string, before os.FileInfo, rec
 	// is as young as it is and the sweep leaves it.
 	if err := os.Chtimes(tmp, now.ModTime(), now.ModTime()); err != nil {
 		return fmt.Errorf("maildir/rewrite %s: %w", base, err)
+	}
+	// The lock must still be ours before the write shows (#2835).
+	if err := locks.Check(); err != nil {
+		_ = os.Remove(tmp)
+		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		return fmt.Errorf("maildir/rewrite %s: %w", base, err)

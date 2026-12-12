@@ -8,6 +8,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/yarilomail/yarilo/v2/pkg/lineio"
@@ -19,6 +20,18 @@ import (
 type Conn struct {
 	conn net.Conn
 	rd   *bufio.Reader
+	ttl  atomic.Int64 // the session TTL in ms from the last CONNECT reply
+}
+
+// SessionTTL is the session TTL the warden named in its last CONNECT reply,
+// or DefaultSessionTTL before one, or from a warden that names none.
+func (c *Conn) SessionTTL() time.Duration { return ttlOr(c.ttl.Load()) }
+
+func ttlOr(ms int64) time.Duration {
+	if ms <= 0 {
+		return DefaultSessionTTL
+	}
+	return time.Duration(ms) * time.Millisecond
 }
 
 // Dial connects to the warden server, reads the version handshake, and returns
@@ -107,6 +120,13 @@ func (c *Conn) ConnectLimits(id, user, ip, service string, l UserLimits) error {
 	}
 	if len(fields) < 2 || fields[0] != "OK" {
 		return fmt.Errorf("warden/client: unexpected CONNECT response: %q", line)
+	}
+	for _, f := range fields[2:] {
+		if v, ok := strings.CutPrefix(f, "ttl="); ok {
+			if ms, err := strconv.ParseInt(v, 10, 64); err == nil && ms > 0 {
+				c.ttl.Store(ms)
+			}
+		}
 	}
 	return nil
 }
@@ -454,44 +474,6 @@ func (c *Conn) Subscribe(ctx context.Context, channel string) (<-chan string, er
 		}
 	}()
 	return out, nil
-}
-
-// HeartbeatLoop is the recommended client-side renew pattern.
-// It fires Heartbeat(id) every `interval` until ctx is cancelled
-// or the underlying conn errors out. interval should be set to
-// roughly TTL/3 so a single missed beat does not reap the
-// session (DefaultSessionTTL / 3 ≈ 30s for the default config).
-//
-// On unknown-session response the loop logs a warning via the
-// provided logger and exits - the caller is responsible for
-// reconnecting + re-issuing CONNECT if it wants to keep the
-// session registered.
-//
-// The returned error is non-nil only on a transport failure;
-// graceful ctx cancellation returns nil.
-func (c *Conn) HeartbeatLoop(ctx context.Context, id string, interval time.Duration, onUnknown func()) error {
-	if interval <= 0 {
-		return fmt.Errorf("warden/client: heartbeat interval must be > 0")
-	}
-	t := time.NewTicker(interval)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-t.C:
-			ok, err := c.Heartbeat(id)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				if onUnknown != nil {
-					onUnknown()
-				}
-				return nil
-			}
-		}
-	}
 }
 
 // ErrTooManyConns is returned by Connect when the warden server responds FAIL

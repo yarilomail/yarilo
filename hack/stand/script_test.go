@@ -545,8 +545,8 @@ func TestAKickedAppendIsLeftOut(t *testing.T) {
 	}
 }
 
-// The SRS domain must be dkim-milter-fwd's sign_domain; either missing fails.
-func TestSRSDomainIsTheSignDomain(t *testing.T) {
+// The SRS domain must be arc-milter's seal domain; either missing fails.
+func TestSRSDomainIsTheSealDomain(t *testing.T) {
 	fn := regexp.MustCompile(`(?ms)^srs_judge\(\) \{.*?^\}`).FindString(acceptSource(t))
 	if fn == "" {
 		t.Fatal("accept.sh lost srs_judge")
@@ -555,10 +555,10 @@ func TestSRSDomainIsTheSignDomain(t *testing.T) {
 		srs, sign, want string
 	}{
 		{"fwd.d00001.test", "fwd.d00001.test", "ok fwd.d00001.test"},
-		{"fwd.d00001.test", "fwd.d00002.test", "fail SRS domain 'fwd.d00001.test', sign_domain 'fwd.d00002.test'"},
-		{"mail-sb.seconddns.com", "fwd.d00001.test", "fail SRS domain 'mail-sb.seconddns.com', sign_domain 'fwd.d00001.test'"},
-		{"fwd.d00001.test", "", "fail SRS domain 'fwd.d00001.test', sign_domain 'none'"},
-		{"", "", "fail SRS domain 'none', sign_domain 'none'"},
+		{"fwd.d00001.test", "fwd.d00002.test", "fail SRS domain 'fwd.d00001.test', seal_domain 'fwd.d00002.test'"},
+		{"mail-sb.seconddns.com", "fwd.d00001.test", "fail SRS domain 'mail-sb.seconddns.com', seal_domain 'fwd.d00001.test'"},
+		{"fwd.d00001.test", "", "fail SRS domain 'fwd.d00001.test', seal_domain 'none'"},
+		{"", "", "fail SRS domain 'none', seal_domain 'none'"},
 	} {
 		out, err := exec.CommandContext(t.Context(), "bash", "-c", fn+"\nsrs_judge \"$1\" \"$2\"", "-", tc.srs, tc.sign).CombinedOutput()
 		if err != nil {

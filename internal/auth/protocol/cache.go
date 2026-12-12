@@ -26,6 +26,8 @@ type Cache struct {
 	entries map[string]*list.Element
 	lru     *list.List
 	hmacKey []byte
+	// rds is the redis driver; nil is the in-process one (#2789).
+	rds *redisCache
 	// telemetry counters
 	hits   uint64
 	misses uint64
@@ -43,7 +45,14 @@ type CacheEntry struct {
 	PassdbID int
 	pwdMAC   []byte
 	username string // for selective flush by user mask
-	expires  time.Time
+	// target is the user a master logs in as: a flush of either name
+	// removes the entry (#2807).
+	target  string
+	expires time.Time
+	// userdb marks a userdb result (#2789): ui is the record, nil for a user
+	// the userdb does not know.
+	userdb bool
+	ui     *UserInfo
 }
 
 // NewCache returns a Cache bounded by sizeBytes. Non-positive
@@ -81,8 +90,14 @@ func (c *Cache) macPassword(plain string) []byte {
 func estimateEntrySize(key string, e *CacheEntry) int64 {
 	n := int64(96) // fixed: list element + map slot + struct headers
 	n += int64(len(key))
-	n += int64(len(e.username))
+	n += int64(len(e.username)) + int64(len(e.target))
 	n += int64(len(e.pwdMAC))
+	if e.ui != nil {
+		e.ui.VisitFields(func(k, v string) {
+			n += int64(len(k)) + int64(len(v)) + 16
+		})
+		n += int64(len(e.ui.Username)) + 64
+	}
 	if e.Fields != nil {
 		e.Fields.Each(func(k, v string) bool {
 			n += int64(len(k)) + int64(len(v)) + 16
@@ -98,6 +113,9 @@ func estimateEntrySize(key string, e *CacheEntry) int64 {
 func (c *Cache) Lookup(key, password string) (*CacheEntry, bool) {
 	if c == nil {
 		return nil, false
+	}
+	if c.rds != nil {
+		return c.redisLookup(key, password)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -125,11 +143,27 @@ func (c *Cache) Lookup(key, password string) (*CacheEntry, bool) {
 		c.observeSize()
 		return nil, false
 	}
+	if !c.readable(e.Result == ResultOK) {
+		c.misses++
+		cacheLookups.WithLabelValues("miss").Inc()
+		return nil, false
+	}
 	c.lru.MoveToFront(el)
 	c.hits++
 	cacheLookups.WithLabelValues("hit").Inc()
 	c.observeSize()
 	return e, true
+}
+
+// readable reports whether an entry of that kind may answer: a lifetime of 0
+// neither stores nor reads it. An entry written under an earlier, longer
+// lifetime is still in a shared cache after the setting goes to 0, and must
+// not answer then (#2789).
+func (c *Cache) readable(positive bool) bool {
+	if positive {
+		return c.ttl > 0
+	}
+	return c.negTTL > 0
 }
 
 // observeSize publishes the fill gauges. Called with c.mu held.
@@ -143,22 +177,29 @@ func (c *Cache) observeSize() {
 // before storage, for negative entries too. fields is stored by
 // reference; the caller must not mutate it after Insert returns.
 func (c *Cache) Insert(key, username, password string, result Result, fields *Fields) {
-	c.insert(key, username, password, result, &Request{Fields: fields})
+	c.insert(key, username, "", password, result, &Request{Fields: fields})
+}
+
+// InsertMaster stores the answer to master logging in as target. A flush of
+// either name removes it: the master's sweeps every login it made as anyone,
+// the target's every login made as them (#2807).
+func (c *Cache) InsertMaster(key, master, target, password string, result Result, fields *Fields) {
+	c.insert(key, master, target, password, result, &Request{Fields: fields})
 }
 
 // InsertFail stores a negative entry, remembering whether no passdb knew the
 // user: the policy server is told which kind of failure it was.
 func (c *Cache) InsertFail(key, username, password string, fields *Fields, unknown bool) {
-	c.insert(key, username, password, ResultFail, &Request{Fields: fields, Unknown: unknown})
+	c.insert(key, username, "", password, ResultFail, &Request{Fields: fields, Unknown: unknown})
 }
 
 // InsertFrom stores what a chain run left in req: its fields, whether no
 // passdb knew the user, and which one answered.
 func (c *Cache) InsertFrom(key, username, password string, result Result, req *Request) {
-	c.insert(key, username, password, result, req)
+	c.insert(key, username, "", password, result, req)
 }
 
-func (c *Cache) insert(key, username, password string, result Result, req *Request) {
+func (c *Cache) insert(key, username, target, password string, result Result, req *Request) {
 	fields, unknown := req.Fields, req.Unknown
 	if c == nil {
 		return
@@ -167,6 +208,13 @@ func (c *Cache) insert(key, username, password string, result Result, req *Reque
 		return
 	}
 	if result == ResultFail && c.negTTL <= 0 {
+		return
+	}
+	if c.rds != nil {
+		// No downgrade guard here: a wrong password's entry over a right one
+		// costs the right one a passdb lookup on its next login, its digest
+		// not matching, and nothing more.
+		c.redisInsert(key, username, target, password, result, req)
 		return
 	}
 	c.mu.Lock()
@@ -189,6 +237,7 @@ func (c *Cache) insert(key, username, password string, result Result, req *Reque
 		Unknown:  unknown,
 		PassdbID: req.PassdbID,
 		username: username,
+		target:   target,
 	}
 	// Negative entries remember which password failed, so only that
 	// password short-circuits on lookup.
@@ -239,6 +288,12 @@ func (c *Cache) Remove(key string) bool {
 	if c == nil {
 		return false
 	}
+	if c.rds != nil {
+		ctx, cancel := opCtx()
+		defer cancel()
+		n, _ := c.rds.rdb.Del(ctx, c.rds.loginKey(key)).Result()
+		return n > 0
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	el, ok := c.entries[key]
@@ -253,6 +308,10 @@ func (c *Cache) Remove(key string) bool {
 func (c *Cache) Clear() uint32 {
 	if c == nil {
 		return 0
+	}
+	if c.rds != nil {
+		n, _ := c.redisFlush(nil)
+		return n
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -272,6 +331,10 @@ func (c *Cache) ClearByUserMask(masks []string) uint32 {
 	if len(masks) == 0 {
 		return c.Clear()
 	}
+	if c.rds != nil {
+		n, _ := c.redisFlush(masks)
+		return n
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -279,7 +342,7 @@ func (c *Cache) ClearByUserMask(masks []string) uint32 {
 	for k, el := range c.entries {
 		e := el.Value.(*CacheEntry) //nolint:errcheck // map+LRU only ever hold *CacheEntry
 		for _, m := range masks {
-			if userMaskMatch(m, e.username) {
+			if userMaskMatch(m, e.username) || (e.target != "" && userMaskMatch(m, e.target)) {
 				c.curSize -= estimateEntrySize(k, e)
 				delete(c.entries, k)
 				c.lru.Remove(el)
@@ -337,7 +400,7 @@ func globMatch(pattern, s string) bool {
 // Stats returns hit / miss / size counters. sizeBytes is the
 // byte estimate, not entry count.
 func (c *Cache) Stats() (hits, misses uint64, sizeBytes, entryCount int64) {
-	if c == nil {
+	if c == nil || c.rds != nil {
 		return 0, 0, 0, 0
 	}
 	c.mu.Lock()
@@ -350,4 +413,17 @@ func (c *Cache) Stats() (hits, misses uint64, sizeBytes, entryCount int64) {
 // cache hits are interchangeable.
 func MakeCacheKey(service, username string) string {
 	return fmt.Sprintf("%s\t%s", service, username)
+}
+
+// Flush is ClearByUserMask that reports a flush the redis driver could not
+// finish: what it removed, and why the rest stayed. The memory driver always
+// finishes.
+func (c *Cache) Flush(masks []string) (uint32, error) {
+	if c == nil {
+		return 0, nil
+	}
+	if c.rds != nil {
+		return c.redisFlush(masks)
+	}
+	return c.ClearByUserMask(masks), nil
 }

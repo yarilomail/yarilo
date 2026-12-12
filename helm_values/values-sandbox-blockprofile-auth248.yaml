@@ -1,0 +1,11 @@
+## The blockprofile overlay plus auth as 2.4.8 deployed it on the stand (one
+## replica, in-process cache): a B arm with the 2.4.8 auth topology.
+telemetry:
+  pprof:
+    enabled: true
+    blockProfileRate: 10000
+components:
+  auth:
+    replicas: 1
+    cache:
+      driver: memory

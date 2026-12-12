@@ -45,6 +45,7 @@ func (s *Server) threadGet(ctx context.Context, h *userHandle, accountID string,
 	if err != nil {
 		return nil, storeFailure("Thread/get", accountID, err)
 	}
+	h.dropGoneMembers(members)
 	state, serr := h.threadState()
 	if serr != nil {
 		return nil, storeFailure("Thread/get state", accountID, serr)
@@ -108,6 +109,39 @@ func (h *userHandle) threadMembers(ids []string) (map[string][]string, error) {
 		}
 	})
 	return out, nil
+}
+
+// dropGoneMembers takes out of the answer, and out of their conversations,
+// the members the account keeps no copy of: an expunge whose X was never
+// written, a crash between the two or a thread lock it could not take, is
+// recovered here (#2839). The GUID store decides; without one marked whole
+// nothing is dropped.
+func (h *userHandle) dropGoneMembers(members map[string][]string) {
+	if h.ops == nil || len(members) == 0 {
+		return
+	}
+	var guids [][16]byte
+	for _, ids := range members {
+		for _, id := range ids {
+			if g, err := parseObjectID(id); err == nil {
+				guids = append(guids, g)
+			}
+		}
+	}
+	gone := h.ops.LeaveConversations(h.mbox, guids, true)
+	if len(gone) == 0 {
+		return
+	}
+	for thread, ids := range members {
+		kept := ids[:0]
+		for _, id := range ids {
+			if g, err := parseObjectID(id); err == nil && gone[g] {
+				continue
+			}
+			kept = append(kept, id)
+		}
+		members[thread] = kept
+	}
 }
 
 // threadLate records found messages their save left out of the sidecar

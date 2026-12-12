@@ -1,0 +1,14 @@
+## The folder-key window's A arms: new mail sealed to the global key, the
+## server key mounted beside it, so the folder keys the B arms made still open
+## (MAILCRYPT §14.6). The two files differ in the key mode alone.
+## The Secrets are made for the window by hack/stand/mailcrypt-keys.sh and
+## deleted after it.
+mailCrypt:
+  secretName: yarilo-mail-crypt-window
+  userKeySecretName: yarilo-mail-crypt-window-server
+storage:
+  mail_crypt:
+    write: age
+    keys: global
+    reference_keys:
+      - /etc/yarilo/mail-crypt/reference.pem

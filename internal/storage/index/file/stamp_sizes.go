@@ -55,7 +55,11 @@ func (u *userIndex) StampSizes(folderID uint64, vsizes map[uint32]uint32) (int, 
 		if err := fs.applyRecords(agg); err != nil {
 			return err
 		}
-		return fs.appendMutLog(append(recs, agg...)...)
+		if err := fs.appendMutLog(append(recs, agg...)...); err != nil {
+			return err
+		}
+		u.compactLogIfNeeded(fs)
+		return nil
 	})
 	return stamped, err
 }

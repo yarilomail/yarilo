@@ -188,6 +188,7 @@ BLOCKPROFILE="${YARILO_ARM_BLOCKPROFILE:-0}"
 # with: an arm whose config nobody can name is not a comparison (#1875).
 OVERLAY_NAME="${YARILO_ARM_OVERLAY:-}"
 [ "$BLOCKPROFILE" = "1" ] && OVERLAY_NAME="blockprofile"
+[[ "$OVERLAY_NAME" == blockprofile* ]] && BLOCKPROFILE=1
 overlay_args=()
 
 # The keys each overlay is allowed to carry, as an extended regex over the
@@ -195,10 +196,12 @@ overlay_args=()
 overlay_allows() {
   case "$1" in
     blockprofile) echo '^telemetry(\.pprof)?$' ;;
+    blockprofile-auth248) echo '^(telemetry(\.pprof)?|components(\.auth)?)$' ;;
     fsync-never) echo '^storage(\.mail_fsync)?$' ;;
     notls) echo '^internalTLS(\.enabled)?$' ;;
     no-protocol-rule) echo '^components(\.auth)?$' ;;
     mailcrypt-keys|mailcrypt-write) echo '^(mailCrypt(\.secretName)?|storage(\.mail_crypt)?)$' ;;
+    mailcrypt-folder-a|mailcrypt-folder-b|mailcrypt-folder-p) echo '^(mailCrypt(\.secretName|\.userKeySecretName)?|storage(\.mail_crypt)?)$' ;;
     locks-cpu) echo '^components(\.locks)?$' ;;
     lmtp-nocpu) echo '^components(\.lmtp)?$' ;;
     *) return 1 ;;
@@ -245,6 +248,9 @@ KEEP_STORE="${YARILO_ARM_KEEP_STORE:-0}"
 # REPEATS runs each type more than once in one arm, so the first run can be
 # told from the ones after it -- the only way a cold listing is visible (#1714).
 REPEATS="${YARILO_ARM_REPEATS:-1}"
+# CLIENTS is the imaptest connection count, 50 as in job.yaml: a lower one
+# prices a login on a node that is not saturated.
+CLIENTS="${YARILO_ARM_CLIENTS:-50}"
 
 # dict_ops prints the dict service's operation counters, one per line. Read
 # either side of a run, the difference is what that run asked of the service.
@@ -273,6 +279,21 @@ dict_ops() {
   # Only the absence of these series is an answer -- a dict nobody asked
   # anything of. The page itself is never empty.
   printf '%s\n' "$page" | grep "^yarilo_dict_operations_total{" || true
+}
+
+# The AUTH histogram summed over every auth pod: the service balances the
+# logins across its replicas, so one pod's series is a share, and a replica
+# that took no AUTH has no such series at all.
+auth_hist() {
+  local pods pod page
+  pods=$(kube get pods -l app.kubernetes.io/component=auth -o name 2>/dev/null) || pods=
+  [ -n "$pods" ] || { echo "ab-arm: no auth pod to read the histogram from" >&2; return 1; }
+  for pod in $pods; do
+    page=$(kube exec "${pod#pod/}" -- sh -c 'wget -qO- http://127.0.0.1:8080/metrics' 2>/dev/null) || {
+      echo "ab-arm: ${pod#pod/} did not answer its metrics" >&2; return 1; }
+    printf '%s\n' "$page"
+  done | awk '/^yarilo_auth_request_seconds_(bucket|count|sum)\{.*verb="AUTH"/ { v[$1] += $2 }
+    END { for (k in v) printf "%s %.17g\n", k, v[k] }' | sort
 }
 
 # backend_counters prints the per-run counters of the imap container, summed
@@ -353,13 +374,18 @@ block_profile() { retry_capture block "$1" "${2:-40}"; }
 # cpu_profile is the same capture against the CPU endpoint, which needs no
 # overlay: pprof is on in the sandbox values with the block rate at zero.
 cpu_profile() { retry_capture profile "$1" "${2:-40}"; }
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/login-capture.sh"
 
 step "deploy"
 # The knobs beside the tag, so a window says what kind of arm it is: a quick
 # arm's numbers are per-login ratios, not throughput (README.md).
-echo "== arm $ARM: $TAG types=[$TYPES] fill=$FILL"
+echo "== arm $ARM: $TAG types=[$TYPES] fill=$FILL clients=$CLIENTS"
 . "$REPO/hack/stand/deploy.sh"
 mkdir -p "$OUT/deploy-$ARM"
+# GOMAXPROCS in the yarilo-lmtp container alone: the chart's extraEnv reaches
+# every container, and the LMTP pair counts the CPU of every tier
+# (docs-internal#318). Empty means absent, and the deploy removes it then.
+STAND_LMTP_GOMAXPROCS="${YARILO_ARM_LMTP_GOMAXPROCS:-}" \
 stand_deploy "$OUT/deploy-$ARM" "$TAG" "$CHART/helm" \
   -f "$CHART/helm_values/values-sandbox.yaml" ${overlay_args[@]+"${overlay_args[@]}"} ||
   { echo "ab-arm: the deploy did not settle ($OUT/deploy-$ARM/deploy.txt)" >&2; exit 1; }
@@ -369,6 +395,10 @@ until [ "$(kube get pods --no-headers | grep -cv 'Running\|Completed')" = "0" ];
   [ "$(date +%s)" -lt "$deadline" ] || { echo "ab-arm: pods did not settle" >&2; exit 1; }
   sleep 10
 done
+
+# The arm's lmtp GOMAXPROCS, read from the StatefulSet after the deploy made it
+# what YARILO_ARM_LMTP_GOMAXPROCS asks (deploy.sh, stand_lmtp_gomaxprocs).
+cp "$OUT/deploy-$ARM/lmtp-gomaxprocs.txt" "$OUT/lmtp-gomaxprocs-$ARM.txt"
 
 # What actually runs, read from the pods: a rollout that quietly left the old
 # pod in place, or a tag that resolved elsewhere, is otherwise invisible -- and
@@ -386,12 +416,21 @@ if ! [ -s "$OUT/image-$ARM.txt" ]; then
   echo "ab-arm: no backend reported a running image" >&2
   exit 1
 fi
-wrong=$(grep -v ":$TAG[[:space:]]" "$OUT/image-$ARM.txt" | grep -v ":$TAG$" || true)
+wrong=$(grep -v ":${TAG}[[:space:]]" "$OUT/image-$ARM.txt" | grep -v ":$TAG$" || true)
 if [ -n "$wrong" ]; then
   echo "ab-arm: not every backend runs $TAG:" >&2
   printf '%s\n' "$wrong" >&2
   exit 1
 fi
+
+# Every pod with its uid and each container's restart count, once the deploy
+# has settled and again at the end: a restart or a replacement under load cut
+# sessions, and the arm's files are the only place to read it afterwards.
+pod_state() {
+  kube get pods -l '!job-name' -o jsonpath='{range .items[*]}{.metadata.deletionTimestamp}|{.metadata.name} {.metadata.uid}{range .status.containerStatuses[*]} {.name}={.restartCount}{end}{"\n"}{end}' |
+    awk -F'|' '$1 == "" { print $2 }' | sort
+}
+pod_state > "$OUT/pods-$ARM-start.txt"
 
 # One domain per storage type (#1943): a single domain puts the whole stand on
 # one backend under assignment_policy: domain, which is the policy working and
@@ -526,6 +565,23 @@ case "$left" in
   *) echo "ab-arm: the wipe left $left behind; this arm would start from more than the last one" >&2; exit 1 ;;
 esac
 
+# Under user_key: password the first login makes a user's key and a delivery
+# to a user with none is answered 451, so every account logs in before the
+# seed delivers. The seed's other accounts keep their homes across arms; the
+# keys an earlier arm made under another user_key would answer for them here.
+if [ "${YARILO_ARM_LOGIN_FIRST:-0}" = "1" ]; then
+  step "login"
+  for pod in $(kube get pods -l app.kubernetes.io/component=backend -o name | cut -d/ -f2); do
+    for u in scram nologin ruleimap rulelmtp; do
+      kube exec "$pod" -c yarilo-imap -- rm -rf "/var/mail/vhosts/$MDBOX_DOMAIN/$u@$MDBOX_DOMAIN" >/dev/null
+    done
+  done
+  NS="$NS" KCFG="$KCFG" bash "$REPO/hack/stand/password-login.sh" "$OUT" "$ARM" || {
+    echo "ab-arm: the login step failed ($OUT/password-login-$ARM.txt)" >&2
+    exit 1
+  }
+fi
+
 # The seed delivers over LMTP, so it needs the pods serving, not merely Running.
 for attempt in 1 2 3 4 5; do
   if KUBECONFIG="$KCFG" bash "$REPO/hack/db/seed-sandbox.sh" >/dev/null 2>&1; then break; fi
@@ -601,11 +657,7 @@ case "$probe" in
 esac
 
 step "auth histogram"
-authpod=$(first_pod auth)
-[ -n "$authpod" ] || { echo "ab-arm: no auth pod to read the histogram from" >&2; exit 1; }
-kube exec "$authpod" -- sh -c \
-  'wget -qO- http://127.0.0.1:8080/metrics 2>/dev/null | grep -E "^yarilo_auth_request_seconds_(bucket|count|sum)\{.*verb=\"AUTH\""' \
-  > "$OUT/auth-$ARM-before.txt" || true
+auth_hist > "$OUT/auth-$ARM-before.txt"
 
 for type in $TYPES; do
   range=$(type_run_range "$type")
@@ -621,9 +673,11 @@ for type in $TYPES; do
   manifest="$OUT/job-$ARM-$name.yaml"
   sed -e "s/- users=1-20/- users=$range/" \
       -e "s/- user=u%d@d00001.test/- user=u%d@$domain/" \
+      -e "s/- clients=50\$/- clients=$CLIENTS/" \
       "$REPO/hack/imaptest/job.yaml" > "$manifest"
-  if ! grep -q -- "- users=$range" "$manifest" || ! grep -q -- "- user=u%d@$domain" "$manifest"; then
-    echo "ab-arm: the range or the domain did not substitute; hack/imaptest/job.yaml no longer carries 'users=1-20' and 'user=u%d@d00001.test'" >&2
+  if ! grep -q -- "- users=$range" "$manifest" || ! grep -q -- "- user=u%d@$domain" "$manifest" ||
+    ! grep -q -- "- clients=$CLIENTS\$" "$manifest"; then
+    echo "ab-arm: the range, the domain or the clients did not substitute; hack/imaptest/job.yaml no longer carries 'users=1-20', 'user=u%d@d00001.test' and 'clients=50'" >&2
     exit 1
   fi
   # The watcher runs beside the job: a stall captured after the run is one
@@ -650,10 +704,25 @@ for type in $TYPES; do
   # is a share of this file, and a share needs no second arm to compare with.
   ( sleep 20; cpu_profile "$ARM-$name" 40 ) &
   cpucapture=$!
+  login_metrics "$ARM-$name-before" || exit 1
+  ( sleep 20; login_cpu_profile "$ARM-$name" 40 ) &
+  logincapture=$!
   if [ "$BLOCKPROFILE" = "1" ]; then
     dict_ops > "$OUT/dict-$ARM-$name-before.txt" || exit 1
-    ( sleep 70; block_profile "$ARM-$name" 40 ) &
+    # Block profiles run beside the CPU profile, inside the load; the login
+    # counters either side of the window turn blocked seconds into a per-login wait.
+    ( sleep 20; block_profile "$ARM-$name" 40 ) &
     capture=$!
+    ( sleep 20; login_profile block "$ARM-$name" 40 ) &
+    logincapture_block=$!
+    ( sleep 20; date -u +%T.%N > "$OUT/blkwin-$ARM-$name-0.txt"; login_metrics "$ARM-$name-blk0" ) &
+    blk0=$!
+    ( sleep 60; date -u +%T.%N > "$OUT/blkwin-$ARM-$name-1.txt"; login_metrics "$ARM-$name-blk1" ) &
+    blk1=$!
+    ( sleep 20; sched_capture "$ARM-$name-20s" ) &
+    sched0=$!
+    ( sleep 60; sched_capture "$ARM-$name-60s" ) &
+    sched1=$!
   fi
   KUBECONFIG="$KCFG" YARILO_NS="$NS" bash "$REPO/hack/stand/run-job.sh" imaptest "$manifest" "$OUT/ab-$ARM-$name.log" 900
   lock_classes > "$OUT/locks-$ARM-$name-after.txt"
@@ -666,7 +735,14 @@ for type in $TYPES; do
     echo "ab-arm: the CPU capture failed for $name; this arm cannot price a read" >&2
     exit 1
   fi
+  wait "$logincapture" || { echo "ab-arm: the login-path CPU capture failed for $name" >&2; exit 1; }
+  login_metrics "$ARM-$name-after" || exit 1
   if [ "$BLOCKPROFILE" = "1" ]; then
+    wait "$blk0" || echo "ab-arm: login counters at the block window start failed for $name" >&2
+    wait "$blk1" || echo "ab-arm: login counters at the block window end failed for $name" >&2
+    wait "$sched0" || { echo "ab-arm: the scheduler trace at 20 s failed for $name" >&2; exit 1; }
+    wait "$sched1" || { echo "ab-arm: the scheduler trace at 60 s failed for $name" >&2; exit 1; }
+    wait "$logincapture_block" || { echo "ab-arm: the login-path block capture failed for $name" >&2; exit 1; }
     if ! wait "$capture"; then
       echo "ab-arm: the block capture failed for $name; this arm has no latency number" >&2
       exit 1
@@ -857,9 +933,20 @@ for type in $TYPES; do
  done
 done
 
-kube exec "$authpod" -- sh -c \
-  'wget -qO- http://127.0.0.1:8080/metrics 2>/dev/null | grep -E "^yarilo_auth_request_seconds_(bucket|count|sum)\{.*verb=\"AUTH\""' \
-  > "$OUT/auth-$ARM-after.txt"
+auth_hist > "$OUT/auth-$ARM-after.txt"
+
+pod_state > "$OUT/pods-$ARM-end.txt"
+# Restarts are the sum of each container's count moving; a pod whose uid is
+# new was replaced, and one gone without a successor is counted as gone.
+awk '
+  FNR == NR { uid[$1] = $2; for (i = 3; i <= NF; i++) { split($i, kv, "="); rc[$1 SUBSEP kv[1]] = kv[2] }; next }
+  { seen[$1] = 1
+    if (!($1 in uid)) { added++; next }
+    if (uid[$1] != $2) { replaced++; next }
+    for (i = 3; i <= NF; i++) { split($i, kv, "="); d = kv[2] - rc[$1 SUBSEP kv[1]]; if (d > 0) { restarts += d; who = who " " $1 "/" kv[1] "+" d } } }
+  END { for (p in uid) if (!(p in seen)) gone++
+        printf "-- pods: restarts=%d replaced=%d new=%d gone=%d%s (pods-%s-start.txt, pods-%s-end.txt)\n", restarts, replaced, added, gone, who, arm, arm }
+' arm="$ARM" "$OUT/pods-$ARM-start.txt" "$OUT/pods-$ARM-end.txt" | tee "$OUT/pods-$ARM.txt"
 
 # Every container's log of every backend pod, kept before the next arm's
 # deploy replaces the pods: an imaptest error that did not fail the arm is
@@ -951,4 +1038,5 @@ awk -v asked="$asked" -v answered="$answered" '
 # What the next arm must find if it carries this state over.
 message_inventory > "$OUT/messages-last-arm.txt"
 echo "-- this arm ends on $(cat "$OUT/messages-last-arm.txt")" | tee "$OUT/messages-$ARM-end.txt"
+stand_round_end || exit 1
 echo "== arm $ARM done"

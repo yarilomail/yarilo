@@ -306,3 +306,34 @@ func PathFor(ui *mailbox.UserInfo) string {
 	}
 	return filepath.Join(root, FileName)
 }
+
+// Leave takes messages out of their conversations: each in one, an X for
+// it, all in one append (#2839). The caller holds the account's thread lock
+// and has decided under it that the account keeps no copy of any of them; a
+// message in no conversation is skipped. It answers how many left.
+func (r *Recorder) Leave(user, path string, guids []string) (int, error) {
+	if len(guids) == 0 || path == "" {
+		return 0, nil
+	}
+	store, err := OpenStore(path)
+	if err != nil {
+		return 0, err
+	}
+	defer store.Close() //nolint:errcheck
+	var out []Leaving
+	for _, g := range guids {
+		t, ok, gerr := store.ThreadOfGUID(g)
+		if gerr != nil {
+			return 0, gerr
+		}
+		if ok {
+			out = append(out, Leaving{GUID: g, ThreadID: t})
+		}
+	}
+	if err := Leave(path, store.tail, out); err != nil {
+		return 0, err
+	}
+	// The readers' fold is taken again from the file: the X moved it.
+	r.cache.Forget(user)
+	return len(out), nil
+}

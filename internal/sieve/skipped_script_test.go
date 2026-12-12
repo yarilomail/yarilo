@@ -61,7 +61,7 @@ func TestSkippedUserScriptKeeps(t *testing.T) {
 			if err := store.SetActive(ctx, "u1", home, "test"); err != nil {
 				t.Fatal(err)
 			}
-			result, err := e.Filter(ctx, baseOpts("u1", home))
+			result, err := e.filterSend(ctx, baseOpts("u1", home))
 			if err != nil {
 				t.Fatalf("filter: %v", err)
 			}

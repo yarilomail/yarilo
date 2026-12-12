@@ -2,6 +2,7 @@ package director
 
 import (
 	"fmt"
+	"log/slog"
 	"net"
 	"sort"
 	"strconv"
@@ -200,24 +201,34 @@ func (s *Server) pickBackend(user, tag, reqProto string) *ring.Backend {
 	return &best
 }
 
-// recordDomain writes and propagates a domain's placement, and only when it
-// moved or is new: every login of a placed domain would otherwise originate a
-// ring update saying what the ring already knows.
-func (s *Server) recordDomain(user, addr string) {
+// recordDomain keeps the user's domain on addr, or places it there when
+// nobody holds it, and spreads the placement when it is new or due: a kept
+// placement is spread again once the ring last heard it half an expiry ago, so
+// the peers keep a domain used only through this director (#2822). It returns
+// false when the domain sits live on another backend; the caller then
+// assigns afresh instead of writing over that placement. Outside domain
+// policy it always answers true.
+func (s *Server) recordDomain(user, addr string) bool {
 	if s.assignmentPolicy() != policyDomain {
-		return
+		return true
 	}
 	domain := DomainOf(user)
 	if domain == "" {
-		return
+		return true
 	}
-	if e := s.domainDir.Get(domain); e != nil && e.Host == addr {
-		s.domainDir.Touch(domain)
-		return
+	c, seq, by, respread := s.domainDir.Claim(domain, addr)
+	switch {
+	case c == ClaimElsewhere:
+		return false
+	case c == ClaimPlaced:
+	case respread:
+		slog.Debug("director: domain placement spread again", "domain", domain, "backend", addr)
+	default:
+		return true
 	}
-	seq, by := s.domainDir.Set(domain, addr)
 	s.membership.originate("DOMAIN-ASSIGN", fmt.Sprintf("%s\t%s\t%d\t%s",
 		proto.TabEscape(domain), addr, seq, by))
+	return true
 }
 
 // assignAndPin resolves an UNPINNED user via the policy, records the pin, and
@@ -227,12 +238,20 @@ func (s *Server) recordDomain(user, addr string) {
 // different pod and split a user's per-user writer (#788). Returns nil when no
 // backend is available.
 func (s *Server) assignAndPin(user, tag, reqProto string) *ring.Backend {
-	b := s.pickBackend(user, tag, reqProto)
-	if b == nil {
-		return nil
+	var b *ring.Backend
+	var addr string
+	// The pick reads the domain's placement and recordDomain claims it; a move
+	// in between makes the claim fail, and the next pick follows the move.
+	for try := 0; ; try++ {
+		b = s.pickBackend(user, tag, reqProto)
+		if b == nil {
+			return nil
+		}
+		addr = net.JoinHostPort(b.IP, strconv.Itoa(b.Port))
+		if s.recordDomain(user, addr) || try == 2 {
+			break
+		}
 	}
-	addr := net.JoinHostPort(b.IP, strconv.Itoa(b.Port))
-	s.recordDomain(user, addr)
 	h := s.userDir.Set(user, addr, false)
 	if seq, by, ok := s.userDir.LastAssign(h); ok {
 		s.membership.originate("USER-ASSIGN", fmt.Sprintf("%d\t%s\t%d\t%s", h, addr, seq, by))

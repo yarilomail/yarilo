@@ -17,6 +17,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/keyfile"
+
 	imaplib "github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapserver"
 	"github.com/emersion/go-message/textproto"
@@ -69,7 +72,7 @@ type Options struct {
 	// carry a valid YARILO preamble.
 	AuthAddr string
 	AuthTLS  *tls.Config
-	// PreambleTLS terminates internal mTLS on the login->backend data path.
+	// PreambleTLS terminates internal mTLS on the data path from login to backend.
 	PreambleTLS *tls.Config
 	// MasterAddr is the yarilo-auth master-protocol address used for userdb
 	// lookups after token verification.
@@ -95,6 +98,9 @@ type Options struct {
 	// AuthRelay carries every credential to yarilo-auth, which runs the
 	// mechanism. Required: a session verifies nothing itself (#1733).
 	AuthRelay *authrelay.Client
+	// Mechanisms is auth.mechanisms: nil offers what the session can run,
+	// a list cuts it, the same in every protocol (#2830).
+	Mechanisms []string
 	// OAuth2Enabled advertises OAUTHBEARER/XOAUTH2. Set when at least one
 	// OAuth provider is configured; otherwise the mechs are never
 	// advertised against a deployment that cannot validate tokens.
@@ -484,6 +490,7 @@ func (s *Server) newSession(c *imapserver.Conn) (imapserver.Session, *imapserver
 		}); err != nil {
 			return nil, nil, err
 		}
+		sess.unlockUserKey(pc.TakePassword())
 		return &timedSession{s: sess}, &imapserver.GreetingData{PreAuth: true}, nil
 	}
 	return &timedSession{s: sess}, &imapserver.GreetingData{PreAuth: false}, nil
@@ -532,7 +539,10 @@ type session struct {
 	subs *subs.Store
 
 	limitIP string
-	folder  *mailbox.Folder
+	// keyRelease lets go of the user key this session holds under
+	// user_key: password; nil otherwise.
+	keyRelease func()
+	folder     *mailbox.Folder
 	// readOnly: the folder was opened by EXAMINE, so nothing may change its
 	// state (RFC 9051 §6.3.3). A folder the ACL makes read-only keeps the
 	// per-command rights checks, which answer with NOPERM.
@@ -730,6 +740,9 @@ func (s *session) emitMailboxList(eventType locks.EventType, payload string) {
 }
 
 func (s *session) Close() error {
+	if s.keyRelease != nil {
+		s.keyRelease()
+	}
 	s.cancelRelay()
 	s.cloneFlushFinal()
 	s.stopNotifyWatch()
@@ -783,12 +796,24 @@ func formatLogoutMsg(format string, vars map[string]string) string {
 
 func (s *session) Login(username, password string) error {
 	slog.Debug("imap: command", "sid", s.sid, "cmd", "Login")
+	// The LOGIN command is a PLAIN login (#2830).
+	if !s.offers(sasl.Plain) {
+		return &imaplib.Error{Type: imaplib.StatusResponseTypeNo, Code: imaplib.ResponseCodeCannot, Text: "LOGIN is disabled: PLAIN is not offered"}
+	}
 	res, err := s.authenticate("", username, password)
 	if err != nil {
 		s.delayFailure()
 		return &imaplib.Error{Type: imaplib.StatusResponseTypeNo, Text: "Invalid credentials"}
 	}
-	return s.completeLogin(res)
+	if err := s.completeLogin(res); err != nil {
+		return err
+	}
+	// A master login by separator ("user*master") carries the master's
+	// password: the auth answer, not the command, says it is one.
+	if !protocol.Impersonated(res.Fields) {
+		s.unlockUserKey([]byte(password))
+	}
+	return nil
 }
 
 // delayFailure sleeps for opts.FailureDelay before an auth failure
@@ -806,10 +831,17 @@ func (s *session) delayFailure() {
 // The PLUS variants additionally require TLS 1.3+ for the RFC 9266
 // exporter.
 func (s *session) AuthenticateMechanisms() []string {
-	out := []string{sasl.Plain}
+	var out []string
+	// auth.mechanisms cuts what the service offers, and this list (#2830).
+	if s.offers(sasl.Plain) {
+		out = append(out, sasl.Plain)
+	}
 	if s.srv.opts.OAuth2Enabled {
-		out = append(out, sasl.OAuthBearer)
-		out = append(out, sasl.XOAuth2)
+		for _, m := range []string{sasl.OAuthBearer, sasl.XOAuth2} {
+			if s.offers(m) {
+				out = append(out, m)
+			}
+		}
 	}
 	// The service says which SCRAM mechanisms exist, because it runs them: a
 	// session that answered from its own chain would advertise what it cannot
@@ -844,6 +876,9 @@ func (s *session) relayMechanisms() []string {
 // (the OAuth passdb extracts it from the password field). SCRAM variants
 // route through the lookup interfaces; no plain password is compared.
 func (s *session) Authenticate(mech string) (sasl.Server, error) {
+	if !s.offers(mech) {
+		return nil, &imaplib.Error{Type: imaplib.StatusResponseTypeNo, Text: "SASL mechanism not supported"}
+	}
 	switch mech {
 	case sasl.Plain:
 		return sasl.NewPlainServer(s.authenticatePlainSASL), nil
@@ -988,7 +1023,15 @@ func (s *session) authenticatePlainSASL(authzid, authid, password string) error 
 		s.delayFailure()
 		return invalid
 	}
-	return s.completeLogin(res)
+	if err := s.completeLogin(res); err != nil {
+		return err
+	}
+	// A master login carries the master's password, which opens no user key;
+	// the auth answer says it is one, whether by authzid or by separator.
+	if !protocol.Impersonated(res.Fields) && (authzid == "" || authzid == authid) {
+		s.unlockUserKey([]byte(password))
+	}
+	return nil
 }
 
 // completeLogin runs the post-auth setup shared by LOGIN and AUTHENTICATE.
@@ -1374,6 +1417,16 @@ func (s *session) Delete(name string) error {
 		s.Unselect() //nolint:errcheck // it only clears session state
 	}
 	if err := s.ops.DeleteFolder(h.mailbox(), h.folderACL(), rel, name); err != nil {
+		var busy *mailops.FolderBusyError
+		if errors.As(err, &busy) {
+			// Mail kept arriving while it was being deleted: the mailbox is
+			// in use, and a later DELETE may succeed (RFC 5530 INUSE).
+			return &imaplib.Error{
+				Type: imaplib.StatusResponseTypeNo,
+				Code: imaplib.ResponseCodeInUse,
+				Text: "New mail kept arriving while the mailbox was being deleted, try again",
+			}
+		}
 		return nameError(err)
 	}
 	// The command is answered first, then the session ends, as the reference
@@ -2258,6 +2311,11 @@ func (s *session) Append(name string, r imaplib.LiteralReader, opts *imaplib.App
 // appendError answers a refused or failed save. A short literal is the
 // client's fault unless its partial body could not be removed (#1129).
 func (s *session) appendError(err error) error {
+	// The mailbox was deleted while the message was being saved: it is not
+	// there, as for a name that never was (#2838).
+	if errors.Is(err, mailbox.ErrFolderGone) {
+		return tryCreate(err)
+	}
 	var refused *mailops.RefusedError
 	if errors.As(err, &refused) {
 		return s.quotaRefusal(refused)
@@ -2821,7 +2879,7 @@ func (s *session) Search(kind imapserver.NumKind, criteria *imaplib.SearchCriter
 	if s.isVirtualSelected() {
 		ftsF, ftsErr = s.prepareVirtualFTSSearch(criteria, msgs)
 	} else if s.userInfo != nil {
-		ftsF, ftsErr = s.srv.opts.FTS.searchOptions().Plan(s.userInfo.Username, search.RefOf(s.folder), criteria, msgs)
+		ftsF, ftsErr = s.searchOptions().Plan(s.userInfo.Username, search.RefOf(s.folder), criteria, msgs)
 	}
 	if ftsErr != nil {
 		return nil, searchError(ftsErr)
@@ -2987,30 +3045,12 @@ func (s *session) Search(kind imapserver.NumKind, criteria *imaplib.SearchCriter
 		if kind == imapserver.NumKindUID {
 			s.savedSearchUIDs = uidHits
 		} else {
-			// Sequence-number SEARCH still saves UIDs (RFC 5182 §2.1).
+			// Sequence-number SEARCH still saves UIDs (RFC 5182 §2.1). The
+			// set is the one the scan above answered with: a second scan
+			// could match differently, and did, on a body it could not read.
 			var saved imaplib.UIDSet
-			for i, m := range msgs {
-				matchCrit, needRaw := criteria, needsBody
-				if ftsF != nil {
-					if !ftsF.Covered[m.UID] {
-						continue
-					}
-					if ftsF.Verify[m.UID] {
-						needRaw = true
-					} else {
-						matchCrit, needRaw = ftsF.Rest, ftsF.RestNeedsBody
-					}
-				}
-				var raw []byte
-				if needRaw && s.readableSelected(m) {
-					if rc, err := s.fetchSelected(m); err == nil {
-						raw, _ = io.ReadAll(rc)
-						rc.Close()
-					}
-				}
-				if search.Match(uint32(i+1), s.recentMeta(m), matchCrit, raw) {
-					saved.AddNum(imaplib.UID(m.UID))
-				}
+			for _, uid := range matchedOrder {
+				saved.AddNum(imaplib.UID(uid))
 			}
 			s.savedSearchUIDs = saved
 		}
@@ -3260,6 +3300,13 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 			if reason == "" || r == reasonUnreadable {
 				reason, reasonErr = r, err
 			}
+			// An attribute of a message that is there and could not be read
+			// ends the command NO once the other messages are sent: answered
+			// short, the client takes what it got for the message (reviewer,
+			// 2026-12-06). A message expunged under the read stays OK.
+			if err != nil && r != reasonGone {
+				noteReadErr(m.UID, err)
+			}
 		}
 		// Implicit \Seen: update index before writing FLAGS so the response
 		// carries the new flag set (whether or not the client asked for FLAGS).
@@ -3340,7 +3387,6 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 				rc.Close()
 				if rerr := rd.missed(m); rerr != nil {
 					mark("envelope", rerr)
-					noteReadErr(m.UID, rerr)
 				} else {
 					text := msgcache.EnvelopeTextOf(hdr)
 					mw.WriteEnvelopeRaw(text)
@@ -3363,7 +3409,6 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 				rc.Close()
 				if rerr != nil {
 					mark("bodystructure", rerr)
-					noteReadErr(m.UID, rerr)
 				} else {
 					mw.WriteBodyStructure(bs)
 					envCache.StoreBodyStructure(m, bs)
@@ -3382,6 +3427,7 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 						"uid", m.UID,
 					)
 				}
+				mark("body["+string(section.Specifier)+"]", errNoRecordAddress)
 				break
 			}
 			rc, ferr := msgBody.open()
@@ -3399,14 +3445,20 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 				break
 			}
 			var extracted []byte
-			if rr, ok := rc.(mailbox.RangeReader); ok && wholeMessageRange(section) {
-				extracted = readRange(rr, section.Partial)
-			} else if wholeMessageRange(section) {
-				extracted = readStreamRange(rc, section.Partial)
+			var rerr error
+			if rr, ok := rc.(mailbox.RangeReader); ok && wholeMessage(section) {
+				extracted, rerr = readRange(rr, orAll(section.Partial))
+			} else if wholeMessage(section) {
+				extracted, rerr = readStreamRange(rc, orAll(section.Partial))
 			} else {
-				extracted = imapserver.ExtractBodySection(rc, section)
+				src := &bodyReadErr{r: rc}
+				extracted, rerr = imapserver.ExtractBodySection(src, section), src.err
 			}
 			rc.Close()
+			if rerr != nil {
+				mark("body["+string(section.Specifier)+"]", rerr)
+				break
+			}
 			if extracted == nil {
 				// The section could not be produced: since #1377 the library
 				// serves a message whose header it cannot parse, so what is
@@ -3445,6 +3497,7 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 		}
 		for _, section := range opts.BinarySection {
 			if !s.readableSelected(m) {
+				mark("binary[]", errNoRecordAddress)
 				break
 			}
 			rc, ferr := msgBody.open()
@@ -3452,8 +3505,12 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 				mark("binary[]", ferr)
 				break
 			}
-			body, _ := io.ReadAll(rc)
+			body, rerr := io.ReadAll(rc)
 			rc.Close()
+			if rerr != nil {
+				mark("binary[]", rerr)
+				break
+			}
 			decoded, derr := binarySection(body, section.Part)
 			if derr != nil {
 				binaryErr = derr
@@ -3468,14 +3525,20 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 		}
 		for _, section := range opts.BinarySectionSize {
 			if !s.readableSelected(m) {
+				mark("binary.size[]", errNoRecordAddress)
 				break
 			}
 			rc, ferr := msgBody.open()
 			if ferr != nil {
+				mark("binary.size[]", ferr)
 				break
 			}
-			body, _ := io.ReadAll(rc)
+			body, rerr := io.ReadAll(rc)
 			rc.Close()
+			if rerr != nil {
+				mark("binary.size[]", rerr)
+				break
+			}
 			decoded, derr := binarySection(body, section.Part)
 			if derr != nil {
 				binaryErr = derr
@@ -3497,6 +3560,12 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 	}
 	if len(seenWrites) > 0 {
 		s.writeFlagsToStorage(seenWrites)
+	}
+	if errors.Is(readErr, mailcrypt.ErrUserKeyLocked) {
+		return errKeyLocked
+	}
+	if errors.Is(readErr, mailcrypt.ErrNoShareCopy) {
+		return errNoShareCopy
 	}
 	if readErr != nil {
 		return &imaplib.Error{Type: imaplib.StatusResponseTypeNo,
@@ -3826,11 +3895,23 @@ func (s *session) Copy(numSet imaplib.NumSet, dest string) (*imaplib.CopyData, e
 		if readErr != nil {
 			return nil, fmt.Errorf("imap/copy read: %w", readErr)
 		}
+		// Under folder keys a copy between one user's folders re-wraps the
+		// stored body's header for the destination (MAILCRYPT §14.5).
+		var sealed *mailcrypt.Sealed
+		if m.VirtualBacking == 0 || !s.isVirtualSelected() {
+			var sealErr error
+			if sealed, sealErr = s.ops.SealedCopy(s.folderMailbox(), s.folder.Name, m, data, destH.mailbox(), destRel); sealErr != nil {
+				return nil, fmt.Errorf("imap/copy re-wrap: %w", sealErr)
+			}
+		}
 		// RFC 8474 §5.1: the copy keeps the source's EMAILID.
 		saved, saveErr := s.ops.Save(destH.mailbox(), destRel, destFolder, mailops.SaveRequest{
 			Body: bytes.NewReader(data), Size: int64(len(data)), Flags: m.Flags, Keywords: m.Keywords,
-			Received: m.InternalDate, GUID: m.GUID, QuotaChecked: true,
+			Received: m.InternalDate, GUID: m.GUID, QuotaChecked: true, Sealed: sealed,
 		})
+		if errors.Is(saveErr, mailbox.ErrFolderGone) {
+			return nil, tryCreate(saveErr)
+		}
 		if saveErr != nil {
 			return nil, fmt.Errorf("imap/copy: %w", saveErr)
 		}
@@ -4210,6 +4291,9 @@ func (s *session) Move(w *imapserver.MoveWriter, numSet imaplib.NumSet, dest str
 		Msgs: selected, Read: s.fetchSelected,
 	}
 	hits, err := s.ops.MoveIn(req)
+	if errors.Is(err, mailbox.ErrFolderGone) {
+		return tryCreate(err)
+	}
 	if err != nil {
 		return fmt.Errorf("imap/move: %w", err)
 	}
@@ -4349,7 +4433,7 @@ func (s *session) ensureFolderHandle(name string) (*nsHandle, string, *mailbox.F
 // CANNOT. Anything else the library reports as an internal server error.
 func tryCreate(err error) error {
 	switch {
-	case errors.Is(err, errFolderNotFound):
+	case errors.Is(err, errFolderNotFound), errors.Is(err, mailbox.ErrFolderGone):
 		return &imaplib.Error{
 			Type: imaplib.StatusResponseTypeNo,
 			Code: imaplib.ResponseCodeTryCreate,
@@ -4601,3 +4685,38 @@ func applyStoreFlags(current []string, store *imaplib.StoreFlags) []string {
 	}
 	return current
 }
+
+// unlockUserKey opens the user's key with the login password from the
+// preamble under user_key: password, held until Close, and drops the
+// password (MAILCRYPT §14.4). A password that does not open the key leaves
+// the session open: it writes, and reading an encrypted body answers locked.
+func (s *session) unlockUserKey(password []byte) {
+	if len(password) == 0 || s.ops == nil {
+		return
+	}
+	release, err := s.ops.UnlockUserKey(s.mbox, password)
+	clear(password)
+	s.keyRelease = release
+	switch {
+	case errors.Is(err, keyfile.ErrWrongPassword):
+		slog.Info("imap: the login password does not open the user's mail key; reading stays locked",
+			"sid", s.sid, "user", s.username())
+	case err != nil:
+		slog.Warn("imap: the user's mail key was not opened", "sid", s.sid, "user", s.username(), "err", err)
+	}
+}
+
+// errKeyLocked answers a read of a body sealed to the user's key when this
+// session does not hold it: user_key: password and a login that brought no
+// password, or one that does not open the key (MAILCRYPT §14.4).
+// errNoShareCopy answers a read of another user's folder the session user
+// has the right to but no copy of the key for (MAILCRYPT §14.7).
+var errNoShareCopy = &imaplib.Error{Type: imaplib.StatusResponseTypeNo, Code: imaplib.ResponseCodeNoPerm,
+	Text: "no copy of this folder's key for you: ask the owner to share the folder again"}
+
+var errKeyLocked = &imaplib.Error{Type: imaplib.StatusResponseTypeNo, Code: imaplib.ResponseCodeUnavailable,
+	Text: "message key locked: log in with your password"}
+
+// offers reports whether mech may be offered and run here: auth.mechanisms
+// decides, as it does in the auth service and the login proxies (#2830).
+func (s *session) offers(mech string) bool { return protocol.Allowed(s.srv.opts.Mechanisms, mech) }

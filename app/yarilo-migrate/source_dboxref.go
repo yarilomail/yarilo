@@ -426,7 +426,7 @@ func buildMessage(folder string, r dboxindex.Record, exts []dboxindex.Extension,
 // name it.
 //
 // B is the storage name and not the one a client sees: the reference writes
-// box->name, which is modified UTF-7 for any folder whose name is not plain
+// the folder's storage name, which is modified UTF-7 for any folder whose name is not plain
 // ASCII. Used raw, a message from "Вхідні/Робота" is delivered into a folder
 // literally called "&BBIENQQ0BDwEPQVW-/&BCAEPgQxBD4EQgQw-" -- found, no error,
 // and not where the user had it. The same decoding the folder walk applies to

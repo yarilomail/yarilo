@@ -38,7 +38,7 @@ spec:
             {{- include "yarilo.redisPasswordEnv" . | nindent 12 }}
             - name: LOG_LEVEL
               value: {{ include "yarilo.logLevel" (dict "name" "yarilo-managesieve" "root" $) | quote }}
-            {{- include "yarilo.adminBackendEnv" . | nindent 12 }}
+            {{- include "yarilo.adminBackendEnvUncertified" . | nindent 12 }}
             {{- include "yarilo.dbEnv" . | nindent 12 }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}

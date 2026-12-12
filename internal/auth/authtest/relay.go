@@ -58,6 +58,46 @@ func RelayToMaster(t *testing.T, auth protocol.Authenticator, masterUser, master
 	)
 }
 
+// RelayToMasterBySeparator is RelayToMaster with the "user*master" form on, as
+// auth.master_users.auth_master_user_separator turns it on.
+func RelayToMasterBySeparator(t *testing.T, auth protocol.Authenticator, masterUser, masterPass string, targets ...string) *authrelay.Client {
+	t.Helper()
+	known := make(map[string]bool, len(targets))
+	for _, u := range targets {
+		known[u] = true
+	}
+	return relayServing(t, []protocol.Passdb{chainEntry(auth)},
+		protocol.WithMasterUsers(true),
+		protocol.WithMasterUserSeparator("*"),
+		protocol.WithMasterdb([]protocol.Passdb{masterCred{masterUser, masterPass}}),
+		protocol.WithUserdb(targetUserdb{known}),
+	)
+}
+
+// RelayToFlaggedMaster serves user, whose own passdb record carries
+// master_user=yes (the flag that lets them act as a master), logging in to
+// their own mailbox with their own password, with master logins on.
+func RelayToFlaggedMaster(t *testing.T, user, pass string) *authrelay.Client {
+	t.Helper()
+	return relayServing(t, []protocol.Passdb{flaggedMaster{user, pass}},
+		protocol.WithMasterUsers(true),
+		protocol.WithMasterUserSeparator("*"),
+		protocol.WithMasterdb([]protocol.Passdb{flaggedMaster{user, pass}}),
+	)
+}
+
+// flaggedMaster is a passdb of one whose record sets master_user=yes, as a
+// SQL passdb column does.
+type flaggedMaster struct{ user, pass string }
+
+func (f flaggedMaster) Authenticate(req *protocol.Request) (protocol.Result, error) {
+	if req.Username != f.user || req.Password != f.pass {
+		return protocol.ResultNext, nil
+	}
+	req.Fields.Set("master_user", "yes")
+	return protocol.ResultOK, nil
+}
+
 // masterCred is a masterdb of one: the real one checks the master's password
 // and nothing about the target, which the userdb lookup decides.
 type masterCred struct{ user, pass string }

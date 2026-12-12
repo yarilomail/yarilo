@@ -33,7 +33,9 @@ if ! kube get job "$NAME" >/dev/null 2>&1; then
 fi
 
 deadline=$(( $(date +%s) + TIMEOUT ))
-until kube get job "$NAME" -o jsonpath='{.status.conditions[*].type}' 2>/dev/null | grep -qE 'Complete|Failed'; do
+# The job's conditions read into a variable, then tested: a pipe into grep -q
+# under pipefail can read a match as none (docs-internal#391).
+until cond=$(kube get job "$NAME" -o jsonpath='{.status.conditions[*].type}' 2>/dev/null) && grep -qE 'Complete|Failed' <<< "$cond"; do
   if [ "$(date +%s)" -ge "$deadline" ]; then
     kube logs "job/$NAME" > "$LOGPATH" 2>&1 || true
     echo "run-job: $NAME did not finish within ${TIMEOUT}s; partial log in $LOGPATH" >&2
@@ -43,7 +45,8 @@ until kube get job "$NAME" -o jsonpath='{.status.conditions[*].type}' 2>/dev/nul
 done
 
 kube logs "job/$NAME" > "$LOGPATH" 2>&1
-if kube get job "$NAME" -o jsonpath='{.status.conditions[*].type}' | grep -q Failed; then
+cond=$(kube get job "$NAME" -o jsonpath='{.status.conditions[*].type}')
+if grep -q Failed <<< "$cond"; then
   echo "run-job: $NAME failed; log in $LOGPATH" >&2
   exit 1
 fi

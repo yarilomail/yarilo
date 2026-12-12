@@ -2,8 +2,10 @@ package login
 
 import (
 	"bufio"
+	"context"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"net"
 	"strings"
 	"sync"
@@ -44,6 +46,9 @@ func relayServiceRecording(t *testing.T, mechs []string) (string, *authLines) {
 				defer c.Close() //nolint:errcheck
 				rd := bufio.NewReader(c)
 				fmt.Fprintf(c, "VERSION\t1\t0\n")
+				// As the service announces with auth.mechanisms unset:
+				// PLAIN and LOGIN always, then what the chain can serve.
+				fmt.Fprintf(c, "MECH\tPLAIN\tplaintext\nMECH\tLOGIN\tplaintext\n")
 				for _, m := range mechs {
 					fmt.Fprintf(c, "MECH\t%s\tactive\n", m)
 				}
@@ -485,3 +490,39 @@ func TestALoginWithoutATokenIsRefusedBeforeTheBackend(t *testing.T) {
 	default:
 	}
 }
+
+// plainService is the relay context of a proxy whose auth service announced
+// what it announces with auth.mechanisms unset and no SCRAM in the chain:
+// PLAIN and LOGIN. The proxy has no list of its own (#2830). One service for
+// the package: the rows that need it are table entries with no *testing.T.
+func plainService() relayContext {
+	plainOnce.Do(func() {
+		ln, err := new(net.ListenConfig).Listen(context.Background(), "tcp", "127.0.0.1:0")
+		if err != nil {
+			panic(err)
+		}
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				go func() {
+					fmt.Fprint(c, "VERSION\t1\t0\nMECH\tPLAIN\tplaintext\nMECH\tLOGIN\tplaintext\nDONE\n")
+					_, _ = io.Copy(io.Discard, c)
+				}()
+			}
+		}()
+		cl, err := authclient.Dial(ln.Addr().String(), nil)
+		if err != nil {
+			panic(err)
+		}
+		plainClient = cl
+	})
+	return relayContext{dial: func() (*authclient.Client, error) { return plainClient, nil }}
+}
+
+var (
+	plainOnce   sync.Once
+	plainClient *authclient.Client
+)

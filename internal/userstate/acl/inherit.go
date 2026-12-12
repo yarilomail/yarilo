@@ -21,8 +21,8 @@ import (
 // new mailbox's ACL immediately, so the first SETACL they issue on it does not
 // replace the grant they are acting under and revoke themselves.
 //
-// Global-ACL entries are not copied, matching the reference's
-// `if (!update.rights.global)`. In yarilo they cannot be: the global ACL is
+// Global-ACL entries are not copied, as the reference skips the entries that
+// come from its global ACL. In yarilo they cannot be: the global ACL is
 // operator configuration, never a stored entry, and it keeps merging live. A
 // creator whose rights come from it holds them without them appearing here.
 //

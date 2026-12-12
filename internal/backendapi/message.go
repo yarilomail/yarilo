@@ -2,6 +2,7 @@ package backendapi
 
 import (
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/emersion/go-message"
 
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
@@ -93,6 +95,13 @@ func (s *Server) handleMessageGet(w http.ResponseWriter, r *http.Request) {
 	// that changes what it is diagnosing answers a different question than the
 	// one that was asked.
 	rc, err := bundle.mbox.OpenMessage(req.Folder, meta)
+	if errors.Is(err, mailcrypt.ErrUserKeyLocked) {
+		// user_key: password: this API brings no password, and only the
+		// user's own login opens the key (MAILCRYPT §14.4).
+		mailcrypt.CountLocked("backend_api")
+		apiError(w, "the user's key is locked: password mode", http.StatusConflict)
+		return
+	}
 	if err != nil {
 		apiError(w, "fetch message: "+err.Error(), http.StatusInternalServerError)
 		return

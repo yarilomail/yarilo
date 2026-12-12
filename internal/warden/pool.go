@@ -1,10 +1,8 @@
 package warden
 
 import (
-	"context"
 	"crypto/tls"
 	"errors"
-	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,7 +25,13 @@ type Pool struct {
 
 	closeOnce sync.Once
 	closed    atomic.Bool
+
+	ttl atomic.Int64 // the session TTL in ms from the last CONNECT reply
 }
+
+// SessionTTL is the session TTL the warden named in its last CONNECT reply,
+// or DefaultSessionTTL before one, or from a warden that names none.
+func (p *Pool) SessionTTL() time.Duration { return ttlOr(p.ttl.Load()) }
 
 // pooledConn is one connection and the mutex serialising its round trips.
 type pooledConn struct {
@@ -106,7 +110,13 @@ func (p *Pool) Connect(id, user, ip, service string) error {
 
 // ConnectLimits registers a session against the user's own limits.
 func (p *Pool) ConnectLimits(id, user, ip, service string, l UserLimits) error {
-	return p.do(func(c *Conn) error { return c.ConnectLimits(id, user, ip, service, l) })
+	return p.do(func(c *Conn) error {
+		err := c.ConnectLimits(id, user, ip, service, l)
+		if ms := c.ttl.Load(); ms > 0 {
+			p.ttl.Store(ms)
+		}
+		return err
+	})
 }
 
 // Disconnect deregisters a session and releases its accounting slot.
@@ -151,33 +161,4 @@ func (p *Pool) Heartbeat(id string) (bool, error) {
 		return herr
 	})
 	return known, err
-}
-
-// HeartbeatLoop renews id every interval until ctx is cancelled, over the
-// shared pool. Each beat holds a connection only for its round trip. Returns
-// nil on ctx cancellation; on unknown session it calls onUnknown and returns
-// nil.
-func (p *Pool) HeartbeatLoop(ctx context.Context, id string, interval time.Duration, onUnknown func()) error {
-	if interval <= 0 {
-		return fmt.Errorf("warden/pool: heartbeat interval must be > 0")
-	}
-	t := time.NewTicker(interval)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-t.C:
-			known, err := p.Heartbeat(id)
-			if err != nil {
-				return err
-			}
-			if !known {
-				if onUnknown != nil {
-					onUnknown()
-				}
-				return nil
-			}
-		}
-	}
 }

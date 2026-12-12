@@ -990,7 +990,11 @@ func (s *Server) handleLookup(c *client, fields []string) {
 		host, portStr, splitErr := net.SplitHostPort(e.Host)
 		if splitErr == nil {
 			if existing := s.ring.GetBackend(host); existing != nil && existing.Up {
-				if existing.Tag == tag {
+				// The pin follows the domain (stickyFollowsDomain): keep the
+				// domain on it, or place it there when nobody holds it. A domain
+				// moved since that check is not written back: the login is
+				// assigned afresh below and follows the move (#2822).
+				if existing.Tag == tag && s.recordDomain(user, e.Host) {
 					s.userDir.Set(user, e.Host, false) // refresh TTL
 					_ = c.WriteLine(fmt.Sprintf("HOST\t%s\t%s\t%s\t%s", id, host, portStr, existing.Tag))
 					observeLookup("sticky", start)
@@ -1515,7 +1519,12 @@ func (o *Options) backendExpire() time.Duration { return o.BackendExpire }
 // lapses back to the ring hash after user_expire. Each director refreshes from
 // its OWN (ring-replicated) session view, so no extra propagation is needed.
 func (s *Server) StartSessionRefresh(ctx context.Context) {
+	// Half the shorter of the two expiries: the same pass keeps the domains
+	// of those users (#2822).
 	exp := s.opts.userExpire()
+	if d := s.opts.domainExpire(); s.assignmentPolicy() == policyDomain && d > 0 && d < exp {
+		exp = d
+	}
 	tick := exp / 2
 	if tick < time.Second {
 		tick = time.Second
@@ -1534,7 +1543,8 @@ func (s *Server) StartSessionRefresh(ctx context.Context) {
 	}()
 }
 
-// refreshPinnedSessions touches the pin of every user with a live session.
+// refreshPinnedSessions touches the pin of every user with a live session, and
+// under domain policy the placement of that user's domain.
 func (s *Server) refreshPinnedSessions() {
 	s.sessRecMu.RLock()
 	users := make(map[string]struct{}, len(s.sessById))
@@ -1544,8 +1554,16 @@ func (s *Server) refreshPinnedSessions() {
 		}
 	}
 	s.sessRecMu.RUnlock()
+	byDomain := s.assignmentPolicy() == policyDomain
 	for u := range users {
 		s.userDir.Touch(u)
+		// Every director sees the ring's sessions, so each keeps the domains
+		// in use itself; nothing needs spreading (#2822).
+		if byDomain {
+			if domain := DomainOf(u); domain != "" {
+				s.domainDir.Touch(domain)
+			}
+		}
 	}
 }
 

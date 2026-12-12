@@ -28,6 +28,18 @@ scenarios.
   stops a pod before it starts its successor, so a few seconds a pod are the
   design; time pending is a wait for CPU.
 
+## A red run
+
+A run that fails is kept as it failed, in this order:
+
+1. The logs of every pod go to the run's output first, previous containers
+   included, with `kubectl get pods -o wide` and the namespace's events.
+2. Then the failure is reported, from what was kept.
+3. Only then may a pod be restarted, the stand redeployed or the run repeated.
+
+A restart before the first step loses the only record of the failure: the
+stand's logs are not shipped anywhere else (docs-internal#389).
+
 ## The arm
 
 ```
@@ -50,6 +62,38 @@ on a failed arm keeps the stand as the snapshot shows it.
 | `YARILO_ARM_OVERLAY` | - | a second values file from `helm_values/values-sandbox-<name>.yaml` |
 | `YARILO_ARM_BLOCKPROFILE` | 0 | the profiling overlay; this makes the arm a latency arm, not a throughput one |
 | `YARILO_ARM_CHART` | this checkout | a checkout whose `helm/` and `helm_values/` the arm deploys; checked clean and named in the arm's output as `-- chart:` |
+| `YARILO_ARM_CLIENTS` | 50 | imaptest clients, as in `hack/imaptest/job.yaml`; imaptest runs a closed loop, so fewer clients do not by themselves unload the node (docs-internal#421) |
+
+### What an arm captures
+
+Every run of a type, beside the backend CPU profile from 20 s for 40 s:
+
+- `loginprofile-<arm>-<type>-<pod>-req40s.pprof`: a CPU profile of every
+  imap-login, auth and director pod over the same 40 s, and
+  `loginmetrics-<arm>-<type>-{before,after}-<pod>.txt`, their `/metrics` either
+  side of the run. Read with `wget` inside the pod.
+
+With `YARILO_ARM_BLOCKPROFILE=1` or an overlay named `blockprofile*`, also:
+
+- `block-…` and `loginblock-…`: block profiles of the backend and the login
+  path pods from 20 s for 40 s, inside the load.
+- `loginmetrics-<arm>-<type>-blk{0,1}-<pod>.txt` at 20 s and 60 s, with the
+  times in `blkwin-…`: the logins inside the block window, so blocked time
+  reads per login.
+- `sched-<arm>-<type>-{20s,60s}.txt`: a one-second `/debug/pprof/trace` of
+  every backend pod at 20 s and 60 s, read by `schedwait` into runnable-to-
+  running waits (count, p50, p99, max, sum), beside `logins_bracket`, the
+  `backend_preamble` logins across the trace. The image does not publish
+  `/sched/latencies:seconds`, and this is the same quantity. It is a rough
+  figure: one second on one pod, and two seconds of the same arm have differed
+  by 1.5×. The tracer is on for those two seconds only. The traces stay as
+  `schedtrace-…out`.
+
+`schedwait` must be on the runner's PATH:
+
+```
+(cd hack/stand/schedwait && GOOS=linux go build -o ~/bin/schedwait .)
+```
 
 ### A release's arm
 
@@ -95,6 +139,9 @@ the ones allowed for it. An overlay is never deployed on its own.
   rule adds to every login. It repeats the whole list because helm replaces
   lists, so keep it in step with `values-sandbox.yaml`: the only difference is
   those two lines.
+- `blockprofile-auth248`: the block profile overlay with auth as 2.4.8
+  deployed it on the stand, one replica and the in-process cache, so a B arm
+  can be read with the 2.4.8 auth topology (docs-internal#421).
 
 ## The MAILCRYPT window
 
@@ -209,7 +256,7 @@ issue it verifies.
 | smoketest: `SMOKE_CHECKS` passed, 0 failed, and skipped exactly the oauth2 rows named in `SMOKE_OAUTH2_SKIPS`, on mdbox, maildir, sdbox; the verdict reads `60 passed, 0 failed, 3 skipped (oauth2)`, and any other skip fails however the counts add up | `hack/smoketest/run.sh` per type, without the OAuth2 overlay |
 | disk = index on maildir and sdbox | file count against `yarctl backend folder info` |
 | mail between mailboxes reaches the relay as its sender | from the runner with `curl`: u1→u51, u51→u101, u101→u1 over SMTP 587 and over JMAP (`Email/set` and `EmailSubmission/set` with `"emailId":"#d"` in one request, a Bcc to the third user), each with its own password, then u1→u51 over both logged in as `u1@d00001.test*<submission_relay_master_user>`; every copy must reach INBOX without a Bcc header and is expunged, and relay-mta's `sasl_username` lines since the first send must be exactly the senders, never the master user (#2273). The master password is read from Secret `yarilo-submission-relay` and given to `curl` on stdin, never as an argument; sent messages and replies are in `<out-dir>/cross/` |
-| SRS domain is the forwarder's sign domain | relay-postsrsd's `SRS_DOMAIN` equals the `sign_domain` dkim-milter-fwd logs at start: bounces of forwarded mail come back through the one, the forwarded copy is signed with the other. SKIP while `yarilo-relay` has no relay-fwd-out |
+| SRS domain is the forwarder's seal domain | relay-postsrsd's `SRS_DOMAIN` equals arc-milter's `SEAL_DOMAIN`: bounces of forwarded mail come back through the one, the forwarded copy is sealed with the other. DKIM does not sign a forward (dkim-milter#42). SKIP while `yarilo-relay` has no relay-fwd-out |
 | spam into Junk, clean mail into INBOX | two messages to u2 by LMTP, one carrying `X-Spam: Yes`; waits up to 60 s for the first in Junk and the second in INBOX, then neither may be in the other folder; the stand's `spam-junk` global Sieve script does the filing |
 | imaptest 0 errors, 0 stalled lines, per type | `hack/imaptest/job.yaml`, one type at a time |
 | an aged sdbox and maildir mailbox survive an open | the run makes the account: `u149@d00003.test` and `u98@d00002.test`, emptied, 30 messages delivered, one open, the message files set two days back (mtime, as the #2172 sweep judged; the stand keeps no old account after a window); 20+ such files, counted right before and after an IMAP SELECT; a preparation that did not take fails the row with its reason |
@@ -222,6 +269,8 @@ issue it verifies.
 | an explicit domain rebalance, and back | `yarctl director domains move d00001.test <other backend>`, then a login of u1@d00001.test through the login service must be pinned to the new backend at every director; the same move back restores the stand |
 | no director panic | every director's log since the start, previous containers included (#2187) |
 | list hold p99 under the 10 s wait | `maildir_lock_hold_seconds` from every backend's IMAP and FTS containers at the start and the end, p50/p99 per site from the delta in `<out-dir>/lock-hold.txt` |
+
+Before the run, `smoke_check` (`smoke-sealed.sh`) reads every folder of the smoketest accounts; a FETCH with no tagged answer stops the run. It leaves in `<out-dir>/smoke-evidence/<time>-<user>-<folder>/` the raw answer (`fetch-raw.txt`) with its start and end (`fetch-times.txt`), kubectl's own output, `kubectl get pods -o wide`, the namespace's events, and the last `SMOKE_EVIDENCE_SINCE` (10m) of the logs of every backend, director and imap-login container, and the container before a restart where there was one (docs-internal#389). Run alone, the script keeps them under `/tmp/smoke-evidence.*` and prints where.
 
 At the first `stopped-naming` line for a folder, the user's UID list, its lock file, the folder's index files and a stat of the named record go to `<out-dir>/evidence/<user>.<folder>/` while the run goes on (#2183).
 

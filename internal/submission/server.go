@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 
 	authrelay "github.com/yarilomail/yarilo/v2/internal/auth/client"
 	"github.com/yarilomail/yarilo/v2/internal/auth/oauth2"
+	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 	"github.com/yarilomail/yarilo/v2/internal/loginproto"
 	"github.com/yarilomail/yarilo/v2/internal/submission/proxy"
 	"github.com/yarilomail/yarilo/v2/pkg/config"
@@ -40,6 +42,9 @@ type MasterAuthenticator interface {
 
 // Options configures the submission server.
 type Options struct {
+	// Mechanisms is auth.mechanisms: nil offers what the session can run, a
+	// list cuts it, the same in every protocol (#2830).
+	Mechanisms []string
 	// Infrastructure (per-listener; set by backend from ServiceConfig).
 	HAProxy        bool
 	HAProxyTimeout time.Duration
@@ -306,7 +311,8 @@ func (s *session) AuthMechanisms() []string {
 		}
 		out = append(out, mech)
 	}
-	return out
+	// auth.mechanisms decides, as in the auth service and the proxies (#2830).
+	return slices.DeleteFunc(out, func(m string) bool { return !protocol.Allowed(s.srv.opts.Mechanisms, m) })
 }
 
 // cancelRelay abandons a relayed exchange this session started and did not
@@ -407,6 +413,9 @@ func (s *session) tlsExporter() []byte {
 // dispatches to plain AuthPlain; OAUTHBEARER routes the bearer token through
 // AuthPlain (the OAuth passdb reads it from req.Password).
 func (s *session) Auth(mech string) (sasl.Server, error) {
+	if !protocol.Allowed(s.srv.opts.Mechanisms, mech) {
+		return nil, goSmtp.ErrAuthUnknownMechanism
+	}
 	switch mech {
 	case sasl.Plain:
 		return sasl.NewPlainServer(s.authPlainSASL), nil

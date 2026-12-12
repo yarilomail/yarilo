@@ -23,7 +23,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"filippo.io/age"
+
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
+	"github.com/yarilomail/yarilo/v2/internal/storage/folderstamp"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/crlf"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/mboxenc"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxmetrics"
@@ -137,6 +140,7 @@ func (b *Backend) OpenUser(u *mailbox.UserInfo) mailbox.UserMailbox {
 		escapeChar:       u.StorageEscapeChar,
 		username:         u.Username,
 		lockUser:         u.LockUser(),
+		aclPlace:         aclPlaceOf(u, "maildir"),
 		owner:            locks.Owner(u.Username, u.LockID()),
 		listUTF8:         b.listUTF8,
 	}
@@ -782,6 +786,17 @@ func (c *folderCache) forgetEntry(name string, mtime time.Time) {
 
 // userMailbox is a per-session, per-user Maildir storage handle.
 type userMailbox struct {
+	// userKey is the user key this handle's session or request opened under
+	// user_key: password (UnlockUser); nil otherwise. Never shared with
+	// another handle (MAILCRYPT §14.4).
+	userKey atomic.Pointer[age.Identity]
+	// fileKeys are the file keys this session unwrapped through folder keys
+	// under user_key: password; they go with userKey (docs-internal#398).
+	fileKeys atomic.Pointer[mailcrypt.FileKeys]
+	// shares: who reads this store, when it is another user's (MAILCRYPT §14.7).
+	shares mailcrypt.SessionShares
+	// aclPlace is where this store's ACL files live, for a first key's readers.
+	aclPlace         mailcrypt.ACLPlace
 	b                *Backend
 	home             string
 	mailPath         string // effective mail storage root; equals home when MailPath is unset
@@ -930,7 +945,7 @@ func isASCIIName(s string) bool {
 }
 
 // Create provisions the cur/new/tmp triplet for a folder under the X lock.
-func (u *userMailbox) Create(folder string) error {
+func (u *userMailbox) createOnDisk(folder string) error {
 	if err := u.checkName(folder); err != nil {
 		return err
 	}
@@ -949,25 +964,46 @@ func (u *userMailbox) Create(folder string) error {
 
 // Delete removes the entire folder tree (cur/new/tmp + uidlist + markers)
 // under the X lock.
-func (u *userMailbox) Delete(folder string) error {
+func (u *userMailbox) deleteOnDisk(folder string) error {
 	if err := u.checkName(folder); err != nil {
 		return err
 	}
 	return u.withMailboxLockSite(folder, lockSiteDelete, func() error {
-		path := u.folderPath(folder)
-		// Last check before the removal, on the resolved path: on maildir++
-		// INBOX is the mail root, so a folder and an account are one path
-		// apart (#1069).
-		if err := mailbox.GuardDestructivePath(u.mailPath, path, u.inboxPath); err != nil {
-			return err
-		}
-		return os.RemoveAll(path)
+		return u.deleteOnDiskHeld(folder)
+	})
+}
+
+// deleteOnDiskHeld is deleteOnDisk for a caller holding the folder.
+func (u *userMailbox) deleteOnDiskHeld(folder string) error {
+	path := u.folderPath(folder)
+	// Last check before the removal, on the resolved path: on maildir++
+	// INBOX is the mail root, so a folder and an account are one path
+	// apart (#1069).
+	if err := mailbox.GuardDestructivePath(u.mailPath, path, u.inboxPath); err != nil {
+		return err
+	}
+	return os.RemoveAll(path)
+}
+
+// DeleteSection runs fn under the holds a save takes on folder, the list
+// and then the folder, with remove deleting it on disk (#2838).
+func (u *userMailbox) DeleteSection(folder string, fn func(remove func() error) error) error {
+	if err := u.checkName(folder); err != nil {
+		return err
+	}
+	release, err := u.holdList(folder, lockSiteDelete)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return u.withMailboxLockSite(folder, lockSiteDelete, func() error {
+		return fn(func() error { return u.bumpFolders(u.deleteOnDiskHeld(folder)) })
 	})
 }
 
 // Rename renames a folder on disk, holding the X lock on both names in
 // lexicographic order so concurrent Renames cannot deadlock.
-func (u *userMailbox) Rename(oldName, newName string) error {
+func (u *userMailbox) renameOnDisk(oldName, newName string) error {
 	if err := u.checkName(oldName); err != nil {
 		return err
 	}
@@ -1032,7 +1068,27 @@ func (u *userMailbox) Save(folder string, r io.Reader, uid uint32, _ int64, flag
 	}
 	// Counted before sealing: S= and W= are the plaintext's sizes.
 	sc := &sizeCounter{}
-	if err := u.b.crypt.Seal(f, io.TeeReader(r, sc)); err != nil {
+	view, err := u.crypt(folder)
+	if err != nil {
+		f.Close()
+		os.Remove(tmpPath)
+		return "", 0, noGUID, fmt.Errorf("maildir: folder key: %w", err)
+	}
+	var serr error
+	if sb := mailcrypt.SealedOf(r); sb != nil {
+		// Sealed for this folder already (a re-wrapped header, §14.5): the
+		// plaintext is counted for the sizes and the sealed bytes are kept.
+		if _, serr = io.Copy(io.Discard, io.TeeReader(r, sc)); serr == nil {
+			if int64(sc.phys) != sb.Size {
+				serr = fmt.Errorf("maildir: sealed body of %d bytes for a plaintext of %d", sb.Size, sc.phys)
+			} else {
+				serr = view.WriteSealed(f, sb)
+			}
+		}
+	} else {
+		serr = view.Seal(f, io.TeeReader(r, sc))
+	}
+	if err := serr; err != nil {
 		f.Close()
 		os.Remove(tmpPath)
 		if errors.Is(err, mailcrypt.ErrPlanted) {
@@ -1179,7 +1235,7 @@ func (u *userMailbox) appendUIDListLocked(folder string, uid uint32, filename st
 		if !found {
 			sizePath = filepath.Join(u.folderPath(folder), "cur", filename)
 		}
-		psize, vsize, merr := measureSizes(u.b.crypt, sizePath)
+		psize, vsize, merr := measureSizes(u.cryptRead(folder), sizePath)
 		if merr == nil {
 			rec.psize, rec.vsize, rec.hasSizes = psize, vsize, true
 		}
@@ -1279,7 +1335,12 @@ func (u *userMailbox) Fetch(folder, filename string, _ bool) (io.ReadCloser, err
 		_ = f.Close()
 		return nil, fmt.Errorf("maildir: fetch %s: %w", filename, err)
 	}
-	o, err := u.b.crypt.Open(fileBody{File: f, size: st.Size()}, f)
+	view, err := u.crypt(folder)
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("maildir: fetch %s: folder key: %w", filename, err)
+	}
+	o, err := view.Open(fileBody{File: f, size: st.Size()}, f)
 	if err != nil {
 		return nil, fmt.Errorf("maildir: fetch %s: %w", filename, err)
 	}
@@ -1468,7 +1529,7 @@ func (u *userMailbox) FolderExists(folder string) (bool, error) {
 	return err == nil, err
 }
 
-func (u *userMailbox) ListFolders() ([]mailbox.FolderEntry, error) {
+func (u *userMailbox) walkFolders() ([]mailbox.FolderEntry, error) {
 	entries, err := os.ReadDir(u.mailPath)
 	if err != nil {
 		return nil, err
@@ -1574,7 +1635,7 @@ func (u *userMailbox) Scan(folder string) ([]mailbox.ScanRecord, error) {
 					// A name with no W= says nothing about the RFC822 form, and
 					// the index keeps one number: measured here, or the byte
 					// count stands as the message's size for ever (#1962).
-					if _, measured, merr := measureSizes(u.b.crypt, filepath.Join(dir, name)); merr == nil {
+					if _, measured, merr := measureSizes(u.cryptRead(folder), filepath.Join(dir, name)); merr == nil {
 						facts.vsize = measured
 					}
 				}
@@ -1635,7 +1696,7 @@ func (u *userMailbox) scanFile(folder, path, name string, kwNames map[byte]strin
 	if virt == 0 {
 		// As in Scan: a name with no W= says nothing about the RFC822 form,
 		// and the index keeps one number for both (#1962).
-		if _, measured, merr := measureSizes(u.b.crypt, path); merr == nil {
+		if _, measured, merr := measureSizes(u.cryptRead(folder), path); merr == nil {
 			virt = measured
 		}
 	}
@@ -2332,6 +2393,13 @@ const (
 
 func (u *userMailbox) uidListPath(folder string) string {
 	return filepath.Join(u.controlFolderPath(folder), UIDListFileName)
+}
+
+// UIDListPaths are folder's uidlist as another implementation left it and as
+// this driver keeps it once taken up, the header the same in both
+// (yarilo-migrate --reference-keys reads the folder's GUID from it).
+func (u *userMailbox) UIDListPaths(folder string) []string {
+	return []string{filepath.Join(u.folderPath(folder), LegacyUIDListFileName), u.uidListPath(folder)}
 }
 
 // migrateLegacyUIDList renames the legacy uidlist file (LegacyUIDListFileName)
@@ -3548,4 +3616,171 @@ func (u *userMailbox) windowFromStamp(idx mailbox.UserIndex, folder *mailbox.Fol
 	}
 	metricStampHit.Inc()
 	u.folderCacheFor(folder.Name).markChecked()
+}
+
+// ListFolders walks the store's folders.
+func (u *userMailbox) ListFolders() ([]mailbox.FolderEntry, error) { return u.walkFolders() }
+
+// KeptFolders is ListFolders for the delivery's quota check, kept while the
+// account's stamp holds where the process keeps lists (#2773).
+func (u *userMailbox) KeptFolders() ([]mailbox.FolderEntry, error) {
+	return folderstamp.List(u.mailPath, u.walkFolders)
+}
+
+// Create, Delete and Rename change the folder list: each marks it changed for
+// every kept copy once it has succeeded, whoever called it (#2773).
+func (u *userMailbox) Create(folder string) error { return u.bumpFolders(u.createOnDisk(folder)) }
+
+func (u *userMailbox) Delete(folder string) error { return u.bumpFolders(u.deleteOnDisk(folder)) }
+
+func (u *userMailbox) Rename(oldName, newName string) error {
+	return u.bumpFolders(u.renameOnDisk(oldName, newName))
+}
+
+func (u *userMailbox) bumpFolders(err error) error {
+	if err == nil {
+		if berr := folderstamp.Bump(u.mailPath); berr != nil {
+			slog.Warn("maildir: folder list stamp not written; kept lists may miss the change", "dir", u.mailPath, "err", berr)
+		}
+	}
+	return err
+}
+
+// StoreRoot is where the account's store keeps its own files: the folder list
+// stamp (#2773) and the count summary (#2812).
+func (u *userMailbox) StoreRoot() string { return u.mailPath }
+
+// CryptFolderDir is where a folder's keys live under keys: folder: the
+// folder's own directory, beside its mail (MAILCRYPT §14.2).
+func (u *userMailbox) CryptFolderDir(folder string) string { return u.folderPath(folder) }
+
+// CryptRef names where folder's keys live, for a key command of the backend
+// API (MAILCRYPT §14.8).
+func (u *userMailbox) CryptRef(folder string) mailcrypt.FolderRef { return u.cryptRef(folder) }
+
+// cryptRef names where folder's keys live, for the crypt layer.
+func (u *userMailbox) cryptRef(folder string) mailcrypt.FolderRef {
+	ref := mailcrypt.FolderRef{User: u.username, Root: u.StoreRoot(), Dir: u.CryptFolderDir(folder)}
+	if k := u.userKey.Load(); k != nil {
+		ref.Key = *k
+		ref.FileKeys = u.fileKeys.Load()
+	}
+	if mailbox.IsSharedByAll(u.lockUser) {
+		// A public namespace's keys belong to the store, not to whoever
+		// opened it (MAILCRYPT §14.7).
+		ref.User, ref.Public = u.lockUser, true
+	}
+	ref.Folder, ref.ACL = folder, u.aclPlace
+	u.shares.Apply(&ref)
+	return ref
+}
+
+// SetCryptAccessor marks this handle as another user's store, opened by a:
+// its folders' keys then open only through a's copies (MAILCRYPT §14.7).
+func (u *userMailbox) SetCryptAccessor(a *mailcrypt.Accessor) { u.shares.SetAccessor(a) }
+
+// SetCryptOwnKey gives this handle on the session user's own store the key
+// the session holds elsewhere, under user_key: password.
+func (u *userMailbox) SetCryptOwnKey(f func() age.Identity) { u.shares.SetOwnKey(f) }
+
+// CryptUserKey is the user key this handle holds, under user_key:
+// password; nil otherwise.
+func (u *userMailbox) CryptUserKey() age.Identity {
+	if k := u.userKey.Load(); k != nil {
+		return *k
+	}
+	return nil
+}
+
+// SharesDecideAccess reports whether key copies decide who reads another
+// user's folder: folder keys under user_key: password (MAILCRYPT §14.7).
+func (u *userMailbox) SharesDecideAccess() bool { return u.b.crypt.Sharing() }
+
+// SyncKeyShares makes folder's key copies match grantees; the caller holds
+// the owner's thread lock (MAILCRYPT §14.7).
+func (u *userMailbox) SyncKeyShares(folder string, grantees []mailcrypt.Grantee, require map[string]bool) error {
+	return u.b.crypt.SyncShares(u.cryptRef(folder), grantees, require)
+}
+
+// NeedsFolderKey reports, without a lock, that folder has no key yet under
+// keys: folder (MAILCRYPT §14.3).
+func (u *userMailbox) NeedsFolderKey(folder string) bool {
+	return u.b.crypt.NeedsFolderKey(u.cryptRef(folder))
+}
+
+// EnsureFolderKey makes folder's key; the caller holds the owner's thread lock.
+func (u *userMailbox) EnsureFolderKey(folder string) error {
+	return u.b.crypt.EnsureFolderKey(u.cryptRef(folder))
+}
+
+// EnsureUserKey makes the user's key; the caller holds the owner's thread lock.
+func (u *userMailbox) EnsureUserKey() error {
+	return u.b.crypt.EnsureUserKey(u.cryptRef("INBOX"))
+}
+
+// PasswordMode reports whether user keys open only with the login password:
+// no index is built then, and a search reads the mail (MAILCRYPT §14.4).
+func (u *userMailbox) PasswordMode() bool { return u.b.crypt.PasswordMode() }
+
+// GenerateUserKey makes a new user key, re-wrapping rw's key files to it
+// (nil: none; the caller then holds the owner's thread lock).
+func (u *userMailbox) GenerateUserKey(password []byte, rw *mailbox.KeyRewrap) (int, int, error) {
+	return u.b.crypt.GenerateUserKey(u.cryptRef("INBOX"), password, rw)
+}
+
+// RewrapFolders re-wraps rw's key files to the active user key.
+func (u *userMailbox) RewrapFolders(password []byte, rw *mailbox.KeyRewrap) (int, int, error) {
+	return u.b.crypt.RewrapFolders(u.cryptRef("INBOX"), password, rw)
+}
+
+// ChangeUserPassword re-wraps the user's key from the old login password to
+// the new one (user_key: password); the caller holds the owner's thread lock.
+func (u *userMailbox) ChangeUserPassword(old, new []byte) error {
+	return u.b.crypt.ChangeUserPassword(u.cryptRef("INBOX"), old, new)
+}
+
+// UnlockUser opens the user's key with the login password and keeps it on
+// this handle, which is one session's or one request's, until release
+// (user_key: password; MAILCRYPT §14.4). With create a user with no key gets
+// one, and the caller holds the owner's thread lock.
+func (u *userMailbox) UnlockUser(password []byte, create bool) (release func(), err error) {
+	id, err := u.b.crypt.UnlockUser(u.cryptRef("INBOX"), password, create)
+	if err != nil || id == nil {
+		return func() {}, err
+	}
+	u.fileKeys.Store(u.b.crypt.SessionFileKeys(u.cryptRef("INBOX"), password))
+	u.userKey.Store(&id)
+	return func() { u.userKey.Store(nil); u.fileKeys.Store(nil) }, nil
+}
+
+// crypt is the crypt layer's view of folder.
+func (u *userMailbox) crypt(folder string) (*mailcrypt.Layer, error) {
+	return u.b.crypt.For(u.cryptRef(folder))
+}
+
+// CryptKeyLocked reports whether no key of folder opens on this handle
+// (mailcrypt.Layer.KeyLocked), for a reader that decides before it opens.
+func (u *userMailbox) CryptKeyLocked(folder string) (bool, error) {
+	v, err := u.crypt(folder)
+	if err != nil {
+		return false, err
+	}
+	return v.KeyLocked(), nil
+}
+
+// cryptRead is the view for a measure, which fails on its own when the view
+// cannot be had.
+func (u *userMailbox) cryptRead(folder string) *mailcrypt.Layer {
+	if v, err := u.crypt(folder); err == nil {
+		return v
+	}
+	return u.b.crypt
+}
+
+// aclPlaceOf is where ui's store keeps its ACL files.
+func aclPlaceOf(ui *mailbox.UserInfo, driver string) mailcrypt.ACLPlace {
+	if ui.Driver != "" {
+		driver = ui.Driver
+	}
+	return mailcrypt.ACLPlace{Home: ui.Home, MailPath: ui.MailPath, Driver: driver, Separator: ui.Separator, EscapeChar: ui.StorageEscapeChar}
 }

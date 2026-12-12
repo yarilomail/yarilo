@@ -402,6 +402,11 @@ func (m *Map) writeBaseLocked(keep func(*MapEntry) bool) error {
 		os.Remove(tmp) //nolint:errcheck
 		return fmt.Errorf("mdboxmap/write: %w", err)
 	}
+	// The lock must still be ours before the write shows (#2835).
+	if err := locks.Check(); err != nil {
+		os.Remove(tmp) //nolint:errcheck
+		return err
+	}
 	if err := os.Rename(tmp, m.path); err != nil {
 		os.Remove(tmp) //nolint:errcheck
 		return fmt.Errorf("mdboxmap/write: rename: %w", err)
@@ -484,18 +489,20 @@ func (m *Map) withMapLock(fn func() error) error {
 	} else if held != locks.HoldNone {
 		return heldSpan(fn)
 	}
-	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), "mdbox-map"), 35*time.Second)
-	defer cancel()
 	noteSpan(spanWaitStart)
 	start := time.Now()
-	lk, err := locks.Acquire(ctx, m.locker, key, m.owner, 30*time.Second)
+	// Renewed for as long as fn runs (#2835).
+	h, err := locks.Take(locks.WithSite(context.Background(), "mdbox-map"), m.locker, key, m.owner, 30*time.Second, 35*time.Second)
 	metricMapLockAcquire.Observe(time.Since(start).Seconds())
 	noteSpan(spanWaitEnd)
 	if err != nil {
 		return fmt.Errorf("mdboxmap/lock: %w", err)
 	}
-	defer func() { _ = m.locker.Unlock(ctx, lk.ID) }()
-	return heldSpan(fn)
+	ferr := heldSpan(fn)
+	if lost := h.Release(); lost != nil && ferr == nil {
+		return fmt.Errorf("mdboxmap/lock: lost during the write: %w", lost)
+	}
+	return ferr
 }
 
 // localMapLocks serialises every Map of one storage dir in this process when

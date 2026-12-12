@@ -23,6 +23,8 @@ type IMAPEventOptions struct {
 	ChangedFlags []string // FLAG cause: the flags that changed
 	MsgRaw       []byte
 	ScriptName   string // mailbox-bound script name (from METADATA); "" = globals only
+	// IdentityAliases: as FilterOptions.IdentityAliases.
+	IdentityAliases []string
 }
 
 // RunIMAPEvent runs the imapsieve (RFC 6785) script chain for an IMAP event:
@@ -48,10 +50,11 @@ func (e *Engine) RunIMAPEvent(ctx context.Context, opts IMAPEventOptions) (*Filt
 		globalDir:    e.cfg.Global,
 	}
 	fopts := FilterOptions{
-		Username: opts.Username,
-		HomeDir:  opts.HomeDir,
-		EnvTo:    opts.Username,
-		MsgRaw:   opts.MsgRaw,
+		Username:        opts.Username,
+		HomeDir:         opts.HomeDir,
+		EnvTo:           opts.Username,
+		MsgRaw:          opts.MsgRaw,
+		IdentityAliases: opts.IdentityAliases,
 		Env: &imapEnv{
 			base:         &yariloEnv{username: opts.Username, configItems: e.cfg.Environments},
 			cause:        opts.Cause,
@@ -95,7 +98,13 @@ func (e *Engine) RunIMAPEvent(ctx context.Context, opts IMAPEventOptions) (*Filt
 	if !seq.ran {
 		return nil, nil
 	}
-	return seq.result(), nil
+	// The message is already stored: the script's messages go out now.
+	r := seq.result()
+	if t := e.SendTaken(ctx, fopts, r); t.KeepBack && len(r.Deliveries) == 0 {
+		r.Deliveries = append(r.Deliveries, Delivery{Folder: "INBOX", Implicit: true, FromKeep: true})
+	}
+	e.SendNotices(ctx, fopts, r)
+	return r, nil
 }
 
 // ImapSieveEnabled reports whether imapsieve is active.

@@ -14,7 +14,7 @@ import (
 
 func (s *Server) registerQuotaRoutes() {
 	s.mux.Handle("GET /api/backend/quota/show", s.middleware(s.handleQuotaShow))
-	s.mux.Handle("POST /api/backend/quota/recalc", s.middleware(s.handleQuotaRecalc))
+	s.mux.Handle("POST /api/backend/quota/recalc", s.middleware(s.dropsCounts(s.handleQuotaRecalc)))
 	s.mux.Handle("GET /api/backend/quota/clone/list", s.middleware(s.handleQuotaCloneList))
 	s.mux.Handle("GET /api/backend/quota/clone/get", s.middleware(s.handleQuotaCloneGet))
 }
@@ -134,7 +134,7 @@ func (s *Server) userCountUsage(user, namespace string) (quota.Usage, quota.Limi
 	}
 	names := mailbox.SelectableNames(folders)
 	// Each folder settled first, as the reference's count backend syncs before
-	// it reads a size (quota-count.c:52): stored mail counts (#2391).
+	// it reads a size (the reference counts what it reads a size of): stored mail counts (#2391).
 	for _, name := range names {
 		_, _ = bundle.mbox.Folder(name, 0)
 	}
@@ -254,7 +254,8 @@ func (s *Server) handleQuotaRecalc(w http.ResponseWriter, r *http.Request) {
 			limits = quota.ParseRules(pui.QuotaRules)
 		}
 	}
-	u := quota.CountUsage(bundle.mbox, names, limits)
+	// What the rebuilt aggregates hold, not the summary this recount drops.
+	u := quota.CountUsageFromIndexes(bundle.mbox, names, limits)
 	apiJSON(w, quotaRecalcResponse{
 		User:         req.User,
 		StorageBytes: u.StorageBytes,

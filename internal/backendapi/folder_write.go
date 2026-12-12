@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/internal/storage/mailops"
+
 	imaplib "github.com/emersion/go-imap/v2"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailboxcreate"
@@ -30,9 +32,9 @@ const folderEventTimeout = time.Second
 // them, leaving no orphan ACL state behind.
 func (s *Server) registerFolderWriteRoutes() {
 	s.mux.Handle("POST /api/backend/folder/create", s.middleware(s.handleFolderCreate))
-	s.mux.Handle("POST /api/backend/folder/delete", s.middleware(s.handleFolderDelete))
-	s.mux.Handle("POST /api/backend/folder/rename", s.middleware(s.handleFolderRename))
-	s.mux.Handle("POST /api/backend/folder/expunge", s.middleware(s.handleFolderExpunge))
+	s.mux.Handle("POST /api/backend/folder/delete", s.middleware(s.dropsCounts(s.handleFolderDelete)))
+	s.mux.Handle("POST /api/backend/folder/rename", s.middleware(s.dropsCounts(s.handleFolderRename)))
+	s.mux.Handle("POST /api/backend/folder/expunge", s.middleware(s.dropsCounts(s.handleFolderExpunge)))
 }
 
 // folderCreateRequest is decoded by handleFolderCreate. SpecialUse is optional;
@@ -179,18 +181,23 @@ func (s *Server) handleFolderDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := bundle.mbox.Delete(req.Folder); err != nil {
-		apiError(w, "delete: "+err.Error(), http.StatusInternalServerError)
+	// The same delete as a client's: every message removed the ordinary way
+	// first, then the folder, its attributes, its ACL and its index entries
+	// (#2838).
+	ops := mailops.New(mailops.Config{Protocol: "backend-api", Locker: s.opts.Locker,
+		FTS: s.opts.FTSClient, MetadataDict: s.opts.MetadataDict}, bundle.mbox, bundle.info)
+	store := s.withKeyShares(nsopen.ACL(bundle.folderHome(), bundle.info, bundle.info.Username,
+		locks.Owner(bundle.info.Username, bundle.info.LockID()), adminACLPolicy, s.opts.Locker), bundle)
+	if err := ops.DeleteFolder(bundle.mbox, store, req.Folder, req.Folder); err != nil {
+		status := http.StatusInternalServerError
+		var busy *mailops.FolderBusyError
+		if errors.As(err, &busy) {
+			// Mail kept arriving while it was being deleted (#2838).
+			status = http.StatusConflict
+		}
+		apiError(w, "delete: "+err.Error(), status)
 		return
 	}
-	// Drop the per-folder yarilo-acl file + namespace-wide list entries.
-	// Non-fatal: the mailbox is already gone; warn on ACL-state drift.
-	if err := s.dropFolderACL(bundle, req.Folder); err != nil {
-		slog.Warn("backendapi/folder: acl cleanup after delete failed",
-			"user", req.User, "folder", req.Folder, "err", err)
-	}
-
-	s.emitFolderEvent(bundle, req.Folder, locks.EventExpunged, 0)
 	apiJSON(w, map[string]string{"status": "ok"})
 }
 
@@ -365,24 +372,16 @@ func hasDeletedFlag(flags []string) bool {
 // made through the admin API would resolve its rights differently from one made
 // by a client (#1111).
 func (s *Server) materialiseFolderACL(bundle *nsBundle, folder string) error {
-	store := nsopen.ACL(bundle.folderHome(), bundle.info, bundle.info.Username,
-		locks.Owner(bundle.info.Username, bundle.info.LockID()), adminACLPolicy, s.opts.Locker)
+	store := s.withKeyShares(nsopen.ACL(bundle.folderHome(), bundle.info, bundle.info.Username,
+		locks.Owner(bundle.info.Username, bundle.info.LockID()), adminACLPolicy, s.opts.Locker), bundle)
 	return store.MaterialiseOnCreate(folder)
-}
-
-// dropFolderACL removes the per-folder yarilo-acl file and its namespace-wide
-// list entry. Idempotent: acl.Store.Remove is a no-op when no file exists.
-func (s *Server) dropFolderACL(bundle *nsBundle, folder string) error {
-	store := nsopen.ACL(bundle.folderHome(), bundle.info, bundle.info.Username,
-		locks.Owner(bundle.info.Username, bundle.info.LockID()), adminACLPolicy, s.opts.Locker)
-	return store.Remove(folder)
 }
 
 // renameFolderACL moves the per-folder yarilo-acl file across index dirs and
 // rewrites the namespace-wide list entries. Idempotent.
 func (s *Server) renameFolderACL(bundle *nsBundle, oldFolder, newFolder string) error {
-	store := nsopen.ACL(bundle.folderHome(), bundle.info, bundle.info.Username,
-		locks.Owner(bundle.info.Username, bundle.info.LockID()), adminACLPolicy, s.opts.Locker)
+	store := s.withKeyShares(nsopen.ACL(bundle.folderHome(), bundle.info, bundle.info.Username,
+		locks.Owner(bundle.info.Username, bundle.info.LockID()), adminACLPolicy, s.opts.Locker), bundle)
 	return store.Rename(oldFolder, newFolder)
 }
 

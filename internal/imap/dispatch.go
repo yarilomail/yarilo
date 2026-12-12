@@ -316,6 +316,11 @@ func (s *session) openHandle(spec NamespaceSpec, name string, ui *mailbox.UserIn
 		CacheTTL:          s.srv.opts.ACLCacheTTL,
 		Global:            s.srv.opts.ACLGlobal,
 	}, s.srv.opts.Locker)
+	me := s.userInfo
+	if me == nil && spec.Type == NamespacePersonal {
+		me = ui // the login's own store, opened before the session names its user
+	}
+	s.wireCryptShares(h, ui, me)
 	return h, nil
 }
 

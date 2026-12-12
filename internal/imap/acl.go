@@ -1,11 +1,13 @@
 package imap
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
 	imaplib "github.com/emersion/go-imap/v2"
 
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
@@ -367,7 +369,7 @@ func (s *session) SetACL(folder string, identifier imaplib.RightsIdentifier, mod
 	if err != nil {
 		return &imaplib.Error{Type: imaplib.StatusResponseTypeBad, Text: err.Error()}
 	}
-	return h.acl.Update(rel, func(cur mailbox.ACL) (mailbox.ACL, error) {
+	return aclKeyErr(h.acl.Update(rel, func(cur mailbox.ACL) (mailbox.ACL, error) {
 		if cur == nil {
 			cur = mailbox.ACL{}
 		}
@@ -380,7 +382,24 @@ func (s *session) SetACL(folder string, identifier imaplib.RightsIdentifier, mod
 			return nil, ownerACLImmutable(id)
 		}
 		return applySetACL(cur, id, negative, modification, parsed), nil
-	})
+	}))
+}
+
+// aclKeyErr answers an ACL write the folder's key copies stopped, the ACL
+// left as it was (MAILCRYPT §14.7): a grantee whose copy cannot be made, or
+// a session whose key does not open the folder's.
+func aclKeyErr(err error) error {
+	var refused *mailcrypt.ShareRefusedError
+	switch {
+	case errors.As(err, &refused):
+		return &imaplib.Error{Type: imaplib.StatusResponseTypeNo, Code: imaplib.ResponseCodeCannot,
+			Text: strings.TrimPrefix(refused.Error(), "mailcrypt: ")}
+	case errors.Is(err, mailcrypt.ErrUserKeyLocked):
+		return errKeyLocked
+	case errors.Is(err, mailcrypt.ErrNoShareCopy):
+		return errNoShareCopy
+	}
+	return err
 }
 
 // DeleteACL implements imapserver.SessionACL - equivalent to SetACL
@@ -400,7 +419,7 @@ func (s *session) DeleteACL(folder string, identifier imaplib.RightsIdentifier) 
 	if err != nil {
 		return &imaplib.Error{Type: imaplib.StatusResponseTypeBad, Text: err.Error()}
 	}
-	return h.acl.Update(rel, func(cur mailbox.ACL) (mailbox.ACL, error) {
+	return aclKeyErr(h.acl.Update(rel, func(cur mailbox.ACL) (mailbox.ACL, error) {
 		// Rights first, emptiness second. The other way round answered OK to a
 		// caller without 'a' whenever there was nothing to delete, so the reply
 		// told them whether an identifier held rights on a mailbox they may not
@@ -416,7 +435,7 @@ func (s *session) DeleteACL(folder string, identifier imaplib.RightsIdentifier) 
 			return nil, nil
 		}
 		return dropIdentifier(cur, id, negative), nil
-	})
+	}))
 }
 
 // applySetACL is the in-memory transform a SETACL command performs on the

@@ -253,6 +253,8 @@ type refStream struct {
 	r      io.Reader
 	pos    int64
 	size   int64 // -1 until known
+	// sizeErr is why the size is not known, once counting it failed.
+	sizeErr error
 }
 
 func newRefStream(body Body, keys []*ecdh.PrivateKey, closer io.Closer) (*refStream, error) {
@@ -297,22 +299,33 @@ func (s *refStream) ReadAt(p []byte, off int64) (int, error) {
 	return n, err
 }
 
+// Size is SizeErr for a caller that cannot take an error: 0 when the size
+// is not known.
 func (s *refStream) Size() int64 {
+	n, _ := s.SizeErr()
+	return n
+}
+
+// SizeErr decrypts the body to its end once to count it. A body that does
+// not decrypt to its end has no size: what decrypted before the failure is
+// not one.
+func (s *refStream) SizeErr() (int64, error) {
 	if s.size >= 0 {
-		return s.size
+		return s.size, nil
+	}
+	if s.sizeErr != nil {
+		return 0, s.sizeErr
 	}
 	r, err := refstream.NewReader(io.NewSectionReader(s.body, 0, s.body.Size()), s.keys...)
-	if err != nil {
-		return 0
+	if err == nil {
+		var n int64
+		if n, err = io.Copy(io.Discard, r); err == nil {
+			s.size = n
+			return n, nil
+		}
 	}
-	n, err := io.Copy(io.Discard, r)
-	if err != nil {
-		// What decrypted before the failure is not the body's size: 0, unknown.
-		s.size = 0
-		return 0
-	}
-	s.size = n
-	return n
+	s.sizeErr = fmt.Errorf("mailcrypt: reference body size: %w", err)
+	return 0, s.sizeErr
 }
 
 func (s *refStream) Close() error { return closeWith(s.closer, nil) }

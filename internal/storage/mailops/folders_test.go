@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailboxcreate"
 	"github.com/yarilomail/yarilo/v2/internal/storage/index/file"
@@ -24,6 +25,16 @@ type emitRecorder struct {
 	mu     sync.Mutex
 	events []string
 }
+
+// Lock, Unlock and Renew grant at once: a folder change takes the account's
+// thread lock for its count summary (#2812).
+func (r *emitRecorder) Lock(_ context.Context, resource, owner string, _ time.Duration) (locks.Lock, error) {
+	return locks.Lock{ID: resource, Resource: resource, Owner: owner}, nil
+}
+
+func (r *emitRecorder) Unlock(context.Context, string) error { return nil }
+
+func (r *emitRecorder) Renew(context.Context, string, time.Duration) error { return nil }
 
 func (r *emitRecorder) Emit(_ context.Context, resource string, t locks.EventType, payload string) error {
 	r.mu.Lock()

@@ -506,11 +506,10 @@ func (c *chainAuthenticator) AuthenticateMaster(authzid, authid, password, servi
 
 	// Master-flow caching: key the cache by (service, master,
 	// target) tuple so each (master impersonating target) pair
-	// caches independently. Cached under the master's name for
-	// selective flush - revoking a master's privileges then
-	// `auth cache flush <master>` evicts every impersonation
-	// entry in one sweep. Stale-privilege risk is bounded by the
-	// configured TTL plus the audit log.
+	// caches independently. Listed under both names for selective
+	// flush: `auth cache flush <master>` evicts every impersonation
+	// after a master's privileges are revoked, and flushing the
+	// target evicts every login made as them (#2807).
 	mkey := MakeCacheKey(service, "M:"+master+"\t"+target)
 	if entry, ok := c.cache.Lookup(mkey, password); ok {
 		return responseFromCache(target, entry), nil
@@ -526,11 +525,7 @@ func (c *chainAuthenticator) AuthenticateMaster(authzid, authid, password, servi
 	result, err := RunMasterAuth(c.chain, Chain(c.masterdb), target, req)
 
 	if err == nil && (result == ResultOK || result == ResultFail) {
-		// Cache under master's name (not target) for selective
-		// flush - admin revoking a master's privileges flushes
-		// by master, and all their impersonation cache entries
-		// drop in one sweep.
-		c.cache.Insert(mkey, master, password, result, req.Fields)
+		c.cache.InsertMaster(mkey, master, target, password, result, req.Fields)
 	}
 	resp := &AuthResponse{
 		Result: authResultFromChain(result),
@@ -733,6 +728,11 @@ func authResultFromChain(r Result) AuthResult {
 // optional masterdb chain + separator for master-user
 // impersonation (Phase AUTH-3).
 type Server struct {
+	// mechanisms is auth.mechanisms; nil offers what the chain can serve
+	// (WithMechanisms).
+	mechanisms []string
+	// noSCRAM: offer no SCRAM mechanism (WithoutSCRAM).
+	noSCRAM             bool
 	passdbs             []Passdb
 	usernameFormat      string
 	userdb              Userdb
@@ -772,6 +772,13 @@ type Server struct {
 const DefaultMaxConcurrentRequests = 256
 
 type ServerOption func(*Server)
+
+// WithoutSCRAM offers no SCRAM mechanism, whatever the passdbs could serve:
+// under storage.mail_crypt user_key: password a SCRAM login brings no
+// password, and its user could never read their mail (MAILCRYPT §14.4).
+func WithoutSCRAM() ServerOption {
+	return func(s *Server) { s.noSCRAM = true }
+}
 
 // WithMaxConcurrentRequests overrides DefaultMaxConcurrentRequests - the number
 // of commands a single connection may process concurrently. Values <= 0 restore
@@ -971,6 +978,9 @@ type TokenStore interface {
 	Issue(username, sessionID, service string) (string, error)
 	Validate(tok string) (username, sessionID, service string, ok bool)
 	Consume(tok string) bool
+	// ConsumeAll retires toks in one exchange with the store and reports,
+	// for each, whether it was there.
+	ConsumeAll(toks []string) []bool
 }
 
 // WithTokenStore attaches the session token store. When set, every successful
@@ -1162,18 +1172,8 @@ func (s *Server) handleConn(conn net.Conn) {
 	// Server → Client handshake. Written before any handler exists, so the
 	// plain conn is safe here.
 	fmt.Fprintf(conn, "VERSION\t%d\t%d\n", majorVer, minorVer)
-	fmt.Fprintf(conn, "MECH\tPLAIN\tplaintext\n")
-	fmt.Fprintf(conn, "MECH\tLOGIN\tplaintext\n")
-	// The list a session advertises is this one: a mechanism it cannot relay is
-	// one a client would meet only after choosing it (#1733).
-	for _, mech := range s.scramMechanisms() {
-		fmt.Fprintf(conn, "MECH\t%s\tactive\n", mech)
-	}
-	// Announced only with a token validator in the chain: a mechanism the
-	// chain cannot check is one a client would meet only after choosing it.
-	if s.oauth2Passdb() != nil {
-		fmt.Fprintf(conn, "MECH\t%s\tplaintext\n", MechOAuthBearer)
-		fmt.Fprintf(conn, "MECH\t%s\tplaintext\n", MechXOAuth2)
+	for _, m := range s.offered() {
+		fmt.Fprintf(conn, "MECH\t%s\t%s\n", m[0], m[1])
 	}
 	fmt.Fprintf(conn, "SPID\t%d\n", s.pid)
 	fmt.Fprintf(conn, "CUID\t%d\n", cuid)
@@ -1233,7 +1233,18 @@ func (s *Server) handleConn(conn net.Conn) {
 				live.drop(fields[1])
 			}
 		case "CONSUME":
-			s.handleConsume(sc, fields)
+			// Under the same bound as VERIFY: a delivery retires all its
+			// recipients' tokens at once, and they must not queue behind
+			// each other on this connection (#2724).
+			args := fields
+			sem <- struct{}{}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer func() { <-sem }()
+				start := time.Now()
+				observeRequest("CONSUME", s.handleConsume(sc, args), start)
+			}()
 		}
 	}
 }
@@ -1302,6 +1313,11 @@ func (s *Server) handleAuth(conn net.Conn, live *exchanges, fields []string, cpi
 	if strings.ContainsRune(service+ripAttr+lipAttr+sessionID, 0) {
 		fmt.Fprintf(conn, "FAIL\t%s\treason=bad-request\n", id)
 		return "bad_request"
+	}
+	// auth.mechanisms: a mechanism the service does not offer is not run.
+	if !s.offers(mech) {
+		fmt.Fprintf(conn, "FAIL\t%s\treason=unsupported-mechanism\n", id)
+		return "unsupported_mechanism"
 	}
 	if isSCRAM(mech) {
 		return s.beginSCRAM(conn, live, id, mech, service, resp, cbind, ripAttr, lipAttr, sessionID, cc)
@@ -1572,32 +1588,70 @@ func (s *Server) authenticatePassword(conn net.Conn, id, service, remoteIP, loca
 
 // handleConsume retires the token of a session that opened, CONSUME\t<id>\t<token>
 // → OK or FAIL\t<id>; FAIL: it was gone, maybe into another session (#2259).
-func (s *Server) handleConsume(conn net.Conn, fields []string) {
+//
+// With more than one token, CONSUME\t<id>\t<tok1>\t<tok2>..., a delivery
+// retires its transaction's tokens in one request and one exchange with the
+// store (#2789): OK\t<id> when every one was there, else
+// OK\t<id>\tgone=<i>,<j> with the zero-based positions of those already
+// retired or expired. The metric result label is returned.
+func (s *Server) handleConsume(conn net.Conn, fields []string) string {
 	if len(fields) < 3 {
 		if len(fields) >= 2 {
 			fmt.Fprintf(conn, "FAIL\t%s\n", fields[1])
 		}
-		return
+		return "bad_request"
 	}
-	if s.tokenStore == nil || !s.tokenStore.Consume(fields[2]) {
-		fmt.Fprintf(conn, "FAIL\t%s\n", fields[1])
-		return
+	id, toks := fields[1], fields[2:]
+	if len(toks) == 1 {
+		if s.tokenStore == nil || !s.tokenStore.Consume(toks[0]) {
+			fmt.Fprintf(conn, "FAIL\t%s\n", id)
+			return "fail"
+		}
+		fmt.Fprintf(conn, "OK\t%s\n", id)
+		return "ok"
 	}
-	fmt.Fprintf(conn, "OK\t%s\n", fields[1])
+	if s.tokenStore == nil {
+		fmt.Fprintf(conn, "FAIL\t%s\treason=not-configured\n", id)
+		return "error"
+	}
+	var gone []string
+	for i, ok := range s.tokenStore.ConsumeAll(toks) {
+		if !ok {
+			gone = append(gone, strconv.Itoa(i))
+		}
+	}
+	if len(gone) == 0 {
+		fmt.Fprintf(conn, "OK\t%s\n", id)
+		return "ok"
+	}
+	fmt.Fprintf(conn, "OK\t%s\tgone=%s\n", id, strings.Join(gone, ","))
+	return "partial"
 }
 
 // handleVerify processes a VERIFY command from a backend pod.
 //
 // Wire format:
 //
-//	VERIFY\t<id>\t<token>\tuser=<username>\tsession=<sessionID>\n
+//	VERIFY\t<id>\t<token>\tuser=<username>\tsession=<sessionID>[\tuserdb=<service>]\n
 //	→ OK\t<id>\tuser=<username>\tsession=<sessionID>\tservice=<service>\n
 //	→ FAIL\t<id>\n
 //
 // The token stays valid until CONSUME retires it or its TTL ends (#2259); a
-// user= or session= that does not match the stored token is a FAIL.
-// The metric result label is returned for the caller to observe, mirroring
-// handleAuth.
+// user= or session= that does not match the stored token is a FAIL. The
+// claimed user is put through auth_username_format first, as SESSION put the
+// user it issued the token to.
+//
+// With userdb=, a delivery asks for the recipient's userdb record in the same
+// exchange: once the token holds, the token's user is looked up on behalf of
+// that service, and the reply carries the record after a userdb=yes marker:
+//
+//	→ OK\t<id>\tuser=<username>\tsession=<sessionID>\tservice=<service>\tuserdb=yes[\t<field>=<value>...]\n
+//	→ NOTFOUND\t<id>\n                  the userdb does not know the user
+//	→ FAIL\t<id>\treason=userdb: <why>\n  the userdb could not answer
+//
+// The token is checked before the userdb is asked, so a bad token learns
+// nothing about the user. The metric result label is returned for the caller
+// to observe, mirroring handleAuth.
 func (s *Server) handleVerify(conn net.Conn, fields []string) string {
 	if len(fields) < 3 {
 		if len(fields) >= 2 {
@@ -1608,13 +1662,17 @@ func (s *Server) handleVerify(conn net.Conn, fields []string) string {
 	id := fields[1]
 	tok := fields[2]
 
-	var claimedUser, claimedSession string
+	var claimedUser, claimedSession, userdbService string
+	withUserdb := false
 	for _, f := range fields[3:] {
 		switch {
 		case strings.HasPrefix(f, "user="):
-			claimedUser = f[len("user="):]
+			claimedUser = canonicalUser(s.usernameFormat, f[len("user="):])
 		case strings.HasPrefix(f, "session="):
 			claimedSession = f[len("session="):]
+		case strings.HasPrefix(f, "userdb="):
+			withUserdb = true
+			userdbService = f[len("userdb="):]
 		}
 	}
 
@@ -1622,7 +1680,23 @@ func (s *Server) handleVerify(conn net.Conn, fields []string) string {
 		fmt.Fprintf(conn, "FAIL\t%s\treason=not-configured\n", id)
 		return "error"
 	}
-	username, sessionID, service, ok := s.tokenStore.Validate(tok)
+	// On the redis cache driver a delivery's recipient record is read with
+	// its token, one round trip to the same Redis (#2789).
+	var pre *userdbPrefetch
+	var username, sessionID, service string
+	var ok bool
+	if ta, isAlong := s.tokenStore.(tokenAlong); isAlong && withUserdb && claimedUser != "" && s.cache != nil && s.cache.rds != nil && s.userdb != nil {
+		key := userdbCacheKey(s.userdb, claimedUser, sqlvars.Vars{Service: userdbService})
+		var raw []byte
+		var rawOK bool
+		username, sessionID, service, ok, raw, rawOK = ta.ValidateAlong(tok, s.cache.rds.recordKey(key))
+		pre = &userdbPrefetch{}
+		if rawOK {
+			pre.entry, pre.ok = decodeRedisEntry(raw)
+		}
+	} else {
+		username, sessionID, service, ok = s.tokenStore.Validate(tok)
+	}
 	if !ok {
 		slog.Info("auth: verify failed: invalid token", "id", id)
 		fmt.Fprintf(conn, "FAIL\t%s\n", id)
@@ -1638,8 +1712,38 @@ func (s *Server) handleVerify(conn net.Conn, fields []string) string {
 		fmt.Fprintf(conn, "FAIL\t%s\n", id)
 		return "fail"
 	}
-	slog.Info("auth: verify ok", "user", username, "session", sessionID)
-	fmt.Fprintf(conn, "OK\t%s\tuser=%s\tsession=%s\tservice=%s\n", id, username, sessionID, service)
+	if !withUserdb {
+		slog.Info("auth: verify ok", "user", username, "session", sessionID)
+		fmt.Fprintf(conn, "OK\t%s\tuser=%s\tsession=%s\tservice=%s\n", id, username, sessionID, service)
+		return "ok"
+	}
+	return s.verifyUserdb(conn, id, username, sessionID, service, userdbService, pre)
+}
+
+// verifyUserdb answers a VERIFY whose token held and which asked for the
+// user's userdb record too.
+func (s *Server) verifyUserdb(conn net.Conn, id, username, sessionID, service, userdbService string, pre *userdbPrefetch) string {
+	if s.userdb == nil {
+		fmt.Fprintf(conn, "FAIL\t%s\treason=userdb: not configured\n", id)
+		return "userdb_error"
+	}
+	ui, err := lookupUserdbCachedWith(s.cache, s.userdb, username, sqlvars.Vars{Service: userdbService}, pre)
+	if err != nil {
+		slog.Warn("auth: verify: userdb lookup failed", "user", username, "err", err)
+		fmt.Fprintf(conn, "FAIL\t%s\treason=%s\n", id, escapeReason("userdb: "+err.Error()))
+		return "userdb_error"
+	}
+	if ui == nil {
+		fmt.Fprintf(conn, "NOTFOUND\t%s\n", id)
+		return "notfound"
+	}
+	expandUserMailPaths(ui, s.defaultMailPath, s.defaultInboxPath)
+	reply := fmt.Sprintf("OK\t%s\tuser=%s\tsession=%s\tservice=%s\tuserdb=yes", id, username, sessionID, service)
+	if out := marshalUserInfo(ui); out != "" {
+		reply += "\t" + out
+	}
+	slog.Info("auth: verify ok", "user", username, "session", sessionID, "userdb", true)
+	fmt.Fprintf(conn, "%s\n", reply)
 	return "ok"
 }
 
@@ -1947,7 +2051,9 @@ func (s *Server) authenticate(target, master, password, service, remoteIP, local
 	// Regular flow: `<service>\t<user>`. Master flow: prefixed
 	// with `M:` and the target appended so each (master, target)
 	// pair caches independently.
-	var key, cacheUser string
+	// A master's login is listed under the target as well, so flushing either
+	// removes it (#2807).
+	var key, cacheUser, cacheTarget string
 	// A passdb that reads the client's addresses answers per address: one
 	// cached for an allowed address must not stand for another (#2227).
 	keyService := service
@@ -1956,7 +2062,7 @@ func (s *Server) authenticate(target, master, password, service, remoteIP, local
 	}
 	if target != "" && target != master {
 		key = MakeCacheKey(keyService, "M:"+master+"\t"+target)
-		cacheUser = master
+		cacheUser, cacheTarget = master, target
 	} else {
 		key = MakeCacheKey(keyService, master)
 		cacheUser = master
@@ -2001,7 +2107,7 @@ func (s *Server) authenticate(target, master, password, service, remoteIP, local
 	switch {
 	case err != nil:
 	case result == ResultOK || result == ResultFail:
-		s.cache.InsertFrom(key, cacheUser, password, result, req)
+		s.cache.insert(key, cacheUser, cacheTarget, password, result, req)
 	}
 
 	resp := &AuthResponse{

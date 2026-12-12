@@ -3,6 +3,8 @@ package sieve
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"mime"
@@ -49,7 +51,8 @@ func (s *Sender) sendVacation(
 		return nil
 	}
 
-	sent, err := store.VacationSent(ctx, opts.Username, opts.HomeDir, resp.Handle, sender)
+	handle := vacationHandle(resp)
+	sent, err := store.VacationSent(ctx, opts.Username, opts.HomeDir, handle, sender)
 	if err != nil {
 		return fmt.Errorf("sieve/sender: vacation dedup lookup: %w", err)
 	}
@@ -64,9 +67,12 @@ func (s *Sender) sendVacation(
 		return nil
 	}
 
-	from := oneLine(resp.From)
+	from := ownFrom(opts, oneLine(resp.From), "vacation")
 	if from == "" {
-		from = (&mail.Address{Address: replyFrom}).String()
+		// The default is the address the message came to, which :addresses
+		// or an alias of another domain can make another mailbox's: it is
+		// held to the same rule, and the login stands in for it (#2748).
+		from = (&mail.Address{Address: s.generatedFrom(opts, replyFrom, "vacation_default")}).String()
 	}
 	subject := oneLine(resp.Subject)
 	if !resp.SubjectGiven {
@@ -87,7 +93,7 @@ func (s *Sender) sendVacation(
 	}
 
 	if period := s.vacationPeriod(resp); period > 0 {
-		if err := store.MarkVacationSent(ctx, opts.Username, opts.HomeDir, resp.Handle, sender, period); err != nil {
+		if err := store.MarkVacationSent(ctx, opts.Username, opts.HomeDir, handle, sender, period); err != nil {
 			slog.Warn("sieve/sender: vacation dedup mark failed", "user", opts.Username, "err", err)
 		}
 	}
@@ -229,6 +235,9 @@ func (s *Sender) vacationPeriod(resp interp.VacationResponse) int {
 // headers, so only a plain one gets Content-Type.
 func buildVacationReply(from, to, subject, body string, isMime bool, orig textproto.MIMEHeader) []byte {
 	var b bytes.Buffer
+	// X-Sieve marks mail Sieve itself wrote, as the reference does on every
+	// message it generates.
+	b.WriteString("X-Sieve: yarilo\r\n")
 	fmt.Fprintf(&b, "Message-ID: <%d.sieve-vacation@yarilo>\r\n", time.Now().UnixNano())
 	fmt.Fprintf(&b, "Date: %s\r\n", time.Now().UTC().Format("Mon, 02 Jan 2006 15:04:05 +0000"))
 	fmt.Fprintf(&b, "From: %s\r\n", from)
@@ -245,8 +254,9 @@ func buildVacationReply(from, to, subject, body string, isMime bool, orig textpr
 	case refs != "":
 		fmt.Fprintf(&b, "References: %s\r\n", refs)
 	}
-	b.WriteString("Auto-Submitted: auto-replied\r\n")
-	b.WriteString("X-Auto-Response-Suppress: OOF, AutoReply\r\n")
+	b.WriteString("Auto-Submitted: auto-replied (vacation)\r\n")
+	b.WriteString("Precedence: bulk\r\n")
+	b.WriteString("X-Auto-Response-Suppress: All\r\n")
 	b.WriteString("MIME-Version: 1.0\r\n")
 	if !isMime {
 		b.WriteString("Content-Type: text/plain; charset=utf-8\r\n")
@@ -296,4 +306,73 @@ func oneLine(s string) string {
 
 func crlf(s string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\n", "\r\n")
+}
+
+// vacationHandle is the key of the already-answered mark: the interpreter's
+// handle, which is the script's :handle or, without one, its own arguments as
+// written (RFC 5230 4.7). Hashed, because a reason can be long and both stores
+// key on it.
+func vacationHandle(r interp.VacationResponse) string {
+	sum := sha256.Sum256([]byte(r.Handle))
+	return "h-" + hex.EncodeToString(sum[:16])
+}
+
+// ownFrom is the script's :from when it is the login or one of the userdb
+// identity_aliases, the set JMAP offers; else "" for the default (#2748).
+// Nothing from the envelope counts: the sending side sets the recipient and
+// ORCPT, and an envelope alias of another domain is not an address the user
+// may send as (decision 2026-11-06). The outbound signer signs by the From
+// domain, so another address would carry a valid signature of a domain the
+// user does not hold. The reference checks the syntax only.
+func ownFrom(opts FilterOptions, from, action string) string {
+	if from == "" {
+		return ""
+	}
+	if isOwnAddress(opts, from) {
+		return from
+	}
+	addr := addrSpec(from)
+	metricFromRefused.WithLabelValues(action).Inc()
+	slog.Debug("sieve/sender: the From would not be the user's address, another is used",
+		"user", opts.Username, "action", action, "from", addr)
+	return ""
+}
+
+// addrSpec is the address of a From value, with any display name dropped.
+func addrSpec(v string) string {
+	if a, err := mail.ParseAddress(v); err == nil {
+		return a.Address
+	}
+	return v
+}
+
+// isOwnAddress says whether v is the login or one of the identity aliases.
+func isOwnAddress(opts FilterOptions, v string) bool {
+	addr := addrSpec(v)
+	for _, own := range append([]string{opts.Username}, opts.IdentityAliases...) {
+		if own != "" && strings.Contains(own, "@") && strings.EqualFold(addr, own) {
+			return true
+		}
+	}
+	return false
+}
+
+// generatedFrom is the From of mail Sieve writes itself when the script named
+// none: candidate when it is the login or an identity alias; with
+// sieve_from_envelope_recipient, also when it is the address the message was
+// delivered to (the envelope recipient, set by routing, never by the script
+// or the sender); otherwise the login, counted under action.
+func (s *Sender) generatedFrom(opts FilterOptions, candidate, action string) string {
+	if candidate != "" && isOwnAddress(opts, candidate) {
+		return candidate
+	}
+	if s.cfg.FromEnvelopeRecipient && candidate != "" && strings.EqualFold(addrSpec(candidate), opts.EnvTo) {
+		return candidate
+	}
+	if candidate != "" {
+		metricFromRefused.WithLabelValues(action).Inc()
+		slog.Debug("sieve/sender: the From would not be the user's address, the login is used",
+			"user", opts.Username, "action", action, "from", addrSpec(candidate))
+	}
+	return opts.Username
 }

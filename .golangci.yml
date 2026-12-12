@@ -41,6 +41,11 @@ linters:
       - linters:
           - revive
         path: _test\.go
+      ## x25519 stays a key type operators choose (storage.mail_crypt.key_type);
+      ## age 1.4 marks its generation and parsing deprecated as not post-quantum.
+      - linters:
+          - staticcheck
+        text: "SA1019: filippo.io/age.(GenerateX25519Identity|ParseRecipients) is deprecated"
     paths:
       - third_party$
       - builtin$

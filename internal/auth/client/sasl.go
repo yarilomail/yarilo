@@ -27,8 +27,9 @@ type SASLExchange struct {
 	id string
 }
 
-// Mechanisms are the SASL mechanisms the service announced at handshake. A
-// session advertises these, not what it could run itself.
+// Mechanisms are the SASL mechanisms the service announced on the live
+// connection; none while the client is not connected. A session advertises
+// these, not what it could run itself.
 func (c *Client) Mechanisms() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()

@@ -132,6 +132,8 @@ func main() {
 			os.Exit(1)
 		}
 		srv := login.New(login.Options{
+			GreetingTimeout:     time.Duration(cfg.Login.LoginGreetingTimeout) * time.Second,
+			PasswordToBackend:   cfg.Storage.MailCrypt.PasswordMode(),
 			Protocol:            login.ProtocolIMAPS,
 			DirectorAddr:        dirAddr,
 			BackendAddr:         cfg.IMAPLoginService.BackendAddr,
@@ -186,6 +188,8 @@ func main() {
 			os.Exit(1)
 		}
 		srv := login.New(login.Options{
+			GreetingTimeout:     time.Duration(cfg.Login.LoginGreetingTimeout) * time.Second,
+			PasswordToBackend:   cfg.Storage.MailCrypt.PasswordMode(),
 			Protocol:            login.ProtocolIMAP,
 			DirectorAddr:        dirAddr,
 			BackendAddr:         cfg.IMAPLoginService.BackendAddr,

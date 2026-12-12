@@ -2,7 +2,6 @@
 package lmtp
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -16,7 +15,9 @@ import (
 
 	goSmtp "github.com/emersion/go-smtp"
 
+	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 	"github.com/yarilomail/yarilo/v2/internal/loginproto"
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/internal/quotawarn"
 	"github.com/yarilomail/yarilo/v2/internal/sieve"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxbase"
@@ -67,6 +68,11 @@ type Options struct {
 	// (nil, nil) = user not found → 550; (nil, err) = transient → 451.
 	// Nil skips the check (unit tests / director-only nodes).
 	UserdbLookup func(ctx context.Context, username string) (*mailbox.UserInfo, error)
+
+	// ResolveUserdb turns a userdb record yarilo-auth returned with a
+	// recipient's token into the recipient's storage config, as UserdbLookup
+	// does with its own. Nil keeps the resolver's defaults and the home.
+	ResolveUserdb func(username string, ui *protocol.UserInfo) *mailbox.UserInfo
 
 	// QuotaEngine enables quota enforcement on delivery: over-quota messages
 	// are rejected with 452 4.2.2. Usage is summed from the recipient's index.
@@ -154,6 +160,10 @@ func New(opts Options) *Server {
 	// Advertised as SIZE and enforced while reading, so an oversized body is never held.
 	srv.MaxMessageBytes = opts.QuotaMailSize
 	srv.MaxRecipients = opts.Config.MaxRecipients
+	if opts.AuthAddr != "" {
+		// Each recipient from lmtp-login carries its own token (#2724).
+		srv.PrivateRcptParams = []string{loginproto.RcptTokenParam}
+	}
 
 	s.srv = srv
 	return s
@@ -173,6 +183,7 @@ func (s *Server) Serve(ln net.Listener) error {
 			AuthTLS:         s.opts.AuthTLS,
 			ExpectedService: "lmtp",
 			TLSConfig:       s.opts.PreambleTLS,
+			RecipientTokens: true,
 		}
 	}
 	wa, unknown := parseWorkarounds(s.opts.Config.ClientWorkarounds)
@@ -206,7 +217,11 @@ func (b *backend) NewSession(c *goSmtp.Conn) (goSmtp.Session, error) {
 			}
 		}
 	}
-	return &session{opts: b.opts, srv: b.srv, peerIP: peerIP, mtaConn: mtaConn, connID: nextConnID(), lockID: locks.NewID()}, nil
+	s := &session{opts: b.opts, srv: b.srv, peerIP: peerIP, mtaConn: mtaConn, connID: nextConnID(), lockID: locks.NewID()}
+	if pre := loginproto.UnwrapPreambleConn(mtaConn); pre != nil && pre.RecipientTokens() {
+		s.tokens = newRcptTokens(pre)
+	}
+	return s, nil
 }
 
 // connIDSeq is a per-process monotonic counter identifying one LMTP
@@ -237,6 +252,10 @@ type session struct {
 	// connID identifies this LMTP connection (see nextConnID).
 	connID uint64
 
+	// tokens is set on a connection from lmtp-login: each recipient is
+	// admitted by its own session token (#2724). Nil without a preamble.
+	tokens *rcptTokens
+
 	// lockID names this connection in every lock owner it takes -- per
 	// connection, not per delivery: one id covers every message on the link.
 	lockID string
@@ -263,13 +282,9 @@ func (s *session) mailopsConfig() mailops.Config {
 	}
 }
 
-// quotaCheck answers a delivery the quota refuses; the size refusal is
-// permanent and keeps its own text.
-func (s *session) quotaCheck(ops *mailops.Ops, folder string, size int64) *goSmtp.SMTPError {
-	var refused *mailops.RefusedError
-	if !errors.As(ops.Quota.CheckSave(folder, size), &refused) {
-		return nil
-	}
+// quotaRefusal is the answer to a delivery the quota refused; the size
+// refusal is permanent and keeps its own text.
+func (s *session) quotaRefusal(refused *mailops.RefusedError) *goSmtp.SMTPError {
 	switch refused.Reason {
 	case mailops.RefusedMailSize:
 		return &goSmtp.SMTPError{Code: 552, EnhancedCode: goSmtp.EnhancedCode{5, 2, 3}, Message: refused.Error()}
@@ -307,7 +322,11 @@ func (s *session) Mail(from string, _ *goSmtp.MailOptions) error {
 
 func (s *session) Rcpt(to string, opts *goSmtp.RcptOptions) error {
 	slog.Debug("lmtp: command", "conn_id", s.connID, "cmd", "RCPT", "to", to)
-	if err := s.rcptLocal(to); err != nil {
+	token := ""
+	if opts != nil {
+		token = opts.Private[loginproto.RcptTokenParam]
+	}
+	if err := s.rcptLocal(to, token); err != nil {
 		return err
 	}
 	if opts != nil && opts.OriginalRecipient != "" {
@@ -319,7 +338,7 @@ func (s *session) Rcpt(to string, opts *goSmtp.RcptOptions) error {
 	return nil
 }
 
-func (s *session) rcptLocal(to string) error {
+func (s *session) rcptLocal(to, token string) (err error) {
 	user, _, err := resolveMailbox(to)
 	if err != nil {
 		return &goSmtp.SMTPError{Code: 501, EnhancedCode: goSmtp.EnhancedCode{5, 1, 3}, Message: "Bad recipient address"}
@@ -332,22 +351,44 @@ func (s *session) rcptLocal(to string) error {
 	// Userdb lookup: verify recipient exists and get per-user storage config.
 	// Done before opening the mailbox so Home and QuotaRules are correct.
 	var userInfo *mailbox.UserInfo
-	if s.opts.UserdbLookup != nil {
+	phase := time.Now()
+	switch {
+	case s.tokens != nil:
+		// The recipient's own token admits it, its warden session owns the
+		// recipient's locks, and the userdb record comes back in the same
+		// exchange with yarilo-auth (#2724). One that fails later is retired
+		// at once.
+		ui, sessionID, admitted, rerr := s.rcptByToken(to, user, token, resolver)
+		observeRcptPhase(rcptPhaseToken, phase)
+		if admitted {
+			defer func() {
+				if err != nil {
+					s.tokens.retire(to)
+				}
+			}()
+		}
+		if rerr != nil {
+			return rerr
+		}
+		ui.SessionID = sessionID
+		userInfo = ui
+	case s.opts.UserdbLookup != nil:
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		ui, cherr := s.opts.UserdbLookup(ctx, user)
 		cancel()
+		observeRcptPhase(rcptPhaseUserdb, phase)
 		if cherr != nil {
 			slog.Error("lmtp: userdb lookup failed", "user", user, "err", cherr)
-			return &goSmtp.SMTPError{Code: 451, EnhancedCode: goSmtp.EnhancedCode{4, 3, 0}, Message: "Temporary user lookup error"}
+			return errUserLookupTemp
 		}
 		if ui == nil {
-			return &goSmtp.SMTPError{Code: 550, EnhancedCode: goSmtp.EnhancedCode{5, 1, 1}, Message: "No such user here"}
+			return errNoSuchUser
 		}
 		userInfo = ui
-	} else {
+	default:
 		ui, err := resolver.UserInfo(user, "")
 		if err != nil {
-			return &goSmtp.SMTPError{Code: 550, EnhancedCode: goSmtp.EnhancedCode{5, 1, 1}, Message: "No such user here"}
+			return errNoSuchUser
 		}
 		userInfo = ui
 	}
@@ -357,6 +398,7 @@ func (s *session) rcptLocal(to string) error {
 	}
 	s.rcptUserInfo[to] = userInfo
 
+	phase = time.Now()
 	box := s.opts.Mailbox.OpenUser(userInfo)
 	defer box.Close() //nolint:errcheck
 
@@ -375,14 +417,17 @@ func (s *session) rcptLocal(to string) error {
 		}
 		slog.Info("lmtp: provisioned mailbox", "user", user)
 	}
+	observeRcptPhase(rcptPhaseMailbox, phase)
 
 	// Per-(IP, mailbox) rate limit (cluster-wide via
 	// pkg/locks COUNTER-INC). Counter unavailable is non-fatal -
 	// log + accept so a locks outage cannot block delivery.
 	if rl := s.opts.Config.RateLimit; rl.Enabled && s.opts.Locker != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		phase = time.Now()
 		err := checkRecipientRate(ctx, s.opts.Locker, s.peerIP, to,
 			rl.PerRecipientBurst, rl.PerRecipientWindowSeconds)
+		observeRcptPhase(rcptPhaseRate, phase)
 		cancel()
 		if errors.Is(err, ErrRateLimited) {
 			slog.Warn("lmtp: recipient rate limit exceeded", "ip", s.peerIP, "rcpt", to,
@@ -654,141 +699,146 @@ func (s *session) resolveRcptUserInfo(rcpt, username string) *mailbox.UserInfo {
 
 func (s *session) LMTPData(r io.Reader, status goSmtp.StatusCollector) error {
 	slog.Debug("lmtp: command", "conn_id", s.connID, "cmd", "DATA", "from", s.from, "rcpts", len(s.rcpts))
+	if s.tokens != nil {
+		// Every recipient here is answered by the time this returns.
+		defer s.tokens.retireAll()
+	}
 	data, err := io.ReadAll(r)
 	if err != nil {
 		return err
 	}
 
-	for _, rcpt := range s.rcpts {
-		// Every exit below reports a status for this recipient, and every one
-		// of them is timed: see setStatus.
-		deliveryStart := time.Now()
-		deliverRcpt := rcpt
-		if !s.opts.Config.SaveToDetailMailbox {
-			deliverRcpt = stripDetail(rcpt)
+	s.deliverAll(s.rcpts, func(rcpt string) { s.deliverRcpt(rcpt, data, status) })
+	return nil
+}
+
+// deliverRcpt delivers data to one recipient and reports its status.
+func (s *session) deliverRcpt(rcpt string, data []byte, status goSmtp.StatusCollector) {
+	// Every exit below reports a status for this recipient, and every one
+	// of them is timed: see setStatus.
+	deliveryStart := time.Now()
+	deliverRcpt := rcpt
+	if !s.opts.Config.SaveToDetailMailbox {
+		deliverRcpt = stripDetail(rcpt)
+	}
+
+	msg := s.prependHeaders(data, rcpt, deliverRcpt)
+
+	username, folder, _ := resolveMailbox(deliverRcpt)
+	userInfo := s.resolveRcptUserInfo(rcpt, username)
+	if userInfo == nil {
+		setStatus(status, rcpt, deliveryStart, &goSmtp.SMTPError{Code: 550, EnhancedCode: goSmtp.EnhancedCode{5, 1, 1}, Message: "No such user here"})
+		return
+	}
+
+	mboxBackend := mailbox.SelectPersonalBackend(s.opts.Mailbox, s.opts.MailboxByDriver, userInfo.Driver)
+	rcptBox := mboxBackend.OpenUser(userInfo)
+	rcptIdx := s.opts.Index.OpenUser(userInfo)
+	rcptMbox := mailboxbase.Open(rcptBox, rcptIdx, mailboxbase.SaveOnly(), mailboxbase.WithAuto(s.personalAuto(userInfo)))
+	rcptBox.Init() //nolint:errcheck // idempotent; provisioned in rcptLocal
+
+	// The quota is checked at the saves, with the usage counted once. The
+	// script's messages go out only once the delivery is accepted, so a
+	// refused or failed delivery sends nothing.
+	ops := mailops.NewDelivery(s.mailopsConfig(), rcptMbox, userInfo)
+
+	deliveries := []sieve.Delivery{{Folder: folder}}
+	deliverMsg := msg
+	scripted := false // the deliveries come from a script, not the default
+	var (
+		fopts    sieve.FilterOptions
+		result   *sieve.FilterResult
+		sieveCtx context.Context
+	)
+	if s.opts.SieveEngine != nil {
+		fopts = sieve.FilterOptions{
+			Username: username,
+			HomeDir:  userInfo.Home,
+			EnvFrom:  s.from,
+			EnvTo:    rcpt,
+			OrigRcpt: s.orcpt[rcpt],
+			// The addresses the user may send as, for :from; never the
+			// envelope, which the sending side sets.
+			IdentityAliases: userInfo.IdentityAliases,
+			MsgRaw:          msg,
+			FolderExists: func(_ context.Context, f string) (bool, error) {
+				box, _, rel, closeTarget := s.deliveryTarget(userInfo, rcptBox, rcptMbox, f, false)
+				defer closeTarget()
+				return box.FolderExists(rel)
+			},
+			MailboxByID: func(_ context.Context, id string) (string, bool) {
+				return s.folderByMailboxID(rcptBox, rcptMbox, id)
+			},
+			MailboxMetadata: func(ctx context.Context, mbox, annotation string) (string, bool, error) {
+				return s.mailboxMetadata(ctx, userInfo, rcptMbox, mbox, annotation)
+			},
+			ServerMetadata: func(ctx context.Context, annotation string) (string, bool, error) {
+				return s.serverMetadata(ctx, userInfo, rcptMbox, annotation)
+			},
 		}
-
-		msg := s.prependHeaders(data, rcpt, deliverRcpt)
-
-		username, folder, _ := resolveMailbox(deliverRcpt)
-		userInfo := s.resolveRcptUserInfo(rcpt, username)
-		if userInfo == nil {
-			setStatus(status, rcpt, deliveryStart, &goSmtp.SMTPError{Code: 550, EnhancedCode: goSmtp.EnhancedCode{5, 1, 1}, Message: "No such user here"})
-			continue
-		}
-
-		mboxBackend := mailbox.SelectPersonalBackend(s.opts.Mailbox, s.opts.MailboxByDriver, userInfo.Driver)
-		rcptBox := mboxBackend.OpenUser(userInfo)
-		rcptIdx := s.opts.Index.OpenUser(userInfo)
-		rcptMbox := mailboxbase.Open(rcptBox, rcptIdx, mailboxbase.SaveOnly(), mailboxbase.WithAuto(s.personalAuto(userInfo)))
-		rcptBox.Init() //nolint:errcheck // idempotent; provisioned in rcptLocal
-
-		ops := mailops.NewDelivery(s.mailopsConfig(), rcptMbox, userInfo)
-		if err := s.quotaCheck(ops, folder, int64(len(msg))); err != nil {
-			slog.Warn("lmtp: delivery rejected by quota", "rcpt", rcpt, "user", username, "folder", folder, "err", err.Message)
+		// Sieve takes this user's script and duplicate locks; they announce the
+		// delivery, not the process (#1672).
+		sieveCtx = locks.WithID(context.Background(), userInfo.LockID())
+		var ferr error
+		result, ferr = s.opts.SieveEngine.Filter(sieveCtx, fopts)
+		if ferr != nil {
+			result = nil
+			slog.Error("lmtp: sieve filter error, using implicit keep", "rcpt", rcpt, "err", ferr)
+		} else if result == nil {
+			if ierr := s.opts.SieveEngine.InitUser(sieveCtx, username, userInfo.Home); ierr != nil {
+				slog.Warn("lmtp: sieve init user", "user", username, "err", ierr)
+			}
+		} else if result.Reject != nil {
 			rcptBox.Close() //nolint:errcheck
 			rcptIdx.Close() //nolint:errcheck
-			setStatus(status, rcpt, deliveryStart, err)
-			continue
+			code, enh := sieveRejectCode(result.Reject)
+			slog.Info("lmtp: sieve rejected", "rcpt", rcpt, "reason", result.Reject.Reason)
+			setStatus(status, rcpt, deliveryStart, &goSmtp.SMTPError{Code: code, EnhancedCode: enh, Message: result.Reject.Reason})
+			return
+		} else {
+			deliveries = result.Deliveries
+			scripted = true
 		}
+		if result != nil && result.Message != nil {
+			deliverMsg = result.Message
+		}
+	}
 
-		deliveries := []sieve.Delivery{{Folder: folder}}
-		deliverMsg := msg
-		if s.opts.SieveEngine != nil {
-			fopts := sieve.FilterOptions{
-				Username: username,
-				HomeDir:  userInfo.Home,
-				EnvFrom:  s.from,
-				EnvTo:    rcpt,
-				OrigRcpt: s.orcpt[rcpt],
-				MsgRaw:   msg,
-				FolderExists: func(_ context.Context, f string) (bool, error) {
-					box, _, rel, closeTarget := s.deliveryTarget(userInfo, rcptBox, rcptMbox, f, false)
-					defer closeTarget()
-					return box.FolderExists(rel)
-				},
-				MailboxByID: func(_ context.Context, id string) (string, bool) {
-					return s.folderByMailboxID(rcptBox, rcptMbox, id)
-				},
-				MailboxMetadata: func(ctx context.Context, mbox, annotation string) (string, bool, error) {
-					return s.mailboxMetadata(ctx, userInfo, rcptMbox, mbox, annotation)
-				},
-				ServerMetadata: func(ctx context.Context, annotation string) (string, bool, error) {
-					return s.serverMetadata(ctx, userInfo, rcptMbox, annotation)
-				},
-			}
-			// Sieve takes this user's script and duplicate locks; they announce the
-			// delivery, not the process (#1672).
-			sieveCtx := locks.WithID(context.Background(), s.lockID)
-			result, ferr := s.opts.SieveEngine.Filter(sieveCtx, fopts)
-			if ferr != nil {
-				slog.Error("lmtp: sieve filter error, using implicit keep", "rcpt", rcpt, "err", ferr)
-			} else if result == nil {
-				if ierr := s.opts.SieveEngine.InitUser(sieveCtx, username, userInfo.Home); ierr != nil {
-					slog.Warn("lmtp: sieve init user", "user", username, "err", ierr)
-				}
-			} else if result.Reject != nil {
-				rcptBox.Close() //nolint:errcheck
-				rcptIdx.Close() //nolint:errcheck
-				code, enh := sieveRejectCode(result.Reject)
-				slog.Info("lmtp: sieve rejected", "rcpt", rcpt, "reason", result.Reject.Reason)
-				setStatus(status, rcpt, deliveryStart, &goSmtp.SMTPError{Code: code, EnhancedCode: enh, Message: result.Reject.Reason})
-				continue
-			} else if len(result.Deliveries) == 0 {
-				rcptBox.Close() //nolint:errcheck
-				rcptIdx.Close() //nolint:errcheck
-				slog.Info("lmtp: sieve discard", "rcpt", rcpt)
-				setStatus(status, rcpt, deliveryStart, nil)
-				continue
-			} else {
-				deliveries = result.Deliveries
-			}
-			if result != nil && result.Message != nil {
-				deliverMsg = result.Message
-			}
-		}
-
-		var deliverErr error
-		for _, d := range deliveries {
-			// Route each delivery through the recipient's namespaces so a
-			// namespace-prefixed target (e.g. Sieve fileinto "Public/News")
-			// lands in that namespace's storage, not the recipient's own store.
-			_, tMbox, rel, closeTarget := s.deliveryTarget(userInfo, rcptBox, rcptMbox, d.Folder, true)
-			if d.Create {
-				if err := ops.CreateFolder(tMbox, rel, d.Folder); err != nil {
-					slog.Warn("lmtp: create folder", "folder", d.Folder, "err", err)
-				}
-			} else if rel != "INBOX" {
-				// The Box makes a configured mailbox here; any other missing
-				// folder is the two lda_mailbox knobs' to make, or INBOX's.
-				if exists, _ := tMbox.FolderExists(rel); !exists {
-					if s.opts.Config.LDAMailboxAutocreate {
-						s.ldaCreate(userInfo, tMbox, d.Folder, rel)
-					} else {
-						fallback := s.defaultMailbox(rcptMbox, folder, d.Folder)
-						slog.Info("lmtp: target folder does not exist, delivering to the default mailbox",
-							"rcpt", rcpt, "folder", d.Folder, "default", fallback)
-						closeTarget()
-						tMbox, rel, closeTarget = rcptMbox, fallback, func() {}
-					}
-				}
-			}
-			_, _, _, err := deliverOne(ops, tMbox, rel, bytes.NewReader(deliverMsg), int64(len(deliverMsg)), username, s.from, d.Flags)
-			closeTarget()
-			if err != nil {
-				deliverErr = err
-				break
-			}
-		}
+	targets := s.resolveTargets(ops, userInfo, rcptBox, rcptMbox, rcpt, folder, deliveries)
+	deliverErr := s.saveAll(ops, rcptMbox, targets, deliverMsg, username)
+	if deliverErr != nil && scripted && len(deliveries) > 0 {
+		// Nothing the script saved stays; the message goes where it would have
+		// gone with no script, checked against that folder's quota.
+		slog.Warn("lmtp: a save of the sieve script failed, delivering to the default mailbox",
+			"rcpt", rcpt, "err", deliverErr)
+		keep := []target{{d: sieve.Delivery{Folder: folder, Flags: keepFlags(deliveries, folder)},
+			mbox: rcptMbox, rel: s.defaultMailbox(rcptMbox, folder, ""), close: func() {}}}
+		deliverErr = s.saveAll(ops, rcptMbox, keep, deliverMsg, username)
+	}
+	if deliverErr == nil && result != nil {
+		deliverErr = s.dispatchSieve(sieveCtx, ops, rcptMbox, fopts, result, rcpt, folder, deliverMsg, username, len(deliveries) == 0)
+	}
+	var refused *mailops.RefusedError
+	if errors.As(deliverErr, &refused) {
 		rcptBox.Close() //nolint:errcheck
 		rcptIdx.Close() //nolint:errcheck
-		if deliverErr != nil {
-			slog.Error("lmtp: delivery failed", "rcpt", rcpt, "err", deliverErr)
-			deliverErr = deliveryError(deliverErr, s.opts.Config.VerboseReplies)
-		}
-		setStatus(status, rcpt, deliveryStart, deliverErr)
+		slog.Warn("lmtp: delivery rejected by quota", "rcpt", rcpt, "user", username, "err", refused.Error())
+		setStatus(status, rcpt, deliveryStart, s.quotaRefusal(refused))
+		return
 	}
-	return nil
+	rcptBox.Close() //nolint:errcheck
+	rcptIdx.Close() //nolint:errcheck
+	switch {
+	case errors.Is(deliverErr, mailcrypt.ErrNoUserKey):
+		// user_key: password and no login yet: nothing to seal to, and the
+		// message is never written in clear (MAILCRYPT §14.4).
+		slog.Info("lmtp: delivery deferred: user has no mail key yet: first login creates it", "rcpt", rcpt)
+		deliverErr = deliveryError(deliverErr, s.opts.Config.VerboseReplies)
+	case deliverErr != nil:
+		slog.Error("lmtp: delivery failed", "rcpt", rcpt, "err", deliverErr)
+		deliverErr = deliveryError(deliverErr, s.opts.Config.VerboseReplies)
+	}
+	setStatus(status, rcpt, deliveryStart, deliverErr)
 }
 
 func sieveRejectCode(r *sieve.RejectErr) (int, goSmtp.EnhancedCode) {
@@ -801,6 +851,9 @@ func (s *session) Reset() {
 	s.rcpts = nil
 	s.rcptUserInfo = nil
 	s.orcpt = nil
+	if s.tokens != nil {
+		s.tokens.retireAll()
+	}
 }
 
 // sessionEnded is a test seam: it runs when the session is torn down.
@@ -809,14 +862,25 @@ var sessionEnded = func() {}
 func (s *session) Logout() error {
 	defer sessionEnded()
 	slog.Debug("lmtp: command", "conn_id", s.connID, "cmd", "QUIT")
+	if s.tokens != nil {
+		s.tokens.close()
+	}
 	return nil
 }
+
+// errNoMailKey defers a delivery to a user with no mail key under user_key:
+// password: the first login makes it, and the sender retries.
+var errNoMailKey = &goSmtp.SMTPError{Code: 451, EnhancedCode: goSmtp.EnhancedCode{4, 2, 0},
+	Message: "Mailbox not ready: the user has no mail key until the first login"}
 
 // deliveryError answers a failed delivery. A full volume holds the message at
 // the sender rather than bouncing it: the class is temporary (#1831).
 func deliveryError(err error, verbose bool) error {
 	if errors.Is(err, mailbox.ErrNoSpace) {
 		return &goSmtp.SMTPError{Code: 452, EnhancedCode: goSmtp.EnhancedCode{4, 3, 1}, Message: "Mail system full"}
+	}
+	if errors.Is(err, mailcrypt.ErrNoUserKey) {
+		return errNoMailKey
 	}
 	if verbose {
 		return &goSmtp.SMTPError{Code: 451, EnhancedCode: goSmtp.EnhancedCode{4, 2, 0}, Message: err.Error()}

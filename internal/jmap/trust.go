@@ -1,12 +1,15 @@
 package jmap
 
 import (
+	"encoding/base64"
 	"fmt"
 	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/yarilomail/yarilo/v2/pkg/jmapcore"
 )
 
 // Headers of the login to backend contract (INTERNALS §6). JMAP has no session
@@ -101,6 +104,9 @@ type identity struct {
 	tickets bool
 	// forward carries the passdb forward_ fields, one header each.
 	forward map[string]string
+	// password is the Basic login's password, under user_key: password only:
+	// the request opens the user's key with it (MAILCRYPT §14.4).
+	password []byte
 }
 
 // readIdentity parses the contract headers. It is called only after the trust
@@ -121,6 +127,13 @@ func readIdentity(r *http.Request) (identity, error) {
 			return id, fmt.Errorf("jmap: bad %s %q: %w", hdrProxyTTL, v, err)
 		}
 		id.ttl = n
+	}
+	if v := r.Header.Get(jmapcore.HdrPassword); v != "" {
+		pw, err := base64.StdEncoding.DecodeString(v)
+		if err != nil {
+			return id, fmt.Errorf("jmap: %s does not decode", jmapcore.HdrPassword)
+		}
+		id.password = pw
 	}
 	id.clientIP = forwardedFor(r.Header.Get(hdrForwarded))
 	for name, vals := range r.Header {

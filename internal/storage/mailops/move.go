@@ -36,6 +36,7 @@ type Moved struct {
 // MoveIn puts each message into the destination: relocated within one store,
 // copied between stores. It stops at the first failure and answers what landed.
 func (o *Ops) MoveIn(req MoveRequest) ([]Moved, error) {
+	defer o.FlushCounts()
 	var out []Moved
 	var before mailbox.DirTimes
 	timer, timed := mailbox.Driver(req.Src.Store()).(mailbox.DirTimer)
@@ -47,8 +48,11 @@ func (o *Ops) MoveIn(req MoveRequest) ([]Moved, error) {
 			out[i].srcBefore, out[i].srcBeforeSet = before, timed
 		}
 	}()
+	// Under folder keys a body sealed for the source folder is not moved as it
+	// is: the copy path re-wraps its header for the destination (§14.5).
+	viaCopy := req.Src != req.Dst || folderKeys(req.Src, req.SrcName)
 	for _, m := range req.Msgs {
-		if req.Src != req.Dst {
+		if viaCopy {
 			mv, err := o.moveCopy(req, m)
 			if err != nil {
 				return out, err
@@ -92,9 +96,13 @@ func (o *Ops) moveCopy(req MoveRequest, m *mailbox.MessageMeta) (Moved, error) {
 	if err != nil {
 		return Moved{}, fmt.Errorf("mailops/move read: %w", err)
 	}
+	sealed, err := o.SealedCopy(req.Src, req.SrcName, m, data, req.Dst, req.DstName)
+	if err != nil {
+		return Moved{}, fmt.Errorf("mailops/move re-wrap: %w", err)
+	}
 	saved, err := o.Save(req.Dst, req.DstName, req.DstFolder, SaveRequest{
 		Body: bytes.NewReader(data), Size: int64(len(data)), Flags: m.Flags, Keywords: m.Keywords,
-		Received: m.InternalDate, GUID: m.GUID, QuotaChecked: true,
+		Received: m.InternalDate, GUID: m.GUID, QuotaChecked: true, Sealed: sealed,
 	})
 	if err != nil {
 		return Moved{}, fmt.Errorf("mailops/move: %w", err)
@@ -105,6 +113,7 @@ func (o *Ops) moveCopy(req MoveRequest, m *mailbox.MessageMeta) (Moved, error) {
 // ExpungeMoved expunges the sources through tx, the transaction they were read
 // in (#1805), and answers the uids another session changed meanwhile.
 func (o *Ops) ExpungeMoved(req MoveRequest, tx mailbox.BoxTx, moved []Moved) map[uint32]bool {
+	defer o.FlushCounts()
 	if bf, ok := mailbox.Driver(req.Src.Store()).(mailbox.BodyFirstExpunger); ok && bf.ExpungesBodyFirst() && copiedBodies(moved) {
 		var kept map[uint32]bool
 		herr := req.Src.HoldFolder(req.SrcName, "move", func() error {

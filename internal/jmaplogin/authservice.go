@@ -59,6 +59,16 @@ func (a AuthService) OffersTokens() bool {
 	return slices.Contains(a.cl.Mechanisms(), protocol.MechOAuthBearer)
 }
 
+// OffersPasswords reports whether the service runs PLAIN now: Basic is a
+// password login (auth.mechanisms, #2830).
+func (a AuthService) OffersPasswords() bool {
+	return slices.Contains(a.cl.Mechanisms(), protocol.MechPlain)
+}
+
+// Answered reports whether the service has announced its mechanisms: until
+// it has, no challenge is composed (#2830).
+func (a AuthService) Answered() bool { return len(a.cl.Mechanisms()) > 0 }
+
 func accepted(res *authclient.AuthResult) (Login, error) {
 	if res == nil || res.Username == "" {
 		return Login{}, errUnauthorized

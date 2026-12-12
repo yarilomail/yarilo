@@ -156,6 +156,11 @@ func Tree(settings []Setting, showSecrets bool) map[string]any {
 		if s.Secret && !showSecrets && !isZero(val) {
 			val = Hidden
 		}
+		// An unset list stays unset: written as [] it would load back as an
+		// empty one, which for auth.mechanisms is a refusal, not the default.
+		if rv := reflect.ValueOf(val); rv.Kind() == reflect.Slice && rv.IsNil() {
+			val = nil
+		}
 		insert(root, s.path, val)
 	}
 	return root

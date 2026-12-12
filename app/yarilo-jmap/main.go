@@ -153,8 +153,23 @@ func main() {
 		os.Exit(1)
 	}
 	// Indexing follows fts_autoindex whether or not search is on, as for IMAP.
+	// Folder deletes remove their attributes, and user_key: none keeps user
+	// keys in it (MAILCRYPT §14.4).
+	metadataDict, err := backend.BuildDict(cfg, "metadata")
+	if err != nil {
+		slog.Error("dicts.metadata", "err", err)
+		os.Exit(1)
+	}
+	mailboxbuild.SetMetadataDict(cfg, metadataDict)
+	// The readers of a folder's first key under user_key: password
+	// (MAILCRYPT §14.7).
+	if err := mailboxbuild.SetShareReaders(cfg.ACL, store.CryptRoot); err != nil {
+		slog.Error("acl.global", "err", err)
+		os.Exit(1)
+	}
 	store.Ops = mailops.Config{
-		FTS: ftsClient, FTSAutoindex: cfg.FTS.Autoindex, FTSMaxRecent: cfg.FTS.AutoindexMaxRecentMsgs,
+		MetadataDict: metadataDict,
+		FTS:          ftsClient, FTSAutoindex: cfg.FTS.Autoindex, FTSMaxRecent: cfg.FTS.AutoindexMaxRecentMsgs,
 		Quota: mailops.QuotaConfig{
 			Engine: cfg.Quota.Enabled, Policy: cfg.Quota.QuotaPolicy(),
 			MailSize: quota.ParseSize(cfg.Quota.MailSize), Warner: warner, Clone: clone,
@@ -272,6 +287,7 @@ func buildStorage(cfg *config.Config, intTLS *tls.Config) (*jmap.Storage, error)
 	if err != nil {
 		return nil, err
 	}
+	mailboxbuild.SetKeyLocker(locker)
 	// A nil locker would silently downgrade the subscription and special-use
 	// reads to unlocked ones. Every deployment configures locks_client, so an
 	// absent one is a misconfiguration to fail on, not to work around.

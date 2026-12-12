@@ -47,6 +47,10 @@ const (
 // sharedStorePrefix opens a SharedByAll store's lock name, and no user name.
 const sharedStorePrefix = "store:"
 
+// IsSharedByAll reports whether a store's lock name is a SharedByAll
+// store's: a public namespace, whose store belongs to no user.
+func IsSharedByAll(lockUser string) bool { return strings.HasPrefix(lockUser, sharedStorePrefix) }
+
 // IsSharedStoreName says name is a SharedByAll store's lock name, not a user's
 // (an owner's store keys by the owner).
 func IsSharedStoreName(name string) bool { return strings.HasPrefix(name, sharedStorePrefix) }

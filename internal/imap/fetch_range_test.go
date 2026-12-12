@@ -3,6 +3,7 @@ package imap
 import (
 	"bytes"
 	"crypto/rand"
+	"errors"
 	"testing"
 
 	imaplib "github.com/emersion/go-imap/v2"
@@ -32,12 +33,12 @@ func TestRangeAnswersAsTheLibrary(t *testing.T) {
 	}
 	for _, p := range cases {
 		section := &imaplib.FetchItemBodySection{Partial: &p}
-		if !wholeMessageRange(section) {
+		if !wholeMessage(section) {
 			t.Fatal("BODY[]<n.m> not recognised")
 		}
 		want := imapserver.ExtractBodySection(bytes.NewReader(msg), section)
 		rr := &countingRange{Reader: bytes.NewReader(msg)}
-		got := readRange(rr, &p)
+		got, _ := readRange(rr, &p)
 		if !bytes.Equal(got, want) || (got == nil) != (want == nil) {
 			t.Fatalf("<%d.%d>: %d bytes (nil %v), library %d (nil %v)", p.Offset, p.Size, len(got), got == nil, len(want), want == nil)
 		}
@@ -48,10 +49,26 @@ func TestRangeAnswersAsTheLibrary(t *testing.T) {
 	for _, s := range []*imaplib.FetchItemBodySection{
 		{Partial: &cases[0], Part: []int{1}},
 		{Partial: &cases[0], Specifier: imaplib.PartSpecifierHeader},
-		{},
+		{Specifier: imaplib.PartSpecifierText},
 	} {
-		if wholeMessageRange(s) {
-			t.Fatalf("%+v taken for a whole-message range", s)
+		if wholeMessage(s) {
+			t.Fatalf("%+v taken for the whole message", s)
 		}
+	}
+	if !wholeMessage(&imaplib.FetchItemBodySection{}) {
+		t.Fatal("BODY[] not recognised")
+	}
+}
+
+// noSize is a body whose size is not known.
+type noSize struct{ *bytes.Reader }
+
+func (noSize) SizeErr() (int64, error) { return 0, errors.New("does not decrypt to its end") }
+
+// A body whose size is not known is not served as one of 0 bytes.
+func TestRangeOfABodyWithNoSizeIsNotServed(t *testing.T) {
+	r := noSize{bytes.NewReader([]byte("From: a@b\r\n\r\nbody\r\n"))}
+	if got, err := readRange(r, &imaplib.SectionPartial{Size: -1}); got != nil || err == nil {
+		t.Fatalf("served %q, %v", got, err)
 	}
 }

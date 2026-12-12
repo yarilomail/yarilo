@@ -12,7 +12,7 @@ hostname: ""
 ## the binary compares it against what it needs and says which settings it will
 ## be defaulting silently. The chart version cannot do this job: it does not
 ## move on develop (#1528).
-config_schema_version: 34
+config_schema_version: 40
 
 ## Size limit of the /tmp emptyDir in every pod; empty: none. Past it kubelet
 ## evicts the pod. storage.mail_temp_dir lives there, with its
@@ -26,8 +26,13 @@ tmpSizeLimit: "320Mi"
 ## while rotating); reference-format PEM keys under any other name, listed in
 ## storage.mail_crypt.reference_keys. Empty mounts nothing. Create it with ESO
 ## from Vault, as the other keys.
+## userKeySecretName: the server key pair that wraps the user keys under
+## keys: folder with user_key: server, an existing Secret mounted read-only at
+## /etc/yarilo/mail-crypt-server in the same containers. Keys "public" and
+## "private" (one identity per line while rotating). Empty mounts nothing.
 mailCrypt:
   secretName: ""
+  userKeySecretName: ""
 
 image:
   ## Docker Hub keeps every release tag; GHCR is the pruned CI working set, and
@@ -100,6 +105,10 @@ login:
   ## up there; past it the client is told the service is unavailable. A userdb
   ## proxy_timeout overrides it per user.
   login_proxy_timeout: 30
+  ## Seconds a connection waits for its greeting while the auth service has
+  ## not answered: the greeting carries the service's mechanism list, so it
+  ## waits for it. Past it the client is told the service is unavailable.
+  login_greeting_timeout: 10
   ## How often (seconds) a login proxy sends the director the full list of
   ## sessions it is running, so a director that missed a SESSION-CLOSE stops
   ## counting a session nobody has. Announcing opens and closes alone leaves a
@@ -246,6 +255,23 @@ storage:
     ## Decrypted reference-format bodies kept in mail_temp_dir, summed per
     ## process; past it a body is read as a stream. "0" keeps none.
     reference_cache_size: "256M"
+    ## global seals every body to public_key; folder gives each folder its own
+    ## key, kept wrapped in a file beside its mail (needs write: age and no
+    ## public_key for new mail). See the docs.
+    keys: global
+    ## Type of the folder and user keys made: hybrid (post-quantum, the
+    ## default) or x25519.
+    key_type: hybrid
+    ## What protects a user's key under keys: folder: server (the server key
+    ## pair below wraps it), none (kept in the METADATA dict, off the mail
+    ## volume) or password (wrapped with the login password; see the docs).
+    user_key: server
+    server_public_key: /etc/yarilo/mail-crypt-server/public
+    server_private_keys: /etc/yarilo/mail-crypt-server/private
+    ## Under user_key: password, the scrypt derivations a process runs at
+    ## once, 32 MiB each. 0 sizes it from the container's memory limit: a
+    ## quarter of it over 32 MiB, at least 1.
+    password_derivations: 0
   ## Plaintext a process must spill; never on the mail volume.
   mail_temp_dir: /tmp/yarilo-mail
   mail_driver: maildir
@@ -281,6 +307,13 @@ storage:
   mail_sync_walk_memory: "64M"   # memory the folder walks of one process hold together; "0" unbounded (quote it)
   mail_index_log2_max_age: 172800        # 2 days - a fold keeps the folded log as .log.2 this long, so JMAP
   ##                                         #          and QRESYNC clients stay incremental across one fold; 0 keeps none.
+  mail_index_keep_idle: 60           # seconds yarilo-lmtp and yarilo-quota-status keep a user's folder indexes open
+  ##                                 # after a delivery or check, for the next one (#2766); 0 closes them at once
+  mail_index_keep_users: 256         # users kept so at once, oldest closed first; at least 1
+  mail_index_keep_folders: 2048      # folder indexes those users hold together, up to two fds each; at least 1
+  ##                                 # The folders cap bounds the memory: a kept folder holds ~10 KB of live
+  ##                                 # heap (docs-internal#358), so 2048 is ~20 MB in yarilo-lmtp's 256 MiB.
+  ##                                 # With more memory for the container, raise both.
   max_concurrent_writes: 0           # 0 = unlimited; tune to storage type: ~32 HDD, ~256 SSD
   ## mailbox_list_utf8: true            # true = UTF-8 on disk (default); false = modified-UTF-7 for legacy migrations
   ##                                    # UPGRADE NOTE: before 2.3.55 this key was documented but never rendered,
@@ -924,6 +957,11 @@ components:
     ## the whole name, %u keeps it as given; %n, %d and the %L prefix as in
     ## oauth2_username_validation_format.
     auth_username_format: "%Lu"
+    ## mechanisms - the SASL mechanisms offered, the same in every protocol:
+    ## PLAIN, LOGIN, SCRAM-SHA-256, SCRAM-SHA-1, OAUTHBEARER, XOAUTH2 (a -PLUS
+    ## variant follows its base). null offers what the passdb chain can serve;
+    ## e.g. [SCRAM-SHA-256] for SCRAM only. An empty list is refused.
+    mechanisms: null
     failure_delay: 2
     ## internal_failure_delay_ms - separate delay for INTERNAL
     ## failures (passdb backend down, SQL refused). Typically shorter
@@ -932,20 +970,37 @@ components:
     internal_failure_delay_ms: 2000
 
     ## cache - in-process auth cache (LRU, bytes-bounded).
-    ## OPT-IN, disabled by default (sizeBytes: 0). Stores
+    ## On in this chart (cache_size below); "0" turns it off. Stores
     ## HMAC-ed passwords (never plain) keyed by
     ## `<service>\t<username>`. Positive entries hold the
     ## verified credential and bag; negative entries short-
-    ## circuit failed lookups for the NegativeTTL window. Evict
+    ## circuit failed lookups for the NegativeTTL window. Userdb
+    ## results share it: a found user lives ttl_seconds, an
+    ## unknown one negative_ttl_seconds (#2789). Evict
     ## selectively via `yarctl auth cache flush
-    ## [user-mask...]`.
+    ## [user-mask...]`; a flush reaches every replica.
     cache:
       ## cache_size - human-readable byte cap (1024-based units: b, k, M, G, T;
       ## a bare integer is bytes). "100M" == 104857600. Empty/0 disables caching.
       ## Quote it so a unit suffix stays a string.
       cache_size: "100M"
       ttl_seconds: 1800
-      negative_ttl_seconds: 1800
+      ## 0: no negative entries, so a user created after a refused
+      ## delivery receives the next one at once.
+      negative_ttl_seconds: 0
+      ## driver - where the cache lives. "memory": in the yarilo-auth
+      ## process, one cache per replica; for one replica. "redis": one
+      ## cache for every replica, in the token store's Redis (needs
+      ## token.backend: redis); required for replicas > 1 unless the
+      ## cache is off. cache_size bounds only "memory"; on "redis" the
+      ## lifetimes and the Redis server's maxmemory bound it. With
+      ## "redis", Redis holds a keyed digest of every cached password,
+      ## never the password; the key is the Secret
+      ## <release>-auth-cache-key, which the chart generates and keeps.
+      driver: memory
+      ## key_prefix - namespace of the redis driver's keys; two installs
+      ## on one Redis need different prefixes.
+      key_prefix: "yarilo:authcache:"
 
     ## penalty - cross-pod IP-bound auth-fail backoff. OPT-IN.
     ## Every failed auth from a given client IP increments the
@@ -1400,8 +1455,12 @@ components:
         cpu: 50m
         memory: 64Mi
       limits:
-        ## unmeasured - a starting point, not a recommendation (#1040)
-        cpu: 500m
+        ## Measured (docs-internal#360): at 500m a message to five recipients on
+        ## one backend was throttled in 66 % of CFS periods, 11.3 ms a message,
+        ## and a delivery took 15.25 ms against 9.66 ms with no limit. A stream
+        ## of such messages needs about two thirds of a core on average and more
+        ## within a period, so 1 is at the edge with a second MTA stream.
+        cpu: "2"
         memory: 256Mi
 
   ## Postfix SASL proxy - delegates smtpd_sasl_type=dovecot authentication to yarilo-auth.
@@ -2456,6 +2515,14 @@ sieve:
   ## same message to the same address is not forwarded twice within it (the
   ## message stays in INBOX instead). 0 = not remembered. Default: 12 hours.
   sieve_redirect_duplicate_period: 43200
+  ## sieve_from_envelope_recipient: mail Sieve writes itself (a vacation reply
+  ## without :from, a notification, a report) may come from the address the
+  ## message was delivered to when that is an alias of another domain. Off:
+  ## it comes from the login or an identity alias, and an alias of another
+  ## domain gives way to the login. Turn it on only where every alias leads to
+  ## a domain this server signs itself: it lets a reply go out as that alias.
+  ## A script's :from is never affected; :addresses and the ORCPT never count.
+  sieve_from_envelope_recipient: false
   ## sieve_max_num_scripts caps the scripts one user may store; replacing a
   ## stored script adds none. ManageSieve refuses past it. 0 = unlimited.
   sieve_max_num_scripts: 0
@@ -2671,7 +2738,7 @@ redis:
   ## image - pulled from the public Redis library on Docker Hub by default.
   image:
     repository: redis
-    tag: "8.10"
+    tag: "8.12"
     pullPolicy: IfNotPresent
   ## persistent volume claim for AOF + dump; required for restart safety.
   persistence:

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/yarilomail/yarilo/v2/internal/storage/logrotate"
+	"github.com/yarilomail/yarilo/v2/pkg/locks"
 
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailindex"
 )
@@ -194,6 +195,10 @@ func (m *Map) sinceLastFoldLocked() time.Duration {
 }
 
 func (m *Map) writeLogTxLocked(txType mailindex.TxType, payload []byte) error {
+	// The lock must still be ours before the write shows (#2835).
+	if err := locks.Check(); err != nil {
+		return err
+	}
 	f, err := m.openLogLocked()
 	if err != nil {
 		return err

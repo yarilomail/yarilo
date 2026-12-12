@@ -28,6 +28,7 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/readyfile"
 	"github.com/yarilomail/yarilo/v2/internal/sieve"
 	"github.com/yarilomail/yarilo/v2/internal/stopaccept"
+	"github.com/yarilomail/yarilo/v2/internal/storage/folderstamp"
 	"github.com/yarilomail/yarilo/v2/internal/storage/index/file"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/virtual"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxbase"
@@ -62,6 +63,9 @@ type Server struct {
 	managesieve *mssvr.Server   // nil if ManageSieve not configured
 	locker      locks.Locker    // cross-process write coordinator; nil = disabled
 	quotaClone  *quota.Clone    // usage mirror; flushed on Close
+	// index is the folder index every protocol of this process shares; LMTP
+	// keeps a user's open between deliveries (#2766).
+	index *file.Backend
 
 	// Per-protocol TLS configs, kept so each Run* binds its listener before
 	// reporting readiness. New cannot bind: the co-located pod runs one
@@ -135,6 +139,7 @@ func New(cfg *config.Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("backend: locks_client: %w", err)
 	}
+	mailboxbuild.SetKeyLocker(locker)
 	mbox := buildMailbox(cfg.Storage, locker)
 
 	// ---- dicts ----
@@ -142,6 +147,8 @@ func New(cfg *config.Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("backend: dicts.metadata: %w", err)
 	}
+	// user_key: none keeps user keys in it (MAILCRYPT §14.4).
+	mailboxbuild.SetMetadataDict(cfg, metadataDict)
 	// Owner-discovery registry (#1168); empty name resolves to nil = disabled.
 	sharedDict, err := buildDict(cfg, cfg.ACL.SharedDict)
 	if err != nil {
@@ -194,6 +201,12 @@ func New(cfg *config.Config) (*Server, error) {
 		authTLS = t
 	}
 
+	// The readers of a folder's first key under user_key: password, for
+	// every writer of this process, deliveries included (MAILCRYPT §14.7).
+	if err := mailboxbuild.SetShareReaders(cfg.ACL, mailboxbuild.RootsVia(ownerUserdbLookup(masterAddr, authTLS, resolver), mbox)); err != nil {
+		return nil, fmt.Errorf("backend: acl.global: %w", err)
+	}
+
 	// Per-namespace backends; a virtual one draws on the mail, index, search
 	// and owner lookup built above, so it is assembled after them.
 	nsMailboxes, err := BuildNamespaceMailboxes(cfg.Namespaces, cfg.Storage.MailDriver, cfg.Storage, locker, VirtualDeps{
@@ -224,7 +237,7 @@ func New(cfg *config.Config) (*Server, error) {
 		masterPool = authclient.NewPool(masterAddr, authTLS,
 			cfg.AuthClient.PoolSize, cfg.AuthClient.PoolIdleTimeout())
 	}
-	// login->backend data path, one config per port: each accepts only its own login proxy.
+	// data path from login to backend, one config per port: each accepts only its own login proxy.
 	preambleListeners := []mtls.Listener{mtls.ListenerIMAPBackend, mtls.ListenerPOP3Backend,
 		mtls.ListenerSubmitBackend, mtls.ListenerLMTPBackend, mtls.ListenerSieveBackend}
 	preambleTLS := map[mtls.Listener]*tls.Config{}
@@ -291,6 +304,7 @@ func New(cfg *config.Config) (*Server, error) {
 			UserdbLookup:       ownerUserdbLookup(masterAddr, authTLS, resolver),
 			Threads:            threadCache,
 			AuthRelay:          authRelay,
+			Mechanisms:         cfg.Auth.Mechanisms,
 			ProxyProtocol:      primary.HAProxy,
 			HAProxyTimeout:     haproxyTimeout,
 			HAProxyTrustedNets: haproxyNets,
@@ -362,6 +376,7 @@ func New(cfg *config.Config) (*Server, error) {
 			Index:              idx,
 			Resolver:           resolver,
 			AuthRelay:          authRelay,
+			Mechanisms:         cfg.Auth.Mechanisms,
 			ProxyProtocol:      primary.HAProxy,
 			HAProxyTimeout:     haproxyTimeout,
 			HAProxyTrustedNets: haproxyNets,
@@ -424,6 +439,7 @@ func New(cfg *config.Config) (*Server, error) {
 			TLSConfig:      submissionTLS,
 			Config:         cfg.Protocol.Submission,
 			AuthRelay:      authRelay,
+			Mechanisms:     cfg.Auth.Mechanisms,
 			Proxy:          submissionProxy,
 			FailureDelay:   time.Duration(cfg.Auth.FailureDelaySeconds) * time.Second,
 		})
@@ -494,6 +510,11 @@ func New(cfg *config.Config) (*Server, error) {
 			lmtpOpts.UserdbLookup = lazyUserdbLookup(addr, "lmtp",
 				func() (*authclient.Client, error) { return authclient.Dial(addr, authTLS) },
 				lmtpResolver)
+			// A recipient admitted by its token brings its userdb record
+			// from the same exchange with yarilo-auth (#2724).
+			lmtpOpts.ResolveUserdb = func(username string, ui *protocol.UserInfo) *mailbox.UserInfo {
+				return ResolveUserInfo(lmtpResolver, username, ui)
+			}
 		}
 		lmtpServer = lmtp.New(lmtpOpts)
 	}
@@ -556,6 +577,7 @@ func New(cfg *config.Config) (*Server, error) {
 
 	return &Server{
 		cfg:         cfg,
+		index:       idx,
 		telem:       telem,
 		imap:        imapServer,
 		pop3:        pop3Server,
@@ -683,6 +705,14 @@ func (s *Server) RunLMTP(ctx context.Context) error {
 	if err := s.telem.Start(ctx); err != nil {
 		return err
 	}
+	// A delivery is the only holder of its recipient's index: kept, the next
+	// one finds the folders open instead of reading each from disk (#2766).
+	keep := IndexKeep(s.cfg.Storage)
+	s.index.SetKeepIdle(keep)
+	defer s.index.CloseIdle()
+	// The folder list the delivery's quota check counts is kept as long from
+	// its walk as an index stays idle, while the account's stamp holds (#2773).
+	folderstamp.SetKeep(folderstamp.Keep{Age: keep.Timeout, Users: keep.Users})
 	svcs := s.cfg.Services
 	if s.lmtp == nil || !svcs.LMTP.Active() {
 		slog.Warn("lmtp: no listener configured")
@@ -1044,6 +1074,16 @@ func IndexOptions(cfg config.StorageConfig, locker locks.Locker) []file.Option {
 	return opts
 }
 
+// IndexKeep is how long and within what bounds a process that opts in keeps
+// a user's folder index open after its last handle (#2766).
+func IndexKeep(cfg config.StorageConfig) file.KeepIdle {
+	return file.KeepIdle{
+		Timeout: time.Duration(cfg.MailIndexKeepIdle) * time.Second,
+		Users:   cfg.MailIndexKeepUsers,
+		Folders: cfg.MailIndexKeepFolders,
+	}
+}
+
 // BuildMailboxByDriver constructs the mailbox backend for a named driver
 // (mdbox / sdbox / maildir) with the same options the session pods use.
 // Exported for standalone binaries (yarilo-fts).
@@ -1246,6 +1286,10 @@ func buildNamespaces(cfg []config.NamespaceConfig) []imapsvr.NamespaceSpec {
 // IMAP METADATA tolerates a nil dict (the feature degrades to "Metadata
 // storage not configured"); other consumers may require a non-nil
 // result and error out at startup.
+// BuildDict opens the dict cfg names, nil when it names none; for the
+// processes that open their own (yarilo-jmap).
+func BuildDict(cfg *config.Config, name string) (dict.Dict, error) { return buildDict(cfg, name) }
+
 func buildDict(cfg *config.Config, name string) (dict.Dict, error) {
 	dc, ok := cfg.Dicts[name]
 	if !ok {

@@ -313,6 +313,23 @@ Include in any component that reads passdb/userdb from SQL.
 {{- define "yarilo.backendAPITokenSecret" -}}
 {{- default (printf "%s-backend-api-token" (include "yarilo.fullname" .)) .Values.components.backendAPI.token_secret -}}
 {{- end }}
+{{/*
+yarilo.adminBackendEnv for a container that does not mount the admin
+certificate: when the admin role is issued, backend-api takes no other one,
+so yarctl there could only fail; the env is left out and yarctl runs in
+yarilo-backend-api (#2806).
+*/}}
+{{- define "yarilo.adminBackendEnvUncertified" -}}
+{{- if not (has "admin" (include "yarilo.internalTLSRoles" . | fromYamlArray)) }}
+{{- include "yarilo.adminBackendEnv" . }}
+{{- end }}
+{{- end }}
+{{/* The same for the director API, which takes the admin role as well. */}}
+{{- define "yarilo.adminDirectorEnvUncertified" -}}
+{{- if not (has "admin" (include "yarilo.internalTLSRoles" . | fromYamlArray)) }}
+{{- include "yarilo.adminDirectorEnv" . }}
+{{- end }}
+{{- end }}
 {{- define "yarilo.adminBackendEnv" -}}
 {{- $tokenSecret := .Values.components.backendAPI.token_secret }}
 {{- if eq $tokenSecret "" }}
@@ -848,6 +865,11 @@ container that runs it: yarilo-lmtp and yarilo-imap.
   mountPath: /etc/yarilo/mail-crypt
   readOnly: true
 {{- end }}
+{{- if .Values.mailCrypt.userKeySecretName }}
+- name: mail-crypt-server
+  mountPath: /etc/yarilo/mail-crypt-server
+  readOnly: true
+{{- end }}
 {{- end -}}
 
 {{- define "yarilo.mailCryptVolume" -}}
@@ -855,6 +877,12 @@ container that runs it: yarilo-lmtp and yarilo-imap.
 - name: mail-crypt
   secret:
     secretName: {{ .Values.mailCrypt.secretName }}
+    defaultMode: 0400
+{{- end }}
+{{- if .Values.mailCrypt.userKeySecretName }}
+- name: mail-crypt-server
+  secret:
+    secretName: {{ .Values.mailCrypt.userKeySecretName }}
     defaultMode: 0400
 {{- end }}
 {{- end -}}

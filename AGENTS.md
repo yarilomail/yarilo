@@ -87,7 +87,7 @@ Key rules derived from ARCHITECTURE.md:
   Login passes authenticated conn fd to master after auth success.
 - **`pkg/mailbox` interfaces are the contract** between all storage implementations.
   Never import `internal/storage/*` from outside the session process packages.
-- **Per-user storage handle (Dovecot `mail_storage` pattern).**
+- **Per-user storage handle (the reference server's storage pattern).**
   Storage backends expose `OpenUser(*UserInfo) UserMailbox`. Sessions call `OpenUser` once
   after auth. Handle methods take NO user/path parameter - `UserInfo` is captured at Open time.
 - **Director owns the ring.** Nothing else modifies backend assignment.
@@ -102,16 +102,16 @@ Key rules derived from ARCHITECTURE.md:
   it cannot scale across pods so it is never the k8s default. Never use `fcntl`/`flock`, never
   bypass with raw `sync.Mutex` across process boundaries. `sync.Mutex` stays only as in-process
   fast-path before any `yarilo-locks` call.
-- **Dovecot feature parity is the North Star.** Every feature that exists in Dovecot is in-scope
+- **Feature parity with the reference server is the North Star.** Every feature it has is in-scope
   for yarilo over time - namespaces (personal/shared/public), vdirs (virtual mailboxes), Sieve,
-  ManageSieve, fts (full-text search), replication (dsync), quota, ACL, imap-hibernate,
+  ManageSieve, fts (full-text search), replication, quota, ACL, imap-hibernate,
   password schemes, etc. "Not in this PR" and "next phase" are acceptable; "out of scope forever"
-  is not. Audit gaps against Dovecot when designing each phase.
-- **Every Dovecot-modelled feature ships with `yarilo.yaml` + Helm `values.yaml` knobs.** Tunables
+  is not. Audit gaps against the reference when designing each phase.
+- **Every feature modelled on the reference ships with `yarilo.yaml` + Helm `values.yaml` knobs.** Tunables
   are exposed in `pkg/config/config.go` under the relevant section (`protocol.*` / `auth.*` /
-  `storage.*` / `general.*`) AND in `helm/values.yaml`. Defaults may match Dovecot's defaults
+  `storage.*` / `general.*`) AND in `helm/values.yaml`. Defaults may match the reference's defaults
   but operators must always be able to override. No hard-coded behaviour that is not also a
-  config knob. Match Dovecot's option names where reasonable so `dovecot.conf` → `yarilo.yaml`
+  config knob. Match the reference's option names where reasonable so its configuration → `yarilo.yaml`
   migration stays mechanical.
 
 ---
@@ -232,7 +232,7 @@ Never push directly to `main`. Feature branch → PR → user merges.
 
 ---
 
-## Dovecot compatibility
+## Compatibility with the reference server
 
 - Wire formats for all internal protocols are documented in `INTERNALS.md`, which lives
   in the private **yarilomail/docs-internal** repo (it is not part of this repo, and

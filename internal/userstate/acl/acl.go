@@ -69,6 +69,10 @@ type Store struct {
 	// for owner discovery (#1168). Set only on owner-templated namespace
 	// stores -- fixed namespaces are discovered by their prefix already.
 	registry *Registry
+
+	// keyShares, when set, keeps the folders' mail-key copies in step with
+	// every write (MAILCRYPT §14.7).
+	keyShares KeyShares
 }
 
 // SetRegistry attaches the owner-discovery registry. Call before the first
@@ -357,14 +361,27 @@ func lastSepIndex(s string, sep byte) int {
 // yarilo-acl-list entry for the mailbox. The mailbox falls back to "no explicit
 // ACL", after which EffectiveFor resumes walking ancestors.
 func (s *Store) Remove(folder string) error {
+	var after func()
 	if err := s.withLock(folder, func() error {
-		path := s.Path(folder)
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("userstate/acl: remove %s: %w", path, err)
-		}
-		return nil
+		var werr error
+		after, werr = s.writeWithKeys(folder, nil, func() error {
+			path := s.Path(folder)
+			// The lock must still be ours before the write shows (#2835).
+			if err := locks.Check(); err != nil {
+				return err
+			}
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				return fmt.Errorf("userstate/acl: remove %s: %w", path, err)
+			}
+			return nil
+		})
+		return werr
 	}); err != nil {
 		return err
+	}
+	// The folders that inherited this ACL, once its lock is released.
+	if after != nil {
+		after()
 	}
 	s.invalidate(folder)
 	return s.moved(s.ListRemove(folder), true)
@@ -397,6 +414,10 @@ func (s *Store) Rename(oldFolder, newFolder string) error {
 			if err := os.MkdirAll(filepath.Dir(newPath), 0o700); err != nil {
 				return fmt.Errorf("userstate/acl: rename mkdir %s: %w", filepath.Dir(newPath), err)
 			}
+			// The lock must still be ours before the write shows (#2835).
+			if err := locks.Check(); err != nil {
+				return err
+			}
 			if err := os.Rename(oldPath, newPath); err != nil {
 				return fmt.Errorf("userstate/acl: rename %s → %s: %w", oldPath, newPath, err)
 			}
@@ -425,6 +446,7 @@ func (s *Store) Update(folder string, fn func(mailbox.ACL) (mailbox.ACL, error))
 		return fmt.Errorf("userstate/acl: refusing folder %q: %w", folder, err)
 	}
 	wrote := false
+	var after func()
 	err := s.withLock(folder, func() error {
 		current, err := s.loadLocked(folder)
 		var corruptErr error
@@ -451,15 +473,23 @@ func (s *Store) Update(folder string, fn func(mailbox.ACL) (mailbox.ACL, error))
 			// corruption stands -- surface it rather than a silent OK.
 			return corruptErr
 		}
-		if err := s.writeAtomicLocked(folder, next); err != nil {
-			return err
-		}
-		wrote = true
-		// Same lock as the file: the yarilo-acl-list index (a separate lock of
-		// its own) is updated before this critical section ends, so no reader
-		// sees the file changed and the index not.
-		return s.ListUpdate(folder, next)
+		var werr error
+		after, werr = s.writeWithKeys(folder, next, func() error {
+			if err := s.writeAtomicLocked(folder, next); err != nil {
+				return err
+			}
+			wrote = true
+			// Same lock as the file: the yarilo-acl-list index (a separate
+			// lock of its own) is updated before this critical section ends,
+			// so no reader sees the file changed and the index not.
+			return s.ListUpdate(folder, next)
+		})
+		return werr
 	})
+	// The folders inheriting this ACL, once its lock is released.
+	if after != nil {
+		after()
+	}
 	// Invalidate whenever the file may have been written -- including when
 	// ListUpdate failed after the file write, so the cache does not keep serving
 	// the pre-write rights on the call that reported the error. A no-op reload is
@@ -521,6 +551,11 @@ func (s *Store) writeAtomicLocked(folder string, acl mailbox.ACL) error {
 		os.Remove(tmp) //nolint:errcheck
 		return fmt.Errorf("userstate/acl: close %s: %w", tmp, err)
 	}
+	// The lock must still be ours before the write shows (#2835).
+	if err := locks.Check(); err != nil {
+		os.Remove(tmp) //nolint:errcheck
+		return err
+	}
 	if err := os.Rename(tmp, dst); err != nil {
 		os.Remove(tmp) //nolint:errcheck
 		return fmt.Errorf("userstate/acl: rename %s → %s: %w", tmp, dst, err)
@@ -539,15 +574,18 @@ func (s *Store) withLock(folder string, fn func() error) error {
 	} else if held != locks.HoldNone {
 		return fn()
 	}
-	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), "acl-write"), 35*time.Second)
-	defer cancel()
-	lk, err := locks.Acquire(ctx, s.locker, key, s.owner, 30*time.Second)
-	if err != nil {
-		return fmt.Errorf("userstate/acl: lock %s: %w", key, err)
-	}
-	defer func() { _ = s.locker.Unlock(ctx, lk.ID) }()
-	return fn()
+	// Renewed for as long as fn runs, however long the write and the key
+	// copies under it take: a hold past its TTL let a second writer in (#2835).
+	return locks.Hold(locks.WithSite(context.Background(), "acl-write"), s.locker, key, s.owner,
+		aclLockTTL, aclLockWait, "userstate/acl: lock "+key, func(context.Context) error { return fn() })
 }
+
+// The ACL write lock: held for one write, with its key copies, and renewed;
+// a writer waits up to aclLockWait for it.
+var (
+	aclLockTTL  = 30 * time.Second
+	aclLockWait = 35 * time.Second
+)
 
 // SetLockName keys this store's write locks by name instead of the user: a
 // shared store with no owner is one store for every user (#2598). Events

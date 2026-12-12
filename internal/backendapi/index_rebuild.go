@@ -91,13 +91,15 @@ func (s *Server) rebuildFolder(ctx context.Context, req rebuildRequest) (*rebuil
 	// snapshot we rewrite.
 	if s.opts.Locker != nil {
 		key := locks.MailboxKey(bundle.info.LockUser(), req.Folder)
-		lockCtx, cancel := context.WithTimeout(locks.WithSite(ctx, "admin-rebuild"), 60*time.Second)
-		defer cancel()
-		lk, err := locks.Acquire(lockCtx, s.opts.Locker, key, uc.lockOwner(), 90*time.Second)
+		// Renewed for as long as the rebuild runs (#2835).
+		h, err := locks.Take(locks.WithSite(ctx, "admin-rebuild"), s.opts.Locker, key, uc.lockOwner(), rebuildLockTTL, 60*time.Second)
 		if err != nil {
 			return nil, http.StatusServiceUnavailable, fmt.Errorf("acquire mailbox lock: %w", err)
 		}
-		defer func() { _ = s.opts.Locker.Unlock(context.Background(), lk.ID) }()
+		// The rebuild's index writes check the hold before each commit; a
+		// loss after the last one is not the answer's.
+		defer h.Release() //nolint:errcheck
+		rebuildHeld()
 	}
 
 	folder, err := bundle.mbox.Folder(req.Folder, 0)
@@ -154,6 +156,7 @@ type storageRebuildStats struct {
 	FilesNormalised     int    `json:"files_normalised"`
 	Repointed           int    `json:"repointed"`
 	Remapped            int    `json:"remapped"`
+	Reregistered        int    `json:"reregistered"`
 	RebuildCount        uint32 `json:"rebuild_count"`
 	DurationMs          int64  `json:"duration_ms"`
 	Note                string `json:"note"`
@@ -216,6 +219,7 @@ func (s *Server) handleStorageRebuild(w http.ResponseWriter, r *http.Request) {
 		FilesNormalised:     st.FilesNormalised,
 		Repointed:           st.Repointed,
 		Remapped:            st.Remapped,
+		Reregistered:        st.Reregistered,
 		OrphansRestored:     st.OrphansRestored,
 		RebuildCount:        st.RebuildCount,
 		DurationMs:          time.Since(start).Milliseconds(),
@@ -349,13 +353,13 @@ func (s *Server) optimizeFolder(ctx context.Context, req optimizeRequest) (*opti
 	start := time.Now()
 	if s.opts.Locker != nil {
 		key := locks.MailboxKey(bundle.info.LockUser(), req.Folder)
-		lockCtx, cancel := context.WithTimeout(locks.WithSite(ctx, "admin-rebuild"), 60*time.Second)
-		defer cancel()
-		lk, err := locks.Acquire(lockCtx, s.opts.Locker, key, uc.lockOwner(), 90*time.Second)
+		// Renewed for as long as the rebuild runs (#2835).
+		h, err := locks.Take(locks.WithSite(ctx, "admin-rebuild"), s.opts.Locker, key, uc.lockOwner(), rebuildLockTTL, 60*time.Second)
 		if err != nil {
 			return nil, http.StatusServiceUnavailable, fmt.Errorf("acquire mailbox lock: %w", err)
 		}
-		defer func() { _ = s.opts.Locker.Unlock(context.Background(), lk.ID) }()
+		// The optimize's index writes check the hold before each commit.
+		defer h.Release() //nolint:errcheck
 	}
 	folder, err := bundle.mbox.Folder(req.Folder, 0)
 	if err != nil {
@@ -509,3 +513,11 @@ func (s *Server) handleFolderRepair(w http.ResponseWriter, r *http.Request) {
 		"optimize": opt,
 	})
 }
+
+// rebuildLockTTL is the folder lock's lease under an index rebuild or
+// optimize, renewed for as long as it runs.
+var rebuildLockTTL = 90 * time.Second
+
+// rebuildHeld runs once a rebuild holds its folder lock, for a test that
+// keeps it there.
+var rebuildHeld = func() {}

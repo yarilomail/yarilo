@@ -1,4 +1,14 @@
 {{- if .Values.components.auth.enabled }}
+{{- if gt (int .Values.components.auth.replicas) 1 }}
+{{- if ne (.Values.components.auth.token.backend | default "memory") "redis" }}
+{{- fail "auth: components.auth.replicas > 1 requires components.auth.token.backend: redis (a token issued by one replica must be found by the one the backend asks). Either set token.backend: redis, or set replicas: 1." }}
+{{- end }}
+{{- if ne (.Values.components.auth.cache.driver | default "memory") "redis" }}
+{{- if ne (toString .Values.components.auth.cache.cache_size) "0" }}
+{{- fail "auth: components.auth.replicas > 1 requires components.auth.cache.driver: redis (a memory cache is one per replica: they answer differently and a flush reaches one). Either set cache.driver: redis, turn the cache off with cache_size: \"0\", or set replicas: 1." }}
+{{- end }}
+{{- end }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -36,6 +46,13 @@ spec:
             - name: YARILO_COMPONENT
               value: "yarilo-auth"
             {{- include "yarilo.redisPasswordEnv" . | nindent 12 }}
+            {{- if eq (.Values.components.auth.cache.driver | default "memory") "redis" }}
+            - name: AUTH_CACHE_DIGEST_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ printf "%s-auth-cache-key" (include "yarilo.fullname" $) }}
+                  key: key
+            {{- end }}
             - name: LOG_LEVEL
               value: {{ include "yarilo.logLevel" (dict "name" "yarilo-auth" "root" $) | quote }}
             {{- include "yarilo.dbEnv" . | nindent 12 }}

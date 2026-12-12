@@ -112,6 +112,22 @@ func (b *Box) Delete(name string) error {
 	return nil
 }
 
+// DeleteEmpty removes the folder only while it holds no message: the store's
+// save hold, then the index's, then the count, then the removal of both, so
+// a save lands before the count or fails after the removal (#2838). It
+// answers ErrFolderNotEmpty when a message is there. A store or index
+// without the holds deletes as Delete does.
+func (b *Box) DeleteEmpty(f *mailbox.Folder, name string) error {
+	sec, sok := mailbox.Driver(b.store).(mailbox.DeleteSectioner)
+	del, dok := b.index.(mailbox.EmptyFolderDeleter)
+	if !sok || !dok || f == nil {
+		return b.Delete(name)
+	}
+	return sec.DeleteSection(name, func(remove func() error) error {
+		return del.DeleteFolderIfEmpty(f.ID, name, remove)
+	})
+}
+
 // Rename moves the folder and then its index state and identity; once the
 // store has moved it, an index left behind is logged, not returned.
 func (b *Box) Rename(oldName, newName string) error {

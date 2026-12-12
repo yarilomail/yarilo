@@ -116,6 +116,7 @@ func startTestAuth(t *testing.T) string {
 		t.Fatalf("auth listen: %v", err)
 	}
 	addr := ln.Addr().String()
+	testStores.Store(addr, store)
 	ln.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -196,7 +197,26 @@ type stubDelivery struct {
 	preamble loginproto.Preamble
 	from     string
 	rcpt     string
+	token    string // the RCPT's XYARILOTOKEN
 	body     string
+}
+
+// testStores holds each test auth server's token store by address, so a test
+// can say whom a token the backend received was issued to.
+var testStores sync.Map
+
+// tokenUser is the user tok was issued to by the test auth at authAddr.
+func tokenUser(t *testing.T, authAddr, tok string) string {
+	t.Helper()
+	v, ok := testStores.Load(authAddr)
+	if !ok {
+		t.Fatalf("no token store for %s", authAddr)
+	}
+	user, _, _, ok := v.(*authtoken.Store).Validate(tok)
+	if !ok {
+		t.Fatalf("the backend got a token the auth server does not know")
+	}
+	return user
 }
 
 // stubBackend is a minimal raw-TCP LMTP server that reads the YARILO preamble
@@ -204,6 +224,7 @@ type stubDelivery struct {
 type stubBackend struct {
 	mu         sync.Mutex
 	deliveries []stubDelivery
+	conns      int // connections accepted
 }
 
 func newStubBackend(t *testing.T) (*stubBackend, string) {
@@ -232,6 +253,9 @@ func (sb *stubBackend) serve(ln net.Listener) {
 func (sb *stubBackend) handleConn(conn net.Conn) {
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(10 * time.Second)) //nolint:errcheck
+	sb.mu.Lock()
+	sb.conns++
+	sb.mu.Unlock()
 
 	rd := bufio.NewReader(conn)
 
@@ -244,62 +268,63 @@ func (sb *stubBackend) handleConn(conn net.Conn) {
 	if err != nil {
 		return
 	}
-
 	fmt.Fprintf(conn, "220 stub LMTP ready\r\n")
 
-	cmd, err := rd.ReadString('\n')
-	if err != nil || !strings.HasPrefix(strings.ToUpper(strings.TrimSpace(cmd)), "LHLO") {
-		return
-	}
-	fmt.Fprintf(conn, "250 stub\r\n")
-
-	cmd, err = rd.ReadString('\n')
-	if err != nil || !strings.HasPrefix(strings.ToUpper(strings.TrimSpace(cmd)), "MAIL FROM") {
-		return
-	}
-	from := extractPath(strings.TrimSpace(cmd)[10:])
-	fmt.Fprintf(conn, "250 OK\r\n")
-
-	cmd, err = rd.ReadString('\n')
-	if err != nil || !strings.HasPrefix(strings.ToUpper(strings.TrimSpace(cmd)), "RCPT TO") {
-		return
-	}
-	rcpt := extractPath(strings.TrimSpace(cmd)[8:])
-	fmt.Fprintf(conn, "250 OK\r\n")
-
-	cmd, err = rd.ReadString('\n')
-	if err != nil || !strings.HasPrefix(strings.ToUpper(strings.TrimSpace(cmd)), "DATA") {
-		return
-	}
-	fmt.Fprintf(conn, "354 Start\r\n")
-
-	var body strings.Builder
+	type rcpt struct{ path, token string }
+	var from string
+	var rcpts []rcpt
 	for {
-		line, err := rd.ReadString('\n')
+		cmd, err := rd.ReadString('\n')
 		if err != nil {
-			break
+			return
 		}
-		if line == ".\r\n" {
-			break
+		cmd = strings.TrimSpace(cmd)
+		switch verb := strings.ToUpper(strings.Fields(cmd + " x")[0]); verb {
+		case "LHLO":
+			fmt.Fprintf(conn, "250 stub\r\n")
+		case "MAIL":
+			from = extractPath(cmd[10:])
+			rcpts = nil
+			fmt.Fprintf(conn, "250 OK\r\n")
+		case "RCPT":
+			path, params, _ := strings.Cut(cmd[8:], "> ")
+			r := rcpt{path: extractPath(path)}
+			for _, p := range strings.Fields(params) {
+				if v, ok := strings.CutPrefix(p, loginproto.RcptTokenParam+"="); ok {
+					r.token = v
+				}
+			}
+			rcpts = append(rcpts, r)
+			fmt.Fprintf(conn, "250 OK\r\n")
+		case "RSET":
+			from, rcpts = "", nil
+			fmt.Fprintf(conn, "250 OK\r\n")
+		case "DATA":
+			fmt.Fprintf(conn, "354 Start\r\n")
+			var body strings.Builder
+			for {
+				line, err := rd.ReadString('\n')
+				if err != nil || line == ".\r\n" {
+					break
+				}
+				body.WriteString(line)
+			}
+			sb.mu.Lock()
+			for _, r := range rcpts {
+				sb.deliveries = append(sb.deliveries, stubDelivery{preamble: pre, from: from, rcpt: r.path, token: r.token, body: body.String()})
+			}
+			sb.mu.Unlock()
+			// LMTP: one reply per accepted RCPT.
+			for range rcpts {
+				fmt.Fprintf(conn, "250 OK\r\n")
+			}
+		case "QUIT":
+			fmt.Fprintf(conn, "221 Bye\r\n")
+			return
+		default:
+			fmt.Fprintf(conn, "500 unknown\r\n")
 		}
-		body.WriteString(line)
 	}
-	// LMTP: one 250 per RCPT TO
-	fmt.Fprintf(conn, "250 OK\r\n")
-
-	cmd, err = rd.ReadString('\n')
-	if err == nil && strings.HasPrefix(strings.ToUpper(strings.TrimSpace(cmd)), "QUIT") {
-		fmt.Fprintf(conn, "221 Bye\r\n")
-	}
-
-	sb.mu.Lock()
-	sb.deliveries = append(sb.deliveries, stubDelivery{
-		preamble: pre,
-		from:     from,
-		rcpt:     rcpt,
-		body:     body.String(),
-	})
-	sb.mu.Unlock()
 }
 
 func (sb *stubBackend) get(t *testing.T, timeout time.Duration) []stubDelivery {
@@ -469,11 +494,11 @@ func TestServer_HappyPath(t *testing.T) {
 		t.Fatalf("stub got %d deliveries, want 1", len(deliveries))
 	}
 	d := deliveries[0]
-	if d.preamble.User != "alice@example.com" {
-		t.Errorf("preamble USER = %q, want alice@example.com", d.preamble.User)
+	if d.preamble.User != "" || d.preamble.Token != "" {
+		t.Errorf("preamble carries USER %q, TOKEN set %v; the token rides on RCPT", d.preamble.User, d.preamble.Token != "")
 	}
-	if d.preamble.Token == "" {
-		t.Error("preamble TOKEN is empty")
+	if got := tokenUser(t, authAddr, d.token); got != "alice@example.com" {
+		t.Errorf("RCPT token issued to %q, want alice@example.com", got)
 	}
 	if d.from != "sender@example.com" {
 		t.Errorf("backend MAIL FROM = %q, want sender@example.com", d.from)
@@ -507,13 +532,13 @@ func TestServer_PlusDetailStripped(t *testing.T) {
 	if len(deliveries) != 1 {
 		t.Fatalf("stub got %d deliveries, want 1", len(deliveries))
 	}
-	if deliveries[0].preamble.User != "alice@example.com" {
-		t.Errorf("preamble USER = %q, want alice@example.com", deliveries[0].preamble.User)
+	if got := tokenUser(t, authAddr, deliveries[0].token); got != "alice@example.com" {
+		t.Errorf("RCPT token issued to %q, want alice@example.com", got)
 	}
 }
 
-// TestServer_MultiRecipient sends two RCPT TOs; verifies two separate backend
-// connections, each with the correct preamble USER.
+// TestServer_MultiRecipient sends two RCPT TOs to one backend; both go in one
+// transaction on one connection, each with its own user's token (#2724).
 func TestServer_MultiRecipient(t *testing.T) {
 	wardenAddr := startTestWarden(t)
 	authAddr := startTestAuth(t)
@@ -559,16 +584,22 @@ func TestServer_MultiRecipient(t *testing.T) {
 
 	users := make(map[string]bool)
 	for _, d := range deliveries {
-		users[d.preamble.User] = true
-		if d.preamble.Token == "" {
-			t.Errorf("preamble for %s has empty TOKEN", d.preamble.User)
+		user := tokenUser(t, authAddr, d.token)
+		if user != d.rcpt {
+			t.Errorf("RCPT %s carries a token issued to %s", d.rcpt, user)
 		}
+		users[user] = true
 	}
 	if !users["alice@example.com"] {
 		t.Error("no delivery for alice@example.com")
 	}
 	if !users["bob@example.com"] {
 		t.Error("no delivery for bob@example.com")
+	}
+	stub.mu.Lock()
+	defer stub.mu.Unlock()
+	if stub.conns != 1 {
+		t.Errorf("two recipients on one backend took %d connections, want 1", stub.conns)
 	}
 }
 
@@ -644,8 +675,8 @@ func TestServer_WardenUnavailable(t *testing.T) {
 	if len(deliveries) != 1 {
 		t.Fatalf("stub got %d deliveries, want 1", len(deliveries))
 	}
-	if deliveries[0].preamble.User != "dave@example.com" {
-		t.Errorf("preamble USER = %q, want dave@example.com", deliveries[0].preamble.User)
+	if got := tokenUser(t, authAddr, deliveries[0].token); got != "dave@example.com" {
+		t.Errorf("RCPT token issued to %q, want dave@example.com", got)
 	}
 }
 

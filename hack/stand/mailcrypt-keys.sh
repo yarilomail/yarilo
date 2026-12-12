@@ -7,6 +7,10 @@
 #   KUBECONFIG=~/.kube/sbox.yaml bash hack/stand/mailcrypt-keys.sh rotate-add
 #   KUBECONFIG=~/.kube/sbox.yaml bash hack/stand/mailcrypt-keys.sh rotate-drop
 #   KUBECONFIG=~/.kube/sbox.yaml bash hack/stand/mailcrypt-keys.sh delete
+#   KUBECONFIG=~/.kube/sbox.yaml bash hack/stand/mailcrypt-keys.sh server-create
+#   KUBECONFIG=~/.kube/sbox.yaml bash hack/stand/mailcrypt-keys.sh server-delete
+#     only when no pod mounts the key and the server, without it, reads every
+#     message in every folder of the smoketest accounts
 #
 # rotate-add puts a new key beside the old one and makes it the one new mail is
 # sealed to; rotate-drop leaves the new key alone (MAILCRYPT §13.10).
@@ -20,6 +24,7 @@ set -euo pipefail
 NS="${YARILO_NS:-yarilo-sb}"
 KCFG="${KUBECONFIG:-$HOME/.kube/config}"
 SECRET=yarilo-mail-crypt-window
+SERVER_SECRET=yarilo-mail-crypt-window-server
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 REF_KEY="$REPO/internal/mailcrypt/refstream/testdata/reference/X25519.pem"
 
@@ -82,8 +87,59 @@ case "${1:?create, rotate-add, rotate-drop or delete}" in
     echo "mailcrypt-keys: Secret $SECRET holds the new key alone"
     ;;
   delete)
+    # Only a key nothing still needs goes (reviewer, 2026-12-06): no pod
+    # mounts it, so the server answers without it, and that server reads every
+    # message in every folder of the smoketest accounts. Anything else and the
+    # mail it sealed would stay unreadable for good.
+    # The pods' Secrets read into a variable first: a kubectl that fails says
+    # nothing about who mounts the key, so it keeps the key, and a pipe into
+    # grep -q under pipefail could read a mount as none (docs-internal#391).
+    if ! mounts=$(kube get pods -o jsonpath='{range .items[*]}{.spec.volumes[*].secret.secretName}{"\n"}{end}'); then
+      echo "mailcrypt-keys: the pods' Secrets could not be read, so nothing says Secret $SECRET is unused. Kept." >&2
+      exit 1
+    fi
+    if grep -qE "(^| )$SECRET( |$)" <<< "$mounts"; then
+      echo "mailcrypt-keys: a pod still mounts Secret $SECRET; restore the stand's own values first. Kept." >&2
+      exit 1
+    fi
+    if kube get secret "$SECRET" >/dev/null 2>&1; then
+      . "$REPO/hack/stand/smoke-sealed.sh"
+      SMOKE_EVIDENCE="$dir/smoke-evidence"
+      if ! smoke_check > "$dir/check.txt" 2>&1; then
+        echo "mailcrypt-keys: without the key the server cannot read every message of the smoketest accounts; Secret $SECRET kept:" >&2
+        cat "$dir/check.txt" >&2
+        exit 1
+      fi
+      cat "$dir/check.txt"
+    fi
     kube delete secret "$SECRET" --ignore-not-found >/dev/null
     echo "mailcrypt-keys: Secret $SECRET deleted"
     ;;
-  *) echo "mailcrypt-keys: create, rotate-add, rotate-drop or delete" >&2; exit 1 ;;
+  server-create)
+    # The server key pair of the folder-key window: it wraps the user keys
+    # under keys: folder, user_key: server.
+    if kube get secret "$SERVER_SECRET" >/dev/null 2>&1; then
+      echo "mailcrypt-keys: Secret $SERVER_SECRET is there already; delete it first, a window key is used once" >&2
+      exit 1
+    fi
+    newkey "$dir"
+    kube create secret generic "$SERVER_SECRET" \
+      --from-file=public="$dir/public" --from-file=private="$dir/private" >/dev/null
+    echo "mailcrypt-keys: Secret $SERVER_SECRET made: hybrid age key (mlkem768x25519)"
+    ;;
+  server-delete)
+    # Only once no pod mounts it: the caller has the mail back in plaintext
+    # and the stand on its own values first.
+    if ! mounts=$(kube get pods -o jsonpath='{range .items[*]}{.spec.volumes[*].secret.secretName}{"\n"}{end}'); then
+      echo "mailcrypt-keys: the pods' Secrets could not be read, so nothing says Secret $SERVER_SECRET is unused. Kept." >&2
+      exit 1
+    fi
+    if grep -qE "(^| )$SERVER_SECRET( |$)" <<< "$mounts"; then
+      echo "mailcrypt-keys: a pod still mounts Secret $SERVER_SECRET; restore the stand's own values first. Kept." >&2
+      exit 1
+    fi
+    kube delete secret "$SERVER_SECRET" --ignore-not-found >/dev/null
+    echo "mailcrypt-keys: Secret $SERVER_SECRET deleted"
+    ;;
+  *) echo "mailcrypt-keys: create, rotate-add, rotate-drop, delete, server-create or server-delete" >&2; exit 1 ;;
 esac

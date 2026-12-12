@@ -73,6 +73,11 @@ func (u *userIndex) cacheExpunged(fs *folderState, folderID uint64, n uint32) er
 	if err != nil {
 		return err
 	}
+	// The lock must still be ours before the write shows (#2835).
+	if err := locks.Check(); err != nil {
+		_ = cf.Close()
+		return err
+	}
 	err = cf.ExpungeCount(n)
 	_ = cf.Close()
 	if err != nil {
@@ -152,16 +157,14 @@ func (u *userIndex) holdCachePair(path, folder string) (func(), error) {
 		return func() {}, nil
 	}
 	unlockPath := mailindex.LockCachePath(path, false)
-	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), site), 35*time.Second)
-	lk, err := locks.Acquire(ctx, u.b.locker, key, u.owner, 30*time.Second)
+	// Renewed until the pair is released (#2835).
+	h, err := locks.Take(locks.WithSite(context.Background(), site), u.b.locker, key, u.owner, 30*time.Second, 35*time.Second)
 	if err != nil {
-		cancel()
 		unlockPath()
 		return nil, fmt.Errorf("fileindex/%s %s: %w", site, folder, err)
 	}
 	return func() {
-		_ = u.b.locker.Unlock(ctx, lk.ID)
-		cancel()
+		_ = h.Release()
 		unlockPath()
 	}, nil
 }

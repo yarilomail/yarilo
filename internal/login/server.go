@@ -11,10 +11,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	proxyproto "github.com/pires/go-proxyproto"
@@ -59,6 +62,17 @@ func (p Protocol) Base() string {
 type Options struct {
 	// Protocol is one of the Protocol constants above.
 	Protocol Protocol
+	// PasswordToBackend sends the login password in the preamble, under
+	// storage.mail_crypt user_key: password only: the backend derives the
+	// user's key from it (MAILCRYPT §14.4).
+	PasswordToBackend bool
+	// AuthWaitLimit bounds the connections waiting for the auth service's
+	// handshake; 0 derives it from the descriptor limit (authWaitLimit).
+	AuthWaitLimit int
+	// GreetingTimeout is login_greeting_timeout: how long a connection waits
+	// for the auth service's handshake before it is told the service is
+	// unavailable.
+	GreetingTimeout time.Duration
 	// Tag restricts director LOOKUP to backends with this tag.
 	// "" means the untagged pool, not "any tag".
 	Tag string
@@ -337,10 +351,12 @@ func encodeSessionPart(n uint64, alphabet string, minLen int) string {
 
 // Server is the login proxy server.
 type Server struct {
-	opts    Options
-	reqID   atomic.Uint64
-	sessSeq atomic.Uint64
-	seed    string // 4 base51 chars, random per Server instance
+	waitLimitOnce sync.Once
+	waitLimit     int64
+	opts          Options
+	reqID         atomic.Uint64
+	sessSeq       atomic.Uint64
+	seed          string // 4 base51 chars, random per Server instance
 
 	sessMu sync.RWMutex
 	// announceMu orders what the director hears: a list can never be built
@@ -545,7 +561,8 @@ type established struct {
 
 func (s *Server) handleConn(conn net.Conn) {
 	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(60 * time.Second)) //nolint:errcheck
+	preAuthDeadline := time.Now().Add(preAuthTimeout)
+	conn.SetDeadline(preAuthDeadline) //nolint:errcheck
 
 	remoteAddr := conn.RemoteAddr().String()
 	// Behind a trusted PROXY header this is the destination it names.
@@ -576,6 +593,15 @@ func (s *Server) handleConn(conn net.Conn) {
 		}
 		s.observePhase(phaseTLSHandshake, tlsStart)
 		conn = tlsConn
+	}
+
+	// The greeting offers what the auth service announces, and nothing of the
+	// proxy's own guess: until a handshake exists the client waits (owner,
+	// 2026-12-05; #2830). A connection that never gets one ends on the
+	// pre-auth deadline.
+	if !s.waitForAuthHandshake(conn, preAuthDeadline, log) {
+		s.incResult("auth_unavailable")
+		return
 	}
 
 	rd := bufio.NewReaderSize(conn, 4096)
@@ -791,8 +817,8 @@ func (s *Server) handleConn(conn net.Conn) {
 			wardenStart := time.Now()
 			ap := s.wardenClient()
 			svc := wardenService(s.opts.Protocol)
-			cerr := ap.ConnectLimits(sessID, authUser, clientIP, svc, warden.UserLimits{
-				UserIP: authResult.MaxUserIPConnections, User: authResult.MaxUserConnections})
+			limits := warden.UserLimits{UserIP: authResult.MaxUserIPConnections, User: authResult.MaxUserConnections}
+			cerr := ap.ConnectLimits(sessID, authUser, clientIP, svc, limits)
 			s.observePhase(phaseWardenConnect, wardenStart)
 			switch {
 			case errors.Is(cerr, warden.ErrTooManyConns):
@@ -818,23 +844,19 @@ func (s *Server) handleConn(conn net.Conn) {
 						log.Debug("login: warden backend push", "err", berr)
 					}
 				}
-				hbCtx, hbCancel := context.WithCancel(context.Background())
-				hbDone := make(chan struct{})
-				go func() {
-					defer close(hbDone)
-					interval := warden.DefaultSessionTTL / 3
-					if err := ap.HeartbeatLoop(hbCtx, sessID, interval, nil); err != nil {
-						log.Debug("login: warden heartbeat loop", "err", err)
-					}
-				}()
-				// Only the registration is released; the pool outlives it. Held in
-				// a closure so either owner can run it exactly once (#896).
-				releaseWarden = func() {
-					hbCancel()
-					<-hbDone
-					if err := ap.Disconnect(sessID, authUser, clientIP, svc); err != nil {
-						log.Debug("login: warden disconnect", "err", err)
-					}
+			}
+			// Renewed whether or not the CONNECT got through: a session let in
+			// while the warden was unreachable is registered by its first
+			// renewal after the warden is back (#2820).
+			renewal := warden.Renew(ap.SessionTTL(),
+				func() (bool, error) { return ap.Heartbeat(sessID) },
+				func() error { return ap.ConnectLimits(sessID, authUser, clientIP, svc, limits) })
+			// Only the registration is released; the pool outlives it. Held in
+			// a closure so either owner can run it exactly once (#896).
+			releaseWarden = func() {
+				renewal.Stop()
+				if err := ap.Disconnect(sessID, authUser, clientIP, svc); err != nil {
+					log.Debug("login: warden disconnect", "err", err)
 				}
 			}
 		}
@@ -1121,6 +1143,13 @@ func (s *Server) openBackendSession(pre *preamble, authResult *authclient.AuthRe
 		User:  authUser,
 		Token: authResult.Token,
 		Helo:  heloDomain(pre.ehloLine),
+	}
+	// Only the user's own password opens the user's key: a master login
+	// carries the master's, and a relayed mechanism none. A master login by
+	// separator ("user*master") brings no authzid, so the auth answer says it.
+	if s.opts.PasswordToBackend && pre.authzid == "" && pre.authResult == nil && pre.password != "" &&
+		!masterLogin(authResult) {
+		pre2.Password = []byte(pre.password)
 	}
 	if _, werr := io.WriteString(conn, pre2.Format()); werr != nil {
 		return nil, addr, fmt.Errorf("send preamble: %w", werr)
@@ -1880,3 +1909,125 @@ func forwardedPort(clientIP string, pre *preamble) string {
 	}
 	return ""
 }
+
+// masterLogin reports whether the auth service resolved the login through a
+// master user, whatever form it took: an authzid, or a separator in the name.
+func masterLogin(r *authclient.AuthResult) bool {
+	if r == nil || r.Userdb == nil {
+		return false
+	}
+	return protocol.Impersonated(r.Userdb.Fields)
+}
+
+// preAuthTimeout is how long a connection may take to authenticate.
+var preAuthTimeout = 60 * time.Second
+
+// authHandshakePoll is how often a waiting connection asks again.
+var authHandshakePoll = 200 * time.Millisecond
+
+// waitForAuthHandshake holds the greeting until the auth service has
+// announced its mechanisms, for at most login_greeting_timeout. Past it, or
+// past the bound on waiting connections, the client is told the service is
+// unavailable, in its protocol's words, and the connection ends (owner,
+// 2026-12-05; #2830).
+func (s *Server) waitForAuthHandshake(conn net.Conn, deadline time.Time, log *slog.Logger) bool {
+	if cl, err := s.authClient(); err == nil && len(cl.Mechanisms()) > 0 {
+		return true
+	}
+	// A bounded number wait: under a steady arrival rate an outage holds
+	// rate x login_greeting_timeout connections, which a burst can still push
+	// to the process's descriptor limit.
+	if n := authWaitingTotal.Add(1); n > s.authWaitLimit() {
+		authWaitingTotal.Add(-1)
+		metricAuthWaitRefused.WithLabelValues(string(s.opts.Protocol), "bound").Inc()
+		writeAuthUnavailable(conn, s.opts.Protocol)
+		return false
+	}
+	defer authWaitingTotal.Add(-1)
+	start := time.Now()
+	if t := s.greetingTimeout(); start.Add(t).Before(deadline) {
+		deadline = start.Add(t)
+	}
+	for {
+		if cl, err := s.authClient(); err == nil && len(cl.Mechanisms()) > 0 {
+			return true
+		}
+		if time.Now().Add(authHandshakePoll).After(deadline) {
+			metricAuthWaitRefused.WithLabelValues(string(s.opts.Protocol), "timeout").Inc()
+			log.Info("login: no greeting, the auth service did not answer in time",
+				"waited", time.Since(start).Round(time.Millisecond), "auth_addr", s.opts.AuthAddr)
+			writeAuthUnavailable(conn, s.opts.Protocol)
+			return false
+		}
+		time.Sleep(authHandshakePoll)
+	}
+}
+
+// greetingTimeout is login_greeting_timeout, 10 s when unset.
+func (s *Server) greetingTimeout() time.Duration {
+	if s.opts.GreetingTimeout > 0 {
+		return s.opts.GreetingTimeout
+	}
+	return 10 * time.Second
+}
+
+// authWaitLimit bounds the connections waiting for the auth handshake (see
+// waitLimitFrom). Options.AuthWaitLimit overrides it, for tests.
+func (s *Server) authWaitLimit() int64 {
+	if s.opts.AuthWaitLimit > 0 {
+		return int64(s.opts.AuthWaitLimit)
+	}
+	s.waitLimitOnce.Do(func() {
+		var nofile uint64
+		var r syscall.Rlimit
+		if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &r); err == nil && r.Cur > 0 {
+			nofile = uint64(r.Cur) //nolint:unconvert,gosec // int64 on FreeBSD, positive here
+		}
+		s.waitLimit = waitLimitFrom(nofile, debug.SetMemoryLimit(-1))
+	})
+	return s.waitLimit
+}
+
+// waitingConnBytes is what one connection waiting for the auth handshake
+// costs: 18 KiB measured after an implicit-TLS handshake (10 KiB heap, 8 KiB
+// goroutine stack; 11 KiB without TLS), doubled for the collector's headroom.
+const waitingConnBytes = 32 << 10
+
+// waitLimitFrom is the lower of two bounds, never under 64 (64 when neither
+// limit is known): a quarter of the
+// descriptor limit (a waiting connection holds one, a proxied session two),
+// and an eighth of the memory limit at waitingConnBytes each. GOMEMLIMIT is
+// 90 % of the container's limit in the chart; unset, only descriptors count.
+func waitLimitFrom(nofile uint64, memLimit int64) int64 {
+	limit := int64(math.MaxInt64)
+	if nofile > 0 && nofile < 1<<40 {
+		limit = int64(nofile / 4)
+	}
+	if memLimit > 0 && memLimit < math.MaxInt64 {
+		limit = min(limit, memLimit/8/waitingConnBytes)
+	}
+	if limit == math.MaxInt64 {
+		return 64 // neither limit known
+	}
+	return max(limit, 64)
+}
+
+// writeAuthUnavailable tells a client turned away while the auth service is
+// unreachable to come back, as each protocol says it before a greeting.
+func writeAuthUnavailable(conn net.Conn, p Protocol) {
+	const why = "authentication is unavailable, try again later"
+	switch p {
+	case ProtocolIMAP, ProtocolIMAPS:
+		fmt.Fprintf(conn, "* BYE [UNAVAILABLE] %s\r\n", why) //nolint:errcheck
+	case ProtocolPOP3, ProtocolPOP3S:
+		fmt.Fprintf(conn, "-ERR [SYS/TEMP] %s\r\n", why) //nolint:errcheck
+	case ProtocolManageSieve:
+		fmt.Fprintf(conn, "BYE (TRYLATER) %q\r\n", why) //nolint:errcheck
+	default:
+		fmt.Fprintf(conn, "421 4.3.2 %s\r\n", why) //nolint:errcheck
+	}
+}
+
+// authWaitingTotal counts the connections of this process waiting for the
+// auth handshake, over every listener: the descriptor limit is the process's.
+var authWaitingTotal atomic.Int64

@@ -40,6 +40,8 @@ type StateBackend interface {
 	// SessionDisconnect removes a session and frees its limit slot. Idempotent:
 	// a duplicate call must not drive the counter negative.
 	SessionDisconnect(id, user, ip string)
+	// SessionTTL is how long a session lives without a renewal.
+	SessionTTL() time.Duration
 	// SessionTouch renews a session's liveness. Returns false when the session
 	// is unknown (already reaped) so the caller can re-register.
 	SessionTouch(id string) (known bool)
@@ -263,6 +265,8 @@ func (b *memoryBackend) SessionDisconnect(id, user, ip string) {
 		all.Release(user, "")
 	}
 }
+
+func (b *memoryBackend) SessionTTL() time.Duration { return b.sessionTTL }
 
 func (b *memoryBackend) SessionTouch(id string) bool {
 	b.mu.Lock()
@@ -623,14 +627,37 @@ end
 return 0
 `)
 
-// reconcileScript corrects a leaked counter race-safely: DECRBY by the leak
-// observed at scan time, NEVER a blind SET. Concurrent CONNECT and DISCONNECT
-// move the counter and the live-session tally EQUALLY, so their difference (the
-// leak) is invariant between the scan and this decrement - it lands on the right
-// value whatever raced in between. KEYS[1]=cnt; ARGV[1]=leak(>0)
+// reconcileScript takes one counter down to its live sessions in one step, so
+// no CONNECT or DISCONNECT can land between the count and the decrement
+// (#2817). It counts what connectScript writes in one call: the user's index
+// entry for the protocol, the session record it names and, for a per-address
+// counter, the address in that record. Expired index entries go first, as in
+// countScript. The session records are read by key outside KEYS, as
+// disconnectScript reaches the counters; the store is one node, not a cluster.
+// A counter with no live session left is deleted.
+// KEYS[1]=counter KEYS[2]=usess
+// ARGV: 1=protocol 2=address, empty for the user's counter 3=keyPrefix .. 'sess:'
+// Returns the leak it took off, 0 when there was none.
 var reconcileScript = redis.NewScript(`
-if redis.call('DECRBY', KEYS[1], tonumber(ARGV[1])) <= 0 then redis.call('DEL', KEYS[1]) end
-return 1
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', now)
+local prefix = ARGV[1] .. '\t'
+local live = 0
+for _, m in ipairs(redis.call('ZRANGE', KEYS[2], 0, -1)) do
+  if string.sub(m, 1, #prefix) == prefix then
+    local sess = ARGV[3] .. string.sub(m, #prefix + 1)
+    if ARGV[2] == '' then
+      if redis.call('EXISTS', sess) == 1 then live = live + 1 end
+    elseif redis.call('HGET', sess, 'ip') == ARGV[2] then
+      live = live + 1
+    end
+  end
+end
+local leak = tonumber(redis.call('GET', KEYS[1]) or '0') - live
+if leak <= 0 then return 0 end
+if live == 0 then redis.call('DEL', KEYS[1]) else redis.call('DECRBY', KEYS[1], leak) end
+return leak
 `)
 
 func (b *redisBackend) PenaltyLookup(ip string) (int, string) {
@@ -696,6 +723,8 @@ func (b *redisBackend) SessionDisconnect(id, user, ip string) {
 	}
 }
 
+func (b *redisBackend) SessionTTL() time.Duration { return b.sessionTTL }
+
 func (b *redisBackend) SessionTouch(id string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), redisOpTimeout)
 	defer cancel()
@@ -726,8 +755,7 @@ func (b *redisBackend) SessionList() []*SessionInfo {
 	defer cancel()
 	out := []*SessionInfo{}
 	iter := b.rdb.Scan(ctx, 0, b.keyPrefix+"sess:*", scanCount).Iterator()
-	for iter.Next(ctx) {
-		key := iter.Val()
+	for key := range iter.Vals(ctx) {
 		h, err := b.rdb.HGetAll(ctx, key).Result()
 		if err != nil || len(h) == 0 {
 			continue // raced with an expiry/DEL
@@ -761,43 +789,47 @@ func (b *redisBackend) SessionCount() int { return len(b.SessionList()) }
 
 // Maintain reconciles leaked connection counters (#908): sessions of a crashed
 // login pod expire by TTL but their INCR was never matched by a DECR, so a
-// counter can drift high. Tally the live sessions per user@IP, then DECRBY each
-// counter by its leak (scanned counter − live tally) via reconcileScript, which
-// is race-safe against concurrent CONNECT/DISCONNECT. Penalties expire by TTL,
-// so there is nothing to sweep for them.
+// counter can drift high. Each counter is taken down to its live sessions by
+// reconcileScript, which counts and decrements in one step (#2817). Penalties
+// expire by TTL, so there is nothing to sweep for them.
 func (b *redisBackend) Maintain(time.Time) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*redisOpTimeout)
 	defer cancel()
 
 	// The cnt: counters from before #2457 have no TTL and nothing reads them.
 	oit := b.rdb.Scan(ctx, 0, b.keyPrefix+"cnt:*", scanCount).Iterator()
-	for oit.Next(ctx) {
-		if err := b.rdb.Del(ctx, oit.Val()).Err(); err != nil {
+	for key := range oit.Vals(ctx) {
+		if err := b.rdb.Del(ctx, key).Err(); err != nil {
 			redisErrors.WithLabelValues("reconcile").Inc()
 		}
 	}
 
-	// Compare each counter to the live sessions; decrement any leak.
-	live, users := b.liveTally(ctx)
-	b.reconcile(ctx, cntPrefix, live)
-	b.reconcile(ctx, userCntPrefix, users)
+	b.reconcile(ctx, cntPrefix, true)
+	b.reconcile(ctx, userCntPrefix, false)
 }
 
-// reconcile decrements each counter under prefix by its leak against live.
-func (b *redisBackend) reconcile(ctx context.Context, prefix string, live map[string]int) {
+// reconcile takes every counter under prefix down to its live sessions;
+// perIP says the counter is one address's (protocol/user@ip), not the user's
+// from every address (protocol/user).
+func (b *redisBackend) reconcile(ctx context.Context, prefix string, perIP bool) {
 	it := b.rdb.Scan(ctx, 0, b.keyPrefix+prefix+"*", scanCount).Iterator()
-	for it.Next(ctx) {
-		key := it.Val()
-		cur, err := b.rdb.Get(ctx, key).Int()
-		if err != nil {
-			continue
-		}
+	for key := range it.Vals(ctx) {
 		id := strings.TrimPrefix(key, b.keyPrefix+prefix)
-		if leak := cur - live[id]; leak > 0 {
-			if err := reconcileScript.Run(ctx, b.rdb, []string{key}, leak).Err(); err != nil {
-				redisErrors.WithLabelValues("reconcile").Inc()
+		service, user := splitCounterID(id)
+		ip := ""
+		if perIP {
+			at := strings.LastIndexByte(user, '@')
+			if at < 0 {
 				continue
 			}
+			user, ip = user[:at], user[at+1:]
+		}
+		leak, err := reconcileScript.Run(ctx, b.rdb, []string{key, b.userKey(user)}, service, ip, b.keyPrefix+"sess:").Int()
+		if err != nil {
+			redisErrors.WithLabelValues("reconcile").Inc()
+			continue
+		}
+		if leak > 0 {
 			reconcileAdjustments.Inc()
 			slog.Info("warden: reconciled counter leak", "pod", podID, "key", id, "leak", leak)
 		}
@@ -860,8 +892,8 @@ func (b *redisBackend) Subscribe(ctx context.Context, channel string) (<-chan st
 func (b *redisBackend) liveTally(ctx context.Context) (perIP, perUser map[string]int) {
 	live, users := map[string]int{}, map[string]int{}
 	sit := b.rdb.Scan(ctx, 0, b.keyPrefix+"sess:*", scanCount).Iterator()
-	for sit.Next(ctx) {
-		h, err := b.rdb.HMGet(ctx, sit.Val(), "user", "ip", "service").Result()
+	for key := range sit.Vals(ctx) {
+		h, err := b.rdb.HMGet(ctx, key, "user", "ip", "service").Result()
 		if err != nil || len(h) != 3 {
 			continue
 		}
@@ -885,8 +917,7 @@ func (b *redisBackend) Dump() (*StateDump, error) {
 	seen := map[string]bool{}
 	counters := []CounterStat{}
 	cit := b.rdb.Scan(ctx, 0, b.keyPrefix+cntPrefix+"*", scanCount).Iterator()
-	for cit.Next(ctx) {
-		key := cit.Val()
+	for key := range cit.Vals(ctx) {
 		id := strings.TrimPrefix(key, b.keyPrefix+cntPrefix)
 		cur, err := b.rdb.Get(ctx, key).Int()
 		if err != nil {
@@ -907,8 +938,7 @@ func (b *redisBackend) Dump() (*StateDump, error) {
 
 	penalties := []PenaltyStat{}
 	pit := b.rdb.Scan(ctx, 0, b.keyPrefix+"penalty:*", scanCount).Iterator()
-	for pit.Next(ctx) {
-		key := pit.Val()
+	for key := range pit.Vals(ctx) {
 		ip := strings.TrimPrefix(key, b.keyPrefix+"penalty:")
 		cnt, err := b.rdb.Get(ctx, key).Int()
 		if err != nil {

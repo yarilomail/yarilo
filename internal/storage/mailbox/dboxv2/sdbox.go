@@ -17,8 +17,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	agekey "filippo.io/age"
+
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/agestream"
+	"github.com/yarilomail/yarilo/v2/internal/storage/folderstamp"
 	"github.com/yarilomail/yarilo/v2/internal/storage/idxrebuild"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/crlf"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/mboxenc"
@@ -119,6 +122,7 @@ func (b *Backend) OpenUser(u *mailbox.UserInfo) mailbox.UserMailbox {
 		escapeChar: u.StorageEscapeChar,
 		username:   u.Username,
 		lockUser:   u.LockUser(),
+		aclPlace:   aclPlaceOf(u, "sdbox"),
 		owner:      locks.Owner(u.Username, u.LockID()),
 		listUTF8:   b.listUTF8,
 	}
@@ -126,6 +130,17 @@ func (b *Backend) OpenUser(u *mailbox.UserInfo) mailbox.UserMailbox {
 
 // userMailbox is a per-session sdbox storage handle.
 type userMailbox struct {
+	// userKey is the user key this handle's session or request opened under
+	// user_key: password (UnlockUser); nil otherwise. Never shared with
+	// another handle (MAILCRYPT §14.4).
+	userKey atomic.Pointer[agekey.Identity]
+	// fileKeys are the file keys this session unwrapped through folder keys
+	// under user_key: password; they go with userKey (docs-internal#398).
+	fileKeys atomic.Pointer[mailcrypt.FileKeys]
+	// shares: who reads this store, when it is another user's (MAILCRYPT §14.7).
+	shares mailcrypt.SessionShares
+	// aclPlace is where this store's ACL files live, for a first key's readers.
+	aclPlace   mailcrypt.ACLPlace
 	b          *Backend
 	home       string
 	separator  string // IMAP hierarchy separator; converted to "/" on disk (fs nesting)
@@ -182,14 +197,9 @@ func (u *userMailbox) withMailboxLockSite(folder, site string, fn func() error) 
 	} else if held != locks.HoldNone {
 		return fn()
 	}
-	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), site), folderLockWait)
-	defer cancel()
-	lk, err := locks.Acquire(ctx, u.b.locker, key, u.owner, 30*time.Second)
-	if err != nil {
-		return fmt.Errorf("sdbox/lock %s: %w", folder, err)
-	}
-	defer func() { _ = u.b.locker.Unlock(ctx, lk.ID) }()
-	return fn()
+	// Renewed for as long as fn runs (#2835).
+	return locks.Hold(locks.WithSite(context.Background(), site), u.b.locker, key, u.owner,
+		folderLockTTL, folderLockWait, "sdbox/lock "+folder, func(context.Context) error { return fn() })
 }
 
 // ---- Init / Create / Delete / Rename --------------------------
@@ -200,7 +210,7 @@ func (u *userMailbox) Init() error {
 	if err := os.MkdirAll(u.controlPath(), 0o700); err != nil {
 		return fmt.Errorf("sdbox/init: control: %w", err)
 	}
-	if err := os.MkdirAll(u.folderPath("INBOX"), 0o700); err != nil {
+	if err := u.ensureFolder(u.folderPath("INBOX")); err != nil {
 		return fmt.Errorf("sdbox/init: INBOX: %w", err)
 	}
 	if err := u.ensureUIDValidity(); err != nil {
@@ -222,6 +232,10 @@ func (u *userMailbox) ensureUIDValidity() error {
 	}
 	legacy := filepath.Join(u.controlPath(), legacyUIDValidity)
 	if _, err := os.Stat(legacy); err == nil {
+		// The lock must still be ours before the write shows (#2835).
+		if err := locks.Check(); err != nil {
+			return err
+		}
 		if rerr := os.Rename(legacy, path); rerr != nil {
 			return fmt.Errorf("sdbox/uidvalidity: legacy rename: %w", rerr)
 		}
@@ -233,6 +247,11 @@ func (u *userMailbox) ensureUIDValidity() error {
 	body := fmt.Sprintf(uidvalidityFormat, uint32(time.Now().Unix()))
 	if err := os.WriteFile(tmp, []byte(body), 0o600); err != nil {
 		return fmt.Errorf("sdbox/uidvalidity: write tmp: %w", err)
+	}
+	// The lock must still be ours before the write shows (#2835).
+	if err := locks.Check(); err != nil {
+		_ = os.Remove(tmp)
+		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
@@ -258,8 +277,12 @@ func (u *userMailbox) UIDValidity() (uint32, error) {
 	return v, nil
 }
 
-func (u *userMailbox) Create(folder string) error {
+func (u *userMailbox) createOnDisk(folder string) error {
 	return u.withMailboxLock(folder, func() error {
+		// The lock must still be ours before the write shows (#2835).
+		if err := locks.Check(); err != nil {
+			return err
+		}
 		if err := os.MkdirAll(u.folderPath(folder), 0o700); err != nil {
 			return fmt.Errorf("sdbox/create: %w", err)
 		}
@@ -272,23 +295,38 @@ func (u *userMailbox) Create(folder string) error {
 // before names were validated above the drivers (#1069).
 func (u *userMailbox) foldersRoot() string { return u.folderDir("") }
 
-func (u *userMailbox) Delete(folder string) error {
+func (u *userMailbox) deleteOnDisk(folder string) error {
+	return u.withMailboxLock(folder, func() error { return u.deleteOnDiskHeld(folder) })
+}
+
+// deleteOnDiskHeld is deleteOnDisk for a caller holding the folder.
+func (u *userMailbox) deleteOnDiskHeld(folder string) error {
+	dir := u.folderDir(folder)
+	// Last check before the removal, on the resolved path rather than the
+	// name. Whatever was validated above, this must land on a folder and
+	// not on the directory that holds them all.
+	if err := mailbox.GuardDestructivePath(u.foldersRoot(), dir); err != nil {
+		return err
+	}
+	// The lock must still be ours before the write shows (#2835).
+	if err := locks.Check(); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("sdbox/delete: %w", err)
+	}
+	return nil
+}
+
+// DeleteSection runs fn under the folder's hold, the one its writers take
+// before the index, with remove deleting it on disk (#2838).
+func (u *userMailbox) DeleteSection(folder string, fn func(remove func() error) error) error {
 	return u.withMailboxLock(folder, func() error {
-		dir := u.folderDir(folder)
-		// Last check before the removal, on the resolved path rather than the
-		// name. Whatever was validated above, this must land on a folder and
-		// not on the directory that holds them all.
-		if err := mailbox.GuardDestructivePath(u.foldersRoot(), dir); err != nil {
-			return err
-		}
-		if err := os.RemoveAll(dir); err != nil {
-			return fmt.Errorf("sdbox/delete: %w", err)
-		}
-		return nil
+		return fn(func() error { return u.bumpFolders(u.deleteOnDiskHeld(folder)) })
 	})
 }
 
-func (u *userMailbox) Rename(oldName, newName string) error {
+func (u *userMailbox) renameOnDisk(oldName, newName string) error {
 	return u.withTwoMailboxLocks(oldName, newName, func() error {
 		from, to := u.folderDir(oldName), u.folderDir(newName)
 		if err := mailbox.GuardDestructivePaths(u.foldersRoot(), from, to); err != nil {
@@ -296,6 +334,10 @@ func (u *userMailbox) Rename(oldName, newName string) error {
 		}
 		if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
 			return fmt.Errorf("sdbox/rename: mkdir: %w", err)
+		}
+		// The lock must still be ours before the write shows (#2835).
+		if err := locks.Check(); err != nil {
+			return err
 		}
 		if err := os.Rename(from, to); err != nil {
 			return fmt.Errorf("sdbox/rename %s → %s: %w", oldName, newName, err)
@@ -314,36 +356,44 @@ func (u *userMailbox) withTwoMailboxLocks(folderA, folderB string, fn func() err
 	if a > b {
 		a, b = b, a
 	}
-	keyA := locks.MailboxKey(u.lockUser, a)
-	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), "sdbox-folder"), folderLockWait)
-	defer cancel()
-	heldA, herr := locks.Reentrant(u.b.locker, keyA, "sdbox-folder", false)
-	if herr != nil {
-		return herr
-	}
-	if heldA == locks.HoldNone {
-		lkA, err := locks.Acquire(ctx, u.b.locker, keyA, u.owner, 30*time.Second)
-		if err != nil {
-			return fmt.Errorf("sdbox/lock %s: %w", a, err)
+	ctx := locks.WithSite(context.Background(), "sdbox-folder")
+	// Both renewed for as long as fn runs, released in reverse (#2835).
+	var held []*locks.Held
+	release := func() error {
+		var lost error
+		for k := len(held) - 1; k >= 0; k-- {
+			if err := held[k].Release(); err != nil && lost == nil {
+				lost = err
+			}
 		}
-		defer func() { _ = u.b.locker.Unlock(ctx, lkA.ID) }()
+		held = nil
+		return lost
 	}
-	if a == b {
-		return fn()
+	defer release() //nolint:errcheck // an early return has written nothing
+	folders := []string{a}
+	if a != b {
+		folders = append(folders, b)
 	}
-	keyB := locks.MailboxKey(u.lockUser, b)
-	heldB, herr := locks.Reentrant(u.b.locker, keyB, "sdbox-folder", false)
-	if herr != nil {
-		return herr
-	}
-	if heldB == locks.HoldNone {
-		lkB, err := locks.Acquire(ctx, u.b.locker, keyB, u.owner, 30*time.Second)
-		if err != nil {
-			return fmt.Errorf("sdbox/lock %s: %w", b, err)
+	for _, f := range folders {
+		key := locks.MailboxKey(u.lockUser, f)
+		mode, herr := locks.Reentrant(u.b.locker, key, "sdbox-folder", false)
+		if herr != nil {
+			return herr
 		}
-		defer func() { _ = u.b.locker.Unlock(ctx, lkB.ID) }()
+		if mode != locks.HoldNone {
+			continue
+		}
+		h, err := locks.Take(ctx, u.b.locker, key, u.owner, folderLockTTL, folderLockWait)
+		if err != nil {
+			return fmt.Errorf("sdbox/lock %s: %w", f, err)
+		}
+		held = append(held, h)
 	}
-	return fn()
+	ferr := fn()
+	if lost := release(); lost != nil && ferr == nil {
+		return fmt.Errorf("sdbox/lock: lost during the write: %w", lost)
+	}
+	return ferr
 }
 
 // ---- Save (atomic publish) ----------------------------------
@@ -379,10 +429,11 @@ func (u *userMailbox) SaveReceived(folder string, r io.Reader, _ uint32, _ int64
 		mailboxmetrics.ObserveSavePart(driverName, "sem", time.Since(sem))
 		defer func() { <-u.b.writeSem }()
 	}
-	if err := os.MkdirAll(u.folderPath(folder), 0o700); err != nil {
+	if err := u.ensureFolder(u.folderPath(folder)); err != nil {
 		return "", 0, noGUID, fmt.Errorf("sdbox/save: mkdir: %w", mailboxmetrics.ClassifyWrite(driverName, folder, err))
 	}
 
+	sealedIn := mailcrypt.SealedOf(r) // before Guard wraps the reader
 	r, err := mailcrypt.Guard(r)
 	if err != nil {
 		return "", 0, noGUID, fmt.Errorf("sdbox/save: %w", err)
@@ -393,11 +444,24 @@ func (u *userMailbox) SaveReceived(folder string, r io.Reader, _ uint32, _ int64
 	}
 	physSize := uint32(len(body))
 	virtSize := physSize
+	view, err := u.crypt(u.CryptFolderDir(folder))
+	if err != nil {
+		return "", 0, noGUID, fmt.Errorf("sdbox/save: folder key: %w", err)
+	}
 	var stored bytes.Buffer
-	if err := u.b.crypt.Seal(&stored, bytes.NewReader(body)); err != nil {
+	// A body sealed for this folder already (a re-wrapped header, §14.5) is
+	// kept as it is when its plaintext is the CRLF form stored here; one with
+	// bare LFs is sealed again from the normalized body.
+	sealErr := error(nil)
+	if sb := sealedIn; sb != nil && sb.LFNoCR == 0 && sb.Size == int64(len(body)) {
+		sealErr = view.WriteSealed(&stored, sb)
+	} else {
+		sealErr = view.Seal(&stored, bytes.NewReader(body))
+	}
+	if err := sealErr; err != nil {
 		return "", 0, noGUID, fmt.Errorf("sdbox/save: %w", err)
 	}
-	sealed := u.b.crypt.Writes()
+	sealed := view.Writes()
 	body = stored.Bytes()
 
 	if guid == noGUID {
@@ -477,6 +541,10 @@ func (u *userMailbox) AssignUID(folder, tempName string, uid uint32) (string, er
 	}
 	final := fmt.Sprintf("%s%d", sdboxMailPrefix, uid)
 	dir := u.folderPath(folder)
+	// The lock must still be ours before the write shows (#2835).
+	if err := locks.Check(); err != nil {
+		return "", err
+	}
 	if err := os.Rename(filepath.Join(dir, tempName), filepath.Join(dir, final)); err != nil {
 		return "", fmt.Errorf("sdbox/assign: rename %s -> %s: %w", tempName, final, err)
 	}
@@ -486,6 +554,10 @@ func (u *userMailbox) AssignUID(folder, tempName string, uid uint32) (string, er
 // DiscardSaved unlinks a temp Save left, or the u.<uid> a failed cycle renamed
 // it to; that one only when its GUID is m's, as the uid may be handed out again.
 func (u *userMailbox) DiscardSaved(folder, saved string, m *mailbox.MessageMeta) error {
+	// The lock must still be ours before the write shows (#2835).
+	if err := locks.Check(); err != nil {
+		return err
+	}
 	err := os.Remove(filepath.Join(u.folderPath(folder), saved))
 	if !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -505,6 +577,10 @@ func (u *userMailbox) RestoreMoved(srcFolder, orig, dstFolder, moved string, m *
 			if named, ok := u.namedByCycle(dstFolder, m); ok {
 				from = named
 			}
+		}
+		// The lock must still be ours before the write shows (#2835).
+		if err := locks.Check(); err != nil {
+			return err
 		}
 		if err := os.Rename(from, filepath.Join(u.folderPath(srcFolder), orig)); err != nil {
 			return fmt.Errorf("sdbox/restore: %w", err)
@@ -534,7 +610,7 @@ var (
 // A zero guid is resolved from the source file's metadata.
 func (u *userMailbox) Move(srcFolder, dstFolder, filename string, guid [16]byte) (string, [16]byte, error) {
 	var noGUID [16]byte
-	if err := os.MkdirAll(u.folderPath(dstFolder), 0o700); err != nil {
+	if err := u.ensureFolder(u.folderPath(dstFolder)); err != nil {
 		return "", noGUID, fmt.Errorf("sdbox/move: mkdir dst: %w", err)
 	}
 	newName := filename
@@ -551,6 +627,10 @@ func (u *userMailbox) Move(srcFolder, dstFolder, filename string, guid [16]byte)
 			// exists, since only that gives the file its name (#1704).
 			newName = u.makeTempName()
 			dstPath = filepath.Join(u.folderPath(dstFolder), newName)
+		}
+		// The lock must still be ours before the write shows (#2835).
+		if err := locks.Check(); err != nil {
+			return err
 		}
 		if err := os.Rename(srcPath, dstPath); err != nil {
 			return fmt.Errorf("sdbox/move: rename %s → %s: %w", srcPath, dstPath, err)
@@ -573,13 +653,18 @@ func (u *userMailbox) Fetch(folder, filename string, _ bool) (io.ReadCloser, err
 }
 
 func (u *userMailbox) fetchPath(path string) (io.ReadCloser, error) {
+	// path is <folder dir>/dbox-Mails/<file>: the view of that folder.
+	view, err := u.crypt(filepath.Dir(filepath.Dir(path)))
+	if err != nil {
+		return nil, fmt.Errorf("sdbox/fetch %s: folder key: %w", path, err)
+	}
 	f, sec, err := openBody(path)
 	if err != nil {
 		return nil, err
 	}
 	// Our own sealed body is CRLF already and is read in place, by chunk.
 	if bodyKind(sec) == mailcrypt.Age {
-		o, err := u.b.crypt.Open(sec, f)
+		o, err := view.Open(sec, f)
 		if err != nil {
 			return nil, fmt.Errorf("sdbox/fetch %s: %w", path, err)
 		}
@@ -591,7 +676,7 @@ func (u *userMailbox) fetchPath(path string) (io.ReadCloser, error) {
 		return nil, corruptRead("read body", path, err)
 	}
 	_ = f.Close()
-	o, err := u.b.crypt.Open(bytes.NewReader(bodyBytes), nil)
+	o, err := view.Open(bytes.NewReader(bodyBytes), nil)
 	if err != nil {
 		return nil, fmt.Errorf("sdbox/fetch %s: %w", path, err)
 	}
@@ -751,6 +836,10 @@ func (u *userMailbox) RemoveHeld(folder, filename string) error {
 
 func (u *userMailbox) removeLocked(folder, filename string) error {
 	path := filepath.Join(u.folderPath(folder), filename)
+	// The lock must still be ours before the write shows (#2835).
+	if err := locks.Check(); err != nil {
+		return err
+	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("sdbox/remove: %w", err)
 	}
@@ -767,13 +856,17 @@ func (u *userMailbox) Copy(srcFolder, srcFilename, dstFolder string, dstUID uint
 	if dstUID == 0 {
 		return "", fmt.Errorf("sdbox/copy: dstUID 0 invalid")
 	}
-	if err := os.MkdirAll(u.folderPath(dstFolder), 0o700); err != nil {
+	if err := u.ensureFolder(u.folderPath(dstFolder)); err != nil {
 		return "", fmt.Errorf("sdbox/copy: mkdir dst: %w", err)
 	}
 	finalName := fmt.Sprintf("%s%d", sdboxMailPrefix, dstUID)
 	srcPath := filepath.Join(u.folderPath(srcFolder), srcFilename)
 	dstPath := filepath.Join(u.folderPath(dstFolder), finalName)
 	err := u.withTwoMailboxLocks(srcFolder, dstFolder, func() error {
+		// The lock must still be ours before the write shows (#2835).
+		if err := locks.Check(); err != nil {
+			return err
+		}
 		if err := os.Link(srcPath, dstPath); err != nil {
 			return fmt.Errorf("sdbox/copy: link %s → %s: %w", srcPath, dstPath, err)
 		}
@@ -836,7 +929,7 @@ func (u *userMailbox) FolderExists(folder string) (bool, error) {
 // included. A directory is selectable when it owns a dbox-Mails subdirectory;
 // one holding only child folders is a \NoSelect container. The dbox-Mails leaf
 // is a message store, so the walk neither descends into nor emits it.
-func (u *userMailbox) ListFolders() ([]mailbox.FolderEntry, error) {
+func (u *userMailbox) walkFolders() ([]mailbox.FolderEntry, error) {
 	root := u.mailboxesRoot()
 	decode := func(name string) (string, bool) {
 		logical := name
@@ -1081,6 +1174,9 @@ func (u *userMailbox) DriverName() string { return driverName }
 // folderLockWait bounds the wait for a folder's lock. Test seam.
 var folderLockWait = 35 * time.Second
 
+// folderLockTTL is a folder lock's lease, renewed for as long as it is held.
+var folderLockTTL = 30 * time.Second
+
 // syncFile is the durability call. A test seam: a row counts it, because
 // nothing else in the package observes whether it happened (#1847).
 var syncFile = (*os.File).Sync
@@ -1088,3 +1184,179 @@ var syncFile = (*os.File).Sync
 // FsyncMode is what a delivery makes durable here, so the wiring of the
 // configured mode has a reader (#1969).
 func (b *Backend) FsyncMode() mailbox.FsyncMode { return b.fsync }
+
+// ListFolders walks the store's folders.
+func (u *userMailbox) ListFolders() ([]mailbox.FolderEntry, error) { return u.walkFolders() }
+
+// KeptFolders is ListFolders for the delivery's quota check, kept while the
+// account's stamp holds where the process keeps lists (#2773).
+func (u *userMailbox) KeptFolders() ([]mailbox.FolderEntry, error) {
+	return folderstamp.List(u.home, u.walkFolders)
+}
+
+// Create, Delete and Rename change the folder list: each marks it changed for
+// every kept copy once it has succeeded, whoever called it (#2773).
+func (u *userMailbox) Create(folder string) error { return u.bumpFolders(u.createOnDisk(folder)) }
+
+func (u *userMailbox) Delete(folder string) error { return u.bumpFolders(u.deleteOnDisk(folder)) }
+
+func (u *userMailbox) Rename(oldName, newName string) error {
+	return u.bumpFolders(u.renameOnDisk(oldName, newName))
+}
+
+func (u *userMailbox) bumpFolders(err error) error {
+	if err == nil {
+		if berr := folderstamp.Bump(u.home); berr != nil {
+			slog.Warn("sdbox: folder list stamp not written; kept lists may miss the change", "dir", u.home, "err", berr)
+		}
+	}
+	return err
+}
+
+// ensureFolder makes a folder's directory where a write finds it missing. A
+// folder made so changes the list as a Create does, so it is stamped too; one
+// already there costs the stat MkdirAll would make anyway.
+func (u *userMailbox) ensureFolder(path string) error {
+	if _, err := os.Stat(path); err == nil {
+		return nil
+	}
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		return err
+	}
+	_ = u.bumpFolders(nil)
+	return nil
+}
+
+// StoreRoot is where the account's store keeps its own files: the folder list
+// stamp (#2773) and the count summary (#2812).
+func (u *userMailbox) StoreRoot() string { return u.home }
+
+// CryptFolderDir is where a folder's keys live under keys: folder: the
+// folder's directory, mailboxes/<name>, beside its dbox-Mails (MAILCRYPT §14.2).
+func (u *userMailbox) CryptFolderDir(folder string) string { return u.folderDir(folder) }
+
+// CryptRef names where folder's keys live, for a key command of the backend
+// API (MAILCRYPT §14.8).
+func (u *userMailbox) CryptRef(folder string) mailcrypt.FolderRef { return u.cryptRef(folder) }
+
+// cryptRef names where folder's keys live, for the crypt layer.
+func (u *userMailbox) cryptRef(folder string) mailcrypt.FolderRef {
+	ref := mailcrypt.FolderRef{User: u.username, Root: u.StoreRoot(), Dir: u.CryptFolderDir(folder)}
+	if k := u.userKey.Load(); k != nil {
+		ref.Key = *k
+		ref.FileKeys = u.fileKeys.Load()
+	}
+	if mailbox.IsSharedByAll(u.lockUser) {
+		// A public namespace's keys belong to the store, not to whoever
+		// opened it (MAILCRYPT §14.7).
+		ref.User, ref.Public = u.lockUser, true
+	}
+	ref.Folder, ref.ACL = folder, u.aclPlace
+	u.shares.Apply(&ref)
+	return ref
+}
+
+// SetCryptAccessor marks this handle as another user's store, opened by a:
+// its folders' keys then open only through a's copies (MAILCRYPT §14.7).
+func (u *userMailbox) SetCryptAccessor(a *mailcrypt.Accessor) { u.shares.SetAccessor(a) }
+
+// SetCryptOwnKey gives this handle on the session user's own store the key
+// the session holds elsewhere, under user_key: password.
+func (u *userMailbox) SetCryptOwnKey(f func() agekey.Identity) { u.shares.SetOwnKey(f) }
+
+// CryptUserKey is the user key this handle holds, under user_key:
+// password; nil otherwise.
+func (u *userMailbox) CryptUserKey() agekey.Identity {
+	if k := u.userKey.Load(); k != nil {
+		return *k
+	}
+	return nil
+}
+
+// SharesDecideAccess reports whether key copies decide who reads another
+// user's folder: folder keys under user_key: password (MAILCRYPT §14.7).
+func (u *userMailbox) SharesDecideAccess() bool { return u.b.crypt.Sharing() }
+
+// SyncKeyShares makes folder's key copies match grantees; the caller holds
+// the owner's thread lock (MAILCRYPT §14.7).
+func (u *userMailbox) SyncKeyShares(folder string, grantees []mailcrypt.Grantee, require map[string]bool) error {
+	return u.b.crypt.SyncShares(u.cryptRef(folder), grantees, require)
+}
+
+// NeedsFolderKey reports, without a lock, that folder has no key yet under
+// keys: folder (MAILCRYPT §14.3).
+func (u *userMailbox) NeedsFolderKey(folder string) bool {
+	return u.b.crypt.NeedsFolderKey(u.cryptRef(folder))
+}
+
+// EnsureFolderKey makes folder's key; the caller holds the owner's thread lock.
+func (u *userMailbox) EnsureFolderKey(folder string) error {
+	return u.b.crypt.EnsureFolderKey(u.cryptRef(folder))
+}
+
+// EnsureUserKey makes the user's key; the caller holds the owner's thread lock.
+func (u *userMailbox) EnsureUserKey() error {
+	return u.b.crypt.EnsureUserKey(u.cryptRef("INBOX"))
+}
+
+// PasswordMode reports whether user keys open only with the login password:
+// no index is built then, and a search reads the mail (MAILCRYPT §14.4).
+func (u *userMailbox) PasswordMode() bool { return u.b.crypt.PasswordMode() }
+
+// GenerateUserKey makes a new user key, re-wrapping rw's key files to it
+// (nil: none; the caller then holds the owner's thread lock).
+func (u *userMailbox) GenerateUserKey(password []byte, rw *mailbox.KeyRewrap) (int, int, error) {
+	return u.b.crypt.GenerateUserKey(u.cryptRef("INBOX"), password, rw)
+}
+
+// RewrapFolders re-wraps rw's key files to the active user key.
+func (u *userMailbox) RewrapFolders(password []byte, rw *mailbox.KeyRewrap) (int, int, error) {
+	return u.b.crypt.RewrapFolders(u.cryptRef("INBOX"), password, rw)
+}
+
+// ChangeUserPassword re-wraps the user's key from the old login password to
+// the new one (user_key: password); the caller holds the owner's thread lock.
+func (u *userMailbox) ChangeUserPassword(old, new []byte) error {
+	return u.b.crypt.ChangeUserPassword(u.cryptRef("INBOX"), old, new)
+}
+
+// UnlockUser opens the user's key with the login password and keeps it on
+// this handle, which is one session's or one request's, until release
+// (user_key: password; MAILCRYPT §14.4). With create a user with no key gets
+// one, and the caller holds the owner's thread lock.
+func (u *userMailbox) UnlockUser(password []byte, create bool) (release func(), err error) {
+	id, err := u.b.crypt.UnlockUser(u.cryptRef("INBOX"), password, create)
+	if err != nil || id == nil {
+		return func() {}, err
+	}
+	u.fileKeys.Store(u.b.crypt.SessionFileKeys(u.cryptRef("INBOX"), password))
+	u.userKey.Store(&id)
+	return func() { u.userKey.Store(nil); u.fileKeys.Store(nil) }, nil
+}
+
+// crypt is the crypt layer's view of the folder whose keys are in dir.
+func (u *userMailbox) crypt(dir string) (*mailcrypt.Layer, error) {
+	// The session's key and reader, as every other ref of this handle: under
+	// user_key: password a view without the key could not open the mail.
+	ref := u.cryptRef("")
+	ref.Dir = dir
+	return u.b.crypt.For(ref)
+}
+
+// CryptKeyLocked reports whether no key of folder opens on this handle
+// (mailcrypt.Layer.KeyLocked), for a reader that decides before it opens.
+func (u *userMailbox) CryptKeyLocked(folder string) (bool, error) {
+	v, err := u.crypt(u.CryptFolderDir(folder))
+	if err != nil {
+		return false, err
+	}
+	return v.KeyLocked(), nil
+}
+
+// aclPlaceOf is where ui's store keeps its ACL files.
+func aclPlaceOf(ui *mailbox.UserInfo, driver string) mailcrypt.ACLPlace {
+	if ui.Driver != "" {
+		driver = ui.Driver
+	}
+	return mailcrypt.ACLPlace{Home: ui.Home, MailPath: ui.MailPath, Driver: driver, Separator: ui.Separator, EscapeChar: ui.StorageEscapeChar}
+}

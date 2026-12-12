@@ -21,8 +21,9 @@ import (
 
 // replyRelay is the submission host the vacation reply goes to.
 type replyRelay struct {
-	mu   sync.Mutex
-	sent []string // envelope recipients
+	mu     sync.Mutex
+	sent   []string // envelope recipients
+	refuse bool     // every recipient is refused
 }
 
 func (r *replyRelay) NewSession(*goSmtp.Conn) (goSmtp.Session, error) {
@@ -41,6 +42,9 @@ func (s *replySession) Mail(string, *goSmtp.MailOptions) error { return nil }
 func (s *replySession) Rcpt(to string, _ *goSmtp.RcptOptions) error {
 	s.r.mu.Lock()
 	defer s.r.mu.Unlock()
+	if s.r.refuse {
+		return &goSmtp.SMTPError{Code: 550, EnhancedCode: goSmtp.EnhancedCode{5, 1, 1}, Message: "refused"}
+	}
 	s.r.sent = append(s.r.sent, to)
 	return nil
 }

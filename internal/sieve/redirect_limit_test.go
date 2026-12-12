@@ -44,7 +44,7 @@ func TestRedirectLimit(t *testing.T) {
 			if err := store.SetActive(ctx, "u1", home, "test"); err != nil {
 				t.Fatal(err)
 			}
-			result, err := e.Filter(ctx, baseOpts("u1", home))
+			result, err := e.filterSend(ctx, baseOpts("u1", home))
 			if c.wantErr {
 				if err == nil || !strings.Contains(err.Error(), "exceeds policy limit") {
 					t.Fatalf("err %v, want the policy limit", err)
@@ -82,7 +82,7 @@ func TestRedirectLimitSpansScripts(t *testing.T) {
 	if err := store.SetActive(ctx, "u1", home, "test"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.Filter(ctx, baseOpts("u1", home)); err == nil || !strings.Contains(err.Error(), "exceeds policy limit") {
+	if _, err := e.filterSend(ctx, baseOpts("u1", home)); err == nil || !strings.Contains(err.Error(), "exceeds policy limit") {
 		t.Fatalf("err %v, want the policy limit", err)
 	}
 }
@@ -122,7 +122,7 @@ func TestFilterSkipsRedirectScriptAtZero(t *testing.T) {
 	if err := store.SetActive(ctx, "u1", home, "test"); err != nil {
 		t.Fatal(err)
 	}
-	result, err := e.Filter(ctx, baseOpts("u1", home))
+	result, err := e.filterSend(ctx, baseOpts("u1", home))
 	if err != nil {
 		t.Fatalf("filter: %v", err)
 	}

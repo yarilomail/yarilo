@@ -88,7 +88,7 @@ func (u *userMailbox) rewriteFile(m *mdboxmap.Map, fileID uint32, rw mailbox.Sto
 		}
 		return out, err
 	}
-	if need, err := u.fileNeedsRewrite(m, fileID, srcPath, rw.Needs); err != nil || !need {
+	if need, err := u.fileNeedsRewrite(m, fileID, srcPath, rw); err != nil || !need {
 		return out, err
 	}
 
@@ -212,7 +212,7 @@ func (u *userMailbox) tierPath(fileID uint32) (string, bool, error) {
 // errStopRecords ends a walk over the map that has its answer.
 var errStopRecords = errors.New("mdbox: records walk stopped")
 
-func (u *userMailbox) fileNeedsRewrite(m *mdboxmap.Map, fileID uint32, path string, needs func(mailbox.RawBody) (bool, error)) (bool, error) {
+func (u *userMailbox) fileNeedsRewrite(m *mdboxmap.Map, fileID uint32, path string, rw mailbox.StoreRewrite) (bool, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -226,10 +226,17 @@ func (u *userMailbox) fileNeedsRewrite(m *mdboxmap.Map, fileID uint32, path stri
 		if e.FileID != fileID {
 			return nil
 		}
-		body, _, rerr := readRecordRaw(f, e.Offset)
+		body, tr, rerr := readRecordRaw(f, e.Offset)
 		if rerr != nil {
 			need = true // the copy reports it, against its record
 			return errStopRecords
+		}
+		needs := rw.Needs
+		if rw.Pick != nil {
+			var ok bool
+			if needs, _, ok = rw.Pick(e.UID, tr.origMailbox, int(e.RefCount)); !ok {
+				return nil
+			}
 		}
 		if n, nerr := needs(rawSection{SectionReader: io.NewSectionReader(bytes.NewReader(body), 0, int64(len(body)))}); nerr != nil || n {
 			need = true
@@ -267,21 +274,26 @@ func (u *userMailbox) copyRewritten(srcPath, dstPath string, dstID uint32, snap 
 			return nil, nil
 		}
 		raw := rawSection{SectionReader: io.NewSectionReader(bytes.NewReader(body), 0, int64(len(body)))}
-		need, err := rw.Needs(raw)
-		if err != nil {
-			out.Err, out.Record = err, e.UID
-			return nil, nil
+		needs, bw, need := rw.Needs, rw.Body, true
+		if rw.Pick != nil {
+			needs, bw, need = rw.Pick(e.UID, tr.origMailbox, int(e.RefCount))
+		}
+		if need {
+			if need, err = needs(raw); err != nil {
+				out.Err, out.Record = err, e.UID
+				return nil, nil
+			}
 		}
 		newBody := body
 		if need {
 			var nb bytes.Buffer
-			if _, _, err := rw.Body.Fill(raw, &nb); err != nil {
+			if _, _, err := bw.Fill(raw, &nb); err != nil {
 				out.Err, out.Record = err, e.UID
 				return nil, nil
 			}
 			newBody = nb.Bytes()
 			written := rawSection{SectionReader: io.NewSectionReader(bytes.NewReader(newBody), 0, int64(len(newBody)))}
-			if err := rw.Body.Verify(written); err != nil {
+			if err := bw.Verify(written); err != nil {
 				out.Err, out.Record = err, e.UID
 				return nil, nil
 			}

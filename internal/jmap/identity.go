@@ -179,6 +179,11 @@ func (s *Server) withIdentities(ctx context.Context, h *userHandle, fn func(*sto
 		if err := os.WriteFile(path+".tmp", b, 0o600); err != nil {
 			return fmt.Errorf("jmap: write identities: %w", err)
 		}
+		// The lock must still be ours before the write shows (#2835).
+		if err := locks.Check(); err != nil {
+			os.Remove(path + ".tmp") //nolint:errcheck
+			return err
+		}
 		if err := os.Rename(path+".tmp", path); err != nil {
 			return fmt.Errorf("jmap: replace identities: %w", err)
 		}

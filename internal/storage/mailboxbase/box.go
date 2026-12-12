@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
@@ -102,6 +103,31 @@ func (b *Box) FillSizeless(f *mailbox.Folder) (int, error) {
 	return FillSizelessRecords(b.index, b.store, f)
 }
 
+// FillSizelessUIDs is FillSizeless for records a CountFolder already named.
+func (b *Box) FillSizelessUIDs(f *mailbox.Folder, uids []uint32) (int, error) {
+	return FillSizelessUIDs(b.index, b.store, f, uids)
+}
+
+// CountFolder is what a quota count reads of one folder: one read where the
+// index can answer it so, else the open and the size as before, without the
+// sizeless list, which a count does not need (#2722). A session box settles on
+// open, so it keeps that path.
+func (b *Box) CountFolder(name string) (mailbox.FolderCount, error) {
+	if c, ok := b.index.(mailbox.FolderCounter); ok && b.mode != openSession {
+		b.makeConfigured(name)
+		return c.CountFolder(name)
+	}
+	f, err := b.Folder(name, 0)
+	if err != nil {
+		return mailbox.FolderCount{}, err
+	}
+	vsize, msgs, err := b.index.FolderVSize(f.ID)
+	if err != nil {
+		return mailbox.FolderCount{}, err
+	}
+	return mailbox.FolderCount{Folder: f, VSize: vsize, Messages: msgs}, nil
+}
+
 // Readable reports whether a record resolves to a body at all: one that does
 // not is reported, never handed to a client as an empty message.
 func (b *Box) Readable(m *mailbox.MessageMeta) bool { return Readable(b.store, m) }
@@ -116,6 +142,11 @@ func (b *Box) MessagePath(folder string, m *mailbox.MessageMeta) (string, error)
 func (b *Box) OpenMessage(folder string, m *mailbox.MessageMeta) (io.ReadCloser, error) {
 	rc, err := OpenMessage(b.store, folder, m)
 	if err != nil {
+		if moved := b.movedRecord(folder, m, err); moved != nil {
+			if rc, err = OpenMessage(b.store, folder, moved); err == nil {
+				return rc, nil
+			}
+		}
 		return nil, b.expungedMeanwhile(folder, m, err)
 	}
 	return rc, nil
@@ -130,9 +161,43 @@ func (b *Box) RawMessage(folder string, m *mailbox.MessageMeta) (mailbox.RawBody
 	}
 	raw, err := rr.RawRecord(folder, m)
 	if err != nil {
+		if moved := b.movedRecord(folder, m, err); moved != nil {
+			if raw, err = rr.RawRecord(folder, moved); err == nil {
+				return raw, nil
+			}
+		}
 		return nil, b.expungedMeanwhile(folder, m, err)
 	}
 	return raw, nil
+}
+
+// movedRecord is m as the folder's index names it now, when a read that found
+// no record (gone, expunged or corrupt) or could not open it may have come
+// from a storage key the record has since left: an mdbox record split per folder by the re-encryption job
+// (MAILCRYPT §14.9) moves the folder's entry to a new map_uid, and a session
+// listed before that still holds the old one. The index row is read once;
+// nil when it names the same key, or none.
+func (b *Box) movedRecord(folder string, m *mailbox.MessageMeta, err error) *mailbox.MessageMeta {
+	if m.MapUID == 0 || !(errors.Is(err, mailbox.ErrExpunged) || errors.Is(err, fs.ErrNotExist) ||
+		errors.Is(err, mailbox.ErrCorruptStorage) || errors.Is(err, mailcrypt.ErrNoKey)) {
+		return nil
+	}
+	f, ferr := b.index.OpenFolder(folder, 0)
+	if ferr != nil {
+		return nil
+	}
+	recs, gerr := b.index.GetMessages(f.ID, mailbox.SeqSet{{From: m.UID, To: m.UID}})
+	if gerr != nil {
+		return nil
+	}
+	for _, r := range recs {
+		if r.UID == m.UID && r.GUID == m.GUID && r.MapUID != m.MapUID {
+			moved := *m
+			moved.MapUID, moved.SaveDate = r.MapUID, r.SaveDate
+			return &moved
+		}
+	}
+	return nil
 }
 
 // expungedMeanwhile decides a read that found no body. The store and the index

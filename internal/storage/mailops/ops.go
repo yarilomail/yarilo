@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/dict"
+
 	"github.com/yarilomail/yarilo/v2/internal/quotawarn"
 	"github.com/yarilomail/yarilo/v2/internal/storage/search"
 	"github.com/yarilomail/yarilo/v2/internal/userstate/threads"
@@ -32,6 +34,9 @@ type Config struct {
 	Threads *threads.Recorder
 	// ThreadTimer, when set, observes each thread record, lock included.
 	ThreadTimer func(time.Duration)
+	// MetadataDict holds the folders' METADATA attributes, which a folder
+	// delete removes; nil leaves them to nothing.
+	MetadataDict dict.Dict
 }
 
 // QuotaConfig is the site-wide quota wiring.
@@ -51,6 +56,12 @@ type Ops struct {
 	box   mailbox.Box
 	user  *mailbox.UserInfo
 	Quota *Quota
+	// own and foreign are the count summary rows due at the command's end:
+	// the user's own, and other owners' by their box (#2812).
+	own     *countMarks
+	foreign map[mailbox.Box]*countMarks
+	// threadLockMissed is set by a thread record that waited out a busy lock.
+	threadLockMissed bool
 }
 
 // New opens a session for an interactive protocol; delivery uses NewDelivery.
@@ -72,6 +83,14 @@ func (o *Ops) Committed(f *mailbox.Folder, ev locks.EventType, uid, vsize uint32
 
 // CommittedIn is Committed for a change in box, whose store names the event.
 func (o *Ops) CommittedIn(box mailbox.Box, f *mailbox.Folder, ev locks.EventType, uid, vsize uint32, guid [16]byte) {
+	o.committedQuiet(box, f, ev, vsize, uid, guid)
+	o.EmitMessageIn(box, f.Name, ev, uid)
+}
+
+// committedQuiet is CommittedIn without the event, for a caller that sends it
+// with its next request to the lock service (#2787).
+func (o *Ops) committedQuiet(box mailbox.Box, f *mailbox.Folder, ev locks.EventType, vsize, uid uint32, guid [16]byte) {
+	o.markCounted(box, f.Name, ev)
 	if ev == locks.EventDelivered || ev == locks.EventExpunged {
 		o.ftsNotify(f, ev == locks.EventExpunged, uid, guid)
 		d, n := int64(vsize), int64(1)
@@ -80,7 +99,6 @@ func (o *Ops) CommittedIn(box mailbox.Box, f *mailbox.Folder, ev locks.EventType
 		}
 		o.Quota.committed(vsize > 0, d, n)
 	}
-	o.EmitMessageIn(box, f.Name, ev, uid)
 }
 
 // EmitMessage publishes a change to one folder for IDLE sessions on any pod;
@@ -95,11 +113,30 @@ func (o *Ops) EmitMessageIn(box mailbox.Box, folder string, ev locks.EventType, 
 	if o.cfg.Locker == nil || o.user == nil || o.user.Username == "" {
 		return
 	}
+	o.emit(o.messageEvent(box, folder, ev, uid))
+}
+
+// messageEvent is the event EmitMessageIn sends; nil when there is no one to
+// send it to.
+func (o *Ops) messageEvent(box mailbox.Box, folder string, ev locks.EventType, uid uint32) *locks.Event {
+	if o.cfg.Locker == nil || o.user == nil || o.user.Username == "" {
+		return nil
+	}
+	return &locks.Event{
+		Resource: locks.MailboxKey(mailbox.LockUserOf(box, o.user.Username), folder),
+		Type:     ev, Payload: strconv.FormatUint(uint64(uid), 10),
+	}
+}
+
+// emit sends e on its own, best effort; nil sends nothing.
+func (o *Ops) emit(e *locks.Event) {
+	if e == nil {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	payload := strconv.FormatUint(uint64(uid), 10)
-	if err := o.cfg.Locker.Emit(ctx, locks.MailboxKey(mailbox.LockUserOf(box, o.user.Username), folder), ev, payload); err != nil {
-		slog.Debug(o.cfg.Protocol+": emit event failed", "folder", folder, "type", string(ev), "err", err)
+	if err := o.cfg.Locker.Emit(ctx, e.Resource, e.Type, e.Payload); err != nil {
+		slog.Debug(o.cfg.Protocol+": emit event failed", "resource", e.Resource, "type", string(e.Type), "err", err)
 	}
 }
 

@@ -223,6 +223,11 @@ func (s *Store) writeAtomic(overrides map[string]imaplib.MailboxAttr) error {
 		os.Remove(tmp) //nolint:errcheck
 		return fmt.Errorf("userstate/specialuse: close: %w", err)
 	}
+	// The lock must still be ours before the write shows (#2835).
+	if err := locks.Check(); err != nil {
+		os.Remove(tmp) //nolint:errcheck
+		return err
+	}
 	if err := os.Rename(tmp, s.path); err != nil {
 		os.Remove(tmp) //nolint:errcheck
 		return fmt.Errorf("userstate/specialuse: rename: %w", err)
@@ -239,14 +244,9 @@ func (s *Store) withLock(fn func() error) error {
 		return fn()
 	}
 	key := locks.SubscriptionsKey(s.lockUser())
-	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), "specialuse-write"), 35*time.Second)
-	defer cancel()
-	lk, err := locks.Acquire(ctx, s.locker, key, s.owner, 30*time.Second)
-	if err != nil {
-		return fmt.Errorf("userstate/specialuse: lock: %w", err)
-	}
-	defer func() { _ = s.locker.Unlock(ctx, lk.ID) }()
-	return fn()
+	// Renewed for as long as fn runs (#2835).
+	return locks.Hold(locks.WithSite(context.Background(), "specialuse-write"), s.locker, key, s.owner,
+		30*time.Second, 35*time.Second, "userstate/specialuse: lock", func(context.Context) error { return fn() })
 }
 
 // SetLockName keys this store's write locks by name instead of the user: a

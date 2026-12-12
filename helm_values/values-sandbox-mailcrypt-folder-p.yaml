@@ -1,0 +1,16 @@
+## The password run's P arm: each folder sealed to its own key, the user keys
+## wrapped by each user's login password, made at the first login. It differs
+## from the B arm in user_key alone; the server key stays mounted, which opens
+## the public namespace's folders under password. The Secrets are made for the
+## run by hack/stand/mailcrypt-keys.sh and deleted after it.
+mailCrypt:
+  secretName: yarilo-mail-crypt-window
+  userKeySecretName: yarilo-mail-crypt-window-server
+storage:
+  mail_crypt:
+    write: age
+    public_key: ""
+    keys: folder
+    user_key: password
+    reference_keys:
+      - /etc/yarilo/mail-crypt/reference.pem

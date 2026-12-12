@@ -224,12 +224,14 @@ func TestEmDashesScansTrackedFiles(t *testing.T) {
 		"bad.go":       "package x\n// one " + emDash + " two\n",
 		"good.go":      "package x\n// one - two\n",
 		"data/w.txt":   "a " + emDash + " b\n",
+		"nul.bin":      "a " + emDash + " b\x00\n",
+		"latin.bin":    "a " + emDash + " b\xff\n",
 		"untracked.go": "// " + emDash + "\n",
 	})
 	if err := os.Symlink("bad.go", filepath.Join(root, "link.go")); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{{"init", "-q"}, {"add", "bad.go", "good.go", "data/w.txt", "link.go"}} {
+	for _, args := range [][]string{{"init", "-q"}, {"add", "bad.go", "good.go", "data/w.txt", "link.go", "nul.bin", "latin.bin"}} {
 		if out, err := exec.CommandContext(t.Context(), "git", append([]string{"-C", root}, args...)...).CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v %s", args, err, out)
 		}

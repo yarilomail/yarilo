@@ -17,6 +17,7 @@ LABEL="${1:?label}"
 OUT="${2:?output directory}"
 NS="${YARILO_NS:-yarilo-sb}"
 KCFG="${KUBECONFIG:-$HOME/.kube/config}"
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/session.sh"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TYPES="${YARILO_STORE_TYPES:-mdbox maildir sdbox}"
 CLIENTS="${YARILO_STORE_CLIENTS:-5}"
@@ -45,8 +46,10 @@ account() {
   esac
 }
 
+# The client's side stays open until the last command is answered
+# (docs-internal#390).
 imap() {
-  kube exec yarilo-backend-0 -c yarilo-imap -- sh -c "printf '$1' | nc -w 30 yarilo-imap-login 143" | tr -d '\r'
+  YARILO_NS="$NS" stand_session yarilo-backend-0 yarilo-imap yarilo-imap-login 143 300 "$1" | tr -d '\r'
 }
 
 # Both folders start with the same MSGS messages, copied from INBOX.
@@ -55,7 +58,7 @@ prepare() {
   out=$(imap "a LOGIN $user $PASS\r\nb DELETE PushA\r\nc DELETE PushB\r\nd CREATE PushA\r\ne CREATE PushB\r\nf SELECT INBOX\r\ng COPY 1:$MSGS PushA\r\nh COPY 1:$MSGS PushB\r\ni STATUS PushA (MESSAGES)\r\nj STATUS PushB (MESSAGES)\r\nk LOGOUT\r\n")
   printf '%s\n' "$out" > "$OUT/store-$LABEL-$2-prepare.log"
   for box in PushA PushB; do
-    if ! printf '%s\n' "$out" | grep -Eq "STATUS \"?$box\"? \(MESSAGES $MSGS\)"; then
+    if ! grep -Eq "STATUS \"?$box\"? \(MESSAGES $MSGS\)" <<< "$out"; then
       echo "store-parallel: $box of $user does not hold $MSGS messages; see store-$LABEL-$2-prepare.log" >&2
       return 1
     fi

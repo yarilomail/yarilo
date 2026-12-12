@@ -117,14 +117,26 @@ func (s *Server) applyMailboxes(h *userHandle, ref messageRef, plan *mailboxPlan
 		// A move does not grow the account: the reference nets the source out.
 		netGrowth := len(adds) > len(leaves)
 		for _, t := range adds {
-			_, err := h.ops.Save(h.mbox, t.name, t.folder, mailops.SaveRequest{
+			// Under folder keys the copy re-wraps the stored body's header for
+			// the folder it joins (MAILCRYPT §14.5).
+			sealed, err := h.ops.SealedCopy(h.mbox, src.folder, src.meta, raw, h.mbox, t.name)
+			if err != nil {
+				return &jmapcore.SetError{Type: jmapcore.SetErrForbidden, Description: err.Error()}
+			}
+			_, err = h.ops.Save(h.mbox, t.name, t.folder, mailops.SaveRequest{
 				Body: strings.NewReader(string(raw)), Size: int64(len(raw)),
 				Flags: src.meta.Flags, Keywords: src.meta.Keywords,
 				Received: src.meta.InternalDate, GUID: src.meta.GUID, QuotaChecked: !netGrowth,
+				Sealed: sealed,
 			})
 			var refused *mailops.RefusedError
 			if errors.As(err, &refused) {
 				return &jmapcore.SetError{Type: jmapcore.SetErrOverQuota, Description: refused.Error()}
+			}
+			if errors.Is(err, mailbox.ErrFolderGone) {
+				// The mailbox was destroyed while the Email was being saved:
+				// it names a mailbox that is not there (#2838).
+				return &jmapcore.SetError{Type: jmapcore.SetErrInvalidProps, Properties: []string{"mailboxIds"}}
 			}
 			if err != nil {
 				return &jmapcore.SetError{Type: jmapcore.SetErrForbidden, Description: err.Error()}

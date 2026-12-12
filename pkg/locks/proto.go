@@ -61,6 +61,10 @@ const (
 	cmdEmit       = "EMIT"
 	cmdSubscribe  = "SUBSCRIBE"
 	cmdCounterInc = "COUNTER-INC"
+	// LOCK and UNLOCK carrying the event that goes with them: published
+	// before the lock is tried, after it is released (#2787).
+	cmdLockEmit   = "LOCK-EMIT"
+	cmdUnlockEmit = "UNLOCK-EMIT"
 	// A server answering ERROR unknown_command here is one a rollout left
 	// behind: the client fails rather than polls (#1823).
 	cmdLockWait       = "LOCK-WAIT"

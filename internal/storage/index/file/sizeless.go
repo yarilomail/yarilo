@@ -2,6 +2,7 @@ package file
 
 import (
 	"encoding/binary"
+	"errors"
 	"sort"
 
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailindex"
@@ -14,17 +15,60 @@ import (
 func (u *userIndex) SizelessUIDs(folderID uint64) ([]uint32, error) {
 	var out []uint32
 	err := u.withFolderHeaderUnlocked(folderID, func(fs *folderState) error {
-		// A folder whose records carry no size field has an aggregate that
-		// vouches for none of them (#1752).
-		from := fs.vsize.HighestUID
-		if findExt(fs.file.Extensions, extNameVsize) == nil {
-			from = 0
-		}
 		var err error
-		out, err = fs.sizelessAbove(from)
+		out, err = fs.sizelessUnvouched()
 		return err
 	})
 	return out, err
+}
+
+// CountFolder is OpenFolder, FolderVSize and SizelessUIDs in one read of the
+// folder: a quota count asks the three of every folder on every delivery
+// (#2722). A folder not open yet is opened first, which reads it from disk once.
+func (u *userIndex) CountFolder(folder, traceID string) (mailbox.FolderCount, error) {
+	u.mu.Lock()
+	id, open := u.byDir[u.indexDir(folder)]
+	u.mu.Unlock()
+	for retried := false; ; retried = true {
+		if !open || retried {
+			// openFolder reopens a folder deleted elsewhere as it is now.
+			f, err := u.openFolder(folder, 0, traceID, intentOpen)
+			if err != nil {
+				return mailbox.FolderCount{}, err
+			}
+			id = f.ID
+		}
+		c, err := u.countOpen(id)
+		if errors.Is(err, mailbox.ErrFolderGone) && !retried {
+			continue
+		}
+		return c, err
+	}
+}
+
+func (u *userIndex) countOpen(id uint64) (mailbox.FolderCount, error) {
+	var c mailbox.FolderCount
+	err := u.withFolderHeaderUnlocked(id, func(fs *folderState) error {
+		snap, err := fs.snapshot(id)
+		if err != nil {
+			return err
+		}
+		c = mailbox.FolderCount{Folder: snap, VSize: fs.vsize.Vsize, Messages: fs.vsize.MessageCount, SizelessListed: true}
+		c.Sizeless, err = fs.sizelessUnvouched()
+		return err
+	})
+	return c, err
+}
+
+// sizelessUnvouched are the sizeless records the vsize aggregate has not
+// counted. A folder whose records carry no size field has an aggregate that
+// vouches for none of them (#1752).
+func (fs *folderState) sizelessUnvouched() ([]uint32, error) {
+	from := fs.vsize.HighestUID
+	if findExt(fs.file.Extensions, extNameVsize) == nil {
+		from = 0
+	}
+	return fs.sizelessAbove(from)
 }
 
 // sizelessAbove answers from the chunks above uid and the appends still

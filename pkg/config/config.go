@@ -143,6 +143,12 @@ type SieveConfig struct {
 	// remembered: the same message to the same address within it is not
 	// sent again. 0 = not remembered. Default: 43200 (12 hours).
 	RedirectDuplicatePeriod int `koanf:"sieve_redirect_duplicate_period"`
+	// FromEnvelopeRecipient lets mail Sieve writes itself (vacation without
+	// :from, notify, report) come from the address the message was delivered
+	// to when that is not the login or an identity alias - an alias of another
+	// domain. Off: such mail comes from the login. A script's :from never
+	// gets past the login and the identity aliases, set or not.
+	FromEnvelopeRecipient bool `koanf:"sieve_from_envelope_recipient"`
 	// MaxScripts caps a user's stored scripts; replacing one adds none. 0 = unlimited.
 	MaxScripts int `koanf:"sieve_max_num_scripts"`
 	// MaxStorage caps the bytes of a user's stored scripts. 0 = unlimited.
@@ -692,7 +698,8 @@ type JMAPProtocolConfig struct {
 	// every URL in the session resource, so it must be the externally visible
 	// name rather than the pod address.
 	BaseURL string `koanf:"jmap_base_url"`
-	// MaxConcurrentRequests caps simultaneous API calls per session. Default 10.
+	// MaxConcurrentRequests caps one user's API requests in progress, and
+	// separately their uploads. Default 10.
 	MaxConcurrentRequests int `koanf:"jmap_max_concurrent_requests"`
 	// MaxObjectsInGet caps objects per Foo/get. Default 500.
 	MaxObjectsInGet int `koanf:"jmap_max_objects_in_get"`
@@ -1178,6 +1185,11 @@ type LoginConfig struct {
 	// LoginProxyTimeout bounds, in seconds, reaching a backend and bringing the
 	// session up there; a userdb proxy_timeout overrides it. Must be positive.
 	LoginProxyTimeout int `koanf:"login_proxy_timeout"`
+	// LoginGreetingTimeout bounds, in seconds, how long a connection waits
+	// for its greeting while the auth service has not answered; past it the
+	// client is told the service is unavailable. Must be positive (owner,
+	// 2026-12-05; #2830).
+	LoginGreetingTimeout int `koanf:"login_greeting_timeout"`
 }
 
 // SASLLoginConfig configures yarilo-sasl-login: a fronting MTA (Postfix)
@@ -2082,6 +2094,12 @@ type ShutdownConfig struct {
 type AuthConfig struct {
 	Passdb []PassdbEntry `koanf:"passdb"`
 
+	// Mechanisms are the SASL mechanisms the server offers, by their protocol
+	// names, the same in every protocol; a -PLUS variant follows its base
+	// mechanism. Unset offers what the passdb chain can serve. A login with a
+	// mechanism outside the list is refused as unsupported (owner, 2026-12-05).
+	Mechanisms []string `koanf:"mechanisms"`
+
 	// MasterUsers groups master-user impersonation
 	// settings. Disabled by default - distinct SASL PLAIN authzid
 	// is rejected by every protocol entry point (IMAP, POP3,
@@ -2439,13 +2457,25 @@ type AuthCacheConfig struct {
 	TTLSeconds      int `koanf:"auth_cache_ttl"`
 	TTLSecondsAlias int `koanf:"ttl_seconds"`
 
-	// NegativeTTLSeconds is the lifetime of a negative (failed)
-	// entry. Default 1800 (30m). Cache poisoning by wrong-password
-	// retries is already prevented at the cache layer (see
-	// Cache.Insert anti-poisoning guard); this TTL governs only
-	// genuinely-unknown-user entries.
+	// NegativeTTLSeconds is the lifetime of a negative entry: a failed
+	// password, or a user the userdb does not know. Default 0, none: a user
+	// created after a refused delivery receives the next one at once
+	// (#2789; the reference keeps an hour).
 	NegativeTTLSeconds      int `koanf:"auth_cache_negative_ttl"`
 	NegativeTTLSecondsAlias int `koanf:"negative_ttl_seconds"`
+
+	// Driver is where the cache lives (#2789): "memory", in this process, as
+	// it always was; or "redis", one cache for every yarilo-auth replica, in
+	// the token store's Redis (auth.token.backend must be redis). Default
+	// memory.
+	Driver string `koanf:"driver"`
+	// KeyPrefix namespaces the redis driver's keys, as the token store's
+	// prefix does its own. Default "yarilo:authcache:".
+	KeyPrefix string `koanf:"key_prefix"`
+	// DigestKey keys the password digests the redis driver stores, the same on
+	// every replica; the chart fills it from a Secret it generates. Unused by
+	// the memory driver, whose key is per process.
+	DigestKey string `koanf:"digest_key" secret:"true"`
 }
 
 // CacheSizeBytes returns the cache size resolved to bytes at load. Zero means
@@ -2650,6 +2680,15 @@ type StorageConfig struct {
 	// folded as .log.2: the expunge history JMAP and QRESYNC answer from.
 	// Default 2 days; 0 keeps none.
 	MailIndexLog2MaxAge int `koanf:"mail_index_log2_max_age"`
+	// MailIndexKeepIdle is how long, in seconds, a user's folder index stays
+	// open in yarilo-lmtp and yarilo-quota-status after the delivery or check
+	// that opened it, for the next one (#2766). Default 60; 0 closes it at once.
+	MailIndexKeepIdle int `koanf:"mail_index_keep_idle"`
+	// MailIndexKeepUsers caps the users whose index is kept so at once.
+	MailIndexKeepUsers int `koanf:"mail_index_keep_users"`
+	// MailIndexKeepFolders caps the folder indexes those users hold together:
+	// each holds up to two file descriptors.
+	MailIndexKeepFolders int `koanf:"mail_index_keep_folders"`
 	// MailSyncWalkMemory is the memory the whole-folder walks of one process
 	// may hold together: a walk weighs its folder's messages times a measured
 	// cost per file, waits for room, and a folder larger than the whole budget
@@ -2775,6 +2814,31 @@ type MailCryptConfig struct {
 	// ReferenceCacheSize bounds the decrypted reference bodies kept in
 	// MailTempDir, summed over the process; 0 streams every one.
 	ReferenceCacheSize string `koanf:"reference_cache_size"`
+	// Keys is global (every body sealed to PublicKey) or folder (each folder
+	// seals to its own key, MAILCRYPT §14.1).
+	Keys string `koanf:"keys"`
+	// KeyType is the type of the folder and user keys made: hybrid (the
+	// default, post-quantum) or x25519.
+	KeyType string `koanf:"key_type"`
+	// UserKey says what protects a user's key, which wraps their folder keys:
+	// server (ServerPublicKey wraps it), none (kept in the METADATA dict, off
+	// the mail volume) or password (wrapped with a key derived from the login
+	// password).
+	UserKey string `koanf:"user_key"`
+	// PasswordDerivations bounds the scrypt derivations a process runs at
+	// once under user_key: password, 32 MiB each; the others wait. 0 sizes it
+	// from the container's memory limit: a quarter of it over 32 MiB, at
+	// least 1 (see PasswordDerivationLimit).
+	PasswordDerivations int `koanf:"password_derivations"`
+	// ServerPublicKey wraps new user keys under user_key: server; read only
+	// then.
+	ServerPublicKey string `koanf:"server_public_key"`
+	// ServerPrivateKeys unwrap user keys, several during a rotation.
+	ServerPrivateKeys string `koanf:"server_private_keys"`
+	// PublicNamespace is set at load when a namespace opens a store of its
+	// own (a public namespace): under user_key: password its folders' keys
+	// are the server key's (owner, 2026-12-06). Not a setting.
+	PublicNamespace string `koanf:"-"`
 }
 
 // TelemetryConfig is the telemetry section: health, metrics and profiling.
@@ -2922,10 +2986,16 @@ func Defaults() *Config {
 			// so the default costs nothing there.
 			MailboxListReservedSegments: []string{"cur", "new", "tmp", "dbox-Mails", "fts-flatcurve"},
 			MailCrypt: MailCryptConfig{
-				Write:              "off",
-				PublicKey:          "/etc/yarilo/mail-crypt/public",
-				PrivateKeys:        "/etc/yarilo/mail-crypt/private",
-				ReferenceCacheSize: "256M",
+				Write:               "off",
+				PublicKey:           "/etc/yarilo/mail-crypt/public",
+				PrivateKeys:         "/etc/yarilo/mail-crypt/private",
+				ReferenceCacheSize:  "256M",
+				Keys:                "global",
+				KeyType:             "hybrid",
+				UserKey:             "server",
+				ServerPublicKey:     "/etc/yarilo/mail-crypt-server/public",
+				ServerPrivateKeys:   "/etc/yarilo/mail-crypt-server/private",
+				PasswordDerivations: 0,
 			},
 			MailTempDir: "/tmp/yarilo-mail",
 		},
@@ -3078,6 +3148,13 @@ func Defaults() *Config {
 	c.Storage.MailCachePurgeContinuedPercentage = 200
 	c.Storage.MailIndexLogRotateMinAge = 60
 	c.Storage.MailIndexLog2MaxAge = 2 * 24 * 3600
+	c.Storage.MailIndexKeepIdle = 60
+	// Measured on the stand (docs-internal#358): a kept folder holds about
+	// 10 KB of live heap, so the folders cap is what bounds the memory: 2048
+	// is about 20 MB over the 22-32 MB a delivery round leaves anyway. A cap
+	// of users below the users mailed within keep_idle reopens every folder.
+	c.Storage.MailIndexKeepUsers = 256
+	c.Storage.MailIndexKeepFolders = 2048
 	c.Storage.MailSyncWalkMemoryRaw = "64M"
 	c.AuthService.StartupWaitSeconds = 30
 	c.LocksClient.StartupWaitSeconds = 30
@@ -3124,6 +3201,7 @@ func Defaults() *Config {
 	c.Sieve.MaxRedirects = 32
 	c.Sieve.SendRateLimit = 0
 	c.Sieve.RedirectDuplicatePeriod = 43200
+	c.Sieve.FromEnvelopeRecipient = false
 	c.Sieve.MaxActions = 32
 	c.Sieve.DuplicateMaxPeriod = 604800
 	c.Sieve.VacationMinPeriod = 86400
@@ -3133,7 +3211,9 @@ func Defaults() *Config {
 	c.Auth.FailureDelaySeconds = 2
 	c.Auth.InternalFailureDelayMs = 2000
 	c.Auth.Cache.TTLSeconds = 1800
-	c.Auth.Cache.NegativeTTLSeconds = 1800
+	c.Auth.Cache.NegativeTTLSeconds = 0
+	c.Auth.Cache.Driver = "memory"
+	c.Auth.Cache.KeyPrefix = "yarilo:authcache:"
 	c.Quota.CloneFlushDelay = 10
 	c.QuotaStatus.AliasMaxHops = 5
 	c.FTS.FlatcurveMinTermSize = 2
@@ -3168,6 +3248,7 @@ func Defaults() *Config {
 	c.Auth.Policy.TimeoutMs = 5000
 	c.Auth.Token.TTLSeconds = 60
 	c.Login.LoginProxyTimeout = 30
+	c.Login.LoginGreetingTimeout = 10
 	c.DirectorService.PingInterval = 30
 	c.DirectorService.PingTimeout = 10
 	c.DirectorService.SeedPollIdleInterval = 2
@@ -3350,6 +3431,9 @@ func (cfg *Config) validate() error {
 	if err := validateStorageEscapeChar(cfg.Storage.MailboxListStorageEscapeChar); err != nil {
 		return err
 	}
+	if err := validateIndexKeep(cfg.Storage); err != nil {
+		return err
+	}
 	if err := ValidateNamespaceTypes(cfg.Namespaces); err != nil {
 		return err
 	}
@@ -3458,7 +3542,22 @@ func (cfg *Config) validate() error {
 	if _, err := filelock.Parse(cfg.Storage.LockMethod); err != nil {
 		return fmt.Errorf("config: storage.storage_lock_method: %w", err)
 	}
+	for _, ns := range cfg.Namespaces {
+		if mailbox.StoreKindOf(ns.Type, ns.Prefix) == mailbox.SharedByAll {
+			cfg.Storage.MailCrypt.PublicNamespace = ns.Prefix
+			break
+		}
+	}
 	if err := checkMailCrypt(cfg.Storage); err != nil {
+		return err
+	}
+	if err := checkUserKeyStore(cfg); err != nil {
+		return err
+	}
+	if err := checkPasswordMode(cfg); err != nil {
+		return err
+	}
+	if err := checkMechanisms(cfg); err != nil {
 		return err
 	}
 	if p := cfg.Storage.MailCachePurgeDeletePercentage; p > 100 {
@@ -3528,6 +3627,7 @@ func expandEnv(cfg *Config) {
 	cfg.JMAPLoginService.WebSocketTicketKey = expand(cfg.JMAPLoginService.WebSocketTicketKey)
 	cfg.BackendAPI.Token = expand(cfg.BackendAPI.Token)
 	cfg.Auth.Token.RedisPassword = expand(cfg.Auth.Token.RedisPassword)
+	cfg.Auth.Cache.DigestKey = expand(cfg.Auth.Cache.DigestKey)
 	cfg.WardenService.RedisPassword = expand(cfg.WardenService.RedisPassword)
 	cfg.LocksService.RedisPassword = expand(cfg.LocksService.RedisPassword)
 	cfg.Auth.Token.SentinelPassword = expand(cfg.Auth.Token.SentinelPassword)
@@ -3643,6 +3743,20 @@ func CheckListenerTLS(name string, svc *ServiceConfig, ssl SSLConfig) (warning s
 // corrupts the round trip, but it is still the wrong thing to hand an operator:
 // the value is unreachable to reason about and the failure it used to cause was
 // silent (#1078).
+// validateIndexKeep refuses a kept index without bounds: 0 idle time turns
+// keeping off, but a cap of 0 users or folders would keep without limit.
+func validateIndexKeep(s StorageConfig) error {
+	switch {
+	case s.MailIndexKeepIdle < 0:
+		return fmt.Errorf("storage.mail_index_keep_idle %d: seconds, 0 or more", s.MailIndexKeepIdle)
+	case s.MailIndexKeepUsers < 1:
+		return fmt.Errorf("storage.mail_index_keep_users %d: at least 1", s.MailIndexKeepUsers)
+	case s.MailIndexKeepFolders < 1:
+		return fmt.Errorf("storage.mail_index_keep_folders %d: at least 1", s.MailIndexKeepFolders)
+	}
+	return nil
+}
+
 func validateStorageEscapeChar(c string) error {
 	if c == "" {
 		return nil // escaping disabled
@@ -4141,7 +4255,7 @@ func (cfg *Config) SubmissionHostname() string {
 // rendered at. Raised in the same commit that starts reading a key the chart
 // did not render before, together with the entry in schemaAdditions below and
 // the bump in values.yaml.
-const minConfigSchema = 34
+const minConfigSchema = 40
 
 // schemaAdditions names what each schema version started rendering, so a
 // warning can say which settings are being defaulted rather than only that a
@@ -4194,6 +4308,13 @@ var schemaAdditions = map[int][]string{
 	32: {"storage.mail_crypt", "storage.mail_temp_dir"},
 	33: {"sieve.sieve_send_rate_limit"},
 	34: {"sieve.sieve_redirect_duplicate_period"},
+	35: {"sieve.sieve_from_envelope_recipient"},
+	36: {"storage.mail_index_keep_idle", "storage.mail_index_keep_users", "storage.mail_index_keep_folders"},
+	37: {"auth.cache.driver", "auth.cache.key_prefix", "auth.cache.digest_key"},
+	40: {"auth.mechanisms", "login.login_greeting_timeout"},
+	39: {"storage.mail_crypt.password_derivations"},
+	38: {"storage.mail_crypt.keys", "storage.mail_crypt.key_type", "storage.mail_crypt.user_key",
+		"storage.mail_crypt.server_public_key", "storage.mail_crypt.server_private_keys"},
 }
 
 // warnConfigSchemaSkew says which settings this binary reads that the chart

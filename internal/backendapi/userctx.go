@@ -67,6 +67,12 @@ func accountNameOK(r *mailbox.Resolver, username string) error {
 		username, tmpl)
 }
 
+// errUserNotFound is an account the userdb does not know.
+var errUserNotFound = errors.New("user not found")
+
+// errUserdbUnavailable is a userdb that did not answer.
+var errUserdbUnavailable = errors.New("the userdb did not answer")
+
 // errNoMailHome is the answer a read gives for an account whose home is not on
 // disk. A read never makes one (#1774).
 var errNoMailHome = errors.New("no mail home for this user")
@@ -187,10 +193,10 @@ func (s *Server) openUserContextInner(username string, mode openMode) (*userCont
 		var err error
 		pui, err = s.opts.AuthClient.Userdb(context.Background(), username)
 		if err != nil {
-			return nil, fmt.Errorf("backendapi/userctx: userdb lookup: %w", err)
+			return nil, fmt.Errorf("backendapi/userctx: userdb lookup: %w: %w", errUserdbUnavailable, err)
 		}
 		if pui == nil {
-			return nil, fmt.Errorf("backendapi/userctx: user not found: %s", username)
+			return nil, fmt.Errorf("backendapi/userctx: %w: %s", errUserNotFound, username)
 		}
 	}
 	home := ""

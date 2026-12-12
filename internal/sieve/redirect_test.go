@@ -62,7 +62,7 @@ func parityOpts(user, home, msg string) FilterOptions {
 func TestRedirectTraceHeadersAndBody(t *testing.T) {
 	e, out, _ := redirectEngine(t, nil)
 	home := withScript(t, "u1", `redirect "dest@x.test";`)
-	if _, err := e.Filter(context.Background(), parityOpts("u1", home, parityMsg)); err != nil {
+	if _, err := e.filterSend(context.Background(), parityOpts("u1", home, parityMsg)); err != nil {
 		t.Fatal(err)
 	}
 	if len(*out) != 1 {
@@ -93,7 +93,7 @@ func TestRedirectAddsMessageIDOnlyWhenMissing(t *testing.T) {
 	home := withScript(t, "u1", `redirect "dest@x.test";`)
 	noID := strings.Replace(parityMsg, "Message-ID: <m1@example.com>\r\n", "", 1)
 	for _, m := range []string{parityMsg, noID} {
-		if _, err := e.Filter(context.Background(), parityOpts("u1", home, m)); err != nil {
+		if _, err := e.filterSend(context.Background(), parityOpts("u1", home, m)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -115,7 +115,7 @@ func TestRedirectLoopStops(t *testing.T) {
 	h2 := withScript(t, "u2", `redirect "u1@example.com";`)
 	msg := parityMsg
 	for hop, step := range []struct{ user, home string }{{"u1", h1}, {"u2", h2}, {"u1", h1}} {
-		res, err := e.Filter(context.Background(), parityOpts(step.user, step.home, msg))
+		res, err := e.filterSend(context.Background(), parityOpts(step.user, step.home, msg))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -146,7 +146,7 @@ func TestRedirectDuplicate(t *testing.T) {
 	home := withScript(t, "u1", `redirect "dest@x.test";`)
 	res := make([]*FilterResult, 0, 2)
 	for range 2 {
-		r, err := e.Filter(context.Background(), parityOpts("u1", home, parityMsg))
+		r, err := e.filterSend(context.Background(), parityOpts("u1", home, parityMsg))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -156,7 +156,7 @@ func TestRedirectDuplicate(t *testing.T) {
 		t.Fatalf("%d forwarded, second in INBOX %v; want 1 and true", len(*out), inInbox(res[1]))
 	}
 	time.Sleep(2100 * time.Millisecond)
-	if _, err := e.Filter(context.Background(), parityOpts("u1", home, parityMsg)); err != nil {
+	if _, err := e.filterSend(context.Background(), parityOpts("u1", home, parityMsg)); err != nil {
 		t.Fatal(err)
 	}
 	if len(*out) != 2 {
@@ -170,7 +170,7 @@ func TestRedirectFailedSendRecordsNoDuplicate(t *testing.T) {
 	e, out, fail := redirectEngine(t, nil)
 	home := withScript(t, "u1", `redirect "dest@x.test";`)
 	*fail = true
-	res, err := e.Filter(context.Background(), parityOpts("u1", home, parityMsg))
+	res, err := e.filterSend(context.Background(), parityOpts("u1", home, parityMsg))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +178,7 @@ func TestRedirectFailedSendRecordsNoDuplicate(t *testing.T) {
 		t.Fatal("a redirect that failed to send left the message nowhere")
 	}
 	*fail = false
-	if _, err := e.Filter(context.Background(), parityOpts("u1", home, parityMsg)); err != nil {
+	if _, err := e.filterSend(context.Background(), parityOpts("u1", home, parityMsg)); err != nil {
 		t.Fatal(err)
 	}
 	if len(*out) != 1 {
@@ -224,7 +224,7 @@ func TestRedirectPeriodZeroRemembersNothing(t *testing.T) {
 			e.sender.send = func(context.Context, string, []string, *bytes.Reader) error { sent++; return nil }
 			home := withScript(t, "u1", `redirect "dest@x.test";`)
 			for range 2 {
-				if _, err := e.Filter(context.Background(), parityOpts("u1", home, parityMsg)); err != nil {
+				if _, err := e.filterSend(context.Background(), parityOpts("u1", home, parityMsg)); err != nil {
 					t.Fatal(err)
 				}
 			}

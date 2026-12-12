@@ -82,6 +82,25 @@ type UIDSpaceAligningStore interface {
 	AlignUIDSpaceHeld(idx UserIndex, folderID uint64, folder string) (uint32, error)
 }
 
+// DeleteSectioner removes a folder under the store's hold that every save to
+// it takes, so a save lands before the removal or fails after it (#2838).
+// remove deletes the folder on disk and is called only inside fn.
+type DeleteSectioner interface {
+	DeleteSection(folder string, fn func(remove func() error) error) error
+}
+
+// EmptyFolderDeleter is an index that deletes a folder only while it holds no
+// message: the count is read and the folder removed under the folder's write
+// hold, which every append takes, so a record appended before the check is
+// seen and one after it finds the folder gone (#2838). removeStore deletes
+// the store's folder inside that hold.
+type EmptyFolderDeleter interface {
+	DeleteFolderIfEmpty(folderID uint64, folder string, removeStore func() error) error
+}
+
+// ErrFolderNotEmpty is a folder that held messages when its delete looked.
+var ErrFolderNotEmpty = errors.New("mailbox: folder is not empty")
+
 // SaveSectioner runs a save's naming and record under the store's own locks,
 // taken before the index journal so a row is never visible without its record
 // in another process (#2184).
@@ -378,6 +397,10 @@ type StoreRewrite struct {
 	File func(FileRewrite)
 	// Stop is asked before each file; an error ends the pass with it.
 	Stop func() error
+	// Pick, when set, chooses each record's rewrite by the folder its
+	// trailer names and the references it has (MAILCRYPT §14.9); ok false
+	// carries the record over as it is. Needs and Body are not used then.
+	Pick func(storageKey uint32, folder string, refs int) (needs func(RawBody) (bool, error), body BodyRewrite, ok bool)
 	// LeftoverAge sweeps, before the pass, the rewrite's own temp files
 	// older than it: what a pass killed between its holds left. Zero sweeps
 	// nothing; no storage file is ever swept.
@@ -477,6 +500,25 @@ type SizelessLister interface {
 	SizelessUIDs(folderID uint64) ([]uint32, error)
 }
 
+// FolderCount is what a quota count needs of one folder, taken from one read
+// of its index: the folder, its aggregate virtual size and message count, and
+// the records that sum cannot vouch for yet (#2722).
+type FolderCount struct {
+	Folder   *Folder
+	VSize    uint64
+	Messages uint32
+	// Sizeless is read only with the rest in one read; SizelessListed says
+	// it was, so a caller that fills them need not list them again.
+	Sizeless       []uint32
+	SizelessListed bool
+}
+
+// FolderCounter answers a FolderCount by folder name in one read, where opening,
+// sizing and listing the sizeless records would read the index three times.
+type FolderCounter interface {
+	CountFolder(folder string) (FolderCount, error)
+}
+
 // SizeStamper writes a virtual size into records that carry none, for the pass
 // that recovered the names those sizes were kept beside (#1728).
 type SizeStamper interface {
@@ -563,6 +605,7 @@ type StorageRebuildStats struct {
 	FilesNormalised     int    // storage files rewritten to the header size they announce
 	Repointed           int    // map records moved to where their GUID's bytes are
 	Remapped            int    // folder records moved to the map_uid that owns their GUID
+	Reregistered        int    // records the map had lost, entered again so they can be restored (only when restoreOrphans is set)
 	// ExpungedCopies maps folder name → records dropped from that folder's index by
 	// the rebuild, so the operator caller can invalidate their FTS documents
 	// (otherwise ghost entries until the next rescan).
@@ -816,7 +859,7 @@ type UserMailbox interface {
 	SaveReceived(folder string, r io.Reader, uid uint32, size int64, flags, keywords []string, guid [16]byte, received time.Time) (name string, vsize uint32, outGUID [16]byte, err error)
 	// Move relocates one message between folders keeping its identity: the
 	// returned GUID equals guid (RFC 8474: MOVE must not change EMAILID).
-	// Source and destination lock in name order, so a concurrent A->B / B->A
+	// Source and destination lock in name order, so a concurrent move A to B and B to A
 	// pair cannot deadlock.
 	Move(srcFolder, dstFolder, filename string, guid [16]byte) (newName string, outGUID [16]byte, err error)
 	// Fetch returns a reader for the message body. altTier hints that the
@@ -1038,6 +1081,14 @@ type CacheStamp struct {
 // answering both served the wrong one.
 type FolderCreator interface {
 	CreateFolder(folder string, uidValidity uint32) (*Folder, error)
+}
+
+// LostIndexOpener is an index the storage-wide rebuild opens a folder through
+// when the folder's index is lost: the open a session gets is refused there,
+// naming that rebuild as the remedy, and the rebuild files the records back
+// itself. Only the rebuild calls it, with the user's mailboxes stopped.
+type LostIndexOpener interface {
+	OpenFolderForRebuild(folder string) (*Folder, error)
 }
 
 // ForeignNameAdopter brings a store written by another implementation to this

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
@@ -28,6 +29,8 @@ type connectErrState struct{ StateBackend }
 func (connectErrState) SessionConnect(id, user, ip, service string) (bool, error) {
 	return false, errors.New("redis down")
 }
+
+func (connectErrState) SessionTTL() time.Duration { return DefaultSessionTTL }
 
 func TestConnectIsCountedBeforeTheReply(t *testing.T) {
 	connect := []string{"CONNECT", "s1", "u@d", "10.0.0.1", "imap"}

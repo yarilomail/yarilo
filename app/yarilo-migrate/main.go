@@ -22,6 +22,8 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"crypto/ecdh"
 	"flag"
 	"fmt"
 	"io"
@@ -31,11 +33,17 @@ import (
 	"strings"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/refimport"
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/refstream"
 	indexfile "github.com/yarilomail/yarilo/v2/internal/storage/index/file"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/dboxv2"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/mdbox"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxbase"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxbuild"
+	"github.com/yarilomail/yarilo/v2/internal/storage/mailops"
+	"github.com/yarilomail/yarilo/v2/internal/userdbinfo"
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
@@ -58,6 +66,9 @@ var (
 	flagOffline   = flag.Bool("offline", false, "resolve per-user paths from flags instead of userdb (--guid-backfill); for a stopped store")
 	flagIndexTmpl = flag.String("index-template", "", "offline stand-in for the userdb INDEX= override, e.g. %h/index (--offline)")
 	flagMailTmpl  = flag.String("mail-template", "", "offline stand-in for the userdb mail_path override, e.g. %h/maildir (--offline)")
+
+	flagRefKeys = flag.Bool("reference-keys", false, "take the reference's folder and user keys into the key files of a store served in place, instead of converting")
+	flagRefDict = flag.String("reference-attribute-dict", defaultAttributeDict, "the reference's attribute dict, file:<path> with %h for the user's home; another driver is refused")
 )
 
 func main() {
@@ -83,6 +94,32 @@ func main() {
 			DryRun:     *flagDry,
 		}); err != nil {
 			slog.Error("guid backfill failed", "err", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	if *flagRefKeys {
+		if *flagLocksConf == "" {
+			fmt.Fprintln(os.Stderr,
+				"usage: yarilo-migrate --reference-keys --config <yarilo.yaml> [--reference-attribute-dict file:%h/dovecot-attributes] [--driver d] [--root path] [--home-template t] [--user u@d] [--dry-run]")
+			os.Exit(1)
+		}
+		if err := runReferenceKeys(refKeysOpts{
+			guidOpts: guidOpts{
+				ConfigPath: *flagLocksConf,
+				Driver:     *flagDriver,
+				Root:       *flagRoot,
+				Template:   *flagHomeTmpl,
+				User:       *flagUser,
+				Offline:    *flagOffline,
+				IndexTmpl:  *flagIndexTmpl,
+				MailTmpl:   *flagMailTmpl,
+				DryRun:     *flagDry,
+			},
+			AttributeDict: *flagRefDict,
+		}); err != nil {
+			slog.Error("reference keys failed", "err", err)
 			os.Exit(1)
 		}
 		return
@@ -148,6 +185,23 @@ func main() {
 		slog.Error("config", "err", err)
 		os.Exit(1)
 	}
+	if _, err := refimport.DictPath(*flagRefDict, "/"); err != nil {
+		slog.Error("reference attribute dict", "err", err)
+		os.Exit(1)
+	}
+	copyLocker, err := guidLocker(cryptCfg)
+	if err != nil {
+		slog.Error("locks client", "err", err)
+		os.Exit(1)
+	}
+	// The METADATA dict and the lock service, as the backend has them: under
+	// keys: folder a folder's key is made before its first save (§14.13).
+	closeDict, err := setupCrypt(cryptCfg, copyLocker)
+	if err != nil {
+		slog.Error("crypt", "err", err)
+		os.Exit(1)
+	}
+	defer closeDict()
 	crypt := mailboxbuild.CryptLayer(cryptCfg.Storage)
 	box, err := pickBackend(*flagDst, crypt)
 	if err != nil {
@@ -160,12 +214,31 @@ func main() {
 		slog.Error("config", "err", err)
 		os.Exit(1)
 	}
+	// The readers of a folder's first key under user_key: password
+	// (MAILCRYPT §14.7): the imported store's own ACL files decide them.
+	if err := mailboxbuild.SetShareReaders(cryptCfg.ACL, mailboxbuild.RootsVia(func(_ context.Context, u string) (*mailbox.UserInfo, error) {
+		return resolver.UserInfo(u, "")
+	}, box)); err != nil {
+		slog.Error("acl.global", "err", err)
+		os.Exit(1)
+	}
 	opts := importOpts{
 		Driver:    destinationDriver(*flagDst),
 		IndexTmpl: *flagIndexTmpl,
 		MailTmpl:  *flagMailTmpl,
 		Crypt:     crypt,
+		RefDict:   *flagRefDict,
+		Skipped:   &skippedUsers{},
 	}
+	opts.Locker = copyLocker
+	// With a userdb in the config each account is written with the driver it
+	// names; the copy keeps its own root (--to), so only the driver is taken.
+	closeUserdb, err := userDrivers(cryptCfg, crypt, box, &opts)
+	if err != nil {
+		slog.Error("userdb", "err", err)
+		os.Exit(1)
+	}
+	defer closeUserdb()
 	slog.Info("destination layout", "driver", opts.Driver, "root", resolver.Root,
 		"home_template", resolver.HomeTemplate, "index_path", resolver.DefaultIndexDir,
 		"mail_path", resolver.DefaultMailPath)
@@ -202,7 +275,15 @@ func main() {
 		}
 		return
 	}
-	slog.Info("migration complete", "migrated", migrated, "skipped", skipped, "src", *flagSrc, "dst", *flagDst)
+	slog.Info("migration complete", "migrated", migrated, "skipped", skipped, "src", *flagSrc, "dst", *flagDst,
+		"users_skipped_password_key", opts.Skipped.Password)
+}
+
+// skippedUsers counts the users a copy left where they are.
+type skippedUsers struct {
+	// Password are users whose reference key a password protects: a copy
+	// has no login to open it (§14.13).
+	Password int
 }
 
 // importResolver builds the destination layout from the same config the
@@ -252,6 +333,17 @@ type importOpts struct {
 	// Crypt opens a source body the reference encrypted, before the save
 	// would refuse it as planted, and seals the destination.
 	Crypt *mailcrypt.Layer
+	// Locker serializes the drop of a user's count summary with the
+	// services' writers; nil without a locks_client config.
+	Locker locks.Locker
+	// RefDict is the reference's attribute dict; Skipped counts the users
+	// the copy leaves where they are.
+	RefDict string
+	Skipped *skippedUsers
+	// UserDriver is the driver an account's userdb names, "" when it names
+	// none; nil without a userdb. Backend builds the destination for it.
+	UserDriver func(user string) (string, error)
+	Backend    func(driver string) (mailbox.MailboxBackend, error)
 }
 
 // userInfoFor builds the destination account exactly as a session would see it.
@@ -279,6 +371,41 @@ func userInfoFor(resolver *mailbox.Resolver, o importOpts, user string) (*mailbo
 
 func migrateUser(walker sourceWalker, srcRoot string, boxBE mailbox.MailboxBackend, idxBE mailbox.IndexBackend, resolver *mailbox.Resolver, o importOpts, user string) (migrated, skipped int, _ error) {
 	srcHome := userDir(srcRoot, user)
+	// The account is written with the driver its userdb names, which the
+	// server will read it with; --dst serves one whose userdb names none
+	// (docs-internal#403).
+	if o.UserDriver != nil {
+		d, err := o.UserDriver(user)
+		if err != nil {
+			return 0, 0, fmt.Errorf("migrate: userdb %s: %w", user, err)
+		}
+		if d = strings.ToLower(d); d == "dbox" {
+			d = "sdbox"
+		}
+		if d != "" && d != o.Driver {
+			if d != "sdbox" && d != "mdbox" {
+				return 0, 0, fmt.Errorf("migrate: %s: the userdb names %s, and the copy writes sdbox or mdbox", user, d)
+			}
+			be, err := o.Backend(d)
+			if err != nil {
+				return 0, 0, err
+			}
+			boxBE, o.Driver = be, d
+		}
+	}
+	ck, err := sourceKeys(o.RefDict, srcHome, o.Crypt)
+	if err != nil {
+		return 0, 0, fmt.Errorf("migrate: reference keys of %s: %w", user, err)
+	}
+	if ck.skip {
+		// The reference protects this user's key with a password; a copy
+		// has no login. The mail stays where it is, and the run counts it.
+		slog.Warn("migrate: user skipped, the reference's key is protected by a password", "user", user)
+		if o.Skipped != nil {
+			o.Skipped.Password++
+		}
+		return 0, 0, nil
+	}
 	info, err := userInfoFor(resolver, o, user)
 	if err != nil {
 		return 0, 0, err
@@ -292,9 +419,23 @@ func migrateUser(walker sourceWalker, srcRoot string, boxBE mailbox.MailboxBacke
 	if err := box.Init(); err != nil {
 		return 0, 0, fmt.Errorf("migrate: init %s: %w", user, err)
 	}
+	// The import writes the index directly, past the count summary's writers:
+	// the summary goes, and deliveries count from the index until rows return.
+	defer func() {
+		if r := mbox.StoreRoot(); r != "" {
+			if err := mailops.DropSummary(o.Locker, user, r); err != nil {
+				slog.Warn("migrate: folder count summary not dropped", "user", user, "err", err)
+			}
+		}
+	}()
 
 	createdFolders := map[string]bool{"INBOX": true}
 	folders := map[string]*mailbox.Folder{}
+	if !*flagDry {
+		if err := ensureFolderKey(o.Crypt, box, user, "INBOX"); err != nil {
+			return 0, 0, fmt.Errorf("folder key %s/INBOX: %w", user, err)
+		}
+	}
 
 	// Folders first, messages after. A folder holding no mail is still the
 	// user's, and creating destination folders lazily under the first message
@@ -312,6 +453,9 @@ func migrateUser(walker sourceWalker, srcRoot string, boxBE mailbox.MailboxBacke
 			if err := box.Create(name); err != nil {
 				return 0, 0, fmt.Errorf("create %s/%s: %w", user, name, err)
 			}
+			if err := ensureFolderKey(o.Crypt, box, user, name); err != nil {
+				return 0, 0, fmt.Errorf("folder key %s/%s: %w", user, name, err)
+			}
 			if _, err := mbox.Folder(name, uint32(os.Getpid())); err != nil {
 				return 0, 0, fmt.Errorf("openfolder %s/%s: %w", user, name, err)
 			}
@@ -325,7 +469,7 @@ func migrateUser(walker sourceWalker, srcRoot string, boxBE mailbox.MailboxBacke
 		// live session would create, since the drivers no longer normalise on
 		// their own (#1113).
 		msg.Folder = mailbox.NormalizeName(msg.Folder, info.SkipNFCNormalize)
-		body, err := plainSource(o.Crypt, msg.Body)
+		body, err := plainSource(o.Crypt, msg.Body, ck.keys)
 		if err != nil {
 			return fmt.Errorf("open %s/%s: %w", user, msg.Folder, err)
 		}
@@ -334,6 +478,11 @@ func migrateUser(walker sourceWalker, srcRoot string, boxBE mailbox.MailboxBacke
 		if !createdFolders[msg.Folder] {
 			if err := box.Create(msg.Folder); err != nil {
 				return fmt.Errorf("create %s/%s: %w", user, msg.Folder, err)
+			}
+			if !*flagDry {
+				if err := ensureFolderKey(o.Crypt, box, user, msg.Folder); err != nil {
+					return fmt.Errorf("folder key %s/%s: %w", user, msg.Folder, err)
+				}
 			}
 			createdFolders[msg.Folder] = true
 		}
@@ -423,10 +572,20 @@ func maildirFlags(filename string) []string {
 }
 
 // plainSource is a source body as plaintext: an encrypted one decrypted with
-// the configured keys, a plaintext one as it is.
-func plainSource(crypt *mailcrypt.Layer, body []byte) ([]byte, error) {
-	if mailcrypt.Classify(body) == mailcrypt.Plain {
+// the configured keys, and a reference-format one also with the user's
+// reference keys opened for the copy; a plaintext one as it is.
+func plainSource(crypt *mailcrypt.Layer, body []byte, refKeys []*ecdh.PrivateKey) ([]byte, error) {
+	switch mailcrypt.Classify(body) {
+	case mailcrypt.Plain:
 		return body, nil
+	case mailcrypt.Reference:
+		if len(refKeys) > 0 {
+			r, err := refstream.NewReader(bytes.NewReader(body), append(append([]*ecdh.PrivateKey(nil), refKeys...), crypt.GlobalReferenceKeys()...)...)
+			if err != nil {
+				return nil, err
+			}
+			return io.ReadAll(r)
+		}
 	}
 	o, err := crypt.Open(bytes.NewReader(body), nil)
 	if err != nil {
@@ -434,4 +593,40 @@ func plainSource(crypt *mailcrypt.Layer, body []byte) ([]byte, error) {
 	}
 	defer o.Close() //nolint:errcheck
 	return io.ReadAll(o)
+}
+
+// userDrivers gives a copy the userdb of the config, when it names one: each
+// account is written with the driver its userdb names, the destination of
+// --dst (box) serving an account whose userdb names none (docs-internal#403).
+// The returned func closes the userdb client.
+func userDrivers(cfg *config.Config, crypt *mailcrypt.Layer, box mailbox.MailboxBackend, opts *importOpts) (func(), error) {
+	if cfg.BackendAPI.AuthMasterAddr == "" {
+		return func() {}, nil
+	}
+	authcl, err := guidAuthClient(cfg, guidOpts{})
+	if err != nil {
+		return nil, err
+	}
+	backends := map[string]mailbox.MailboxBackend{opts.Driver: box}
+	opts.UserDriver = func(user string) (string, error) {
+		pui, err := authcl.Userdb(context.Background(), user)
+		if err != nil || pui == nil {
+			return "", err
+		}
+		ui := &mailbox.UserInfo{}
+		userdbinfo.Apply(ui, pui, user)
+		return ui.Driver, nil
+	}
+	opts.Backend = func(driver string) (mailbox.MailboxBackend, error) {
+		if be := backends[driver]; be != nil {
+			return be, nil
+		}
+		be, err := pickBackend(driver, crypt)
+		if err != nil {
+			return nil, err
+		}
+		backends[driver] = be
+		return be, nil
+	}
+	return func() { _ = authcl.Close() }, nil
 }

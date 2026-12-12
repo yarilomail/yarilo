@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -77,6 +78,10 @@ type Client struct {
 	// normal Acquire (ErrBusy + retry until release).
 	holdsMu sync.RWMutex
 	holds   map[uint64]map[string]hold // goID → resource → hold
+	// holders is the goroutine each held lock was granted to, by lock ID:
+	// the release and the hold read it there instead of unwinding the
+	// stack again.
+	holders map[string]uint64
 
 	// gen is the lock service generation last seen at a handshake; genDone
 	// closes when a handshake names another, which ends every hold granted
@@ -160,6 +165,7 @@ func NewClient(ctx context.Context, dial Dialer, opts ...ClientOption) (*Client,
 		poolSize:     defaultPoolSize,
 		waitPoolSize: defaultWaitPoolSize,
 		holds:        make(map[uint64]map[string]hold),
+		holders:      make(map[string]uint64),
 		closed:       make(chan struct{}),
 	}
 	for _, opt := range opts {
@@ -458,13 +464,28 @@ func isTransport(err error) bool {
 
 // Lock implements Locker.
 func (c *Client) Lock(ctx context.Context, resource, owner string, ttl time.Duration) (Lock, error) {
+	return c.lock(ctx, resource, owner, ttl, nil)
+}
+
+// LockEmit is Lock with ev published first, in the same request: the event
+// goes out whatever the lock answers, ErrBusy included (#2787).
+func (c *Client) LockEmit(ctx context.Context, resource, owner string, ttl time.Duration, ev Event) (Lock, error) {
+	return c.lock(ctx, resource, owner, ttl, &ev)
+}
+
+func (c *Client) lock(ctx context.Context, resource, owner string, ttl time.Duration, ev *Event) (Lock, error) {
 	owner = CheckOwner(owner)
 	ttlStr, err := formatTTL(ttl)
 	if err != nil {
 		return Lock{}, err
 	}
+	cmd := []string{cmdLock, resource, owner, ttlStr, CheckSite(ctx)}
+	if ev != nil {
+		cmd = append(cmd, ev.Resource, string(ev.Type), ev.Payload)
+		cmd[0] = cmdLockEmit
+	}
 	expires := time.Now().Add(ttl)
-	resp, gen, err := c.roundtripGen(ctx, cmdLock, resource, owner, ttlStr, CheckSite(ctx))
+	resp, gen, err := c.roundtripGen(ctx, cmd...)
 	if err != nil {
 		return Lock{}, err
 	}
@@ -534,8 +555,22 @@ func (c *Client) LockShared(ctx context.Context, resource, owner string, ttl tim
 // server answers: a release that fails is still given up, and the server ends
 // the lock by its TTL (#2509).
 func (c *Client) Unlock(ctx context.Context, lockID string) error {
+	return c.unlock(ctx, lockID, nil)
+}
+
+// UnlockEmit is Unlock with ev published after the release, in the same
+// request; it goes out even when the lock had expired (#2787).
+func (c *Client) UnlockEmit(ctx context.Context, lockID string, ev Event) error {
+	return c.unlock(ctx, lockID, &ev)
+}
+
+func (c *Client) unlock(ctx context.Context, lockID string, ev *Event) error {
 	c.dropHoldByID(lockID)
-	resp, err := c.roundtrip(ctx, cmdUnlock, lockID)
+	cmd := []string{cmdUnlock, lockID}
+	if ev != nil {
+		cmd = []string{cmdUnlockEmit, lockID, ev.Resource, string(ev.Type), ev.Payload}
+	}
+	resp, err := c.roundtrip(ctx, cmd...)
 	if err != nil {
 		return err
 	}
@@ -581,14 +616,28 @@ func (c *Client) recordHold(resource, lockID string, mode HoldMode) {
 		c.holds[gid] = make(map[string]hold)
 	}
 	c.holds[gid][resource] = hold{id: lockID, mode: mode}
+	c.holders[lockID] = gid
 }
 
-// dropHoldByID removes the calling goroutine's resource→ID entry matching
-// lockID. No-op if the ID was not tracked.
+// holderOf is the goroutine lockID was granted to, false for a lock this
+// client does not track.
+func (c *Client) holderOf(lockID string) (uint64, bool) {
+	c.holdsMu.RLock()
+	defer c.holdsMu.RUnlock()
+	gid, ok := c.holders[lockID]
+	return gid, ok
+}
+
+// dropHoldByID removes the resource→ID entry matching lockID from the
+// goroutine it was granted to. No-op if the ID was not tracked.
 func (c *Client) dropHoldByID(lockID string) {
-	gid := goID()
 	c.holdsMu.Lock()
 	defer c.holdsMu.Unlock()
+	gid, ok := c.holders[lockID]
+	if !ok {
+		return
+	}
+	delete(c.holders, lockID)
 	m, ok := c.holds[gid]
 	if !ok {
 		return
@@ -604,10 +653,15 @@ func (c *Client) dropHoldByID(lockID string) {
 	}
 }
 
+// goIDReads counts goID calls, for the test that Check without a lost hold
+// does not read the goroutine.
+var goIDReads atomic.Int64
+
 // goID returns the current goroutine's ID by parsing the runtime.Stack header.
 // Used to track lock ownership per goroutine so the HoldsResource re-entrancy
 // short-circuit applies only to the goroutine that took the lock.
 func goID() uint64 {
+	goIDReads.Add(1)
 	var buf [64]byte
 	n := runtime.Stack(buf[:], false)
 	// Header is "goroutine 12345 [...]"; skip "goroutine ".
@@ -893,6 +947,12 @@ func acquireBlocking(ctx context.Context, resource string, wrapWaitErr func(erro
 // fn while the lock is held, and releases on exit. The renew cadence should
 // be a small fraction of ttl (typically ttl/3).
 //
+// ctx's deadline bounds the wait for the lock and nothing after it, so a
+// caller cannot hand the hold a deadline meant for the wait (#2835): the
+// renewals run on ctx's values alone, and fn's context drops the deadline.
+// A cancellation of ctx still reaches fn, as a job that is stopped must stop;
+// the hold ends when fn returns or the lock is lost.
+//
 // fn receives a context that is cancelled if renewal fails - callers must
 // honour the context and abort partially-completed writes when it fires.
 //
@@ -904,12 +964,39 @@ func WithLock(ctx context.Context, l Locker, resource, owner string, ttl, renewE
 }
 
 // WithLockWaiting is WithLock for a caller that queues instead of giving up.
-// waitLimit bounds the queueing only; the work that follows runs under ctx.
+// waitLimit bounds the queueing only, as ctx does.
 func WithLockWaiting(ctx context.Context, l Locker, resource, owner string, ttl, renewEvery, waitLimit time.Duration, fn func(context.Context) error) error {
 	return withLock(ctx, l, resource, owner, ttl, renewEvery, waitLimit, fn)
 }
 
+// EventCarrier is a Locker whose lock and release requests can carry an event
+// (#2787); the lock service's Client is one.
+type EventCarrier interface {
+	LockEmit(ctx context.Context, resource, owner string, ttl time.Duration, ev Event) (Lock, error)
+	UnlockEmit(ctx context.Context, lockID string, ev Event) error
+}
+
+var _ EventCarrier = (*Client)(nil)
+
+// WithLockEvents is WithLock carrying events: before, when not nil, is
+// published ahead of the lock in the same request, whatever the lock answers;
+// after, called once fn has run, names the event the release carries, or nil.
+// A Locker that is not an EventCarrier sends them as requests of their own,
+// in the same order.
+func WithLockEvents(ctx context.Context, l Locker, resource, owner string, ttl, renewEvery time.Duration, before *Event, after func() *Event, fn func(context.Context) error) error {
+	return withLockEvents(ctx, l, resource, owner, ttl, renewEvery, 0, before, after, fn)
+}
+
+// WithLockWaitingEvents is WithLockWaiting whose release carries after's event.
+func WithLockWaitingEvents(ctx context.Context, l Locker, resource, owner string, ttl, renewEvery, waitLimit time.Duration, after func() *Event, fn func(context.Context) error) error {
+	return withLockEvents(ctx, l, resource, owner, ttl, renewEvery, waitLimit, nil, after, fn)
+}
+
 func withLock(ctx context.Context, l Locker, resource, owner string, ttl, renewEvery, waitLimit time.Duration, fn func(context.Context) error) error {
+	return withLockEvents(ctx, l, resource, owner, ttl, renewEvery, waitLimit, nil, nil, fn)
+}
+
+func withLockEvents(ctx context.Context, l Locker, resource, owner string, ttl, renewEvery, waitLimit time.Duration, before *Event, after func() *Event, fn func(context.Context) error) error {
 	if renewEvery <= 0 || renewEvery >= ttl {
 		return fmt.Errorf("locks/withlock: renewEvery %v must be in (0, ttl=%v)", renewEvery, ttl)
 	}
@@ -917,65 +1004,57 @@ func withLock(ctx context.Context, l Locker, resource, owner string, ttl, renewE
 	_ = CheckSite(ctx)
 	var lock Lock
 	var err error
-	if waitLimit > 0 {
+	carrier, carries := l.(EventCarrier)
+	if before != nil && (waitLimit > 0 || !carries) {
+		_ = l.Emit(ctx, before.Resource, before.Type, before.Payload)
+		before = nil
+	}
+	switch {
+	case waitLimit > 0:
 		waitCtx, waitCancel := context.WithTimeout(ctx, waitLimit)
 		lock, err = Acquire(waitCtx, l, resource, owner, ttl)
 		waitCancel()
-	} else {
+	case before != nil:
+		lock, err = carrier.LockEmit(ctx, resource, owner, ttl, *before)
+	default:
 		lock, err = l.Lock(ctx, resource, owner, ttl)
 	}
 	if err != nil {
 		return err
 	}
-	workCtx, cancel := context.WithCancel(ctx)
+	// The hold renews on ctx's values, never its deadline (#2835).
+	h := startHold(ctx, l, lock, resource, ttl, renewEvery)
+	workCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancel()
-	// A service that restarted with fresh state grants the resource again at
-	// once; the hold ends when the client learns it, not at the next renew.
-	var lost <-chan struct{}
-	if c, ok := l.(*Client); ok {
-		lost = c.lostSince(lock.Generation)
-	}
-	renewErr := make(chan error, 1)
-	stop := make(chan struct{})
-	renewDone := make(chan struct{})
-	go func() {
-		defer close(renewDone)
-		t := time.NewTicker(renewEvery)
-		defer t.Stop()
-		for {
-			select {
-			case <-lost:
-				clientHoldsLost.WithLabelValues(resourceClass(resource), "generation").Inc()
-				renewErr <- ErrLost
-				cancel()
-				return
-			case <-t.C:
-				if err := l.Renew(ctx, lock.ID, ttl); err != nil {
-					clientHoldsLost.WithLabelValues(resourceClass(resource), "renew").Inc()
-					renewErr <- err
-					cancel()
-					return
-				}
-			case <-stop:
-				return
-			case <-workCtx.Done():
-				return
-			}
+	// A caller that cancels still stops fn; a deadline that passes does not.
+	stopOnCancel := context.AfterFunc(ctx, func() {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			cancel()
 		}
-	}()
+	})
+	defer stopOnCancel()
+	stopOnLost := context.AfterFunc(lostContext(h), cancel)
+	defer stopOnLost()
 	fnErr := fn(workCtx)
-	close(stop)
-	// A renew in flight lands before the release, or the server answers it
-	// expired and a finished pass reads as a lost hold (#2445).
-	<-renewDone
+	h.stopRenewing()
 	// Try to release; ignore NotFound (TTL already reclaimed).
 	releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	_ = l.Unlock(releaseCtx, lock.ID)
-	releaseCancel()
-	select {
-	case rerr := <-renewErr:
-		return fmt.Errorf("locks/withlock: renew failed: %w", rerr)
+	var ev *Event
+	if after != nil {
+		ev = after()
+	}
+	switch {
+	case ev != nil && carries:
+		_ = carrier.UnlockEmit(releaseCtx, lock.ID, *ev)
+	case ev != nil:
+		_ = l.Unlock(releaseCtx, lock.ID)
+		_ = l.Emit(releaseCtx, ev.Resource, ev.Type, ev.Payload)
 	default:
+		_ = l.Unlock(releaseCtx, lock.ID)
+	}
+	releaseCancel()
+	if err := h.lostErr(); err != nil {
+		return err
 	}
 	return fnErr
 }

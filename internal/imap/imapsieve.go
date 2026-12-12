@@ -103,18 +103,25 @@ func (s *session) runImapSieveScript(scriptName, cause, mailboxName, rel string,
 		slog.Warn("imapsieve: fetch stored message", "user", s.userInfo.Username, "folder", rel, "err", err)
 		return
 	}
-	raw, _ := io.ReadAll(rc)
+	// A script never runs on part of a body.
+	raw, err := io.ReadAll(rc)
 	rc.Close()
+	if err != nil {
+		s.flagCorruptOnRead(h.mailbox(), folder.ID, rel, filename, uid, err)
+		slog.Warn("imapsieve: fetch stored message", "user", s.userInfo.Username, "folder", rel, "err", err)
+		return
+	}
 
 	res, err := eng.RunIMAPEvent(context.Background(), sieve.IMAPEventOptions{
-		Username:     s.userInfo.Username,
-		HomeDir:      s.userInfo.Home,
-		Cause:        cause,
-		Mailbox:      mailboxName,
-		SrcMailbox:   srcMailbox,
-		ChangedFlags: changedFlags,
-		MsgRaw:       raw,
-		ScriptName:   scriptName,
+		Username:        s.userInfo.Username,
+		HomeDir:         s.userInfo.Home,
+		Cause:           cause,
+		Mailbox:         mailboxName,
+		SrcMailbox:      srcMailbox,
+		ChangedFlags:    changedFlags,
+		MsgRaw:          raw,
+		ScriptName:      scriptName,
+		IdentityAliases: s.userInfo.IdentityAliases,
 	})
 	if err != nil {
 		slog.Error("imapsieve: run", "user", s.userInfo.Username, "cause", cause, "folder", rel, "err", err)

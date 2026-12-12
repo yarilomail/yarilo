@@ -191,7 +191,7 @@ func TestSSLRequiredSMTPCommandsBeforeTLS(t *testing.T) {
 			srv, cli := pipePair(t)
 			go func() {
 				_, _, _, _ = extractSubmissionPreamble(remoteConn{srv}, bufio.NewReader(srv), srvTLS,
-					testOpts(Options{DisablePlainAuth: true, SSLRequired: true, XClient: true}), relayContext{})
+					testOpts(Options{DisablePlainAuth: true, SSLRequired: true, XClient: true}), plainService())
 			}()
 			cli.SetDeadline(time.Now().Add(5 * time.Second)) //nolint:errcheck
 			rd := bufio.NewReader(cli)
@@ -214,11 +214,11 @@ func TestSSLRequiredPasswordCommandsUseTheCleartextRefusal(t *testing.T) {
 		want  string
 	}{
 		{"IMAP LOGIN", func(c net.Conn, rd *bufio.Reader, x *tls.Config, o Options) error {
-			_, _, _, err := extractIMAPPreamble(c, rd, x, o, relayContext{})
+			_, _, _, err := extractIMAPPreamble(c, rd, x, o, plainService())
 			return err
 		}, []string{"a1 LOGIN alice secret"}, "a1 NO [PRIVACYREQUIRED] " + cleartextDisabledMsg},
 		{"POP3 USER", func(c net.Conn, rd *bufio.Reader, x *tls.Config, o Options) error {
-			_, _, _, err := extractPOP3Preamble(c, rd, x, o, relayContext{})
+			_, _, _, err := extractPOP3Preamble(c, rd, x, o, plainService())
 			return err
 		}, []string{"USER alice"}, "-ERR [AUTH] " + cleartextDisabledMsg},
 	} {

@@ -20,7 +20,12 @@ import (
 // file, socket or peer involved; each binary runs its own through CheckRole,
 // and yarctl config check runs them all without starting anything.
 var roleChecks = map[string]func(c *Config) error{
-	"yarilo-auth": func(c *Config) error { return c.Auth.Token.check() },
+	"yarilo-auth": func(c *Config) error {
+		if err := c.Auth.Token.check(); err != nil {
+			return err
+		}
+		return c.Auth.Cache.check(c.Auth.Token)
+	},
 	"yarilo-backend-api": func(c *Config) error {
 		if _, _, err := c.BackendAPI.Gate(); err != nil {
 			return err
@@ -260,6 +265,28 @@ func (l LocksServiceConfig) check() error {
 		}
 	default:
 		return fmt.Errorf("unknown locks_service.mode %q (want embedded | remote)", l.Mode)
+	}
+	return nil
+}
+
+// check refuses a cache driver that cannot work: the redis driver lives in
+// the token store's Redis and needs a digest key shared by every replica.
+func (a AuthCacheConfig) check(tok AuthTokenConfig) error {
+	switch a.Driver {
+	case "", "memory":
+		return nil
+	case "redis":
+	default:
+		return fmt.Errorf("unknown auth.cache.driver %q (want memory | redis)", a.Driver)
+	}
+	if tok.Backend != "redis" {
+		return errors.New("auth.cache.driver=redis uses the token store's Redis and requires auth.token.backend=redis")
+	}
+	if a.KeyPrefix == "" {
+		return errors.New("auth.cache.driver=redis requires auth.cache.key_prefix")
+	}
+	if a.DigestKey == "" || strings.Contains(a.DigestKey, "${") {
+		return errors.New("auth.cache.driver=redis requires auth.cache.digest_key, the key every replica digests passwords with")
 	}
 	return nil
 }

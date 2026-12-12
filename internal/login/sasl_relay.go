@@ -12,6 +12,7 @@ import (
 	proxyproto "github.com/pires/go-proxyproto"
 
 	authclient "github.com/yarilomail/yarilo/v2/internal/auth/client"
+	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 	"github.com/yarilomail/yarilo/v2/internal/loginproto"
 	"github.com/yarilomail/yarilo/v2/pkg/lineio"
 )
@@ -122,9 +123,49 @@ func relayMechanisms(rc relayContext, conn net.Conn) []string {
 	return out
 }
 
+// offersMech reports whether the auth service's handshake offers mech, by
+// its base name: auth.mechanisms cuts that list, and the proxy offers and
+// accepts nothing beyond it (#2830). The proxy has no list of its own: the
+// greeting waits for the handshake (waitForAuthHandshake), and a service
+// gone after it answers the login with the usual temporary refusal.
+func offersMech(rc relayContext, mech string) bool {
+	if rc.dial == nil {
+		return false
+	}
+	cl, err := rc.dial()
+	if err != nil {
+		return false
+	}
+	mech = protocol.BaseMechanism(mech)
+	for _, m := range cl.Mechanisms() {
+		if protocol.BaseMechanism(m) == mech {
+			return true
+		}
+	}
+	return false
+}
+
+// refusesMech reports whether a login with mech is refused here as
+// unsupported: only when the service's handshake is in hand and does not
+// offer it. With the service gone after the greeting the login goes on and
+// meets the usual temporary refusal; nothing is decided from a list of the
+// proxy's own.
+func refusesMech(rc relayContext, mech string) bool {
+	if rc.dial == nil {
+		return true
+	}
+	cl, err := rc.dial()
+	if err != nil {
+		return false
+	}
+	return !offersMech(relayContext{dial: func() (*authclient.Client, error) { return cl, nil }}, mech)
+}
+
 // isRelayMech is a mechanism the service runs and the proxy only carries.
 func isRelayMech(mech string) bool {
-	return strings.HasPrefix(mech, "SCRAM-") || mech == "OAUTHBEARER" || mech == "XOAUTH2"
+	base := protocol.BaseMechanism(mech)
+	return base == protocol.MechScramSha256 || base == protocol.MechScramSha1 ||
+		base == protocol.MechOAuthBearer || base == protocol.MechXOAuth2
 }
 
 // advertisedRelay is what may be offered now: an OAuth token is a password,

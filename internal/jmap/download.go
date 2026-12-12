@@ -1,14 +1,18 @@
 package jmap
 
 import (
+	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"strings"
 
 	"github.com/emersion/go-message"
 
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/pkg/jmapcore"
+	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
 // downloadPrefix is the path the session resource advertises as downloadUrl:
@@ -40,7 +44,7 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request, id ident
 		jmapcore.WriteProblem(w, http.StatusServiceUnavailable, "Mail store unavailable")
 		return
 	}
-	h, err := s.opts.Storage.open(id.user, id.sessionID)
+	h, err := s.opts.Storage.open(id.user, id.sessionID, id.password)
 	if err != nil {
 		slog.Warn("jmap: download store open failed", "user", id.user, "err", err)
 		jmapcore.WriteProblem(w, http.StatusServiceUnavailable, "Mail store unavailable")
@@ -75,9 +79,18 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request, id ident
 	}
 
 	rc, err := h.mbox.OpenMessage(ref.folder, ref.meta)
-	if err != nil {
-		slog.Warn("jmap: download fetch failed", "user", id.user, "blob", blobID, "err", err)
+	if errors.Is(err, mailcrypt.ErrUserKeyLocked) {
+		jmapcore.WriteProblem(w, http.StatusServiceUnavailable, "message key locked: log in with your password")
+		return
+	}
+	if err != nil && gone(err) {
 		jmapcore.WriteProblem(w, http.StatusNotFound, "No such blob")
+		return
+	}
+	if err != nil {
+		// There and unreadable: not a missing blob (reviewer, 2026-12-06).
+		slog.Warn("jmap: download fetch failed", "user", id.user, "blob", blobID, "err", err)
+		jmapcore.WriteProblem(w, http.StatusInternalServerError, "The message could not be read")
 		return
 	}
 	defer rc.Close() //nolint:errcheck
@@ -184,4 +197,11 @@ func (s *Server) serveScript(w http.ResponseWriter, r *http.Request, h *userHand
 	w.Header().Set("Content-Disposition", "attachment; filename="+quoteFilename(name))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	_, _ = w.Write(src)
+}
+
+// gone reports whether a read failed because the message is not there any
+// more: expunged under the read. Every other failure is of a message that is
+// there.
+func gone(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, mailbox.ErrExpunged)
 }

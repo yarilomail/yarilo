@@ -59,7 +59,7 @@ func TestSendLimitRefusesPastNAndKeeps(t *testing.T) {
 	home := withScript(t, "u1", `redirect "a@x.test";`)
 	refused := testutil.ToFloat64(metricSendRefused.WithLabelValues("redirect"))
 	for i := 1; i <= 4; i++ {
-		res, err := e.Filter(context.Background(), baseOpts("u1", home))
+		res, err := e.filterSend(context.Background(), baseOpts("u1", home))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -84,7 +84,7 @@ func TestSendLimitCountsEveryRecipient(t *testing.T) {
 	}
 	home := withScript(t, "u1", src.String())
 	for range 2 {
-		if _, err := e.Filter(context.Background(), baseOpts("u1", home)); err != nil {
+		if _, err := e.filterSend(context.Background(), baseOpts("u1", home)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -102,7 +102,7 @@ func TestSendLimitVacationSharesTheCounterAndMarksNothing(t *testing.T) {
 	home := withScript(t, "u1", `require ["vacation"]; redirect "a@x.test"; vacation "away";`)
 	opts := baseOpts("u1", home)
 	opts.MsgRaw = []byte("From: sender@example.com\r\nTo: u1@example.com\r\nSubject: Hi\r\n\r\nx\r\n")
-	if _, err := e.Filter(context.Background(), opts); err != nil {
+	if _, err := e.filterSend(context.Background(), opts); err != nil {
 		t.Fatal(err)
 	}
 	if len(*sent) != 1 || (*sent)[0] != "a@x.test" {
@@ -112,7 +112,7 @@ func TestSendLimitVacationSharesTheCounterAndMarksNothing(t *testing.T) {
 	// vacation dedup would have stopped had the refused reply been marked.
 	now = now.Add(time.Hour)
 	e.sendLimit.limit = 5
-	if _, err := e.Filter(context.Background(), opts); err != nil {
+	if _, err := e.filterSend(context.Background(), opts); err != nil {
 		t.Fatal(err)
 	}
 	if len(*sent) != 3 || (*sent)[2] != "sender@example.com" {
@@ -126,7 +126,7 @@ func TestSendLimitPerUser(t *testing.T) {
 	h1 := withScript(t, "u1", `redirect "a@x.test";`)
 	h2 := withScript(t, "u2", `redirect "a@x.test";`)
 	for _, o := range []FilterOptions{baseOpts("u1", h1), baseOpts("u2", h2)} {
-		if _, err := e.Filter(context.Background(), o); err != nil {
+		if _, err := e.filterSend(context.Background(), o); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -141,7 +141,7 @@ func TestSendLimitOffTouchesNoStore(t *testing.T) {
 	e.sendLimit.counted = func() { t.Fatal("the counter store was used with the limit off") }
 	home := withScript(t, "u1", `redirect "a@x.test";`)
 	for range 3 {
-		if _, err := e.Filter(context.Background(), baseOpts("u1", home)); err != nil {
+		if _, err := e.filterSend(context.Background(), baseOpts("u1", home)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -165,7 +165,7 @@ func TestSendLimitUnreachableStoreSends(t *testing.T) {
 	home := withScript(t, "u1", `redirect "a@x.test";`)
 	before := testutil.ToFloat64(metricSendLimitUnavailable.WithLabelValues("redirect"))
 	for range 2 {
-		if _, err := e.Filter(context.Background(), baseOpts("u1", home)); err != nil {
+		if _, err := e.filterSend(context.Background(), baseOpts("u1", home)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -182,7 +182,7 @@ func TestSendLimitRefusedAfterDiscardStaysDiscarded(t *testing.T) {
 	e, _ := limitEngine(t, 1)
 	home := withScript(t, "u1", `redirect "a@x.test"; discard;`)
 	for i := 0; i < 2; i++ {
-		res, err := e.Filter(context.Background(), baseOpts("u1", home))
+		res, err := e.filterSend(context.Background(), baseOpts("u1", home))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -219,7 +219,7 @@ func TestSendLimitThroughTheDictCounter(t *testing.T) {
 	e.sendLimit.now = func() time.Time { return time.Date(2026, 11, 18, 10, 5, 0, 0, time.UTC) }
 	home := withScript(t, "u1@d.test", `redirect "a@x.test";`)
 	for range 2 {
-		if _, err := e.Filter(context.Background(), baseOpts("u1@d.test", home)); err != nil {
+		if _, err := e.filterSend(context.Background(), baseOpts("u1@d.test", home)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -238,7 +238,7 @@ func TestSendLimitThroughTheDictCounter(t *testing.T) {
 func TestSendLimitCrossedMidMessageKeeps(t *testing.T) {
 	e, sent := limitEngine(t, 1)
 	home := withScript(t, "u1", `redirect "a@x.test"; redirect "b@x.test";`)
-	res, err := e.Filter(context.Background(), baseOpts("u1", home))
+	res, err := e.filterSend(context.Background(), baseOpts("u1", home))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +255,7 @@ func TestSendLimitCountsReports(t *testing.T) {
 	e, sent := limitEngine(t, 1)
 	home := withScript(t, "u1", `require ["vnd.yarilo.report"]; report "abuse" "spam" "abuse@x.test"; report "abuse" "spam" "abuse2@x.test";`)
 	before := testutil.ToFloat64(metricSendRefused.WithLabelValues("report"))
-	if _, err := e.Filter(context.Background(), baseOpts("u1", home)); err != nil {
+	if _, err := e.filterSend(context.Background(), baseOpts("u1", home)); err != nil {
 		t.Fatal(err)
 	}
 	if len(*sent) != 1 {

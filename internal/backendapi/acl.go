@@ -157,7 +157,7 @@ func (s *Server) handleACLSet(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := store.Set(req.Folder, parsed); err != nil {
-		apiError(w, "set: "+err.Error(), http.StatusInternalServerError)
+		aclWriteError(w, "set", err)
 		return
 	}
 	apiJSON(w, map[string]string{"status": "ok"})
@@ -213,7 +213,7 @@ func (s *Server) handleACLApply(w http.ResponseWriter, r *http.Request) {
 		}
 		return cur.ApplyEntry(id, negative, mode, rights), nil
 	}); err != nil {
-		apiError(w, "apply: "+err.Error(), http.StatusInternalServerError)
+		aclWriteError(w, "apply", err)
 		return
 	}
 	apiJSON(w, map[string]string{"status": "ok"})
@@ -245,7 +245,7 @@ func (s *Server) handleACLDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := store.Remove(req.Folder); err != nil {
-		apiError(w, "delete: "+err.Error(), http.StatusInternalServerError)
+		aclWriteError(w, "delete", err)
 		return
 	}
 	apiJSON(w, map[string]string{"status": "ok"})
@@ -620,7 +620,7 @@ func (s *Server) openACLStore(w http.ResponseWriter, r *http.Request, readOnly b
 			present[f] = exists
 		}
 	}
-	store := nsopen.ACL(bundle.folderHome(), bundle.info, uc.info.Username, uc.lockOwner(), adminACLPolicy, s.opts.Locker)
+	store := s.withKeyShares(nsopen.ACL(bundle.folderHome(), bundle.info, uc.info.Username, uc.lockOwner(), adminACLPolicy, s.opts.Locker), bundle)
 	// Admin grants feed owner discovery like IMAP ones: the registry hangs off
 	// the index write, so both surfaces sync it through the one chain (#1168).
 	// The personal store gets it too when it backs an owner-templated space

@@ -38,7 +38,7 @@ func baseOpts(username, homeDir string) FilterOptions {
 
 func TestFilterNoScript(t *testing.T) {
 	e := newTestEngine(t)
-	result, err := e.Filter(context.Background(), baseOpts("u1", t.TempDir()))
+	result, err := e.filterSend(context.Background(), baseOpts("u1", t.TempDir()))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -60,7 +60,7 @@ func TestFilterKeep(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, err := e.Filter(ctx, baseOpts("u1", homeDir))
+	result, err := e.filterSend(ctx, baseOpts("u1", homeDir))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestFilterDiscard(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, err := e.Filter(ctx, baseOpts("u1", homeDir))
+	result, err := e.filterSend(ctx, baseOpts("u1", homeDir))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -111,7 +111,7 @@ func TestFilterFileInto(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, err := e.Filter(ctx, baseOpts("u1", homeDir))
+	result, err := e.filterSend(ctx, baseOpts("u1", homeDir))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -173,7 +173,7 @@ func TestFilterMailboxID(t *testing.T) {
 				return "", false
 			}
 
-			result, err := e.Filter(ctx, opts)
+			result, err := e.filterSend(ctx, opts)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -252,7 +252,7 @@ func TestFilterMetadata(t *testing.T) {
 			opts.MailboxMetadata = mailboxMeta
 			opts.ServerMetadata = serverMeta
 
-			result, err := e.Filter(ctx, opts)
+			result, err := e.filterSend(ctx, opts)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -281,7 +281,7 @@ func TestFilterReport(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, err := e.Filter(ctx, baseOpts("u1", homeDir))
+	result, err := e.filterSend(ctx, baseOpts("u1", homeDir))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -351,7 +351,7 @@ func TestFilterReject(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, err := e.Filter(ctx, baseOpts("u1", homeDir))
+	result, err := e.filterSend(ctx, baseOpts("u1", homeDir))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -381,7 +381,7 @@ func TestFilterHeaderMatch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, err := e.Filter(ctx, baseOpts("u1", homeDir))
+	result, err := e.filterSend(ctx, baseOpts("u1", homeDir))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -450,7 +450,7 @@ foreverypart {
 		"Content-Type: text/html\r\n\r\n<p>h</p>\r\n" +
 		"--b--\r\n")
 
-	result, err := e.Filter(ctx, opts)
+	result, err := e.filterSend(ctx, opts)
 	if err != nil {
 		t.Fatalf("filter: %v", err)
 	}
@@ -483,7 +483,7 @@ foreverypart {
 		"--b\r\nContent-Type: text/plain\r\n\r\nplain\r\n" +
 		"--b\r\nContent-Type: text/html\r\n\r\n<p>secret</p>\r\n--b--\r\n")
 
-	result, err := e.Filter(ctx, opts)
+	result, err := e.filterSend(ctx, opts)
 	if err != nil {
 		t.Fatalf("filter: %v", err)
 	}

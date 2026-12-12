@@ -20,6 +20,8 @@
 #             of a message header
 #   disk      disk = index for the maildir and sdbox accounts filled
 #   size      RFC822.SIZE of a filled message is its plaintext size
+#   reference-clean  the vector goes through IMAP (STORE \\Deleted, UID EXPUNGE),
+#             and u99 then counts failed 0: no index row left without a file
 #   reference a reference-format file put in a maildir INBOX reads whole and in
 #             part through FETCH; the server sends the plaintext with CRLF line
 #             ends, so size and digests come from testdata SERVED, which a unit
@@ -29,6 +31,7 @@
 set -uo pipefail
 
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../sandbox/creds.sh"
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/session.sh"
 ARM="${1:?arm label}"
 OUT="${2:?output directory}"
 NS="${YARILO_NS:-yarilo-sb}"
@@ -49,8 +52,10 @@ verdict() { # <name> pass|fail <detail>
   [ "$2" = pass ] || { v=FAIL; failed=1; }
   printf '%s %s: %s\n' "$v" "$1" "$3" | tee -a "$RESULT"
 }
+# The client's side stays open until the last command is answered
+# (docs-internal#390).
 imap_session() {
-  in_pod "printf '$1' | nc -w 15 yarilo-imap-login 143"
+  YARILO_NS="$NS" stand_session "$POD" "${CTR:-yarilo-imap}" yarilo-imap-login 143 120 "$1"
 }
 
 if [ "${CRYPT_CHECKS:-all}" = all ]; then
@@ -61,13 +66,24 @@ else
   verdict check fail "$(echo "$out" | tail -1)"
 fi
 
-# Every backend pod's exposition, every container's telemetry port from one
-# per pod (a pod shares its network namespace): an arm's sessions land on
-# either pod, and each pod started with this arm, so the sums are the arm's.
+# Every backend pod's exposition, from the telemetry ports its spec names
+# (tel-*), one container's each; a pod shares its network namespace, so one
+# exec reaches them all. An arm's sessions land on either pod, and each pod
+# started with this arm, so the sums are the arm's. A named port that does
+# not answer fails the scrape.
 backend_metrics() {
-  local pod
+  local pod ports
   for pod in $(kube get pods -l app.kubernetes.io/component=backend -o name | cut -d/ -f2); do
-    POD="$pod" in_pod 'for p in $(seq 8080 8090); do wget -qO- -T 5 http://127.0.0.1:$p/metrics 2>/dev/null; done' || true
+    ports=$(kube get pod "$pod" -o jsonpath='{range .spec.containers[*].ports[*]}{.name} {.containerPort}{"\n"}{end}' |
+      awk '$1 ~ /^tel-/ { printf "%s ", $2 }')
+    if [ -z "$ports" ]; then
+      echo "crypt-checks: $pod names no tel-* port" >&2
+      return 1
+    fi
+    POD="$pod" in_pod "for p in $ports; do wget -qO- -T 5 http://127.0.0.1:\$p/metrics || exit 1; done" || {
+      echo "crypt-checks: $pod: a telemetry port of $ports did not answer" >&2
+      return 1
+    }
   done
 }
 # metric_sum <exposition file> <name> [<label selector>]: the sum of the
@@ -78,16 +94,24 @@ metric_sum() {
     END { printf "%d", s }' "$1"
 }
 exposition="$OUT/metrics-$ARM.txt"
-backend_metrics > "$exposition"
+if ! backend_metrics > "$exposition"; then
+  verdict metrics fail "the telemetry scrape failed"
+fi
 pods=$(kube get pods -l app.kubernetes.io/component=backend -o name | wc -l | tr -d ' ')
 
 # metrics
+# A locked key is what a process without the session's key meets under
+# user_key: password: counted apart, not a failure. Every other reason is,
+# integrity first among them (docs-internal#402).
 sealed=$(metric_sum "$exposition" mailbox_crypt_sealed_total)
 failures=$(metric_sum "$exposition" mailbox_crypt_failed_total)
-if [ "${sealed:-0}" -gt 0 ] && [ "${failures:-1}" = 0 ]; then
-  verdict metrics pass "sealed $sealed, failed 0, over $pods backend pods"
+locked=$(metric_sum "$exposition" mailbox_crypt_failed_total 'reason="locked"')
+integrity=$(metric_sum "$exposition" mailbox_crypt_failed_total 'reason="integrity"')
+other=$(( ${failures:-0} - ${locked:-0} ))
+if [ "${sealed:-0}" -gt 0 ] && [ -n "$failures" ] && [ "$other" = 0 ]; then
+  verdict metrics pass "sealed $sealed, failed 0 (integrity 0), locked ${locked:-0}, over $pods backend pods"
 else
-  verdict metrics fail "sealed ${sealed:-?}, failed ${failures:-?}, over $pods backend pods"
+  verdict metrics fail "sealed ${sealed:-?}, failed $other (integrity ${integrity:-?}), locked ${locked:-?}, over $pods backend pods"
 fi
 
 # key cache: a line, not a verdict.
@@ -138,8 +162,8 @@ done
 # size: the fill's messages are plaintext the size of their first line onward;
 # RFC822.SIZE against the length FETCH returns for the same message.
 size_out=$(imap_session "a LOGIN u72@d00002.test $PASSWORD\r\nb SELECT INBOX\r\nc FETCH 1 (RFC822.SIZE BODY.PEEK[])\r\nd LOGOUT\r\n")
-want=$(echo "$size_out" | sed -n 's/.*RFC822.SIZE \([0-9]*\).*/\1/p' | head -1)
-got=$(echo "$size_out" | sed -n 's/.*BODY\[\] {\([0-9]*\)}.*/\1/p' | head -1)
+want=$(sed -n 's/.*RFC822.SIZE \([0-9]*\).*/\1/p' <<< "$size_out" | sed -n 1p)
+got=$(sed -n 's/.*BODY\[\] {\([0-9]*\)}.*/\1/p' <<< "$size_out" | sed -n 1p)
 if [ -n "$want" ] && [ "$want" = "$got" ]; then
   verdict size pass "RFC822.SIZE $want = the body FETCH returns"
 else
@@ -154,11 +178,15 @@ vec="X25519-gcm-1000.bin"
 set -- $(awk -v f="$vec" '$1 == f { print $3, $4, $5, $6, $7 }' "$VEC/SERVED")
 want_size="${1:-}" want_whole="${2:-}" s_off="${3:-}" s_len="${4:-}" want_slice="${5:-}"
 home=/var/mail/vhosts/d00002.test/u99@d00002.test/Maildir
-kube exec -i "$POD" -c yarilo-imap -- sh -c "mkdir -p $home/new && cat > $home/new/reference-window.$ARM" < "$VEC/$vec"
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ref-capture.sh"
+refcap_start "$OUT/refcap-$ARM"
+# The vector goes into tmp/ and is renamed into new/, as a delivery is: a file
+# written in place is empty for a moment, and a scan in that moment lists the
+# message at size 0 (docs-internal#421).
+kube exec -i "$POD" -c yarilo-imap -- sh -c "mkdir -p $home/tmp $home/new && cat > $home/tmp/reference-window.$ARM && mv $home/tmp/reference-window.$ARM $home/new/reference-window.$ARM" < "$VEC/$vec"
 resp="$OUT/reference-$ARM.imap"
-in_pod "
-  uid=\$(printf 'a LOGIN u99@d00002.test $PASSWORD\r\nb SELECT INBOX\r\nc UID SEARCH ALL\r\nd LOGOUT\r\n' | nc -w 15 yarilo-imap-login 143 | tr -d '\r' | sed -n 's/^\* SEARCH.* \([0-9][0-9]*\)\$/\1/p')
-  printf \"a LOGIN u99@d00002.test $PASSWORD\r\nb SELECT INBOX\r\nc UID FETCH \$uid (RFC822.SIZE BODY.PEEK[])\r\nd UID FETCH \$uid (BODY.PEEK[]<$s_off.$s_len>)\r\ne LOGOUT\r\n\" | nc -w 15 yarilo-imap-login 143" > "$resp"
+uid=$(imap_session "a LOGIN u99@d00002.test $PASSWORD\r\nb SELECT INBOX\r\nc UID SEARCH ALL\r\nd LOGOUT\r\n" | tr -d '\r' | sed -n 's/^\* SEARCH.* \([0-9][0-9]*\)$/\1/p')
+imap_session "a LOGIN u99@d00002.test $PASSWORD\r\nb SELECT INBOX\r\nc UID FETCH $uid (RFC822.SIZE BODY.PEEK[])\r\nd UID FETCH $uid (BODY.PEEK[]<$s_off.$s_len>)\r\ne LOGOUT\r\n" > "$resp"
 size=$(tr -d '\r' < "$resp" | sed -n 's/.*RFC822.SIZE \([0-9]*\).*/\1/p' | head -1)
 # The literal starts after "{n}" and its CRLF; the offset is GNU grep's.
 literal_at() { # <marker>
@@ -181,6 +209,34 @@ else
     verdict reference fail "size ${size:-?} (want $want_size), whole $whole (want $want_whole), slice $slice (want $want_slice)"
   fi
 fi
-in_pod "rm -f $home/new/reference-window.$ARM $home/cur/reference-window.$ARM*" || true
+if grep -q '^FAIL reference:' "$RESULT"; then
+  refcap_fail "$OUT/refcap-$ARM" "${uid:-?}" "$resp" "$home" u99@d00002.test
+  echo "crypt-checks: the reference failure's facts are in $OUT/refcap-$ARM/capture.txt" >&2
+fi
+# The vector goes as a client takes a message out, through IMAP, so the index
+# drops its row with the file: a file removed under it left a row a later
+# count read as failed (docs-internal#399). rm is the fallback for a file the
+# index never saw. Then the account is counted: no row without a file.
+if [ -n "$uid" ]; then
+  gone=$(imap_session "a LOGIN u99@d00002.test $PASSWORD\r\nb SELECT INBOX\r\nc UID STORE $uid +FLAGS.SILENT (\\\\Deleted)\r\nd UID EXPUNGE $uid\r\ne LOGOUT\r\n" | tr -d '\r')
+else
+  gone=""
+  in_pod "rm -f $home/tmp/reference-window.$ARM $home/new/reference-window.$ARM $home/cur/reference-window.$ARM*" || true
+fi
+files=$(in_pod "ls $home/new $home/cur 2>/dev/null | grep -c 'reference-window\.$ARM' || true")
+count=$(kube exec "$POD" -c yarilo-backend-api -- yarctl -O json backend crypt status u99@d00002.test 2>&1 || true)
+cfailed=$(python3 -I -c '
+import json, sys
+t = sys.stdin.read()
+i = t.find("{")
+print(json.loads(t[i:t.rindex("}") + 1]).get("failed", "") if i >= 0 else "")
+' <<< "$count" 2>/dev/null || true)
+if [ -n "$uid" ] && ! { grep -q '^c OK' <<< "$gone" && grep -q '^d OK' <<< "$gone"; }; then
+  verdict reference-clean fail "uid $uid: the server did not take it out ($(grep -E '^[cd] ' <<< "$gone" | tr '\n' ' '))"
+elif [ "${files:-x}" != 0 ] || [ "${cfailed:-x}" != 0 ]; then
+  verdict reference-clean fail "after the check: ${files:-?} vector files, u99 counted failed ${cfailed:-?}"
+else
+  verdict reference-clean pass "uid ${uid:-none} taken out through IMAP; no vector file, u99 counted failed 0"
+fi
 
 exit "$failed"

@@ -10,6 +10,7 @@
 package file
 
 import (
+	"container/list"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -142,6 +143,19 @@ type Backend struct {
 	// fs.mu rather than contending the cross-process lock.
 	usersMu sync.Mutex
 	users   map[string]*refUserIndex
+
+	// keep holds an index past its last handle (keep.go, #2766); idle lists
+	// the kept ones nobody holds, oldest first, by cache key, and idleFolders
+	// is the folder states they hold together. All under usersMu.
+	keep        KeepIdle
+	idle        list.List
+	idleFolders int
+	sweepArmed  bool
+	// now and after are test seams: the clock idle time is read from and the
+	// timer that sweeps. Nil is the wall clock and time.AfterFunc, so two
+	// Backends built alike compare equal (app/yarilo-backend-api).
+	now   func() time.Time
+	after func(time.Duration, func())
 }
 
 // refUserIndex is the cache entry: a shared userIndex plus a reference
@@ -149,6 +163,8 @@ type Backend struct {
 type refUserIndex struct {
 	ui   *userIndex
 	refs int // protected by Backend.usersMu
+	// idle is set while the index is kept with no handle (keep.go).
+	idle *idleEntry
 }
 
 // Option configures a Backend at construction time.
@@ -290,6 +306,7 @@ func (b *Backend) OpenUser(u *mailbox.UserInfo) mailbox.UserIndex {
 		ref = &refUserIndex{ui: ui}
 		b.users[key] = ref
 	}
+	b.reuseLocked(ref)
 	ref.refs++
 	b.usersMu.Unlock()
 	// u.SessionID is the IMAP/POP3 login-proxy correlation ID (empty for LMTP
@@ -357,6 +374,13 @@ func (h *userHandle) OpenFolder(folder string, uidValidity uint32) (*mailbox.Fol
 func (h *userHandle) CreateFolder(folder string, uidValidity uint32) (*mailbox.Folder, error) {
 	return h.ui.CreateFolder(folder, uidValidity, h.traceID)
 }
+
+// OpenFolderForRebuild satisfies mailbox.LostIndexOpener, on the handle as
+// the rebuild holds it.
+func (h *userHandle) OpenFolderForRebuild(folder string) (*mailbox.Folder, error) {
+	return h.ui.OpenFolderForRebuild(folder, h.traceID)
+}
+
 func (h *userHandle) SaveFolder(f *mailbox.Folder) error { return h.ui.SaveFolder(f) }
 
 // AdoptUIDSpace satisfies mailbox.UIDSpaceAdopter, on the handle as well as the
@@ -488,6 +512,9 @@ func (h *userHandle) GetMessagesUnlocked(folderID uint64, uids mailbox.SeqSet) (
 func (h *userHandle) GetMessages(folderID uint64, uids mailbox.SeqSet) ([]*mailbox.MessageMeta, error) {
 	return h.stamped(folderID).GetMessages(folderID, uids)
 }
+func (h *userHandle) CountFolder(folder string) (mailbox.FolderCount, error) {
+	return h.ui.CountFolder(folder, h.traceID)
+}
 func (h *userHandle) FolderVSize(folderID uint64) (uint64, uint32, error) {
 	return h.stamped(folderID).FolderVSize(folderID)
 }
@@ -524,6 +551,9 @@ func (h *userHandle) RenameFolder(oldName, newName string) error {
 func (h *userHandle) DeleteFolder(folder string) error {
 	return h.ui.DeleteFolder(folder)
 }
+func (h *userHandle) DeleteFolderIfEmpty(folderID uint64, folder string, removeStore func() error) error {
+	return h.ui.DeleteFolderIfEmpty(folderID, folder, removeStore)
+}
 func (h *userHandle) GetPOP3UIDLs(folderID uint64) (map[uint32]string, error) {
 	return h.stamped(folderID).GetPOP3UIDLs(folderID)
 }
@@ -551,12 +581,12 @@ func (h *userHandle) JournalSizes(folderID uint64) (int64, int64, error) {
 func (h *userHandle) Close() error {
 	h.b.usersMu.Lock()
 	ref := h.b.users[h.cacheKey]
-	if ref != nil {
+	if ref != nil && ref.idle == nil {
 		ref.refs--
 		if ref.refs <= 0 {
-			delete(h.b.users, h.cacheKey)
-			h.b.usersMu.Unlock()
-			return h.ui.Close()
+			// release unlocks usersMu; what it hands back is closed outside it.
+			closeAll(h.b.release(h.cacheKey, ref))
+			return nil
 		}
 	}
 	h.b.usersMu.Unlock()
@@ -1128,6 +1158,44 @@ func (u *userIndex) DeleteFolder(folder string) error {
 		}
 		return nil
 	})
+}
+
+// DeleteFolderIfEmpty deletes the folder, store and index, only while its
+// index holds no message, reading the count under the hold every append
+// takes: an append before it is counted and refuses the delete, one after it
+// finds the folder gone (#2838).
+func (u *userIndex) DeleteFolderIfEmpty(folderID uint64, folder string, removeStore func() error) error {
+	return u.withFolderSite(folderID, lockSiteDeleteFolder, func(fs *folderState) error {
+		if fs.file.Header.MessagesCount > 0 {
+			return mailbox.ErrFolderNotEmpty
+		}
+		if p := deleteHeldPause.Load(); p != nil {
+			(*p)(folder)
+		}
+		if err := removeStore(); err != nil {
+			return err
+		}
+		// The folder is gone once the store says so; an index left behind
+		// is logged, as Box.Delete does.
+		if err := u.DeleteFolder(folder); err != nil {
+			slog.Warn("fileindex: folder index left after delete", "user", u.username, "folder", folder, "err", err)
+		}
+		return nil
+	})
+}
+
+// deleteHeldPause runs inside DeleteFolderIfEmpty's hold, after the count,
+// for a test that saves into the folder there.
+var deleteHeldPause atomic.Pointer[func(folder string)]
+
+// PauseDeleteHeldForTest makes DeleteFolderIfEmpty call f inside its hold,
+// after the count and before the removal; nil stops it. Tests only.
+func PauseDeleteHeldForTest(f func(folder string)) {
+	if f == nil {
+		deleteHeldPause.Store(nil)
+		return
+	}
+	deleteHeldPause.Store(&f)
 }
 
 // ---- internal helpers shared across folder.go + legacy.go ----

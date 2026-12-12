@@ -55,7 +55,7 @@ func TestSet_RepairsCorruptFile(t *testing.T) {
 
 // ListRebuild must resolve every folder's ACL before taking the list lock: the
 // resolve callback takes the folder lock (Store.Get), so holding the list lock
-// across it is list->folder, the reverse of Update's folder->list, and the two
+// across it orders list then folder, the reverse of Update's folder then list, and the two
 // deadlock (#1147). A nil locker cannot show this, so the lock order needs a
 // locker that tracks holds.
 func TestListRebuild_ResolvesBeforeListLock(t *testing.T) {

@@ -48,10 +48,6 @@ func registerGlobalFlags() {
 	flag.StringVar(&backendAPIToken, "backend-token", envOr("YARILO_BACKEND_API_TOKEN", envOr("BACKEND_API_TOKEN", "")), "yarilo-backend-api bearer token")
 	flag.IntVar(&backendAPIPort, "backend-port", envOrInt("YARILO_BACKEND_API_PORT", 9105), "backend-api port on the resolved pod (per-user routing, #792)")
 	flag.StringVar(&routeFlag, "route-by-user", envOr("YARILO_ADMIN_ROUTE_BY_USER", "auto"), "Route per-user backend ops to the user's pod via a director LOOKUP: auto (on when a director URL is configured) | true | false (escape hatch: talk to --backend-url directly)")
-	flag.StringVar(&authAddr, "auth-addr", envOr("YARILO_AUTH_ADDR", "localhost:9102"), "yarilo-auth master socket (used by 'auth ...' subcommands)")
-	flag.StringVar(&authCert, "auth-cert", envOr("YARILO_AUTH_CERT", ""), "mTLS client cert for auth-master socket")
-	flag.StringVar(&authKey, "auth-key", envOr("YARILO_AUTH_KEY", ""), "mTLS client key for auth-master socket")
-	flag.StringVar(&authCA, "auth-ca", envOr("YARILO_AUTH_CA", ""), "CA bundle that signs the auth-master server cert")
 	flag.StringVar(&tlsCert, "tls-cert", envOr("YARILO_ADMIN_TLS_CERT", ""), "internal mTLS client cert for the director / backend-api HTTP endpoints (#954)")
 	flag.StringVar(&tlsKey, "tls-key", envOr("YARILO_ADMIN_TLS_KEY", ""), "internal mTLS client key for the director / backend-api HTTP endpoints")
 	flag.StringVar(&tlsCA, "tls-ca", envOr("YARILO_ADMIN_TLS_CA", ""), "CA that signed the director / backend-api server cert; enables HTTPS/mTLS when set")
@@ -158,7 +154,14 @@ func dispatch(args []string) error {
 			switch args[0] {
 			case adminType:
 				args = args[1:]
-			case "backend", "director", "auth":
+			case "auth":
+				// The backend's own API serves the auth cache commands.
+				if adminType == "backend" && len(args) > 1 && args[1] == "cache" {
+					return dispatchAuth(args[1:])
+				}
+				return fmt.Errorf("this container serves the %s plane (YARILO_ADMIN_TYPE=%s), so %q addresses a different one - drop it or run yarctl elsewhere",
+					adminType, adminType, args[0])
+			case "backend", "director":
 				return fmt.Errorf("this container serves the %s plane (YARILO_ADMIN_TYPE=%s), so %q addresses a different one - drop it or run yarctl elsewhere",
 					adminType, adminType, args[0])
 			}

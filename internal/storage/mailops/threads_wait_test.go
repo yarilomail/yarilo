@@ -111,7 +111,7 @@ func TestConcurrentRecordsOfOneAccountAreAllThreaded(t *testing.T) {
 			<-start
 			for i := range each {
 				raw := []byte(fmt.Sprintf("Message-ID: <%d.%d@x>\r\nSubject: s%d\r\n\r\n", s, i, s))
-				o.recordThread([16]byte{byte(s + 1), byte(i + 1)}, raw)
+				o.recordThread([16]byte{byte(s + 1), byte(i + 1)}, raw, nil)
 			}
 		}()
 	}
@@ -317,7 +317,7 @@ func TestAFreeThreadLockNeverTakesTheWaitingPath(t *testing.T) {
 	const n = 50
 	start := time.Now()
 	for i := range n {
-		o.recordThread([16]byte{1, byte(i + 1)}, []byte(fmt.Sprintf("Message-ID: <f%d@x>\r\nSubject: s\r\n\r\n", i)))
+		o.recordThread([16]byte{1, byte(i + 1)}, []byte(fmt.Sprintf("Message-ID: <f%d@x>\r\nSubject: s\r\n\r\n", i)), nil)
 	}
 	per := time.Since(start) / n
 	if lk.waiting != 0 {
@@ -336,7 +336,7 @@ func TestAFreeThreadLockNeverTakesTheWaitingPath(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 		_ = lk.Unlock(ctx, held.ID)
 	}()
-	o.recordThread([16]byte{2}, []byte("Message-ID: <held@x>\r\nSubject: s\r\n\r\n"))
+	o.recordThread([16]byte{2}, []byte("Message-ID: <held@x>\r\nSubject: s\r\n\r\n"), nil)
 	if lk.waiting != 1 {
 		t.Errorf("a held lock made %d waiting requests, want 1", lk.waiting)
 	}

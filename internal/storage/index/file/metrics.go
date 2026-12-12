@@ -105,6 +105,7 @@ const (
 	lockSiteResetFolder     = "reset-folder"
 	lockSiteAlignUIDSpace   = "align-uid-space"
 	lockSiteSaveFolder      = "save-folder"
+	lockSiteDeleteFolder    = "delete-folder"
 	lockSiteSetAltTier      = "set-alt-tier"
 	lockSiteSetGuids        = "set-guids"
 	lockSiteVanishedGuids   = "vanished-guids"
@@ -196,4 +197,9 @@ var (
 var metricGUIDRebuilt = promauto.NewCounter(prometheus.CounterOpts{
 	Name: "fileindex_guid_store_rebuilt_total",
 	Help: "Times the per-user GUID store was rebuilt from the folder indexes.",
+})
+
+var metricVsizeStopped = promauto.NewCounter(prometheus.CounterOpts{
+	Name: "fileindex_vsize_stopped_total",
+	Help: "Times a record without a size held a folder's size aggregate; the size is filled from the store and the count goes on from it.",
 })

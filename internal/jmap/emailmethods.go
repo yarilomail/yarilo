@@ -3,9 +3,11 @@ package jmap
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"slices"
 
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/pkg/jmapcore"
 )
 
@@ -89,14 +91,34 @@ func (s *Server) emailGet(ctx context.Context, h *userHandle, accountID string, 
 			continue
 		}
 		email, headerFields, err := s.buildEmail(h, ref, req, s.opts.MaxBodyValueBytes, caches)
+		if errors.Is(err, mailcrypt.ErrUserKeyLocked) {
+			// A locked key is every message's: the call fails, not one row.
+			return nil, storeFailure("Email/get", accountID, err)
+		}
 		if err != nil {
-			// One unreadable message must not fail the whole call: the client
-			// asked for several and the rest are answerable.
-			slog.Warn("jmap: Email/get build failed", "account", accountID, "id", id, "err", err)
+			// JMAP has no way to fail one object of a get without failing
+			// the call, and one unreadable message must not hide the page:
+			// it answers notFound, logged and counted (reviewer, 2026-12-06).
+			reason := "unreadable"
+			if gone(err) {
+				reason = "gone"
+			}
+			metricUnreadable.WithLabelValues("Email/get", reason).Inc()
+			slog.Log(context.Background(), unreadableLevel(reason), "jmap: Email/get build failed", "account", accountID, "id", id, "reason", reason, "err", err)
 			resp.NotFound = append(resp.NotFound, id)
 			continue
 		}
 		resp.List = append(resp.List, jmapcore.Project(email, propsOf(req), headerFields))
 	}
 	return resp, nil
+}
+
+// unreadableLevel is the log level of a message Email/get could not build: a
+// message expunged during the read is ordinary and the counter keeps it, so
+// it is Debug; an unreadable one is Warn.
+func unreadableLevel(reason string) slog.Level {
+	if reason == "gone" {
+		return slog.LevelDebug
+	}
+	return slog.LevelWarn
 }

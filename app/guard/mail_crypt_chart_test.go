@@ -51,30 +51,37 @@ func renderWorkloads(t *testing.T, args ...string) []podWorkload {
 	return ws
 }
 
-// The mail encryption keys reach every container that opens mail and no
-// other; /tmp is bounded in every pod by tmpSizeLimit, 320Mi when the values
-// leave it alone, and no key is mounted when mailCrypt is not set.
+// The mail encryption keys, and the server key pair that wraps user keys
+// under folder keys, reach every container that opens mail and no other; /tmp
+// is bounded in every pod by tmpSizeLimit, 320Mi when the values leave it
+// alone, and no key is mounted when mailCrypt is not set.
 func TestMailCryptKeysAndTmpLimitInTheChart(t *testing.T) {
 	t.Parallel()
 	opensMail := map[string]bool{"yarilo-imap": true, "yarilo-pop3": true, "yarilo-lmtp": true, "yarilo-jmap": true,
 		"yarilo-managesieve": true, "yarilo-fts": true, "yarilo-backend-api": true}
 	// The co-located StatefulSet (the stand) and the per-protocol Deployments.
 	ws := renderWorkloads(t, "-f", "../../helm_values/values-sandbox.yaml",
-		"--set", "mailCrypt.secretName=keys", "--set", "tmpSizeLimit=1Gi")
-	ws = append(ws, renderWorkloads(t, "--set", "mailCrypt.secretName=keys", "--set", "tmpSizeLimit=1Gi",
+		"--set", "mailCrypt.secretName=keys", "--set", "mailCrypt.userKeySecretName=server", "--set", "tmpSizeLimit=1Gi")
+	ws = append(ws, renderWorkloads(t, "--set", "mailCrypt.secretName=keys", "--set", "mailCrypt.userKeySecretName=server", "--set", "tmpSizeLimit=1Gi",
 		"--set", "components.backend.coLocated=false", "--set", "components.fts.enabled=true",
 		"--set", "components.submission.enabled=true")...)
 	keyed := 0
 	for _, w := range ws {
 		for _, c := range w.Spec.Template.Spec.Containers {
-			has := false
+			has, server := false, false
 			for _, m := range c.VolumeMounts {
 				if m.Name == "mail-crypt" && m.MountPath == "/etc/yarilo/mail-crypt" {
 					has = true
 				}
+				if m.Name == "mail-crypt-server" && m.MountPath == "/etc/yarilo/mail-crypt-server" {
+					server = true
+				}
 			}
 			if has != opensMail[c.Name] {
 				t.Errorf("%s/%s: mounts the keys %v, opens mail %v", w.Metadata.Name, c.Name, has, opensMail[c.Name])
+			}
+			if server != opensMail[c.Name] {
+				t.Errorf("%s/%s: mounts the server key pair %v, opens mail %v", w.Metadata.Name, c.Name, server, opensMail[c.Name])
 			}
 			if has {
 				keyed++
@@ -95,8 +102,8 @@ func TestMailCryptKeysAndTmpLimitInTheChart(t *testing.T) {
 	}
 	for _, w := range renderWorkloads(t, "-f", "../../helm_values/values-sandbox.yaml") {
 		for _, v := range w.Spec.Template.Spec.Volumes {
-			if v.Name == "mail-crypt" {
-				t.Errorf("%s: mail-crypt mounted without mailCrypt set", w.Metadata.Name)
+			if v.Name == "mail-crypt" || v.Name == "mail-crypt-server" {
+				t.Errorf("%s: %s mounted without mailCrypt set", w.Metadata.Name, v.Name)
 			}
 			if v.Name == "tmp" && v.EmptyDir["sizeLimit"] != "320Mi" {
 				t.Errorf("%s: /tmp %v by default, want sizeLimit 320Mi", w.Metadata.Name, v.EmptyDir)

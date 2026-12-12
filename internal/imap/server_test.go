@@ -20,6 +20,8 @@ import (
 	imapserver "github.com/yarilomail/yarilo/v2/internal/imap"
 	"github.com/yarilomail/yarilo/v2/internal/storage/index/file"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/maildir"
+	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxbase"
+	"github.com/yarilomail/yarilo/v2/internal/storage/mailops"
 	"github.com/yarilomail/yarilo/v2/pkg/dict"
 	_ "github.com/yarilomail/yarilo/v2/pkg/dict/memory" // register memory dict driver for METADATA tests
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
@@ -71,6 +73,18 @@ func startTestServerInWith(t *testing.T, dir string, mb mailbox.MailboxBackend) 
 		},
 	}
 	srv := imapserver.New(opts)
+	// At the scenario's end the account's count summary still equals its
+	// indexes: a write path that left a row behind fails here (#2812).
+	t.Cleanup(func() {
+		info, err := resolver.UserInfo("user@test.com", "")
+		if err != nil {
+			return
+		}
+		box := mailboxbase.Open(mb.OpenUser(info), idx.OpenUser(info))
+		if bad := mailops.SummaryMismatches(box); len(bad) > 0 {
+			t.Errorf("count summary behind its indexes: %v", bad)
+		}
+	})
 
 	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {

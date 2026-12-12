@@ -631,6 +631,9 @@ components:
       externalTrafficPolicy: Cluster
 
   auth:
+    # Two replicas on one shared cache (#2789): what the redis driver is for
+    # exists on the stand, not only in unit tests.
+    replicas: 2
     ## Master users (#1301 window): impersonation via SASL authzid or the
     ## target*master separator. The masterdb is a dedicated table in the same
     ## MySQL as the main passdb; skip_schema + an explicit query, per the
@@ -715,17 +718,21 @@ components:
     penalty:
       enabled: true
 
-    # Negative auth caching stays ON (default 1800s) on purpose (#950). The
-    # per-password negative-MAC fix (Option A) makes it safe - a wrong-password
-    # storm no longer blocks the user's correct password - and keeping it ON is
-    # exactly what the #950 acceptance must exercise. Do NOT set
-    # negative_ttl_seconds: 0 here: that was the interim mitigation, and with the
-    # fix in place it would only mask the fixed path (no negatives = nothing to
-    # poison = a trivially-green anti-test).
+    # Negative auth caching stays ON here (1800s) on purpose, unlike the chart,
+    # whose default is 0 since #2789. The #950 acceptance exercises the
+    # per-password negative-MAC fix (Option A): a wrong-password storm must not
+    # block the user's correct password, and with no negative entries there is
+    # nothing to poison and the anti-test is trivially green. Do NOT set 0
+    # here; a run that needs the chart default (a user created after a refused
+    # delivery) sets it for that pass.
     cache:
       cache_size: "100M"
       ttl_seconds: 1800
       negative_ttl_seconds: 1800
+      # The shared cache, so accept.sh and every run go through it with two
+      # replicas (#2789); the stand's own prefix beside its token prefix.
+      driver: redis
+      key_prefix: "yarilo-sb:authcache:"
 
   ## IMAP session pod.
   imap:

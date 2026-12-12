@@ -17,7 +17,7 @@ import (
 func ehloLines(t *testing.T, opts Options) []string {
 	t.Helper()
 	srv, cli := pipePair(t)
-	go extractSubmissionPreamble(srv, bufio.NewReader(srv), nil, opts, relayContext{}) //nolint:errcheck
+	go extractSubmissionPreamble(srv, bufio.NewReader(srv), nil, opts, plainService()) //nolint:errcheck
 	cli.SetDeadline(time.Now().Add(5 * time.Second))                                   //nolint:errcheck
 	rd := bufio.NewReader(cli)
 	rd.ReadString('\n') //nolint:errcheck // greeting

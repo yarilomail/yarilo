@@ -115,9 +115,11 @@ func unaddressableRow(t *testing.T, opts *imap.FetchOptions) {
 		t.Fatal(err)
 	}
 	before := unreadableCount(t, "fetch")
+	// The message is sent without the item, and the command ends NO
+	// (reviewer, 2026-12-06).
 	msgs, err := c.Fetch(imap.SeqSetNum(1), opts).Collect()
-	if err != nil {
-		t.Fatal(err)
+	if err == nil || !strings.Contains(err.Error(), "could not be read") {
+		t.Fatalf("FETCH of an item the store cannot address: %v, want NO", err)
 	}
 	if len(msgs) != 1 || msgs[0].Envelope != nil || msgs[0].BodyStructure != nil {
 		t.Fatalf("the store answered the item after all, so this proves nothing: %+v", msgs)

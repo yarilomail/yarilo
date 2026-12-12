@@ -445,14 +445,9 @@ func (u *userIndex) AdoptForeignNames() error {
 	} else if held != locks.HoldNone {
 		return run()
 	}
-	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), "index-adopt"), 35*time.Second)
-	defer cancel()
-	lk, err := locks.Acquire(ctx, u.b.locker, key, u.owner, 30*time.Second)
-	if err != nil {
-		return fmt.Errorf("fileindex/adopt names: %w", err)
-	}
-	defer func() { _ = u.b.locker.Unlock(ctx, lk.ID) }()
-	return run()
+	// Renewed for as long as the adoption runs (#2835).
+	return locks.Hold(locks.WithSite(context.Background(), "index-adopt"), u.b.locker, key, u.owner,
+		30*time.Second, 35*time.Second, "fileindex/adopt names", func(context.Context) error { return run() })
 }
 
 // freshUIDValidity is the value a folder with no past is created with. The
@@ -539,7 +534,22 @@ func (u *userIndex) refuseIfIndexLost(fs *folderState) error {
 	}
 	return fmt.Errorf(
 		"fileindex/openfolder: folder %q exists at %s with uidvalidity %d and its index is gone; "+
-			"its messages are in the shared storage and only a storage-wide rebuild can file them back -- "+
+			"its messages are in the shared storage and only a storage-wide rebuild with restore-orphans can file them back -- "+
 			"run it with this user's mailboxes stopped, since a rebuild under live delivery can drop live mail: %w",
 		fs.folder, fs.indexDir, v, mailbox.ErrIndexLost)
+}
+
+// ForeignFolderDir is the directory holding folder's index another
+// implementation wrote, as this index finds it to convert it: under the index
+// root or the mail root, in the folder's leaf or flat in its directory;
+// false when there is none (yarilo-migrate --reference-keys reads the
+// folder's GUID from it).
+func (u *userIndex) ForeignFolderDir(folder string) (string, bool) {
+	dir, _, ok := u.foreignFolderDir(folder)
+	return dir, ok
+}
+
+// ForeignFolderDir forwards to the shared index (userIndex.ForeignFolderDir).
+func (h *userHandle) ForeignFolderDir(folder string) (string, bool) {
+	return h.ui.ForeignFolderDir(folder)
 }

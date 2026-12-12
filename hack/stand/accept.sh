@@ -26,6 +26,7 @@ RELAY_NS="${RELAY_NS:-yarilo-relay}"
 RELAY_SELECTOR="${RELAY_SELECTOR:-app=relay-mta}"
 export KUBECONFIG="${KUBECONFIG:-$HOME/.kube/config}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+. "$REPO/hack/stand/session.sh"
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../sandbox/creds.sh"
 PASSWORD="$(sandbox_password)"
 # What one smoketest run passes; it moves with every check added to the binary.
@@ -71,13 +72,14 @@ verdict() {
   esac
 }
 
-# srs_judge compares the SRS domain with dkim-milter-fwd's sign_domain: a bounce
-# goes back through the one, the forwarded copy is signed with the other.
+# srs_judge compares the SRS domain with arc-milter's seal domain: a bounce goes
+# back through the one, the forwarded copy is sealed with the other. DKIM no
+# longer signs a forward (dkim-milter#42), so its sign domain is not the measure.
 srs_judge() {
   if [ -n "$1" ] && [ "$1" = "$2" ]; then
     echo "ok $1"
   else
-    echo "fail SRS domain '${1:-none}', sign_domain '${2:-none}'"
+    echo "fail SRS domain '${1:-none}', seal_domain '${2:-none}'"
   fi
 }
 
@@ -104,9 +106,10 @@ settle() {
 }
 
 # imap_session runs one IMAP conversation from a backend pod against the login
-# service and prints the untagged and tagged replies.
+# service and prints the untagged and tagged replies; the client's side stays
+# open until the last command is answered (docs-internal#390).
 imap_session() {
-  kube exec yarilo-backend-0 -c yarilo-imap -- sh -c "printf '$1' | nc -w 15 yarilo-imap-login 143" | tr -d '\r'
+  YARILO_NS="$NS" stand_session yarilo-backend-0 yarilo-imap yarilo-imap-login 143 120 "$1" | tr -d '\r'
 }
 
 # index_messages is the INBOX record count the admin API reports for a user.
@@ -406,7 +409,7 @@ jmap_send() {
   resp=$(jmap_post "$login" "$pass" "{$using,\"methodCalls\":[[\"Email/set\",{\"accountId\":\"$acct\",\"create\":{\"d\":{\"mailboxIds\":{\"$inbox\":true},\"keywords\":{\"\$draft\":true},\"from\":[{\"email\":\"$from\"}],\"to\":[{\"email\":\"$to\"}],\"bcc\":[{\"email\":\"$bcc\"}],\"subject\":\"$marker\",\"textBody\":[{\"partId\":\"1\",\"type\":\"text/plain\"}],\"bodyValues\":{\"1\":{\"value\":\"cross-mailbox check\"}}}}},\"e\"],[\"EmailSubmission/set\",{\"accountId\":\"$acct\",\"create\":{\"s\":{\"identityId\":\"$ident\",\"emailId\":\"#d\"}},\"onSuccessDestroyEmail\":[\"#s\"]},\"s\"]]}" || true)
   echo "$resp" > "$OUT/cross/$marker.jmap"
   draft=$(printf '%s' "$resp" | sed -n 's/.*"created":{"d":{[^}]*"id":"\([^"]*\)".*/\1/p')
-  if printf '%s' "$resp" | grep -q '"undoStatus":"final"' && printf '%s' "$resp" | grep -q "\"destroyed\":\[\"$draft\"\]"; then
+  if grep -q '"undoStatus":"final"' <<< "$resp" && grep -q "\"destroyed\":\[\"$draft\"\]" <<< "$resp"; then
     return 0
   fi
   [ -z "$draft" ] || jmap_post "$login" "$pass" "{$using,\"methodCalls\":[[\"Email/set\",{\"accountId\":\"$acct\",\"destroy\":[\"$draft\"]},\"x\"]]}" > /dev/null || true
@@ -420,7 +423,7 @@ delivered() {
   while :; do
     out=$(imap_session "a LOGIN $user $PASSWORD\r\nb SELECT INBOX\r\nc UID SEARCH RETURN (SAVE ALL) HEADER SUBJECT $marker\r\nd UID SEARCH RETURN (COUNT) HEADER SUBJECT $marker HEADER BCC \"\"\r\ne UID STORE \$ +FLAGS.SILENT (\\\\Deleted)\r\nf UID EXPUNGE \$\r\ng LOGOUT\r\n")
     echo "$out" >> "$OUT/cross/$marker.imap"
-    if echo "$out" | grep -q '^\* ESEARCH (TAG "c") UID ALL'; then
+    if grep -q '^\* ESEARCH (TAG "c") UID ALL' <<< "$out"; then
       echo "$out" | sed -n 's/^\* ESEARCH (TAG "d") UID COUNT \([0-9]*\).*/\1/p'
       return 0
     fi
@@ -460,10 +463,40 @@ settle >> "$OUT/deploy.txt" 2>&1
 START=$(date -u +%FT%TZ)
 pod_state > "$OUT/pods-start.txt"
 echo "-- pods settled; the run's window starts $START"
+
+# Mail an earlier encrypted run left in the smoketest INBOXes and this
+# deployment cannot read fails the smoketest for a reason that is not this
+# image's: stop before the run, saying so (docs-internal#386).
+. "$REPO/hack/stand/smoke-sealed.sh"
+SMOKE_PASSWORD="$PASSWORD"
+SMOKE_EVIDENCE="$OUT/smoke-evidence"
+SMOKE_TIMES="$OUT/smoke-sealed-times.txt"
+if ! smoke_check > "$OUT/smoke-sealed.txt" 2>&1; then
+  echo "accept: the smoketest accounts hold mail this deployment cannot read (user, count, the server's answer):" >&2
+  cat "$OUT/smoke-sealed.txt" >&2
+  if grep -q "no key for this body" "$OUT/smoke-sealed.txt"; then
+    echo "accept: the server holds no key for it: run with its key mounted, or remove it with hack/stand/smoke-sealed.sh remove" >&2
+  fi
+  exit 1
+fi
+echo "== pre-run check and FETCH times"
+cat "$OUT/smoke-sealed.txt" "$SMOKE_TIMES" 2>/dev/null || true
+if [ -s "$SMOKE_TIMES" ]; then
+  verdict "pre-run FETCH times recorded" ok "$(wc -l < "$SMOKE_TIMES" | tr -d ' ') folders"
+else
+  verdict "pre-run FETCH times recorded" fail "no time in $SMOKE_TIMES"
+fi
 lock_hold > "$OUT/lock-hold-start.txt"
 watch_stopped_naming &
 WATCHER=$!
-trap 'kill "$WATCHER" 2>/dev/null || true' EXIT
+# The lock and thread metrics a report shows are sampled by the run itself
+# from here on, and printed with the verdict.
+. "$REPO/hack/stand/run-metrics.sh"
+METRICS="$OUT/run-metrics.txt"
+rm -f "$OUT/run-metrics.stop"
+run_metrics_sample "$METRICS" "$OUT/run-metrics.stop" &
+SAMPLER=$!
+trap 'kill "$WATCHER" "$SAMPLER" 2>/dev/null || true' EXIT
 
 echo "== the imaptest accounts from a fixed fill of $ACCEPT_FILL"
 fill_start
@@ -475,6 +508,18 @@ MAILDIR_AGED=$(aged_prepare u98@d00002.test maildir)
 echo "sdbox: $SDBOX_AGED; maildir: $MAILDIR_AGED" | tee "$OUT/aged-before.txt"
 
 uid_pairs | sort > "$OUT/uid-pairs-before.txt"
+
+echo "== over@ over quota"
+# The OVERQUOTA row needs the account past its limit, and a run that empties the
+# seeded homes leaves it empty: fill it here rather than trust the stand
+# (docs-internal#413).
+if over=$(KCFG="$KUBECONFIG" YARILO_NS="$NS" bash "$REPO/hack/db/fill-over-quota.sh" 2> "$OUT/over-quota.err" | tee "$OUT/over-quota.txt" | tail -1) &&
+  case "$over" in "over quota: "*) true ;; *) false ;; esac; then
+  over=${over#over quota: }
+  verdict "over@ over quota" ok "${over% (+*}"
+else
+  verdict "over@ over quota" fail "$(tr '\r\n' '  ' < "$OUT/over-quota.err" | cut -c1-400)"
+fi
 
 echo "== smoketest"
 for user in u1@d00001.test u51@d00002.test u101@d00003.test; do
@@ -530,16 +575,18 @@ fi
 unset MASTER_PW
 
 if ! kubectl -n "$RELAY_NS" --request-timeout=60s get deploy relay-fwd-out >/dev/null 2>&1; then
-  verdict "SRS domain is the forwarder's sign domain" skip "no relay-fwd-out in $RELAY_NS"
+  verdict "SRS domain is the forwarder's seal domain" skip "no relay-fwd-out in $RELAY_NS"
 else
-  srs=$(kubectl -n "$RELAY_NS" --request-timeout=60s get deploy relay-postsrsd \
+  # relay-fwd-out's own SRS domain: the one its srs-milter rewrites into and
+  # it is the MX of.
+  srs=$(kubectl -n "$RELAY_NS" --request-timeout=60s get deploy relay-fwd-out \
     -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="SRS_DOMAIN")].value}' 2>/dev/null || true)
-  sign=$(kubectl -n "$RELAY_NS" --request-timeout=60s logs deploy/dkim-milter-fwd --tail=-1 2>/dev/null |
-    grep -ao '"sign_domain":"[^"]*"' | tail -1 | sed 's/.*:"//; s/"$//' || true)
-  judged=$(srs_judge "$srs" "$sign")
+  seal=$(kubectl -n "$RELAY_NS" --request-timeout=60s get deploy arc-milter \
+    -o jsonpath='{.spec.template.spec.containers[0].env[?(@.name=="SEAL_DOMAIN")].value}' 2>/dev/null || true)
+  judged=$(srs_judge "$srs" "$seal")
   case "$judged" in
-    ok*) verdict "SRS domain is the forwarder's sign domain" ok "${judged#ok }" ;;
-    *) verdict "SRS domain is the forwarder's sign domain" fail "${judged#fail }" ;;
+    ok*) verdict "SRS domain is the forwarder's seal domain" ok "${judged#ok }" ;;
+    *) verdict "SRS domain is the forwarder's seal domain" fail "${judged#fail }" ;;
   esac
 fi
 
@@ -552,7 +599,8 @@ SPAM_USER="${SPAM_USER:-u2@d00001.test}"
 # find each other.
 SPAM_SUBJ="spamjunk$(date +%s)s" CLEAN_SUBJ="spamjunk$(date +%s)c"
 lmtp_deliver() { # <extra header lines> <subject>
-  kube exec yarilo-backend-0 -c yarilo-imap -- sh -c "printf 'LHLO accept.invalid\r\nMAIL FROM:<accept@test.invalid>\r\nRCPT TO:<$SPAM_USER>\r\nDATA\r\n$1Subject: $2\r\n\r\nx\r\n.\r\nQUIT\r\n' | nc -w 15 yarilo-lmtp-login 24" |
+  YARILO_NS="$NS" stand_session yarilo-backend-0 yarilo-imap yarilo-lmtp-login 24 60 \
+    "LHLO accept.invalid\r\nMAIL FROM:<accept@test.invalid>\r\nRCPT TO:<$SPAM_USER>\r\nDATA\r\n$1Subject: $2\r\n\r\nx\r\n.\r\nQUIT\r\n" '' |
     tr -d '\r' | grep -c '^250 2\.0\.0' || true
 }
 # in_folder prints how many messages in folder carry subject; it reads only.
@@ -634,7 +682,7 @@ RULE_IMAP_USER="${RULE_IMAP_USER:-ruleimap@d00001.test}"
 RULE_LMTP_USER="${RULE_LMTP_USER:-rulelmtp@d00001.test}"
 right=$(imap_session "a LOGIN $RULE_IMAP_USER $PASSWORD\r\nb LOGOUT\r\n" | grep '^a ' || true)
 wrong=$(imap_session "a LOGIN $RULE_IMAP_USER wrong-$PASSWORD\r\nb LOGOUT\r\n" | grep '^a ' || true)
-pop=$(kube exec yarilo-backend-0 -c yarilo-imap -- sh -c "printf 'USER $RULE_IMAP_USER\r\nPASS $PASSWORD\r\nQUIT\r\n' | nc -w 15 yarilo-pop3-login 110" | tr -d '\r' | sed -n 3p)
+pop=$(YARILO_NS="$NS" stand_session yarilo-backend-0 yarilo-imap yarilo-pop3-login 110 60 "USER $RULE_IMAP_USER\r\nPASS $PASSWORD\r\nQUIT\r\n" '' | tr -d '\r' | sed -n 3p)
 case "$right|$pop" in
   "a NO "*"|+OK"*) [ "$right" = "$wrong" ] && verdict "protocol rule: IMAP refused as a wrong password, POP3 in" ok "$RULE_IMAP_USER: imap '$right', pop3 '$pop'" ||
     verdict "protocol rule: IMAP refused as a wrong password, POP3 in" fail "right password '$right', wrong one '$wrong'" ;;
@@ -642,7 +690,7 @@ case "$right|$pop" in
 esac
 # Refused at RCPT as an unknown recipient, word for word: the login proxy asks
 # userdb on behalf of lmtp. Both are refused, so nothing is stored.
-replies=$(kube exec yarilo-backend-0 -c yarilo-imap -- sh -c "printf 'LHLO accept.invalid\r\nMAIL FROM:<accept@test.invalid>\r\nRCPT TO:<$RULE_LMTP_USER>\r\nRCPT TO:<nosuch-accept@d00001.test>\r\nDATA\r\nSubject: rule probe\r\n\r\nx\r\n.\r\nQUIT\r\n' | nc -w 15 yarilo-lmtp-login 24" | tr -d '\r' | grep -E '^5[0-9][0-9] ' || true)
+replies=$(YARILO_NS="$NS" stand_session yarilo-backend-0 yarilo-imap yarilo-lmtp-login 24 60 "LHLO accept.invalid\r\nMAIL FROM:<accept@test.invalid>\r\nRCPT TO:<$RULE_LMTP_USER>\r\nRCPT TO:<nosuch-accept@d00001.test>\r\nDATA\r\nSubject: rule probe\r\n\r\nx\r\n.\r\nQUIT\r\n" '' | tr -d '\r' | grep -E '^5[0-9][0-9] ' || true)
 ruled=$(echo "$replies" | sed -n 1p); unknown=$(echo "$replies" | sed -n 2p)
 login=$(imap_session "a LOGIN $RULE_LMTP_USER $PASSWORD\r\nb LOGOUT\r\n" | grep '^a ' || true)
 case "$ruled|$login" in
@@ -744,6 +792,37 @@ for d in $DIRECTORS; do
 done
 [ "$n" = 0 ] && verdict "no director panic" ok "0 in $(echo $DIRECTORS | wc -w | tr -d ' ') directors" ||
   verdict "no director panic" fail "$n (lines/panic.txt)"
+
+# Last: a run containerd restarted under measured a stand that was not there.
+if stand_round_end > "$OUT/containerd.txt" 2>&1; then
+  verdict "containerd not restarted during the run" ok "$(cat "$OUT/containerd-end.txt" | tr '\n' ' ')"
+else
+  verdict "containerd not restarted during the run" fail "$(cat "$OUT/containerd.txt")"
+fi
+
+# A run that wrote encrypted mail leaves the smoketest accounts in plaintext
+# while its key is still mounted, so the next run, without it, reads them;
+# the disk, not the server, says whether a sealed file is left.
+if [ -n "${ACCEPT_VALUES:-}" ] && grep -qE '^[[:space:]]*write:[[:space:]]*"?age' "$ACCEPT_VALUES"; then
+  if smoke_unseal > "$OUT/smoke-unseal.txt" 2>&1; then
+    verdict "smoketest accounts left in plaintext" ok "sealed files on disk $(grep -E '^-- sealed|@' "$OUT/smoke-unseal.txt" | grep -v reencrypt | tr '\n' ' ')"
+  else
+    verdict "smoketest accounts left in plaintext" fail "$(tail -5 "$OUT/smoke-unseal.txt" | tr '\n' ' ')"
+  fi
+fi
+
+# Last of the run: the metrics sampled over it. Two samples at least make a
+# difference; fewer means the report has no metrics to show.
+touch "$OUT/run-metrics.stop"
+wait "$SAMPLER" 2>/dev/null || true
+echo "== metrics"
+run_metrics_summary "$METRICS" | tee "$OUT/run-metrics-summary.txt"
+samples=$(run_metrics_samples "$METRICS")
+if [ "$samples" -ge 2 ]; then
+  verdict "lock and thread metrics sampled over the run" ok "$samples samples"
+else
+  verdict "lock and thread metrics sampled over the run" fail "$samples samples ($METRICS)"
+fi
 
 echo "== $(date -u +%FT%TZ) $FAILS failed, $SKIPS skipped" | tee -a "$OUT/verdict.txt"
 # Explicit: a bare test as the last command would fire the ERR trap on a

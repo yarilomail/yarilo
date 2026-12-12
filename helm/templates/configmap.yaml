@@ -318,6 +318,7 @@ data:
       sieve_max_redirects: {{ $sieve.sieve_max_redirects }}
       sieve_send_rate_limit: {{ $sieve.sieve_send_rate_limit | default 0 }}
       sieve_redirect_duplicate_period: {{ $sieve.sieve_redirect_duplicate_period }}
+      sieve_from_envelope_recipient: {{ $sieve.sieve_from_envelope_recipient }}
       sieve_max_num_scripts: {{ $sieve.sieve_max_num_scripts }}
       sieve_max_storage: {{ $sieve.sieve_max_storage | int64 }}
       sieve_max_actions: {{ $sieve.sieve_max_actions }}
@@ -409,12 +410,23 @@ data:
       auth_max_attempts: {{ .Values.components.auth.auth_max_attempts }}
       auth_username_format: {{ .Values.components.auth.auth_username_format | quote }}
       internal_failure_delay_ms: {{ $auth.internal_failure_delay_ms }}
+      {{- /* Unset offers what the passdb chain can serve; an empty list is refused at load. */}}
+      {{- if kindIs "slice" .Values.components.auth.mechanisms }}
+      mechanisms: {{ .Values.components.auth.mechanisms | toJson }}
+      {{- end }}
       cache:
         # Raw values: an explicit 0 turns caching off. int64 keeps a large TTL
         # out of scientific notation.
         auth_cache_size: {{ .Values.components.auth.cache.cache_size | quote }}
         auth_cache_ttl: {{ .Values.components.auth.cache.ttl_seconds | int64 }}
         auth_cache_negative_ttl: {{ .Values.components.auth.cache.negative_ttl_seconds | int64 }}
+        driver: {{ .Values.components.auth.cache.driver | default "memory" | quote }}
+        key_prefix: {{ .Values.components.auth.cache.key_prefix | default "yarilo:authcache:" | quote }}
+        {{- if eq (.Values.components.auth.cache.driver | default "memory") "redis" }}
+        digest_key: "${AUTH_CACHE_DIGEST_KEY}"
+        {{- else }}
+        digest_key: ""
+        {{- end }}
       penalty:
         enabled: {{ .Values.components.auth.penalty.enabled | default false }}
       policy:
@@ -849,6 +861,12 @@ data:
         private_keys: {{ $storage.mail_crypt.private_keys | quote }}
         reference_keys: {{ $storage.mail_crypt.reference_keys | toJson }}
         reference_cache_size: {{ $storage.mail_crypt.reference_cache_size | toString | quote }}
+        keys: {{ $storage.mail_crypt.keys | quote }}
+        key_type: {{ $storage.mail_crypt.key_type | quote }}
+        user_key: {{ $storage.mail_crypt.user_key | quote }}
+        server_public_key: {{ $storage.mail_crypt.server_public_key | quote }}
+        server_private_keys: {{ $storage.mail_crypt.server_private_keys | quote }}
+        password_derivations: {{ $storage.mail_crypt.password_derivations | default 0 }}
       mail_temp_dir: {{ $storage.mail_temp_dir | quote }}
       {{- if $storage.mail_driver }}
       mail_driver: {{ $storage.mail_driver | quote }}
@@ -896,6 +914,9 @@ data:
       mail_sync_walk_memory: {{ $storage.mail_sync_walk_memory | quote }}
       mail_index_log_rotate_min_age: {{ $storage.mail_index_log_rotate_min_age }}
       mail_index_log2_max_age: {{ $storage.mail_index_log2_max_age }}
+      mail_index_keep_idle: {{ $storage.mail_index_keep_idle }}
+      mail_index_keep_users: {{ $storage.mail_index_keep_users }}
+      mail_index_keep_folders: {{ $storage.mail_index_keep_folders }}
       {{- /* Pre-beta spellings, still rendered so an existing values.yaml keeps working. */}}
       {{- if $storage.index_log_compact_min_bytes }}
       index_log_compact_min_bytes: {{ $storage.index_log_compact_min_bytes | quote }}
@@ -1350,6 +1371,7 @@ data:
       transient_relogin_cap: {{ .Values.login.transientReloginCap | int64 }}
       session_sync_interval: {{ .Values.login.sessionSyncIntervalSeconds }}
       login_proxy_timeout: {{ .Values.login.login_proxy_timeout | int64 }}
+      login_greeting_timeout: {{ .Values.login.login_greeting_timeout | int64 }}
     sasl_login:
       haproxy_timeout: {{ .Values.components.saslLogin.haproxy_timeout }}
       {{- if .Values.components.saslLogin.enabled }}

@@ -114,7 +114,23 @@ var (
 		Name:      "master_requests_total",
 		Help:      "Master-protocol requests served by yarilo-auth, by verb.",
 	}, []string{"verb"})
+
+	// masterRequestSeconds is USER's own time on the server, the userdb
+	// lookup included. Beside the caller's wait for the same request it tells
+	// a slow userdb from time spent on the wire or in a queue (#2724).
+	masterRequestSeconds = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Namespace: "yarilo",
+		Subsystem: "auth",
+		Name:      "master_request_seconds",
+		Help:      "Time yarilo-auth spends answering a master-protocol USER, the userdb lookup included, by result.",
+		Buckets:   masterLatencyBuckets,
+	}, []string{"verb", "result"})
 )
+
+// masterLatencyBuckets double from 0.125 ms to 1 s: a USER answered from a
+// cached or local userdb lands well under a millisecond, which the 1 ms floor
+// of authLatencyBuckets would not tell apart.
+var masterLatencyBuckets = prometheus.ExponentialBuckets(0.000125, 2, 14)
 
 // DriverName is the optional interface a Passdb implements to label its own
 // metrics. Drivers that do not implement it are reported as "unknown" - the
@@ -167,3 +183,7 @@ func noteMasterConn() { masterConnectionsTotal.Inc() }
 // server implements are passed: the label is bounded by the switch that calls
 // it, so an unknown verb from a client cannot grow the label set.
 func noteMasterRequest(verb string) { masterRequestsTotal.WithLabelValues(verb).Inc() }
+
+func observeMasterRequest(verb, result string, start time.Time) {
+	masterRequestSeconds.WithLabelValues(verb, result).Observe(time.Since(start).Seconds())
+}

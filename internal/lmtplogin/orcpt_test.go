@@ -6,7 +6,6 @@ import (
 	"net"
 	"strings"
 	"testing"
-	"time"
 
 	goSmtp "github.com/emersion/go-smtp"
 
@@ -72,13 +71,12 @@ func TestORCPTGoesOnToTheBackend(t *testing.T) {
 		want  string
 	}{
 		{"given", goSmtp.RcptOptions{OriginalRecipientType: goSmtp.DSNAddressTypeRFC822, OriginalRecipient: "first@example.com"},
-			"RCPT TO:<u@example.com> ORCPT=RFC822;first@example.com"},
-		{"none", goSmtp.RcptOptions{}, "RCPT TO:<u@example.com>"},
+			"RCPT TO:<u@example.com> ORCPT=RFC822;first@example.com XYARILOTOKEN=t0ken"},
+		{"none", goSmtp.RcptOptions{}, "RCPT TO:<u@example.com> XYARILOTOKEN=t0ken"},
 	}
 	for _, c := range cases {
 		addr, rcpt := fakeBackend(t)
-		pre := loginproto.Preamble{Addr: "192.0.2.1", User: "u@example.com", Token: "t"}
-		if err := fanOutOne(addr, "login.test", "a@ext.test", "u@example.com", c.orcpt, []byte("Subject: x\r\n\r\nb\r\n"), pre, 5*time.Second, nil); err != nil {
+		if err := deliverToBackend(addr, "login.test", "a@ext.test", "u@example.com", c.orcpt, []byte("Subject: x\r\n\r\nb\r\n"), "192.0.2.1", nil); err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
 		if got := <-rcpt; got != c.want {
@@ -142,7 +140,10 @@ func TestORCPTThroughTheSession(t *testing.T) {
 	if err := s.LMTPData(strings.NewReader("Subject: x\r\n\r\nb\r\n"), status); err != nil {
 		t.Fatal(err)
 	}
-	if got := <-rcpt; got != "RCPT TO:<u@example.com> ORCPT=RFC822;first@example.com" {
+	// The recipient's token follows ORCPT; its value is the auth server's.
+	got := <-rcpt
+	head, tok, _ := strings.Cut(got, " "+loginproto.RcptTokenParam+"=")
+	if head != "RCPT TO:<u@example.com> ORCPT=RFC822;first@example.com" || tok == "" {
 		t.Errorf("backend got %q (status %v)", got, status)
 	}
 }

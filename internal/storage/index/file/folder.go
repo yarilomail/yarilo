@@ -19,6 +19,7 @@ import (
 
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailindex"
 	"github.com/yarilomail/yarilo/v2/pkg/filelock"
+	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
@@ -34,6 +35,10 @@ type openIntent int
 const (
 	intentOpen openIntent = iota
 	intentCreate
+	// intentRebuild is the storage-wide rebuild's open: a lost index is
+	// taken as empty, under a new UIDVALIDITY, since the rebuild files its
+	// records back under new UIDs.
+	intentRebuild
 )
 
 // OpenFolder opens or creates the per-folder index; uidValidity applies only to
@@ -46,6 +51,12 @@ func (u *userIndex) OpenFolder(folder string, uidValidity uint32, traceID string
 // implementation's index: a folder being created has no past to adopt.
 func (u *userIndex) CreateFolder(folder string, uidValidity uint32, traceID string) (*mailbox.Folder, error) {
 	return u.openFolder(folder, uidValidity, traceID, intentCreate)
+}
+
+// OpenFolderForRebuild opens folder for the storage-wide rebuild: a lost
+// index opens empty instead of being refused (mailbox.LostIndexOpener).
+func (u *userIndex) OpenFolderForRebuild(folder string, traceID string) (*mailbox.Folder, error) {
+	return u.openFolder(folder, 0, traceID, intentRebuild)
 }
 
 func (u *userIndex) openFolder(folder string, uidValidity uint32, traceID string, intent openIntent) (*mailbox.Folder, error) {
@@ -126,6 +137,7 @@ func (u *userIndex) openFolder(folder string, uidValidity uint32, traceID string
 	if err := u.loadOrInit(fs, uidValidity); err != nil {
 		return nil, err
 	}
+	metricOpenedFromDisk.Inc()
 	if err := u.stampLineage(fs); err != nil {
 		return nil, err
 	}
@@ -270,6 +282,13 @@ func (u *userIndex) loadOrInitMissing(fs *folderState, uidValidity uint32) error
 				return cerr
 			case converted:
 				return nil
+			}
+			if fs.intent == intentRebuild {
+				// The UIDs went with the index: the records filed back get new
+				// ones, so the folder must look new to a client that cached the
+				// old ones (RFC 3501 §2.3.1.1). Recorded for the next loss.
+				v := u.newFolderUIDValidity(fs.folder, uint32(time.Now().Unix()))
+				return fs.createFresh(v, u.newFolderGUID(), false)
 			}
 			if err := u.refuseIfIndexLost(fs); err != nil {
 				return err
@@ -583,9 +602,11 @@ func (fs *folderState) vsizeForget(seq int, uid uint32) {
 }
 
 // logVsizeStop names the record that holds the aggregate: until its size is
-// filled, every count reads the records above it.
+// filled, every count reads the records above it. The folder fills it from
+// the store on its own, so this is Debug with a counter, not a warning.
 func (fs *folderState) logVsizeStop(uid uint32) {
-	slog.Warn("fileindex: a record without a size holds the folder's size aggregate",
+	metricVsizeStopped.Inc()
+	slog.Debug("fileindex: a record without a size holds the folder's size aggregate",
 		"user", fs.user, "folder", fs.folder, "uid", uid)
 }
 
@@ -1808,7 +1829,13 @@ func (u *userIndex) writeFlags(folderID uint64, uid uint32, flags, keywords []st
 		if werr != nil {
 			return werr
 		}
-		return fs.appendMutLog(recs...)
+		if err := fs.appendMutLog(recs...); err != nil {
+			return err
+		}
+		// Every write checks the thresholds, not only appends: a folder
+		// written only by flag changes grew its log without bound (#2791).
+		u.compactLogIfNeeded(fs)
+		return nil
 	})
 }
 
@@ -2041,6 +2068,7 @@ func (u *userIndex) ExpungeMessage(folderID uint64, uid uint32) error {
 		// After the folder's write: a miss marks the folder by a base rewrite.
 		u.trackExpungedGUID(fs, uid)
 		gone = fs.cacheGone
+		u.compactLogIfNeeded(fs)
 		return nil
 	}); err != nil {
 		return err
@@ -2860,6 +2888,10 @@ var guidRebuildLockWait = time.Minute
 // appendMutLog writes pre-encoded tx records wrapped in a BOUNDARY, atomic on
 // recovery. Caller holds fs.mu; closeFDs() runs before the log is replaced.
 func (fs *folderState) appendMutLog(records ...[]byte) error {
+	// A commit under a lock that is no longer ours is refused (#2835).
+	if err := locks.Check(); err != nil {
+		return err
+	}
 	t0 := time.Now()
 
 	if fs.logFD == nil {
@@ -3546,6 +3578,11 @@ func truncateLogLineage(indexPath string, indexID, lineage uint32, initial uint6
 		_ = os.Remove(tmp)
 		return fmt.Errorf("fileindex/log truncate: close: %w", err)
 	}
+	// The lock must still be ours before the write shows (#2835).
+	if err := locks.Check(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
 	if err := os.Rename(tmp, logPath); err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("fileindex/log truncate: rename: %w", err)
@@ -3676,6 +3713,11 @@ func (u *userIndex) PurgeCache(folderID uint64) (carried int, reclaimed int64, e
 		if aerr != nil {
 			_ = os.Remove(tmp)
 			return fmt.Errorf("fileindex: purge cache stat: %w", aerr)
+		}
+		// The lock must still be ours before the write shows (#2835).
+		if err := locks.Check(); err != nil {
+			_ = os.Remove(tmp)
+			return err
 		}
 		if rerr := os.Rename(tmp, path); rerr != nil {
 			_ = os.Remove(tmp)
@@ -4005,7 +4047,7 @@ var purgeAfterRenameSeam func() error
 // the journal, and no record: a delivery, a uid allocation, a recent claim.
 func headerOnlySite(site string) bool {
 	switch site {
-	case lockSiteAppend, lockSiteAllocateUid, lockSiteClaimRecent, lockSiteRefresh, lockSiteGUIDAppend:
+	case lockSiteAppend, lockSiteAllocateUid, lockSiteClaimRecent, lockSiteRefresh, lockSiteGUIDAppend, lockSiteDeleteFolder:
 		return true
 	}
 	return false

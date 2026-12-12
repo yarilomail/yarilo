@@ -223,7 +223,7 @@ timed() {
   return "$code"
 }
 job_done() { [ "$(kube get job imaptest -o jsonpath='{.status.succeeded}' 2>/dev/null)" = 1 ]; }
-load_running() { kube get pods -l job-name=imaptest -o jsonpath='{.items[0].status.phase}' 2>/dev/null | grep -q Running; }
+load_running() { local phase; phase=$(kube get pods -l job-name=imaptest -o jsonpath='{.items[0].status.phase}' 2>/dev/null) && grep -q Running <<< "$phase"; }
 
 echo "-- tooling: $(git -C "$REPO" log --oneline -1) tag=$TAG n=$N kill_n=$KILL_N big=$BIG types=[$TYPES] only=${ONLY:-all} load_rounds=$LOAD_ROUNDS"
 
@@ -326,7 +326,7 @@ before=$(status_of "$KILL_USER")
 evidence before-start
 crypt reencrypt "$KILL_USER" --rate 50 --detach >> "$OUT/kill.log" 2>&1
 for _ in $(seq 1 60); do
-  crypt job "$KILL_USER" 2>&1 | grep -q 'running, [1-9]' && break
+  job=$(crypt job "$KILL_USER" 2>&1) && grep -q 'running, [1-9]' <<< "$job" && break
   sleep 2
 done
 ip=$(kube exec "$(kube get pods -l app.kubernetes.io/component=director -o name | head -1 | cut -d/ -f2)" -- \
@@ -416,3 +416,4 @@ else
   row FAIL speed "$rates status of $BIG_USER: $total of $BIG messages, fill exit $big_fill: $(grep -m1 "refused after" "$OUT/fill.log" || echo none recorded)"
 fi
 fi
+stand_round_end || row FAIL containerd "containerd restarted during the run (ROUND-VOID)"

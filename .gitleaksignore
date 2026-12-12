@@ -3,3 +3,11 @@ ee7a937d6ac91b98bcd47039f1f154ca9e59af8e:docs/AUTH_SCRAM.md:generic-api-key:172
 996858c3f68ac8593d22b1762c958c84eef9466a:helm_values/keycloak-sandbox.yaml:generic-api-key:48
 c736b9db50ebea20fc41f9516fa3ae1c44aa78ea:helm_values/keycloak-sandbox.yaml:generic-api-key:34
 c287a20126986e73efdf94c23f106c2d488010d6:internal/auth/protocol/policy_fields_test.go:generic-api-key:125
+632fb3471d06f2cf8b222b344652f1e67b32f4d2:internal/mailcrypt/refimport/testdata/reference-keys/conf-prime256v1-password:generic-api-key:35
+632fb3471d06f2cf8b222b344652f1e67b32f4d2:internal/mailcrypt/refimport/testdata/reference-keys/conf-X448-password:generic-api-key:35
+632fb3471d06f2cf8b222b344652f1e67b32f4d2:internal/mailcrypt/refimport/testdata/reference-keys/conf-secp521r1-password:generic-api-key:35
+632fb3471d06f2cf8b222b344652f1e67b32f4d2:internal/mailcrypt/refimport/testdata/reference-keys/keys/X25519.pem:private-key:1
+632fb3471d06f2cf8b222b344652f1e67b32f4d2:internal/mailcrypt/refimport/testdata/reference-keys/keys/X448.pem:private-key:1
+632fb3471d06f2cf8b222b344652f1e67b32f4d2:internal/mailcrypt/refimport/testdata/reference-keys/keys/prime256v1.pem:private-key:1
+632fb3471d06f2cf8b222b344652f1e67b32f4d2:internal/mailcrypt/refimport/testdata/reference-keys/keys/secp521r1.pem:private-key:1
+632fb3471d06f2cf8b222b344652f1e67b32f4d2:internal/mailcrypt/refimport/testdata/reference-keys/keys/secp384r1.pem:private-key:1

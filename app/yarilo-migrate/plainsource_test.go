@@ -33,7 +33,7 @@ func TestPlainSource(t *testing.T) {
 	}
 	withKey := mailcrypt.New(mailcrypt.Options{ReferenceKeys: []*ecdh.PrivateKey{key}})
 
-	got, err := plainSource(withKey, enc)
+	got, err := plainSource(withKey, enc, nil)
 	if err != nil || len(got) != 1000 || mailcrypt.Classify(got) != mailcrypt.Plain {
 		t.Fatalf("decrypted %d bytes, %v", len(got), err)
 	}
@@ -41,10 +41,10 @@ func TestPlainSource(t *testing.T) {
 		t.Fatalf("the decrypted body is refused on save: %v", err)
 	}
 	plain := []byte("From: a@b\r\n\r\nx\r\n")
-	if got, err := plainSource(nil, plain); err != nil || !bytes.Equal(got, plain) {
+	if got, err := plainSource(nil, plain, nil); err != nil || !bytes.Equal(got, plain) {
 		t.Fatalf("plaintext changed: %v", err)
 	}
-	if _, err := plainSource(nil, enc); !errors.Is(err, mailcrypt.ErrNoKey) {
+	if _, err := plainSource(nil, enc, nil); !errors.Is(err, mailcrypt.ErrNoKey) {
 		t.Fatalf("no key: %v", err)
 	}
 }

@@ -184,8 +184,10 @@ func New(opts Options) *Server {
 	s.registerQuotaRoutes()
 	s.registerWhoRoutes()
 	s.registerSessionRoutes()
+	s.registerAuthCacheRoutes()
 	s.registerFTSRoutes()
 	s.registerCryptRoutes()
+	s.registerCryptKeyRoutes()
 	return s
 }
 

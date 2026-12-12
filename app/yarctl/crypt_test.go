@@ -312,3 +312,97 @@ func TestCryptAllCountsAnAccountWithoutAHomeApart(t *testing.T) {
 		t.Fatalf("summary %+v", sum)
 	}
 }
+
+// The passwords come from stdin, a line each, and go in the request body:
+// never an argument, and a missing line is refused before anything is sent
+// (MAILCRYPT §14.8).
+func TestUserKeyPasswordReadsStdin(t *testing.T) {
+	var got map[string]any
+	calls := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.URL.Path != "/api/backend/crypt/user-key/password" || r.URL.RawQuery != "" {
+			t.Errorf("request to %s?%s", r.URL.Path, r.URL.RawQuery)
+		}
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		w.Write([]byte(`{"status":"ok"}`)) //nolint:errcheck
+	}))
+	defer ts.Close()
+	oldRoute, oldBackend := routeByUser, backendAPIURL
+	defer func() { routeByUser, backendAPIURL = oldRoute, oldBackend }()
+	routeByUser, backendAPIURL = false, ts.URL
+
+	if err := cryptUserKeyPassword([]string{"u@x"}, strings.NewReader("old pw\nnew pw\n")); err != nil {
+		t.Fatal(err)
+	}
+	if got["user"] != "u@x" || got["old"] != "old pw" || got["new"] != "new pw" {
+		t.Fatalf("the request carried %v", got)
+	}
+	if err := cryptUserKeyPassword([]string{"u@x"}, strings.NewReader("only the old one\n")); err == nil {
+		t.Fatal("a missing new password was sent")
+	}
+	if err := cryptUserKeyPassword([]string{"u@x", "secret"}, strings.NewReader("")); err == nil {
+		t.Fatal("a password as an argument was accepted")
+	}
+	if calls != 1 {
+		t.Fatalf("%d requests, want the one with both passwords", calls)
+	}
+
+	// --clear sends the old password alone, --protect the new one alone.
+	got = nil
+	if err := cryptUserKeyPassword([]string{"u@x", "--clear"}, strings.NewReader("old pw\nnot read\n")); err != nil {
+		t.Fatal(err)
+	}
+	if got["old"] != "old pw" || got["clear"] != true || got["new"] != nil {
+		t.Fatalf("--clear carried %v", got)
+	}
+	got = nil
+	if err := cryptUserKeyPassword([]string{"--protect", "u@x"}, strings.NewReader("new pw\n")); err != nil {
+		t.Fatal(err)
+	}
+	if got["new"] != "new pw" || got["old"] != nil || got["clear"] != nil {
+		t.Fatalf("--protect carried %v", got)
+	}
+	if err := cryptUserKeyPassword([]string{"u@x", "--clear", "--protect"}, strings.NewReader("a\nb\n")); err == nil {
+		t.Fatal("both forms at once were accepted")
+	}
+	if calls != 3 {
+		t.Fatalf("%d requests, want three", calls)
+	}
+}
+
+// --from plain reaches the job's request, for one user and for --all.
+func TestCryptReencryptSendsFrom(t *testing.T) {
+	var mu sync.Mutex
+	var froms []any
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/backend/user/iterate":
+			_, _ = io.WriteString(w, `{"users":["a@x"]}`)
+		case "/api/backend/crypt/reencrypt":
+			var req map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			mu.Lock()
+			froms = append(froms, req["from"])
+			mu.Unlock()
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = io.WriteString(w, `{}`)
+		case "/api/backend/crypt/job":
+			_, _ = io.WriteString(w, `{"kind":"reencrypt","user":"a@x","state":"done"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+	oldRoute, oldBackend := routeByUser, backendAPIURL
+	defer func() { routeByUser, backendAPIURL = oldRoute, oldBackend }()
+	routeByUser, backendAPIURL = false, ts.URL
+	for _, args := range [][]string{{"--from", "plain", "a@x"}, {"--from", "plain", "--all", "--public", ""}} {
+		if _, err := captureStd(t, func() error { return cryptStart("reencrypt", args) }); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	if len(froms) != 2 || froms[0] != "plain" || froms[1] != "plain" {
+		t.Fatalf("from in the requests: %v", froms)
+	}
+}

@@ -90,3 +90,29 @@ func setStatus(status statusCollector, rcpt string, start time.Time, err error) 
 type statusCollector interface {
 	SetStatus(rcptTo string, err error)
 }
+
+// Phases of one RCPT on the backend, each observed only once it completed:
+// what a recipient costs before the next RCPT of the transaction can start
+// (docs-internal#363).
+const (
+	rcptPhaseUserdb  = "userdb"  // the recipient's userdb lookup through yarilo-auth
+	rcptPhaseToken   = "token"   // its session token's VERIFY in yarilo-auth
+	rcptPhaseMailbox = "mailbox" // opening its mailbox, INBOX check and provisioning
+	rcptPhaseRate    = "rate"    // the per-(IP, mailbox) rate counter
+)
+
+var metricRcptPhaseSeconds = promauto.NewHistogramVec(prometheus.HistogramOpts{
+	Name:    "lmtp_rcpt_phase_seconds",
+	Help:    "Duration of one phase of an LMTP RCPT on the backend: userdb, token, mailbox, rate.",
+	Buckets: rcptPhaseBuckets,
+}, []string{"phase"})
+
+// rcptPhaseBuckets double across 0.125-16ms, where a phase lands when the
+// whole RCPT measured about 1.85ms.
+var rcptPhaseBuckets = []float64{
+	0.000125, 0.00025, 0.0005, 0.001, 0.002, 0.004, 0.008, 0.016, 0.05, 0.25, 1,
+}
+
+func observeRcptPhase(phase string, start time.Time) {
+	metricRcptPhaseSeconds.WithLabelValues(phase).Observe(time.Since(start).Seconds())
+}

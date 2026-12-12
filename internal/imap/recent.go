@@ -27,7 +27,7 @@ func (s *session) selectRecent(f *mailbox.Folder, msgs []*mailbox.MessageMeta, e
 }
 
 // claimPlusFolders takes the \Recent messages of the folders a selected virtual
-// mailbox names with "+", for this session (virtual-config.c:154-156).
+// mailbox names with "+", for this session (as the reference does for a virtual folder).
 func (s *session) claimPlusFolders() {
 	if !s.isVirtualSelected() {
 		return

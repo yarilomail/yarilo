@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 	"github.com/yarilomail/yarilo/v2/internal/warden"
 )
 
@@ -41,11 +42,16 @@ func TestTransientReloginCap(t *testing.T) {
 // yarilo-auth makes every attempt transient (auth_dial), so the connection
 // survives the first NO, answers a second, and is closed only at the cap.
 func TestTransientReloginKeepsConnectionOpen(t *testing.T) {
+	// The greeting waits for the auth service's handshake (#2830): the
+	// service answers it, then goes away, so every login after is transient.
+	addr := reservedDeadAddr(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	go protocol.NewServer(nil).ListenAndServe(ctx, addr, nil) //nolint:errcheck
 	s := &Server{
 		opts: testOpts(Options{
 			Protocol:            ProtocolIMAP,
-			AuthAddr:            reservedDeadAddr(t), // unreachable → transient auth_dial
-			TransientRetries:    -1,                  // fail the dial on the first error
+			AuthAddr:            addr,
+			TransientRetries:    -1, // fail the dial on the first error
 			TransientReloginCap: 2,
 		}),
 		sessions: make(map[string][]*liveSession),
@@ -57,6 +63,8 @@ func TestTransientReloginKeepsConnectionOpen(t *testing.T) {
 	if _, err := crd.ReadString('\n'); err != nil { // greeting
 		t.Fatalf("greeting: %v", err)
 	}
+	cancel()
+	s.closeAuthClient() // unreachable from here → transient auth_dial
 
 	// First LOGIN → tagged NO [UNAVAILABLE], connection stays open.
 	if _, err := cli.Write([]byte("a1 LOGIN alice secret\r\n")); err != nil {

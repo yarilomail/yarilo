@@ -118,7 +118,7 @@ func TestADomainOfAGoneBackendIsPlacedAfresh(t *testing.T) {
 // made it: the entry is the ring's, not one director's.
 func TestAPeersPlacementIsTaken(t *testing.T) {
 	s := domainServer(t, "10.0.0.1", "10.0.0.2")
-	if from := s.domainDir.Merge("one.test", "10.0.0.2:10143", 7, "10.1.1.1:9090"); from != "" {
+	if from := s.domainDir.Merge("one.test", "10.0.0.2:10143", 7, "10.1.1.1:9090", "10.1.1.1"); from != "" {
 		t.Fatalf("a first sighting reported a move from %q", from)
 	}
 	if got := place(s, "u1@one.test"); got != "10.0.0.2" {

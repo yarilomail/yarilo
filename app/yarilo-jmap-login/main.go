@@ -207,6 +207,7 @@ func serverOptions(cfg *config.Config, svc *config.ServiceConfig, addr string, e
 		ExtTLS:             extTLS,
 		Auth:               authSvc,
 		Tokens:             authSvc,
+		PasswordToBackend:  cfg.Storage.MailCrypt.PasswordMode(),
 		DisablePlainAuth:   svc.PlainAuthDisabled(),
 		Router:             router(cfg),
 		BackendTLS:         intTLS,

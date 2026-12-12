@@ -26,6 +26,10 @@ const sendRateFile = ".yarilo.sieve-send-rate"
 const sendRateTTL = 2 * time.Hour
 
 var (
+	metricFromRefused = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "sieve_from_refused_total",
+		Help: "A reply From that would not be the login or an identity alias, replaced, by action: vacation and notify (a script's :from), vacation_default, notify_default and report_default (the address the message came to).",
+	}, []string{"action"})
 	metricSendRefused = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "sieve_send_refused_total",
 		Help: "Sieve sends refused by sieve_send_rate_limit, one per recipient, by action: redirect, vacation, notify, report.",
@@ -116,6 +120,11 @@ func (l *sendLimit) incrFile(ctx context.Context, user, path string) (int64, err
 		tmp := path + ".tmp"
 		if werr := os.WriteFile(tmp, []byte(hour+" "+strconv.FormatInt(n, 10)+"\n"), 0o600); werr != nil {
 			return werr
+		}
+		// The lock must still be ours before the write shows (#2835).
+		if err := locks.Check(); err != nil {
+			os.Remove(tmp) //nolint:errcheck
+			return err
 		}
 		return os.Rename(tmp, path)
 	})

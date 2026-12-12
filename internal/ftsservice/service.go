@@ -21,6 +21,7 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/fts/buildmail"
 	"github.com/yarilomail/yarilo/v2/internal/fts/ftsstore"
 	"github.com/yarilomail/yarilo/v2/internal/fts/language"
+	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxbase"
 	"github.com/yarilomail/yarilo/v2/pkg/fts"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
@@ -99,7 +100,12 @@ type Options struct {
 
 // Service implements ftsproto.Service.
 type Service struct {
-	opts          Options
+	opts Options
+	// lockedSeen is, by user and folder, the highest uid counted as waiting
+	// for a locked key, so a message is counted once however many passes
+	// find it waiting.
+	lockedMu      sync.Mutex
+	lockedSeen    map[string]uint32
 	exclude       *Exclusion
 	builder       *buildmail.Builder
 	queue         *queue
@@ -1169,6 +1175,20 @@ func (s *Service) runIndex(j job) error {
 			return nil
 		}
 
+		// Under user_key: password no key of the folder opens without the
+		// owner's session: nothing is opened, each message waits for the
+		// key, counted once, and the checkpoint stays where it is, so the
+		// pass after the key opens (a password cleared, say) indexes them
+		// (docs-internal#402).
+		if locked, lerr := folderKeyLocked(h, j.mbox.Name); lerr != nil {
+			return lerr
+		} else if locked {
+			n := s.countLockedOnce(j.user, j.mbox.Name, msgs, last, j.maxUID)
+			slog.Debug("fts: folder key locked, nothing opened",
+				"job_id", j.id, "user", j.user, "folder", j.mbox.Name, "checkpoint_uid", last, "newly_skipped", n)
+			return nil
+		}
+
 		upd, err := h.ui.BeginUpdate(j.mbox)
 		if err != nil {
 			return err
@@ -1202,6 +1222,19 @@ func (s *Service) runIndex(j job) error {
 			// outcome: holding a failed message's reservation would shrink the
 			// window for every message after it.
 			fetch.release(int64(m.Size))
+			// A body sealed to a key this process cannot open (user_key:
+			// password) is neither a hole nor corruption: the run stops before
+			// it, the checkpoint stays, and the messages from here on wait for
+			// the key (MAILCRYPT §14.4).
+			if errors.Is(err, mailcrypt.ErrUserKeyLocked) {
+				mailcrypt.CountLocked("fts")
+				slog.Debug("fts: message key locked, indexing stops before it",
+					"job_id", j.id, "user", j.user, "folder", j.mbox.Name, "uid", m.UID)
+				// The read failed before any document was begun: nothing to
+				// roll back.
+				cancelFetch()
+				break
+			}
 			// A read that failed because the message was expunged meanwhile is
 			// an expunge, not a hole or corruption (#2257); the box decides it.
 			gone := errors.Is(err, mailbox.ErrExpunged)
@@ -1520,4 +1553,42 @@ func (s *Service) lookupThrough(h *userHandle, mbox fts.MailboxRef, q fts.Query)
 		return res, err
 	}
 	return res, h.resolveHits(&res, mbox)
+}
+
+// folderKeyLocked reports whether no key of folder opens on h's store
+// without a session (mailcrypt.Layer.KeyLocked); a driver that seals nothing
+// answers false.
+func folderKeyLocked(h *userHandle, folder string) (bool, error) {
+	d, ok := mailbox.Driver(h.box).(interface {
+		CryptKeyLocked(string) (bool, error)
+	})
+	if !ok {
+		return false, nil
+	}
+	return d.CryptKeyLocked(folder)
+}
+
+// countLockedOnce counts the messages above the checkpoint up to maxUID that
+// wait for a locked key, each once in this process however many passes find
+// it waiting; it answers how many it counted now.
+func (s *Service) countLockedOnce(user, folder string, msgs []*mailbox.MessageMeta, last, maxUID uint32) int {
+	key := user + "\x00" + folder
+	s.lockedMu.Lock()
+	defer s.lockedMu.Unlock()
+	if s.lockedSeen == nil {
+		s.lockedSeen = map[string]uint32{}
+	}
+	seen := s.lockedSeen[key]
+	n := 0
+	for _, m := range msgs {
+		if m.UID <= last || m.UID > maxUID || m.UID <= seen {
+			continue
+		}
+		metricIndexSkipped.WithLabelValues("locked").Inc()
+		n++
+		if m.UID > s.lockedSeen[key] {
+			s.lockedSeen[key] = m.UID
+		}
+	}
+	return n
 }

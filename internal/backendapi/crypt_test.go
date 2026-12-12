@@ -36,14 +36,25 @@ func saveInto(t *testing.T, info *mailbox.UserInfo, l *mailcrypt.Layer, body str
 // saveWith stores one message in INBOX through be and records it in the index.
 func saveWith(t *testing.T, be mailbox.MailboxBackend, info *mailbox.UserInfo, body string) {
 	t.Helper()
+	saveIn(t, be, info, "INBOX", body)
+}
+
+// saveIn stores one message in folder through be and records it in the index.
+func saveIn(t *testing.T, be mailbox.MailboxBackend, info *mailbox.UserInfo, name, body string) {
+	t.Helper()
 	box := be.OpenUser(info)
 	if err := box.Init(); err != nil {
 		t.Fatal(err)
 	}
 	defer box.Close() //nolint:errcheck
+	if name != "INBOX" {
+		if err := box.Create(name); err != nil {
+			t.Fatal(err)
+		}
+	}
 	idx := file.New().OpenUser(info)
 	defer idx.Close() //nolint:errcheck
-	folder, err := idx.OpenFolder("INBOX", 0)
+	folder, err := idx.OpenFolder(name, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,12 +62,12 @@ func saveWith(t *testing.T, be mailbox.MailboxBackend, info *mailbox.UserInfo, b
 	if err != nil {
 		t.Fatal(err)
 	}
-	name, vsize, guid, err := box.Save("INBOX", io.NopCloser(bytes.NewBufferString(body)), uid, int64(len(body)), nil, nil, [16]byte{})
+	saved, vsize, guid, err := box.Save(name, io.NopCloser(bytes.NewBufferString(body)), uid, int64(len(body)), nil, nil, [16]byte{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	meta := &mailbox.MessageMeta{UID: uid, Size: uint32(len(body)), VSize: vsize, GUID: guid}
-	if err := mailboxbase.NameSaved(box, "INBOX", name, meta); err != nil {
+	if err := mailboxbase.NameSaved(box, name, saved, meta); err != nil {
 		t.Fatal(err)
 	}
 	if err := idx.AppendMessage(folder.ID, meta); err != nil {
@@ -217,6 +228,8 @@ type cryptJobView struct {
 	NoKey         int            `json:"no_key"`
 	Failed        int            `json:"failed"`
 	FoldersFailed int            `json:"folders_failed"`
+	LeftNoFolder  int            `json:"left_no_folder"`
+	RefcountLeft  int            `json:"refcount_left"`
 }
 
 func pollCryptJob(t *testing.T, base, user string) cryptJobView {

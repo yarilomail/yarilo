@@ -160,6 +160,13 @@ func (ws *wsConn) message(ctx context.Context, body []byte) {
 	push := ws.s.push != nil
 	switch {
 	case m.Type == "Request":
+		// A request on a WebSocket takes a slot beside the HTTP ones (RFC 8887 §4.3.2).
+		leave, ok := ws.s.requests.enter(ws.id.user, ws.s.opts.Limits.MaxConcurrentRequests)
+		if !ok {
+			ws.send(requestError(m.ID, overConcurrency(ws.id, "maxConcurrentRequests")))
+			return
+		}
+		defer leave()
 		resp, rerr := ws.s.runRequest(ctx, jmapcore.WebSocketPath, body, ws.id)
 		if rerr != nil {
 			ws.send(requestError(m.ID, rerr))

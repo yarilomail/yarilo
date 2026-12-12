@@ -181,6 +181,10 @@ func (p *Placement) Held() error {
 // HighestFileID is the newest file_id as of this hold.
 func (p *Placement) HighestFileID() uint32 { return p.m.highestFileID }
 
+// NextMapUID is the map_uid the next record placed under this hold gets:
+// every record already in the map has a lower one.
+func (p *Placement) NextMapUID() uint32 { return p.m.nextMapUID }
+
 // CreateTime is CreateTime under this hold.
 func (p *Placement) CreateTime(fileID uint32) (int64, bool) { return p.m.createTimeLocked(fileID) }
 

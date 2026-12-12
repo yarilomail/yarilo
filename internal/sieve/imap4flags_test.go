@@ -23,7 +23,7 @@ func TestImap4flagsAddflagKeep(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, err := e.Filter(ctx, baseOpts("u1", homeDir))
+	result, err := e.filterSend(ctx, baseOpts("u1", homeDir))
 	if err != nil {
 		t.Fatalf("Filter: %v", err)
 	}

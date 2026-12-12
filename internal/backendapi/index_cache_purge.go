@@ -1,7 +1,6 @@
 package backendapi
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"time"
@@ -70,14 +69,14 @@ func (s *Server) handleIndexCachePurge(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	if s.opts.Locker != nil {
 		key := locks.MailboxKey(bundle.info.LockUser(), req.Folder)
-		ctx, cancel := context.WithTimeout(locks.WithSite(r.Context(), "admin-cache-purge"), 60*time.Second)
-		defer cancel()
-		lk, lerr := locks.Acquire(ctx, s.opts.Locker, key, uc.lockOwner(), 90*time.Second)
+		// Renewed for as long as the purge runs (#2835).
+		h, lerr := locks.Take(locks.WithSite(r.Context(), "admin-cache-purge"), s.opts.Locker, key, uc.lockOwner(), 90*time.Second, 60*time.Second)
 		if lerr != nil {
 			apiError(w, fmt.Sprintf("acquire mailbox lock: %v", lerr), http.StatusServiceUnavailable)
 			return
 		}
-		defer func() { _ = s.opts.Locker.Unlock(context.Background(), lk.ID) }()
+		// The purge's index writes check the hold before each commit.
+		defer h.Release() //nolint:errcheck
 	}
 	folder, err := bundle.mbox.Folder(req.Folder, 0)
 	if err != nil {

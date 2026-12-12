@@ -14,11 +14,13 @@ foreign cache rests on bytes another implementation produced.
 ## How they were made
 
 ```
-doveadm mailbox create -u u1@d00001.test Fixture
-doveadm save -u u1@d00001.test -m Fixture < internal/imaptext/testdata/crafted.eml
-doveadm fetch -u u1@d00001.test "imap.envelope imap.bodystructure size.physical size.virtual guid" mailbox Fixture   # three times
-doveadm index -u u1@d00001.test Fixture
+admin mailbox create -u u1@d00001.test Fixture
+admin save -u u1@d00001.test -m Fixture < internal/imaptext/testdata/crafted.eml
+admin fetch -u u1@d00001.test "imap.envelope imap.bodystructure size.physical size.virtual guid" mailbox Fixture   # three times
+admin index -u u1@d00001.test Fixture
 ```
+
+(where `admin` is the reference server's administration command.)
 
 then the five files above were copied from the install's volume.
 

@@ -6,9 +6,11 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	authclient "github.com/yarilomail/yarilo/v2/internal/auth/client"
@@ -58,7 +60,96 @@ type PreambleConn struct {
 	br            *bufio.Reader
 	consume       func()
 	consumeOnce   sync.Once
+
+	// rcpt is set on a listener with RecipientTokens: the connection proved
+	// nothing at the preamble, and each recipient brings its own token.
+	rcpt *PreambleListener
+	// readsEnded makes every later Read report EOF; see EndReads.
+	readsEnded atomic.Bool
+
+	// password is the login password from the preamble, under user_key:
+	// password only; TakePassword hands it over once.
+	pwMu     sync.Mutex
+	password []byte
 }
+
+// TakePassword hands the preamble's password over once and forgets it: the
+// session derives the user's key from it and drops it (MAILCRYPT §14.4). Nil
+// when the preamble carried none or it was taken.
+func (c *PreambleConn) TakePassword() []byte {
+	c.pwMu.Lock()
+	defer c.pwMu.Unlock()
+	pw := c.password
+	c.password = nil
+	return pw
+}
+
+// RecipientTokens reports whether this connection's recipients each carry
+// their own token (RcptTokenParam) instead of the preamble carrying one.
+func (c *PreambleConn) RecipientTokens() bool { return c.rcpt != nil }
+
+// RecipientService is the service a delivery names to the userdb.
+const RecipientService = "lmtp"
+
+// VerifyRecipient checks a recipient's token with yarilo-auth and returns the
+// token's user's userdb record from the same exchange. The token must be live,
+// issued to user (after auth_username_format, applied by yarilo-auth), and for
+// the listener's service. Neither the token nor its value reaches the error.
+//
+// The token is checked first: an error wrapping authclient.ErrAuthFailed or
+// naming a service mismatch is the token's fault. After it held,
+// authclient.ErrUserNotFound says the userdb does not know the user, an
+// *authclient.UserdbError that it could not answer, and
+// authclient.ErrNoUserdbRecord that yarilo-auth answered without the record.
+func (c *PreambleConn) VerifyRecipient(token, user string) (*authclient.Verified, error) {
+	if c.rcpt == nil {
+		return nil, errors.New("loginproto: connection does not take recipient tokens")
+	}
+	cl, err := c.rcpt.authClient()
+	if err != nil {
+		return nil, fmt.Errorf("auth dial: %w", err)
+	}
+	v, err := cl.VerifyUserdb(token, user, RecipientService)
+	if err != nil {
+		return nil, fmt.Errorf("token verify: %w", err)
+	}
+	if !c.rcpt.serviceAccepted(v.Service) {
+		return nil, fmt.Errorf("token verify: %w: service mismatch: got %q want %q", ErrRecipientService, v.Service, c.rcpt.ExpectedService)
+	}
+	return v, nil
+}
+
+// ErrRecipientService says a recipient's token was issued for another service.
+var ErrRecipientService = errors.New("token for another service")
+
+// RetireRecipient retires a recipient's token, so it admits nothing again.
+func (c *PreambleConn) RetireRecipient(token string) error {
+	if c.rcpt == nil {
+		return nil
+	}
+	cl, err := c.rcpt.authClient()
+	if err != nil {
+		return fmt.Errorf("auth dial: %w", err)
+	}
+	return cl.Consume(token)
+}
+
+// RetireRecipients retires toks in one request and returns the positions of
+// those already gone.
+func (c *PreambleConn) RetireRecipients(toks []string) ([]int, error) {
+	if c.rcpt == nil {
+		return nil, nil
+	}
+	cl, err := c.rcpt.authClient()
+	if err != nil {
+		return nil, fmt.Errorf("auth dial: %w", err)
+	}
+	return cl.ConsumeAll(toks)
+}
+
+// EndReads makes every later Read report EOF, so a server that has just
+// written its reply ends the session at its next read, the reply delivered.
+func (c *PreambleConn) EndReads() { c.readsEnded.Store(true) }
 
 // UnwrapPreambleConn walks a net.Conn wrapper chain (each wrapper exposing
 // Unwrap() net.Conn) to the underlying *PreambleConn, or nil if none. Servers
@@ -85,7 +176,12 @@ func (c *PreambleConn) RemoteAddr() net.Addr { return c.realAddr }
 
 // Read reads from the buffered reader (preserving any bytes already buffered
 // after the preamble line).
-func (c *PreambleConn) Read(b []byte) (int, error) { return c.br.Read(b) }
+func (c *PreambleConn) Read(b []byte) (int, error) {
+	if c.readsEnded.Load() {
+		return 0, io.EOF
+	}
+	return c.br.Read(b)
+}
 
 // Write retires the session's token once the first bytes reach the login: the
 // session is open, so the token may open no other (#2259).
@@ -141,6 +237,11 @@ type PreambleListener struct {
 	// session dial in mTLS, so the backend must terminate it here; otherwise the
 	// TLS ClientHello bytes are read as a preamble and every login fails.
 	TLSConfig *tls.Config
+	// RecipientTokens takes a preamble without USER and TOKEN: each recipient
+	// brings its own token on its RCPT (RcptTokenParam), checked with
+	// PreambleConn.VerifyRecipient. A preamble that still carries a token is
+	// refused, as is a userdb lookup at the preamble.
+	RecipientTokens bool
 
 	startOnce sync.Once
 	ready     chan acceptResult
@@ -382,6 +483,17 @@ func (l *PreambleListener) handshake(c net.Conn) (*PreambleConn, error) {
 
 	c.SetDeadline(time.Time{}) //nolint:errcheck
 
+	if l.RecipientTokens {
+		if pre.Token != "" || pre.User != "" {
+			return nil, errors.New("preamble carries a user on a listener that takes recipient tokens")
+		}
+		var realAddr net.Addr = c.RemoteAddr()
+		if ip := net.ParseIP(pre.Addr); ip != nil {
+			realAddr = &net.TCPAddr{IP: ip}
+		}
+		return &PreambleConn{Conn: c, SessionID: pre.SessionID, Service: l.ExpectedService, realAddr: realAddr, br: br, rcpt: l}, nil
+	}
+
 	authCl, err := l.authClient()
 	if err != nil {
 		return nil, fmt.Errorf("auth dial: %w", err)
@@ -436,6 +548,7 @@ func (l *PreambleListener) handshake(c net.Conn) (*PreambleConn, error) {
 		SessionID:     sessionID,
 		Service:       service,
 		Helo:          pre.Helo,
+		password:      pre.Password,
 		Home:          home,
 		MailLoc:       mailLoc,
 		Groups:        groups,

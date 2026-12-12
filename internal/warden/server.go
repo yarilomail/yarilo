@@ -23,6 +23,7 @@
 //
 //	Server responses:
 //	  OK\t{id}\n
+//	  OK\t{id}\tttl={ms}\n                ← CONNECT reply: the session TTL to renew within
 //	  FAIL\t{id}\treason=too-many-connections\n
 //	  COUNT\t{n}\n                          ← LOOKUP reply
 //	  PENALTY\t{count}\n                    ← PENALTY-LOOKUP reply
@@ -36,7 +37,8 @@
 // WHO replies with one SESSION line per matching session, then DONE.
 // LOOKUP replies COUNT with the live (user, service) session count.
 // HEARTBEAT renews a session's TTL; a background sweeper drops
-// sessions that miss their refresh window.
+// sessions that miss their refresh window. CONNECT's reply names that TTL, so a
+// client renews on the server's own clock (#2820).
 //
 // Unknown commands are ignored.
 package warden
@@ -322,7 +324,7 @@ func (s *Server) handleConnect(conn net.Conn, fields []string) string {
 		// fail open: a Redis blip must not block logins; the limit is
 		// unenforced until the backend recovers
 		slog.Warn("warden: connect state error, failing open", "pod", podID, "sid", id, "user", user, "ip", ip, "err", err)
-		return reply("state_error", fmt.Sprintf("OK\t%s\n", id))
+		return reply("state_error", fmt.Sprintf("OK\t%s\tttl=%d\n", id, s.state.SessionTTL().Milliseconds()))
 	}
 	if !ok {
 		slog.Warn("warden: too many connections", "pod", podID, "sid", id, "user", user, "ip", ip, "service", service)
@@ -330,7 +332,7 @@ func (s *Server) handleConnect(conn net.Conn, fields []string) string {
 	}
 	// no cnt= here: SessionLookupCount is a Redis SCAN, too costly on the hot path
 	slog.Info("warden: session connect", "pod", podID, "sid", id, "user", user, "ip", ip, "service", service)
-	return reply("ok", fmt.Sprintf("OK\t%s\n", id))
+	return reply("ok", fmt.Sprintf("OK\t%s\tttl=%d\n", id, s.state.SessionTTL().Milliseconds()))
 }
 
 // userLimits reads the optional limit=N and user_limit=N a login proxy sends

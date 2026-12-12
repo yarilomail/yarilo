@@ -208,6 +208,11 @@ func (f fsIndex) update(ctx context.Context, username, homeDir string, fn func(c
 			if err := os.WriteFile(path+".tmp", b, 0o600); err != nil {
 				return fmt.Errorf("sieve/index: write: %w", err)
 			}
+			// The lock must still be ours before the write shows (#2835).
+			if err := locks.Check(); err != nil {
+				os.Remove(path + ".tmp") //nolint:errcheck
+				return err
+			}
 			if err := os.Rename(path+".tmp", path); err != nil {
 				return fmt.Errorf("sieve/index: write: %w", err)
 			}

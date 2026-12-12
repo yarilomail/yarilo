@@ -1,7 +1,6 @@
 package warden
 
 import (
-	"context"
 	"strings"
 	"sync"
 	"testing"
@@ -113,16 +112,6 @@ func TestPoolRedialsAfterConnectionLoss(t *testing.T) {
 	}
 	if after := srv.acceptCount(); after <= before {
 		t.Fatalf("accepts %d → %d, want a redial", before, after)
-	}
-}
-
-func TestPoolHeartbeatLoopRejectsZeroInterval(t *testing.T) {
-	_, addr := startTestServer(t, 0)
-	p := NewPool(addr, nil, 1, time.Second)
-	defer p.Close()
-
-	if err := p.HeartbeatLoop(context.Background(), "s1", 0, nil); err == nil {
-		t.Fatal("HeartbeatLoop with interval 0: want error")
 	}
 }
 

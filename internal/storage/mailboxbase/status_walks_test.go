@@ -111,6 +111,21 @@ func opensAt(t *testing.T, open func() mailbox.Box, n int) float64 {
 	return syncCount(t, "scanned") - before
 }
 
+// dirChanged is when the write last changed the INBOX's new/ or cur/.
+func dirChanged(t *testing.T, b *mailboxbase.Box) time.Time {
+	t.Helper()
+	dt, ok := mailbox.Driver(b.Store()).(mailbox.DirTimer)
+	if !ok {
+		t.Fatal("the store reports no directory times")
+	}
+	d := dt.DirTimes("INBOX")
+	sec, nsec := d.NewSec, d.NewNsec
+	if d.CurSec > sec || d.CurSec == sec && d.CurNsec > nsec {
+		sec, nsec = d.CurSec, d.CurNsec
+	}
+	return time.Unix(int64(sec), int64(nsec))
+}
+
 // A write of ours in one process carries the stamp: the others walk the folder
 // once, together, and not before the two seconds a change in the same tick of
 // the clock could hide in; a file put in from outside costs one walk to all
@@ -167,19 +182,39 @@ func TestAWriteCostsOneWalkToEveryProcess(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// The window runs from the directory's change, and the writer's own
+			// check has to fall inside it, as it does on a quick write. A write
+			// slowed past the next second stamps its check outside the window,
+			// which covers its change and rightly costs no walk: on a loaded
+			// machine that made this test see 0 walks. So the writer's clock is
+			// held at the write's start, and the window is read off the disk.
+			start := time.Now()
+			mailbox.SyncClock = func() time.Time { return start }
 			want := w.write(t, writer, f)
-			written := time.Now()
+			written := dirChanged(t, writer)
 			clock := written
 			mailbox.SyncClock = func() time.Time { return clock }
-			for _, at := range []int64{0, 1} { // the write's second, and the one after: inside the window
-				clock = written.Add(time.Duration(at) * time.Second)
+			// The first open of another process may move the write's message
+			// from new/ to cur/: a change of ours too, whose window runs from
+			// it, as the reference sets a directory's check time to the second
+			// of its change. So the window is read off the disk after it, and
+			// the write and the move together cost every process one walk.
+			if got := opensAt(t, open, 8); got != 0 {
+				t.Fatalf("the first open after the write walked %v times; the window is two seconds", got)
+			}
+			last := dirChanged(t, writer)
+			if last.Unix() > written.Unix() {
+				t.Logf("the move fell in the second after the write's: the window runs from %s", last.Format("15:04:05.000"))
+			}
+			for _, at := range []int64{0, 1} { // the last change's second, and the one after: inside the window
+				clock = last.Add(time.Duration(at) * time.Second)
 				for _, p := range []string{"second", "third"} {
 					if got := opensAt(t, open, 8); got != 0 {
-						t.Fatalf("%d s after the write, the %s process walked %v times; the window is two seconds", at, p, got)
+						t.Fatalf("%d s after the last change, the %s process walked %v times; the window is two seconds", at, p, got)
 					}
 				}
 			}
-			clock = written.Add(2 * time.Second)
+			clock = last.Add(2 * time.Second)
 			var total float64
 			for _, p := range []string{"second", "third", "fourth"} {
 				got := opensAt(t, open, 8)
@@ -197,6 +232,59 @@ func TestAWriteCostsOneWalkToEveryProcess(t *testing.T) {
 			}
 		})
 	}
+	// The case that failed now and then (docs-internal, #2869): a save whose
+	// change falls in one second, the reader's move from new/ to cur/ in the
+	// next. Nobody walks inside the move's window, the write's end included;
+	// past it, one walk among all.
+	t.Run("a save crossing a second, moved in the next", func(t *testing.T) {
+		for attempt := 0; attempt < 10; attempt++ {
+			mailbox.SyncClock = time.Now
+			_, open := statusFolder(t)
+			writer := open().(*mailboxbase.Box)
+			f, err := writer.Folder("INBOX", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Late in a second, so the move lands in the next.
+			now := time.Now()
+			time.Sleep(time.Until(now.Truncate(time.Second).Add(970 * time.Millisecond)))
+			if time.Now().Nanosecond() < 900_000_000 {
+				time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(1970 * time.Millisecond)))
+			}
+			start := time.Now()
+			mailbox.SyncClock = func() time.Time { return start }
+			writes[0].write(t, writer, f)
+			written := dirChanged(t, writer)
+			if written.Unix() != start.Unix() {
+				continue // the write itself crossed: not the case
+			}
+			time.Sleep(time.Until(time.Unix(written.Unix()+1, 20_000_000)))
+			clock := written
+			mailbox.SyncClock = func() time.Time { return clock }
+			if got := opensAt(t, open, 8); got != 0 {
+				t.Fatalf("the open that moved the message walked %v times", got)
+			}
+			moved := dirChanged(t, writer)
+			if moved.Unix() != written.Unix()+1 {
+				continue // the move did not land in the next second
+			}
+			clock = written.Add(2 * time.Second) // past the write's window, inside the move's
+			if got := opensAt(t, open, 8); got != 0 {
+				t.Fatalf("inside the move's window the processes walked %v times", got)
+			}
+			clock = moved.Add(2 * time.Second)
+			var total float64
+			for range 3 {
+				total += opensAt(t, open, 8)
+			}
+			if total != 1 {
+				t.Errorf("past the move's window the processes walked %v times together, want 1", total)
+			}
+			mailbox.SyncClock = time.Now
+			return
+		}
+		t.Fatal("ten attempts and no save fell in one second with its move in the next")
+	})
 	t.Run("a file put in from outside", func(t *testing.T) {
 		mailbox.SyncClock = time.Now
 		home, open := statusFolder(t)

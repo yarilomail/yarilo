@@ -40,6 +40,10 @@ type Options struct {
 
 	Auth   PasswordAuthenticator
 	Tokens TokenAuthenticator
+	// PasswordToBackend hands a Basic login's password to the backend, under
+	// storage.mail_crypt user_key: password only: the backend opens the
+	// user's key with it (MAILCRYPT §14.4).
+	PasswordToBackend bool
 	// DisablePlainAuth refuses Basic and Bearer where login.CleartextRefused says so.
 	DisablePlainAuth bool
 
@@ -89,6 +93,10 @@ type Options struct {
 type ConnAccountant interface {
 	ConnectLimits(id, user, ip, service string, l warden.UserLimits) error
 	Disconnect(id, user, ip, service string) error
+	// Heartbeat and SessionTTL keep an accounted connection's session alive
+	// for as long as the connection lives (#2820).
+	Heartbeat(id string) (known bool, err error)
+	SessionTTL() time.Duration
 }
 
 // Router resolves a user to the backend that owns their state.
@@ -109,6 +117,9 @@ type PasswordAuthenticator interface {
 type Login struct {
 	User   string
 	Limits warden.UserLimits
+	// Password is the Basic login's password, kept for the backend under
+	// user_key: password only (Options.PasswordToBackend).
+	Password []byte
 }
 
 // TokenAuthenticator verifies a Bearer token in the auth service, returning the
@@ -138,6 +149,8 @@ type connState struct {
 	// never authenticated, and such a connection is never accounted: brute
 	// force on it is yarilo-auth's penalty to handle, not a connection count.
 	user string
+	// renewal keeps the session of user alive; nil while nothing is accounted.
+	renewal *warden.Renewal
 	// conn is what a kick closes.
 	conn net.Conn
 }
@@ -289,9 +302,17 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	var login Login
 	var err error
 	if ticket := s.wsTicket(r); ticket != "" {
+		// A ticket was issued to an authenticated request and is checked
+		// here; the auth service has no part in it.
 		login, err = s.tickets.check(ticket, clientIP)
 		dropTicket(r)
 	} else {
+		// Without a live auth service there is nothing to challenge with:
+		// 503, and no WWW-Authenticate composed from a guess (#2830).
+		if !s.authAnswered() {
+			jmapcore.WriteProblem(w, http.StatusServiceUnavailable, "Authentication temporarily unavailable")
+			return
+		}
 		login, err = s.authenticate(r, clientIP, peer, sessionOf(st))
 	}
 	username := login.User
@@ -335,13 +356,15 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, eventSourcePath) {
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	}
-	s.proxy.serve(w, r, backend, username, sessionOf(st), clientIP)
+	s.proxy.serve(w, r, backend, username, sessionOf(st), clientIP, login.Password)
 }
 
 // challenge names the schemes that can succeed (RFC 7235 §4.1); a refused
 // token is invalid_token (RFC 6750 §3).
 func (s *Server) challenge(w http.ResponseWriter, badToken bool) {
-	if s.opts.Auth != nil {
+	// Basic is a password login, offered only with PLAIN listed; Bearer is
+	// OAUTHBEARER (auth.mechanisms, #2830).
+	if s.opts.Auth != nil && s.offersBasic() {
 		w.Header().Add("WWW-Authenticate", `Basic realm="jmap"`)
 	}
 	if s.opts.Tokens != nil && s.opts.Tokens.OffersTokens() {
@@ -405,6 +428,8 @@ func (s *Server) account(st *connState, login Login, ip string) error {
 		st.id = newSessionID()
 	}
 	if st.user != "" {
+		st.renewal.Stop()
+		st.renewal = nil
 		if err := s.opts.Warden.Disconnect(st.id, st.user, st.ip, service); err != nil {
 			slog.Warn("jmap-login: warden disconnect failed", "user", st.user, "err", err)
 		}
@@ -421,9 +446,14 @@ func (s *Server) account(st *connState, login Login, ip string) error {
 		return err
 	case err != nil:
 		// A warden blip must not lock everyone out; the count is approximate
-		// until it recovers.
+		// until it recovers, when the renewal finds the session unknown and
+		// registers it.
 		slog.Warn("jmap-login: warden unreachable, allowing", "user", username, "err", err)
 	}
+	id, w := st.id, s.opts.Warden
+	st.renewal = warden.Renew(w.SessionTTL(),
+		func() (bool, error) { return w.Heartbeat(id) },
+		func() error { return w.ConnectLimits(id, username, ip, service, login.Limits) })
 	st.user = username
 	st.ip = ip
 	return nil
@@ -494,9 +524,11 @@ func (s *Server) releaseConn(st *connState) {
 		return
 	}
 	st.mu.Lock()
-	user, id, ip := st.user, st.id, st.ip
-	st.user = ""
+	user, id, ip, renewal := st.user, st.id, st.ip, st.renewal
+	st.user, st.renewal = "", nil
 	st.mu.Unlock()
+	// No renewal may follow the DISCONNECT, or it would outlive the session.
+	renewal.Stop()
 	if user == "" {
 		return
 	}
@@ -609,4 +641,22 @@ func proxyPolicy(nets []*net.IPNet) proxyproto.ConnPolicyFunc {
 		}
 		return proxyproto.IGNORE, nil
 	}
+}
+
+// offersBasic reports whether the auth service runs PLAIN, which Basic is;
+// an authenticator that cannot say offers it, as tests' fakes do.
+func (s *Server) offersBasic() bool {
+	if o, ok := s.opts.Auth.(interface{ OffersPasswords() bool }); ok {
+		return o.OffersPasswords()
+	}
+	return true
+}
+
+// authAnswered reports whether the auth service has announced its
+// mechanisms; an authenticator that cannot say has.
+func (s *Server) authAnswered() bool {
+	if a, ok := s.opts.Auth.(interface{ Answered() bool }); ok {
+		return a.Answered()
+	}
+	return true
 }

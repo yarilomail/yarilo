@@ -66,6 +66,12 @@ func (s *Server) registry(lazy *lazyStore, accountID string) jmapcore.Registry {
 
 // handleAPI runs one batch of method calls (RFC 8620 §3).
 func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request, id identity) {
+	leave, ok := s.requests.enter(id.user, s.opts.Limits.MaxConcurrentRequests)
+	if !ok {
+		overConcurrency(id, "maxConcurrentRequests").Write(w)
+		return
+	}
+	defer leave()
 	// The login layer caps the body at jmap_max_size_request before proxying,
 	// so this is the backend's own floor rather than the primary check: a
 	// request reaching it oversized means the hop was bypassed.
@@ -102,7 +108,7 @@ func (s *Server) runRequest(ctx context.Context, path string, body []byte, id id
 	// closes with the request. Opening up front would fail a whole batch on a
 	// dependency the batch may not use - and Core/echo, which exists to
 	// diagnose exactly that, would be the first casualty.
-	lazy := &lazyStore{storage: s.opts.Storage, user: id.user, sessionID: id.sessionID, clientIP: id.clientIP}
+	lazy := &lazyStore{storage: s.opts.Storage, user: id.user, sessionID: id.sessionID, clientIP: id.clientIP, password: id.password}
 	defer lazy.close()
 
 	resp := jmapcore.Execute(ctx, req, s.registry(lazy, jmapcore.AccountID(id.user)), lim)

@@ -230,7 +230,7 @@ func runOneJob(kind, user string, base map[string]any, rate int, ns string, star
 	if kind == "reencrypt" {
 		req["rate"] = rate
 	}
-	if _, err := backendAPIPost("/api/backend/crypt/"+kind, req); err != nil {
+	if _, err := backendAPIPost(cryptJobPath(kind), req); err != nil {
 		return allResult{User: user, Err: err.Error()}
 	}
 	if started != nil {
@@ -285,6 +285,12 @@ func (r allResult) line() string {
 	}
 	if r.Job.Kind == "reencrypt" && !r.Job.DryRun {
 		parts = append(parts, fmt.Sprintf("rewritten %d", r.Job.Rewritten))
+	}
+	if r.Job.Kind == "shares" {
+		parts = append(parts, fmt.Sprintf("synced %d", r.Job.Synced))
+		for _, l := range r.Job.Losing {
+			parts = append(parts, fmt.Sprintf("%s loses %s (%s)", l.Grantee, l.Folder, l.Kind))
+		}
 	}
 	if r.Err != "" {
 		parts = append(parts, r.Err)

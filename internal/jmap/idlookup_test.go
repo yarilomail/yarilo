@@ -94,7 +94,7 @@ func lookupServer(t *testing.T, folders ...string) (*Server, []string) {
 // one folder and one record; the walk it replaces reads every folder (#1711).
 func TestAnIDCostsOneFolderThroughTheStore(t *testing.T) {
 	s, ids := lookupServer(t, "INBOX", "Archive", "Sent", "Drafts")
-	h, err := s.opts.Storage.open(testUser, "")
+	h, err := s.opts.Storage.open(testUser, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func TestAnUnrecordedMailboxFallsBackToTheWalk(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	h, err := s.opts.Storage.open(testUser, "")
+	h, err := s.opts.Storage.open(testUser, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
