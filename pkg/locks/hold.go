@@ -34,6 +34,9 @@ type Held struct {
 	done     chan struct{}
 	lost     chan struct{}
 	stopOnce sync.Once
+	// pass is held by the renewer around everything one beat does, so a
+	// release waits for a pass in flight and for nothing else.
+	pass     sync.Mutex
 	lostOnce sync.Once
 	mu       sync.Mutex
 	err      error
@@ -74,11 +77,26 @@ func (h *Held) Release() error {
 
 // stopRenewing ends the renewals and waits for one in flight, which lands
 // before the release, or the service answers it expired and a finished pass
-// reads as a lost hold (#2445).
+// reads as a lost hold (#2445). It does not wait for the renewer to exit: a
+// pass that starts after stop is closed sees it and does nothing.
 func (h *Held) stopRenewing() {
 	h.stopOnce.Do(func() { close(h.stop) })
-	<-h.done
+	h.pass.Lock()
+	//nolint:staticcheck // SA2001: the lock is taken only to wait out a pass.
+	h.pass.Unlock()
 	openHolds.forget(h)
+}
+
+// begin starts a pass, false once the hold is being released.
+func (h *Held) begin() bool {
+	h.pass.Lock()
+	select {
+	case <-h.stop:
+		h.pass.Unlock()
+		return false
+	default:
+		return true
+	}
 }
 
 func (h *Held) lostErr() error {
@@ -146,18 +164,27 @@ func (h *Held) renew(holdCtx context.Context, restarted <-chan struct{}) {
 		case <-h.stop:
 			return
 		case <-restarted:
-			h.lose(ErrLost, "generation")
+			if h.begin() {
+				h.lose(ErrLost, "generation")
+				h.pass.Unlock()
+			}
 			return
 		case <-expiry.C:
 			if lastErr == nil {
 				lastErr = ErrExpired
 			}
-			h.lose(lastErr, "renew")
+			if h.begin() {
+				h.lose(lastErr, "renew")
+				h.pass.Unlock()
+			}
 			return
 		case <-beat.C:
 			left := h.ttl - time.Since(last)
 			if left <= 0 {
 				continue // the expiry fires
+			}
+			if !h.begin() {
+				return
 			}
 			// One request is bounded by the beat and by what is left, so a
 			// stalled one neither holds the next back nor outlives the lock.
@@ -172,11 +199,13 @@ func (h *Held) renew(holdCtx context.Context, restarted <-chan struct{}) {
 			case errors.Is(err, ErrExpired), errors.Is(err, ErrNotFound):
 				// The service no longer has it: gone now, not at the TTL.
 				h.lose(err, "renew")
+				h.pass.Unlock()
 				return
 			default:
 				lastErr = err
 				renewRetried.WithLabelValues(resourceClass(h.resource)).Inc()
 			}
+			h.pass.Unlock()
 		}
 	}
 }
