@@ -207,7 +207,7 @@ func TestTheReferenceCheckTakesItsVectorOutThroughIMAP(t *testing.T) {
 	}
 	src := string(b)
 	expunge := strings.Index(src, "UID EXPUNGE $uid")
-	rm := strings.Index(src, `in_pod "rm -f $home/new/reference-window`)
+	rm := strings.Index(src, `in_pod "rm -f $home/tmp/reference-window.$ARM $home/new/reference-window`)
 	guard := strings.Index(src, `if [ -n "$uid" ]; then`)
 	if guard < 0 {
 		t.Fatal("the uid guard is gone")

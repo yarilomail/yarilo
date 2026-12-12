@@ -178,7 +178,12 @@ vec="X25519-gcm-1000.bin"
 set -- $(awk -v f="$vec" '$1 == f { print $3, $4, $5, $6, $7 }' "$VEC/SERVED")
 want_size="${1:-}" want_whole="${2:-}" s_off="${3:-}" s_len="${4:-}" want_slice="${5:-}"
 home=/var/mail/vhosts/d00002.test/u99@d00002.test/Maildir
-kube exec -i "$POD" -c yarilo-imap -- sh -c "mkdir -p $home/new && cat > $home/new/reference-window.$ARM" < "$VEC/$vec"
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ref-capture.sh"
+refcap_start "$OUT/refcap-$ARM"
+# The vector goes into tmp/ and is renamed into new/, as a delivery is: a file
+# written in place is empty for a moment, and a scan in that moment lists the
+# message at size 0 (docs-internal#421).
+kube exec -i "$POD" -c yarilo-imap -- sh -c "mkdir -p $home/tmp $home/new && cat > $home/tmp/reference-window.$ARM && mv $home/tmp/reference-window.$ARM $home/new/reference-window.$ARM" < "$VEC/$vec"
 resp="$OUT/reference-$ARM.imap"
 uid=$(imap_session "a LOGIN u99@d00002.test $PASSWORD\r\nb SELECT INBOX\r\nc UID SEARCH ALL\r\nd LOGOUT\r\n" | tr -d '\r' | sed -n 's/^\* SEARCH.* \([0-9][0-9]*\)$/\1/p')
 imap_session "a LOGIN u99@d00002.test $PASSWORD\r\nb SELECT INBOX\r\nc UID FETCH $uid (RFC822.SIZE BODY.PEEK[])\r\nd UID FETCH $uid (BODY.PEEK[]<$s_off.$s_len>)\r\ne LOGOUT\r\n" > "$resp"
@@ -204,6 +209,10 @@ else
     verdict reference fail "size ${size:-?} (want $want_size), whole $whole (want $want_whole), slice $slice (want $want_slice)"
   fi
 fi
+if grep -q '^FAIL reference:' "$RESULT"; then
+  refcap_fail "$OUT/refcap-$ARM" "${uid:-?}" "$resp" "$home" u99@d00002.test
+  echo "crypt-checks: the reference failure's facts are in $OUT/refcap-$ARM/capture.txt" >&2
+fi
 # The vector goes as a client takes a message out, through IMAP, so the index
 # drops its row with the file: a file removed under it left a row a later
 # count read as failed (docs-internal#399). rm is the fallback for a file the
@@ -212,7 +221,7 @@ if [ -n "$uid" ]; then
   gone=$(imap_session "a LOGIN u99@d00002.test $PASSWORD\r\nb SELECT INBOX\r\nc UID STORE $uid +FLAGS.SILENT (\\\\Deleted)\r\nd UID EXPUNGE $uid\r\ne LOGOUT\r\n" | tr -d '\r')
 else
   gone=""
-  in_pod "rm -f $home/new/reference-window.$ARM $home/cur/reference-window.$ARM*" || true
+  in_pod "rm -f $home/tmp/reference-window.$ARM $home/new/reference-window.$ARM $home/cur/reference-window.$ARM*" || true
 fi
 files=$(in_pod "ls $home/new $home/cur 2>/dev/null | grep -c 'reference-window\.$ARM' || true")
 count=$(kube exec "$POD" -c yarilo-backend-api -- yarctl -O json backend crypt status u99@d00002.test 2>&1 || true)
