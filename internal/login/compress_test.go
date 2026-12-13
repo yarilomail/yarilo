@@ -18,6 +18,7 @@ import (
 	"time"
 
 	kflate "github.com/klauspost/compress/flate"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/yarilomail/yarilo/v2/internal/loginproto"
 	"github.com/yarilomail/yarilo/v2/pkg/config"
@@ -253,6 +254,26 @@ func TestCompressOneDecompressorReadsEveryReply(t *testing.T) {
 	}
 	if wire := c.wire.n.Load(); wire*3 > int64(want.Len()) {
 		t.Errorf("%d bytes on the wire for %d of replies: not compressed", wire, want.Len())
+	}
+}
+
+// The byte counters move with every block, while the session is still open:
+// one counted only at its end stands still for hours and then jumps.
+func TestCompressBytesCountedAsTheyGo(t *testing.T) {
+	in := compressBytes.WithLabelValues(string(ProtocolIMAP), "in")
+	out := compressBytes.WithLabelValues(string(ProtocolIMAP), "out")
+	s := compressServer(t, startMuxBackend(t, &muxBackend{reply: standardReply}, false), nil)
+	c := loginSession(t, s)
+	c.compress("c1")
+	inBefore, outBefore := testutil.ToFloat64(in), testutil.ToFloat64(out)
+	before := c.wire.n.Load()
+	c.send("f1 FETCH 8")
+	c.readReply("f1")
+	if got, want := testutil.ToFloat64(in)-inBefore, float64(len(fetchBody(8<<10))+len("f1 OK done\r\n")); got != want {
+		t.Errorf("in grew by %v during the open session, want %v", got, want)
+	}
+	if got, want := testutil.ToFloat64(out)-outBefore, float64(c.wire.n.Load()-before); got != want {
+		t.Errorf("out grew by %v during the open session, want the %v bytes on the wire", got, want)
 	}
 }
 
