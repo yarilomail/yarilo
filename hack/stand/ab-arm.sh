@@ -265,6 +265,14 @@ COMPRESS_PCT="${YARILO_ARM_COMPRESS:-0}"
 case "$COMPRESS_PCT" in
   ''|*[!0-9]*) echo "ab-arm: YARILO_ARM_COMPRESS is a percentage, not $COMPRESS_PCT" >&2; exit 1 ;;
 esac
+# IMAPTEST_IMAGE replaces job.yaml's imaptest image, by digest: upstream's
+# client drops planned commands while COMPRESS is pending (docs-internal#435),
+# so a COMPRESS arm runs the 0kaba0hub/imaptest build. Empty keeps job.yaml's.
+IMAPTEST_IMAGE="${YARILO_ARM_IMAPTEST_IMAGE:-}"
+case "$IMAPTEST_IMAGE" in
+  ''|*@sha256:*) ;;
+  *) echo "ab-arm: YARILO_ARM_IMAPTEST_IMAGE takes an image by digest, not $IMAPTEST_IMAGE" >&2; exit 1 ;;
+esac
 # LOGIN_MID reads the login path's /metrics at 30 s and 60 s into the run as
 # well: what a session holds is a gauge, and after the run every session is gone.
 LOGIN_MID="${YARILO_ARM_LOGIN_MID:-0}"
@@ -396,7 +404,7 @@ cpu_profile() { retry_capture profile "$1" "${2:-40}"; }
 step "deploy"
 # The knobs beside the tag, so a window says what kind of arm it is: a quick
 # arm's numbers are per-login ratios, not throughput (README.md).
-echo "== arm $ARM: $TAG types=[$TYPES] fill=$FILL clients=$CLIENTS"
+echo "== arm $ARM: $TAG types=[$TYPES] fill=$FILL clients=$CLIENTS imaptest=${IMAPTEST_IMAGE:-job.yaml}"
 . "$REPO/hack/stand/deploy.sh"
 mkdir -p "$OUT/deploy-$ARM"
 # GOMAXPROCS in the yarilo-lmtp container alone: the chart's extraEnv reaches
@@ -692,6 +700,12 @@ for type in $TYPES; do
       -e "s/- user=u%d@d00001.test/- user=u%d@$domain/" \
       -e "s/- clients=50\$/- clients=$CLIENTS/" \
       "$REPO/hack/imaptest/job.yaml" > "$manifest"
+  if [ -n "$IMAPTEST_IMAGE" ]; then
+    sed -e "s|^\([[:space:]]*image:\) dovecot/imaptest:latest\$|\1 $IMAPTEST_IMAGE|" "$manifest" > "$manifest.tmp" &&
+      mv "$manifest.tmp" "$manifest"
+    grep -qF -- "image: $IMAPTEST_IMAGE" "$manifest" ||
+      { echo "ab-arm: the imaptest image did not go in; hack/imaptest/job.yaml no longer carries 'image: dovecot/imaptest:latest'" >&2; exit 1; }
+  fi
   if [ "$COMPRESS_PCT" != 0 ]; then
     awk -v pct="$COMPRESS_PCT" '{ print } /^[[:space:]]*- secs=90$/ { sub(/- secs=90$/, "- compress=" pct); print }' \
       "$manifest" > "$manifest.tmp" && mv "$manifest.tmp" "$manifest"

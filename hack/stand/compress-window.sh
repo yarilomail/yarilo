@@ -27,6 +27,10 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 TYPE="${YARILO_COMPRESS_TYPE:-mdbox}"
 export YARILO_ARM_COMMIT="${YARILO_ARM_COMMIT:-$(git -C "$REPO" rev-parse HEAD)}"
+# imaptest from 0kaba0hub/imaptest yarilo-patches (ab79a07c): upstream's client
+# drops planned commands while COMPRESS is pending and never opens a folder in
+# a compressed session (docs-internal#435). Every arm takes the same build.
+export YARILO_ARM_IMAPTEST_IMAGE="${YARILO_ARM_IMAPTEST_IMAGE:-ghcr.io/0kaba0hub/imaptest@sha256:f84ff87f97a237b90bb25ebe5f48bf317e86abea111f0c5fd47285d7a4292160}"
 [ -e "$W" ] && { echo "compress-window: $W exists; a window never writes over another's evidence" >&2; exit 1; }
 mkdir -p "$W"
 cd "$REPO" || exit 1
@@ -65,7 +69,7 @@ run_arm() { # label overlay compress-percent
 }
 . "$HERE/deploy.sh"
 
-p "start image=$TAG type=$TYPE tooling=$(git -C "$REPO" rev-parse --short HEAD)"
+p "start image=$TAG type=$TYPE tooling=$(git -C "$REPO" rev-parse --short HEAD) imaptest=$YARILO_ARM_IMAPTEST_IMAGE"
 run_arm N compress-off 0
 run_arm M "" 0
 run_arm C "" 100

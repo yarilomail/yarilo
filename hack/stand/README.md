@@ -63,6 +63,7 @@ on a failed arm keeps the stand as the snapshot shows it.
 | `YARILO_ARM_BLOCKPROFILE` | 0 | the profiling overlay; this makes the arm a latency arm, not a throughput one |
 | `YARILO_ARM_CHART` | this checkout | a checkout whose `helm/` and `helm_values/` the arm deploys; checked clean and named in the arm's output as `-- chart:` |
 | `YARILO_ARM_CLIENTS` | 50 | imaptest clients, as in `hack/imaptest/job.yaml`; imaptest runs a closed loop, so fewer clients do not by themselves unload the node (docs-internal#421) |
+| `YARILO_ARM_IMAPTEST_IMAGE` | job.yaml's | the imaptest image, by digest; `compress-window.sh` sets the 0kaba0hub/imaptest build, whose client keeps its plan while COMPRESS is pending (docs-internal#435) |
 | `YARILO_ARM_COMPRESS` | 0 | the percentage of imaptest's plan that sends `COMPRESS DEFLATE`, once a connection; 100 compresses every session |
 | `YARILO_ARM_OVERLAY_FILE` | - | the file for the `login-memory` overlay, which the COMPRESS window writes into its own directory; no other overlay reads it |
 | `YARILO_ARM_LOGIN_MID` | 0 | also reads the login path's `/metrics` at 30 s and 60 s into the run, as `loginmetrics-<arm>-<type>-mid{30,60}-<pod>.txt`: sessions and memory are gauges, gone by the run's end |
