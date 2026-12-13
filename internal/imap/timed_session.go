@@ -29,7 +29,10 @@ import (
 // fails the assertion and the build stops.
 type timedSession struct{ s *session }
 
-var _ imapserver.SessionIMAP4rev2 = (*timedSession)(nil)
+var (
+	_ imapserver.SessionIMAP4rev2 = (*timedSession)(nil)
+	_ imapserver.SessionCompress  = (*timedSession)(nil)
+)
 
 // observe records one command. The driver is a label because the question this
 // exists to answer is comparative -- the same command costs different amounts
@@ -77,6 +80,7 @@ func (t *timedSession) classify(err error) error {
 func (t *timedSession) SessionID() string                { return t.s.SessionID() }
 func (t *timedSession) Close() error                     { return t.s.Close() }
 func (t *timedSession) AuthenticateMechanisms() []string { return t.s.AuthenticateMechanisms() }
+func (t *timedSession) CompressAvailable() bool          { return t.s.CompressAvailable() }
 
 func (t *timedSession) GetACL(folder string) (*imaplib.GetACLData, error) {
 	defer t.observe("GetACL", time.Now())
@@ -264,4 +268,9 @@ func (t *timedSession) SetMetadata(folder string, entries map[string]*[]byte) er
 func (t *timedSession) Move(w *imapserver.MoveWriter, numSet imaplib.NumSet, dest string) error {
 	defer t.observe("Move", time.Now())
 	return t.classify(t.s.Move(w, numSet, dest))
+}
+
+func (t *timedSession) Compress(tag, mechanism string) error {
+	defer t.observe("Compress", time.Now())
+	return t.classify(t.s.Compress(tag, mechanism))
 }

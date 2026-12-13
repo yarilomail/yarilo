@@ -71,6 +71,10 @@ type PreambleConn struct {
 	// password only; TakePassword hands it over once.
 	pwMu     sync.Mutex
 	password []byte
+
+	// mux frames every write when the login pod offered the multiplexed
+	// stream; nil writes plain.
+	mux *muxWriter
 }
 
 // TakePassword hands the preamble's password over once and forgets it: the
@@ -186,11 +190,29 @@ func (c *PreambleConn) Read(b []byte) (int, error) {
 // Write retires the session's token once the first bytes reach the login: the
 // session is open, so the token may open no other (#2259).
 func (c *PreambleConn) Write(b []byte) (int, error) {
-	n, err := c.Conn.Write(b)
+	var n int
+	var err error
+	if c.mux != nil {
+		n, err = c.mux.data(b)
+	} else {
+		n, err = c.Conn.Write(b)
+	}
 	if n > 0 && c.consume != nil {
 		c.consumeOnce.Do(func() { go c.consume() })
 	}
 	return n, err
+}
+
+// Muxed reports whether the login pod took the multiplexed stream.
+func (c *PreambleConn) Muxed() bool { return c.mux != nil }
+
+// Control writes a side-channel message on a multiplexed stream, in order
+// with the data written before it.
+func (c *PreambleConn) Control(msg string) error {
+	if c.mux == nil {
+		return errors.New("loginproto: control message on a plain stream")
+	}
+	return c.mux.control(msg)
 }
 
 // PreambleListener wraps a net.Listener. Each accepted TCP connection is
@@ -542,7 +564,7 @@ func (l *PreambleListener) handshake(c net.Conn) (*PreambleConn, error) {
 		}
 	}
 
-	return &PreambleConn{
+	pc := &PreambleConn{
 		Conn:          c,
 		Username:      username,
 		SessionID:     sessionID,
@@ -568,7 +590,11 @@ func (l *PreambleListener) handshake(c net.Conn) (*PreambleConn, error) {
 				slog.Warn("loginproto: session token not retired", "user", username, "session", sessionID, "err", err)
 			}
 		},
-	}, nil
+	}
+	if pre.Mux {
+		pc.mux = &muxWriter{w: c}
+	}
+	return pc, nil
 }
 
 // LocalIP is the address the client connected to, for a query's %l (#2227);

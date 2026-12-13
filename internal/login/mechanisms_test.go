@@ -344,10 +344,15 @@ func TestTheWaitForTheAuthServiceIsBounded(t *testing.T) {
 		{ProtocolManageSieve, "BYE (TRYLATER)"},
 	} {
 		t.Run(string(tc.p), func(t *testing.T) {
-			s := &Server{opts: testOpts(Options{Protocol: tc.p, AuthAddr: addr, AuthWaitLimit: 1}),
+			// A short greeting timeout lets the waiting connection end with
+			// the row: left behind, it reads authHandshakePoll while the next
+			// test sets it.
+			s := &Server{opts: testOpts(Options{Protocol: tc.p, AuthAddr: addr, AuthWaitLimit: 1,
+				GreetingTimeout: 500 * time.Millisecond}),
 				sessions: make(map[string][]*liveSession)}
 			first, _ := pipePair(t)
-			go s.handleConn(first)
+			waited := make(chan struct{})
+			go func() { s.handleConn(first); close(waited) }()
 			deadline := time.Now().Add(2 * time.Second)
 			for authWaitingTotal.Load() < 1 && time.Now().Before(deadline) {
 				time.Sleep(10 * time.Millisecond)
@@ -360,6 +365,7 @@ func TestTheWaitForTheAuthServiceIsBounded(t *testing.T) {
 				t.Fatalf("past the bound: %q %v, want %q", line, err, tc.want)
 			}
 			first.Close() //nolint:errcheck
+			<-waited
 		})
 	}
 }

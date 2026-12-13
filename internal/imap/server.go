@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
@@ -149,6 +150,11 @@ type Options struct {
 	// GETQUOTA/GETQUOTAROOT. Query only, no enforcement. When false the
 	// capability is not advertised and GETQUOTA returns NO.
 	IMAPQuota bool
+
+	// CompressDeflate offers COMPRESS=DEFLATE (RFC 4978) on sessions a login
+	// pod proxies over the multiplexed stream: the login pod compresses, this
+	// server parses the command.
+	CompressDeflate bool
 
 	// ACLEnabled exposes RFC 4314 server-side ACL. Storage is the
 	// per-mailbox yarilo-acl file in each folder's index directory. When
@@ -364,6 +370,10 @@ func New(opts Options) *Server {
 	if opts.IMAPQuota {
 		caps[imaplib.CapQuota] = struct{}{}
 	}
+	// Offered per session, on a multiplexed stream only (CompressAvailable).
+	if opts.CompressDeflate {
+		caps[imaplib.CapCompressDeflate] = struct{}{}
+	}
 	// Announced only when there is something to answer with: ID is served by
 	// the parser now, and an empty imap_id_send answers NIL.
 	if len(parseIDSend(opts.IDSend)) > 0 {
@@ -491,6 +501,10 @@ func (s *Server) newSession(c *imapserver.Conn) (imapserver.Session, *imapserver
 			return nil, nil, err
 		}
 		sess.unlockUserKey(pc.TakePassword())
+		if pc.Muxed() {
+			sess.mux = pc
+			c.OnTaggedResponse(sess.taggedResponseWritten)
+		}
 		return &timedSession{s: sess}, &imapserver.GreetingData{PreAuth: true}, nil
 	}
 	return &timedSession{s: sess}, &imapserver.GreetingData{PreAuth: false}, nil
@@ -520,6 +534,11 @@ type session struct {
 	imapConn *imapserver.Conn
 	userInfo *mailbox.UserInfo
 	sid      string // cross-service correlation ID from login-proxy
+	// mux is the multiplexed stream to the login pod, nil on a plain one.
+	mux *loginproto.PreambleConn
+	// compressHanded: a COMPRESS was handed to the login pod, which from then
+	// on needs to know where each tagged reply ends.
+	compressHanded atomic.Bool
 	// inboxGUID* caches the INBOX identity for server-wide annotations.
 	inboxGUIDVal [16]byte
 	inboxGUIDOK  bool

@@ -173,6 +173,13 @@ type Options struct {
 	// limits (protocol.submission), stated in EHLO; 0 means none.
 	SubmissionMaxMessageBytes int64
 	SubmissionMaxRecipients   int
+
+	// CompressDeflate offers the backend the multiplexed stream, through which
+	// it hands over COMPRESS (protocol.imap.compress_deflate; IMAP only).
+	CompressDeflate bool
+	// CompressMemoryGuard is protocol.imap.compress_memory_guard: auto or
+	// disabled.
+	CompressMemoryGuard string
 }
 
 // liveSession tracks one active proxied session for kick support.
@@ -383,6 +390,9 @@ type Server struct {
 	listeners []net.Listener
 	draining  bool
 	inflight  sync.WaitGroup
+
+	// guard refuses COMPRESS when memory runs short; nil watches nothing.
+	guard *memGuard
 }
 
 // authClient returns the shared yarilo-auth client, dialling it on first use.
@@ -462,11 +472,15 @@ func New(opts Options) *Server {
 	_, _ = crand.Read(b[:])
 	seed := uint64(b[0])<<16 | uint64(b[1])<<8 | uint64(b[2])
 	opts.ExtTLS, opts.StarttlsTLS = recordHello(opts.ExtTLS), recordHello(opts.StarttlsTLS)
-	return &Server{
+	srv := &Server{
 		opts:     opts,
 		seed:     encodeSessionPart(seed, sessionIDAlphabet[:51], 4),
 		sessions: make(map[string][]*liveSession),
 	}
+	if srv.compressOffered() {
+		srv.guard = newMemGuard(opts.CompressMemoryGuard)
+	}
+	return srv
 }
 
 // Serve accepts connections on ln until the listener is closed.
@@ -983,7 +997,11 @@ func (s *Server) handleConn(conn net.Conn) {
 
 	proto := string(s.opts.Protocol)
 	sessionsGauge.WithLabelValues(proto).Inc()
-	biProxy(authRd, authConn, backendRd, backendConn, func() { backendConn.Close() })
+	if est.bs.demux != nil {
+		s.proxyMux(authRd, authConn, est.bs, pre.username)
+	} else {
+		biProxy(authRd, authConn, backendRd, backendConn, func() { backendConn.Close() })
+	}
 	sessionsGauge.WithLabelValues(proto).Dec()
 	log.Info("login: disconnect", "user", pre.username)
 }
@@ -1082,6 +1100,8 @@ type backendSession struct {
 	// refusal is the backend's own answer when it declined the session; the
 	// client gets it as the reply to PASS/AUTH.
 	refusal string
+	// demux reads the backend's stream when it took the multiplexed one.
+	demux *loginproto.Demux
 }
 
 // openBackendSession brings a session up to the point the client may be told
@@ -1143,6 +1163,7 @@ func (s *Server) openBackendSession(pre *preamble, authResult *authclient.AuthRe
 		User:  authUser,
 		Token: authResult.Token,
 		Helo:  heloDomain(pre.ehloLine),
+		Mux:   s.compressOffered(),
 	}
 	// Only the user's own password opens the user's key: a master login
 	// carries the master's, and a relayed mechanism none. A master login by
@@ -1158,7 +1179,14 @@ func (s *Server) openBackendSession(pre *preamble, authResult *authclient.AuthRe
 	// The greeting carries IMAP's post-auth capabilities; a backend that closes
 	// here instead is reported, not dropped in silence.
 	greetingStart := time.Now()
-	caps, refusal, gerr := readBackendGreeting(rd, s.opts.Protocol)
+	var demux *loginproto.Demux
+	var caps, refusal string
+	var gerr error
+	if pre2.Mux {
+		demux, caps, gerr = readMuxGreeting(rd)
+	} else {
+		caps, refusal, gerr = readBackendGreeting(rd, s.opts.Protocol)
+	}
 	s.observePhase(phaseBackendPreamble, greetingStart)
 	if gerr != nil {
 		s.incResult("backend_rejected")
@@ -1196,7 +1224,7 @@ func (s *Server) openBackendSession(pre *preamble, authResult *authclient.AuthRe
 	// bounded by it (handleConn clears deadlines again before proxying anyway).
 	conn.SetDeadline(time.Time{}) //nolint:errcheck
 	ok = true
-	return &backendSession{conn: conn, rd: rd, addr: addr, caps: caps, refusal: refusal}, addr, nil
+	return &backendSession{conn: conn, rd: rd, addr: addr, caps: caps, refusal: refusal, demux: demux}, addr, nil
 }
 
 // dialBackendWithReroute reports a dead backend and re-LOOKUPs once. The same
@@ -1639,14 +1667,7 @@ func readBackendGreeting(rd *bufio.Reader, p Protocol) (caps, refusal string, er
 		if err != nil {
 			return "", "", err
 		}
-		// Extract content of [CAPABILITY ...] if present.
-		if start := strings.Index(line, "[CAPABILITY "); start >= 0 {
-			start += len("[CAPABILITY ")
-			if end := strings.Index(line[start:], "]"); end >= 0 {
-				caps = line[start : start+end]
-			}
-		}
-		return caps, "", nil
+		return greetingCaps(line), "", nil
 	case ProtocolPOP3, ProtocolPOP3S:
 		line, err := lineio.ReadLine(rd, lineio.MaxClient)
 		if err != nil {
@@ -1679,6 +1700,40 @@ func readBackendGreeting(rd *bufio.Reader, p Protocol) (caps, refusal string, er
 		}
 	}
 	return "", "", nil
+}
+
+// greetingCaps is the content of an IMAP greeting's [CAPABILITY ...], if any.
+func greetingCaps(line string) string {
+	if start := strings.Index(line, "[CAPABILITY "); start >= 0 {
+		start += len("[CAPABILITY ")
+		if end := strings.Index(line[start:], "]"); end >= 0 {
+			return line[start : start+end]
+		}
+	}
+	return ""
+}
+
+// readMuxGreeting reads an IMAP backend's greeting where the multiplexed
+// stream was offered: a backend that took it frames everything, one that does
+// not know it answers plain, starting with '*'.
+func readMuxGreeting(rd *bufio.Reader) (*loginproto.Demux, string, error) {
+	b, err := rd.Peek(1)
+	if err != nil {
+		return nil, "", err
+	}
+	if !loginproto.IsMuxed(b[0]) {
+		line, err := lineio.ReadLine(rd, lineio.MaxClient)
+		if err != nil {
+			return nil, "", err
+		}
+		return nil, greetingCaps(line), nil
+	}
+	d := loginproto.NewDemux(rd)
+	line, err := d.ReadLine(lineio.MaxClient)
+	if err != nil {
+		return nil, "", err
+	}
+	return d, greetingCaps(line), nil
 }
 
 // checkAllowNets reports whether clientIP is contained in any of the comma-separated
@@ -1730,11 +1785,18 @@ const clientGoneGrace = 5 * time.Second
 // biProxy returns when the session is over, the client being gone included: a
 // leg with no read timeout hung, outliving the pod in every director (#1404).
 func biProxy(clientRd io.Reader, clientW io.Writer, backendRd io.Reader, backendW io.Writer, closeBackend func()) {
+	biProxyWith(func() {
+		io.Copy(clientW, backendRd) //nolint:errcheck
+		halfClose(clientW)
+	}, clientRd, backendW, closeBackend)
+}
+
+// biProxyWith is biProxy with the backend-to-client leg given as toClient.
+func biProxyWith(toClient func(), clientRd io.Reader, backendW io.Writer, closeBackend func()) {
 	backendDone := make(chan struct{})
 	go func() {
 		defer close(backendDone)
-		io.Copy(clientW, backendRd) //nolint:errcheck
-		halfClose(clientW)
+		toClient()
 	}()
 
 	io.Copy(backendW, clientRd) //nolint:errcheck

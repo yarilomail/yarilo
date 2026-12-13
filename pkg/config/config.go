@@ -853,6 +853,12 @@ type LMTPProxyConfig struct {
 	TimeoutAlias int `koanf:"timeout"`
 }
 
+// protocol.imap.compress_memory_guard values.
+const (
+	CompressMemoryGuardAuto     = "auto"
+	CompressMemoryGuardDisabled = "disabled"
+)
+
 // IMAPProtocolConfig is protocol.imap.
 type IMAPProtocolConfig struct {
 	// MailMaxUserIPConnections overrides general.limits for this protocol;
@@ -870,6 +876,14 @@ type IMAPProtocolConfig struct {
 	// IMAPQuota toggles the IMAP QUOTA extension (RFC 9208). Independent of
 	// the quota engine (enforcement). Default on.
 	IMAPQuota bool `koanf:"imap_quota"`
+	// CompressDeflate offers COMPRESS=DEFLATE (RFC 4978): the backend
+	// advertises it and parses the command, the login pod compresses. The
+	// client chooses whether to use it. Default on.
+	CompressDeflate bool `koanf:"compress_deflate"`
+	// CompressMemoryGuard is auto or disabled. auto: the login pod answers
+	// COMPRESS with NO [LIMIT] while the memory the Go runtime holds is above
+	// a share of its memory limit; the session goes on uncompressed.
+	CompressMemoryGuard string `koanf:"compress_memory_guard"`
 	// SpecialUseDefaults maps a folder name (case-sensitive) to its RFC 6154
 	// special-use attribute. Per-user CREATE (USE ...) overrides win via the
 	// on-disk special_use file.
@@ -2923,8 +2937,10 @@ func Defaults() *Config {
 				MaxBodyValueBytesRaw: "256K",
 			},
 			IMAP: IMAPProtocolConfig{
-				IDSend:    "name *",
-				IMAPQuota: true,
+				IDSend:              "name *",
+				IMAPQuota:           true,
+				CompressDeflate:     true,
+				CompressMemoryGuard: CompressMemoryGuardAuto,
 				// Conventional special-use mappings.
 				// Operators override via yarilo.yaml; per-user CREATE USE
 				// overrides via the on-disk special_use file.
@@ -3559,6 +3575,12 @@ func (cfg *Config) validate() error {
 	}
 	if err := checkMechanisms(cfg); err != nil {
 		return err
+	}
+	switch cfg.Protocol.IMAP.CompressMemoryGuard {
+	case CompressMemoryGuardAuto, CompressMemoryGuardDisabled:
+	default:
+		return fmt.Errorf("config: protocol.imap.compress_memory_guard: %q is neither %q nor %q",
+			cfg.Protocol.IMAP.CompressMemoryGuard, CompressMemoryGuardAuto, CompressMemoryGuardDisabled)
 	}
 	if p := cfg.Storage.MailCachePurgeDeletePercentage; p > 100 {
 		return fmt.Errorf("config: storage.mail_cache_purge_delete_percentage: %d is more than every message", p)
@@ -4255,7 +4277,7 @@ func (cfg *Config) SubmissionHostname() string {
 // rendered at. Raised in the same commit that starts reading a key the chart
 // did not render before, together with the entry in schemaAdditions below and
 // the bump in values.yaml.
-const minConfigSchema = 40
+const minConfigSchema = 41
 
 // schemaAdditions names what each schema version started rendering, so a
 // warning can say which settings are being defaulted rather than only that a
@@ -4312,6 +4334,7 @@ var schemaAdditions = map[int][]string{
 	36: {"storage.mail_index_keep_idle", "storage.mail_index_keep_users", "storage.mail_index_keep_folders"},
 	37: {"auth.cache.driver", "auth.cache.key_prefix", "auth.cache.digest_key"},
 	40: {"auth.mechanisms", "login.login_greeting_timeout"},
+	41: {"protocol.imap.compress_deflate", "protocol.imap.compress_memory_guard"},
 	39: {"storage.mail_crypt.password_derivations"},
 	38: {"storage.mail_crypt.keys", "storage.mail_crypt.key_type", "storage.mail_crypt.user_key",
 		"storage.mail_crypt.server_public_key", "storage.mail_crypt.server_private_keys"},
