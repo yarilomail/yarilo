@@ -331,6 +331,7 @@ func New(cfg *config.Config) (*Server, error) {
 			SharedDict:           sharedDict,
 			SieveEngine:          sieveEngine,
 			IMAPQuota:            cfg.Protocol.IMAP.IMAPQuota,
+			CompressDeflate:      cfg.Protocol.IMAP.CompressDeflate,
 			DboxReactiveRebuild:  cfg.Storage.DboxReactiveRebuild,
 			QuotaEngine:          cfg.Quota.Enabled,
 			QuotaName:            cfg.Quota.Name,

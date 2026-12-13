@@ -1,0 +1,196 @@
+package loginproto
+
+import (
+	"bufio"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"sync"
+)
+
+// The multiplexed backend stream: what an IMAP backend writes to a login pod
+// that offered MUX in the preamble, so the login pod can compress for the
+// client (COMPRESS=DEFLATE, RFC 4978) while the backend parses the command.
+// Every write of the session is a data frame; the side channel carries what
+// the login pod needs and cannot see in the data: a COMPRESS to answer, and
+// where a tagged reply ends.
+//
+// Frame: one type byte, the payload length as two bytes big-endian, the
+// payload. A plain stream starts with '*', so the first byte also tells the
+// login pod whether the backend took the offer.
+const (
+	FrameData    byte = 0x00
+	FrameControl byte = 0x01
+
+	frameHeader = 3
+
+	// MaxFramePayload bounds one frame's payload: a longer one closes the
+	// session.
+	MaxFramePayload = 16 << 10
+)
+
+// Side-channel messages.
+const (
+	// ControlCompress, followed by a space and the command's tag, hands a
+	// COMPRESS DEFLATE the backend has checked to the login pod, which answers
+	// the tag.
+	ControlCompress = "COMPRESS"
+	// ControlTagged says a tagged reply has been written: the login pod
+	// resets the compression dictionary there.
+	ControlTagged = "TAGGED"
+)
+
+// ErrFrameTooLong is a frame whose payload is over MaxFramePayload.
+var ErrFrameTooLong = errors.New("loginproto: multiplex frame over the bound")
+
+// ErrBadFrame is a frame of no known type.
+var ErrBadFrame = errors.New("loginproto: unknown multiplex frame type")
+
+// framePool holds the buffers a frame is assembled in, so it goes out in one
+// write and a quiet session holds none.
+var framePool = sync.Pool{New: func() any {
+	b := make([]byte, 0, frameHeader+MaxFramePayload)
+	return &b
+}}
+
+// muxWriter writes frames to w; one frame is written whole, under mu, since
+// IDLE updates and the command loop write from different goroutines.
+type muxWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (m *muxWriter) writeFrame(typ byte, p []byte) error {
+	bp, _ := framePool.Get().(*[]byte)
+	defer framePool.Put(bp)
+	b := append((*bp)[:0], typ, 0, 0)
+	binary.BigEndian.PutUint16(b[1:], uint16(len(p))) //nolint:gosec // bounded by MaxFramePayload
+	b = append(b, p...)
+	_, err := m.w.Write(b)
+	*bp = b[:0]
+	return err
+}
+
+// data writes p as data frames of at most MaxFramePayload each.
+func (m *muxWriter) data(p []byte) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for len(p) > 0 {
+		chunk := p[:min(len(p), MaxFramePayload)]
+		if err := m.writeFrame(FrameData, chunk); err != nil {
+			return n, err
+		}
+		n += len(chunk)
+		p = p[len(chunk):]
+	}
+	return n, nil
+}
+
+func (m *muxWriter) control(msg string) error {
+	if len(msg) > MaxFramePayload {
+		return ErrFrameTooLong
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.writeFrame(FrameControl, []byte(msg))
+}
+
+// Demux reads a multiplexed backend stream on the login pod's side.
+type Demux struct {
+	rd *bufio.Reader
+	// left is the rest of a data frame the caller has not taken yet.
+	left int
+	h    [frameHeader]byte
+}
+
+// NewDemux reads frames from rd.
+func NewDemux(rd *bufio.Reader) *Demux { return &Demux{rd: rd} }
+
+// IsMuxed reports whether a backend stream whose first byte is b is
+// multiplexed: a plain IMAP stream starts with an untagged response.
+func IsMuxed(b byte) bool { return b == FrameData || b == FrameControl }
+
+// Next reads the next frame header and says what it is. For a data frame the
+// payload is read with Data or Skip; for a control frame Next returns the
+// message.
+func (d *Demux) Next() (typ byte, n int, control string, err error) {
+	if d.left > 0 {
+		if _, err := d.rd.Discard(d.left); err != nil {
+			return 0, 0, "", err
+		}
+		d.left = 0
+	}
+	h := d.h[:]
+	if _, err := io.ReadFull(d.rd, h); err != nil {
+		return 0, 0, "", err
+	}
+	n = int(binary.BigEndian.Uint16(h[1:]))
+	if n > MaxFramePayload {
+		return 0, 0, "", fmt.Errorf("%w: %d bytes", ErrFrameTooLong, n)
+	}
+	switch h[0] {
+	case FrameData:
+		d.left = n
+		return FrameData, n, "", nil
+	case FrameControl:
+		b := make([]byte, n)
+		if _, err := io.ReadFull(d.rd, b); err != nil {
+			return 0, 0, "", err
+		}
+		return FrameControl, n, string(b), nil
+	}
+	return 0, 0, "", fmt.Errorf("%w %#x", ErrBadFrame, h[0])
+}
+
+// Data reads the current data frame's payload into p, which must hold it.
+func (d *Demux) Data(p []byte) ([]byte, error) {
+	if len(p) < d.left {
+		return nil, io.ErrShortBuffer
+	}
+	p = p[:d.left]
+	_, err := io.ReadFull(d.rd, p)
+	d.left = 0
+	return p, err
+}
+
+// Buffered reports whether more of the stream has already arrived.
+func (d *Demux) Buffered() bool { return d.left > 0 || d.rd.Buffered() > 0 }
+
+// Wait waits for the next byte of the stream without taking it: under a read
+// deadline, a timeout takes nothing and the stream can be read on after it.
+func (d *Demux) Wait() error {
+	_, err := d.rd.Peek(1)
+	return err
+}
+
+// ReadLine reads data frames up to and including a LF, for the greeting the
+// login pod reads before it proxies. A control frame there is an error.
+func (d *Demux) ReadLine(maxLen int) (string, error) {
+	var line []byte
+	for {
+		if d.left == 0 {
+			typ, _, msg, err := d.Next()
+			if err != nil {
+				return "", err
+			}
+			if typ != FrameData {
+				return "", fmt.Errorf("loginproto: control %q before the greeting", msg)
+			}
+			continue
+		}
+		b, err := d.rd.ReadByte()
+		if err != nil {
+			return "", err
+		}
+		d.left--
+		line = append(line, b)
+		if b == '\n' {
+			return string(line), nil
+		}
+		if len(line) >= maxLen {
+			return "", fmt.Errorf("loginproto: greeting over %d bytes", maxLen)
+		}
+	}
+}

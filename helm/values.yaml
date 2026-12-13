@@ -12,7 +12,7 @@ hostname: ""
 ## the binary compares it against what it needs and says which settings it will
 ## be defaulting silently. The chart version cannot do this job: it does not
 ## move on develop (#1528).
-config_schema_version: 40
+config_schema_version: 41
 
 ## Size limit of the /tmp emptyDir in every pod; empty: none. Past it kubelet
 ## evicts the pod. storage.mail_temp_dir lives there, with its
@@ -2298,6 +2298,15 @@ protocol:
     ## answer GETQUOTA / GETQUOTAROOT. Client-facing query only - enforcement
     ## is the separate quota engine (quota.enabled). Default on.
     imap_quota: true
+    ## COMPRESS=DEFLATE (RFC 4978): advertised after login, the client
+    ## chooses. The login pod compresses, which costs it CPU and memory per
+    ## compressed session; the backend only parses the command.
+    compress_deflate: true
+    ## auto: the login pod answers COMPRESS with NO [LIMIT] while the memory
+    ## its Go runtime holds is above a share of its memory limit (GOMEMLIMIT);
+    ## the session goes on uncompressed. With no limit set it watches nothing.
+    ## disabled: no guard.
+    compress_memory_guard: auto
     ## RFC 6154 SPECIAL-USE - map a folder name to a special-use attribute
     ## advertised in LIST replies. Operators can override per deployment;
     ## per-user CREATE (USE ...) takes precedence at runtime via the
