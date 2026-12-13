@@ -5,7 +5,7 @@ go 1.27.5
 require (
 	filippo.io/age v1.4.0
 	git.sr.ht/~rockorager/go-jmap v0.5.3
-	github.com/0kaba0hub/go-xapian v0.2.1
+	github.com/0kaba0hub/go-xapian v0.2.2
 	github.com/GehirnInc/crypt v0.0.0-20230320061759-8cc1b52080c5
 	github.com/MicahParks/keyfunc/v3 v3.9.2
 	github.com/abadojack/whatlanggo v1.0.1
