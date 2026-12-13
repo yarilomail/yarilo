@@ -205,6 +205,7 @@ overlay_allows() {
     locks-cpu) echo '^components(\.locks)?$' ;;
     lmtp-nocpu) echo '^components(\.lmtp)?$' ;;
     compress-off) echo '^protocol(\.imap)?$' ;;
+    login-memory) echo '^components(\.imapLogin)?$' ;;
     *) return 1 ;;
   esac
 }
@@ -215,6 +216,11 @@ if [ -n "$OVERLAY_NAME" ]; then
     exit 1
   }
   OVERLAY="$CHART/helm_values/values-sandbox-$OVERLAY_NAME.yaml"
+  # login-memory alone is written by the window from an earlier arm's figures
+  # and lives in the window's directory; its keys are checked like any other.
+  if [ "$OVERLAY_NAME" = "login-memory" ]; then
+    OVERLAY="${YARILO_ARM_OVERLAY_FILE:?login-memory needs YARILO_ARM_OVERLAY_FILE}"
+  fi
   [ -f "$OVERLAY" ] || { echo "ab-arm: $OVERLAY is missing" >&2; exit 1; }
   # Both levels the header promises: a guard that reads only the first lets a
   # sibling key in, and the file then says one thing while the arm does another.
@@ -229,6 +235,7 @@ if [ -n "$OVERLAY_NAME" ]; then
   fi
   overlay_args=(-f "$OVERLAY")
   echo "-- arm $ARM runs with the $OVERLAY_NAME overlay" | tee "$OUT/overlay-$ARM.txt"
+  cat "$OVERLAY" >> "$OUT/overlay-$ARM.txt"
 fi
 
 # FILL is how many messages each user starts with. An empty mailbox is a state

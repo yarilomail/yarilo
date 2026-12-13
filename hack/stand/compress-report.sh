@@ -5,7 +5,10 @@
 # sessions and the memory the Go runtime holds against its limit; the guard's
 # refusals and the compressor's bytes over the run. Then what one compressed
 # session costs: arm C less arm M at the same second, over C's compressed
-# sessions.
+# sessions. For Cp, the arm with the login pod's limit cut: the guard's
+# refusals, the sessions that went on without compression, the restarts, and
+# the room left under the container's limit. Last, the room the guard's line
+# leaves before the kernel kills, on the stand's limit and on Cp's.
 #
 # Usage: bash hack/stand/compress-report.sh <out-dir> [type]
 
@@ -40,7 +43,19 @@ held_max() {
 
 d() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.6f", b - a }'; }
 
-for arm in N M C; do
+SHARE="${YARILO_COMPRESS_SHARE:-0.8}"
+
+# restarted <arm>: restarts the arm added on the imap-login containers, and
+# any container whose last end was not a plain exit.
+restarted() {
+  awk 'FNR == NR { split($2, r, ","); for (i in r) b[$1] += r[i]; next }
+       { split($2, r, ","); n = 0; for (i in r) n += r[i]; d += n - b[$1]
+         if ($3 != "<none>" && $3 != "Completed") why = why " " $1 ":" $3 }
+       END { printf "restarts=%d%s", d, (why == "" ? "" : " last_end:" why) }' \
+    "$W/restarts-$1-before.txt" "$W/restarts-$1-after.txt"
+}
+
+for arm in N M C Cp; do
   set -- "$W/loginmetrics-$arm-$TYPE-before-yarilo-imap-login-"*.txt
   [ -f "$1" ] || { echo "$arm: no metrics"; continue; }
   b="$arm-$TYPE-before" a="$arm-$TYPE-after"
@@ -52,6 +67,7 @@ for arm in N M C; do
   awk -v arm="$arm" -v cpu="$cpu" -v l="$logins" -v r="$refused" -v bi="$bin" -v bo="$bout" 'BEGIN {
     printf "%s cpu=%.2fs logins=%d cpu_per_login=%s no_limit=%d bytes_in=%d bytes_out=%d ratio=%s\n",
       arm, cpu, l, (l > 0 ? sprintf("%.3fms", cpu * 1000 / l) : "-"), r, bi, bo, (bi > 0 ? sprintf("%.3f", bo / bi) : "-") }'
+  [ -f "$W/restarts-$arm-after.txt" ] && echo "$arm $(restarted "$arm")"
   for s in mid30 mid60; do
     t="$arm-$TYPE-$s"
     sess=$(sum "$t" '^yarilo_login_sessions\{.*protocol="imap"')
@@ -62,8 +78,8 @@ for arm in N M C; do
     printf -v "HELD_${arm}_$s" %s "$heldsum"
     printf -v "COMP_${arm}_$s" %s "$comp"
     awk -v arm="$arm" -v s="$s" -v n="$sess" -v c="$comp" -v h="$heldsum" -v hm="$(held_max "$t")" 'BEGIN {
-      printf "%s %s sessions=%d compressed=%d held=%.1fMiB per_session=%s %s\n",
-        arm, s, n, c, h / 1048576, (n > 0 ? sprintf("%.1fKiB", h / n / 1024) : "-"), hm }'
+      printf "%s %s sessions=%d compressed=%d uncompressed=%d held=%.1fMiB per_session=%s %s\n",
+        arm, s, n, c, n - c, h / 1048576, (n > 0 ? sprintf("%.1fKiB", h / n / 1024) : "-"), hm }'
   done
 done
 
@@ -73,4 +89,22 @@ for s in mid30 mid60; do
   awk -v s="$s" -v c="${!hc}" -v m="${!hm}" -v n="${!cc}" 'BEGIN {
     printf "compressed session %s: %s held over M, per compressed session %s\n", s,
       sprintf("%.1fMiB", (c - m) / 1048576), (n > 0 ? sprintf("%.1fKiB", (c - m) / n / 1024) : "-") }'
+done
+
+# The guard's line is SHARE of GOMEMLIMIT, and the chart sets GOMEMLIMIT to
+# 90 % of the container's limit: the room left at the line, in MiB and in
+# compressed sessions at C's per-session figure for that second.
+for s in mid30 mid60; do
+  hc="HELD_C_$s" hm="HELD_M_$s" cc="COMP_C_$s"
+  [ -n "${!hc:-}" ] && [ -n "${!hm:-}" ] && [ "${!cc:-0}" != "0" ] || continue
+  per=$(awk -v c="${!hc}" -v m="${!hm}" -v n="${!cc}" 'BEGIN { printf "%.0f", (c - m) / n }')
+  for arm in C Cp; do
+    set -- "$W/loginmetrics-$arm-$TYPE-$s-yarilo-imap-login-"*.txt
+    [ -f "$1" ] || continue
+    awk -v arm="$arm" -v s="$s" -v sh="$SHARE" -v per="$per" '$1 == "go_gc_gomemlimit_bytes" { l = $2 } END {
+      if (!(l > 0 && l < 9e18)) { printf "%s %s: no GOMEMLIMIT\n", arm, s; exit }
+      c = l / 0.9; line = sh * l
+      printf "%s %s: container=%.0fMiB line=%.0fMiB (%.0f%% of the container) room_to_oom=%.0fMiB = %s compressed sessions\n",
+        arm, s, c / 1048576, line / 1048576, line / c * 100, (c - line) / 1048576, (per > 0 ? sprintf("%d", (c - line) / per) : "-") }' "$1"
+  done
 done

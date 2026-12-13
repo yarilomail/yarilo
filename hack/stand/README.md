@@ -64,6 +64,7 @@ on a failed arm keeps the stand as the snapshot shows it.
 | `YARILO_ARM_CHART` | this checkout | a checkout whose `helm/` and `helm_values/` the arm deploys; checked clean and named in the arm's output as `-- chart:` |
 | `YARILO_ARM_CLIENTS` | 50 | imaptest clients, as in `hack/imaptest/job.yaml`; imaptest runs a closed loop, so fewer clients do not by themselves unload the node (docs-internal#421) |
 | `YARILO_ARM_COMPRESS` | 0 | the percentage of imaptest's plan that sends `COMPRESS DEFLATE`, once a connection; 100 compresses every session |
+| `YARILO_ARM_OVERLAY_FILE` | - | the file for the `login-memory` overlay, which the COMPRESS window writes into its own directory; no other overlay reads it |
 | `YARILO_ARM_LOGIN_MID` | 0 | also reads the login path's `/metrics` at 30 s and 60 s into the run, as `loginmetrics-<arm>-<type>-mid{30,60}-<pod>.txt`: sessions and memory are gauges, gone by the run's end |
 
 ### What an arm captures
@@ -151,18 +152,29 @@ the ones allowed for it. An overlay is never deployed on its own.
 KUBECONFIG=~/.kube/sbox.yaml bash hack/stand/compress-window.sh <image-tag> <out-dir>
 ```
 
-Three arms on one image, one storage type (`YARILO_COMPRESS_TYPE`, mdbox):
+Four arms on one image, one storage type (`YARILO_COMPRESS_TYPE`, mdbox):
 N without the multiplexed backend stream (the `compress-off` overlay), M with
 it and imaptest plain, C with it and imaptest sending `COMPRESS DEFLATE` on
-every connection. Each arm reads the login metrics at 30 s and 60 s;
-`compress-report.sh` writes `report.txt`:
+every connection, and Cp, C again with the login pod's memory limit cut so the
+guard crosses its line. Cp's limit comes from C: the guard's line
+(`YARILO_COMPRESS_SHARE`, 0.8, of a `GOMEMLIMIT` that is 90 % of the
+container's limit) is set at `YARILO_COMPRESS_CPRIME_FACTOR` (0.85) of the most
+C held on one pod. The window writes it as the `login-memory` overlay into its
+own directory (`values-login-memory.yaml`) and hands it to the arm through
+`YARILO_ARM_OVERLAY_FILE`. Each arm reads the login metrics at 30 s and 60 s
+and the imap-login restart counts before and after; `compress-report.sh`
+writes `report.txt`:
 
 - per arm, the imap-login pods' CPU over the run and per login, the guard's
   `NO [LIMIT]` count (`no_limit`), and the compressor's bytes and ratio;
 - at 30 s and 60 s, sessions, compressed sessions, the memory the Go runtime
   holds summed and per session, and the most one pod holds of its `GOMEMLIMIT`;
 - one compressed session's memory: C less M at the same second, over C's
-  compressed sessions.
+  compressed sessions, for each second on its own;
+- for C and Cp, the restarts the arm added and any container whose last end
+  was not a plain exit, and the sessions that went on uncompressed;
+- the room the guard's line leaves under the container's limit, in MiB and in
+  compressed sessions at that second's figure, on C's limit and on Cp's.
 
 Lines with `Error` or `BYE` in an arm's imaptest log go to `errors-<arm>.txt`.
 
