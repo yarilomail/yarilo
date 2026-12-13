@@ -60,18 +60,18 @@ for arm in N M C Cp; do
   [ -f "$1" ] || { echo "$arm: no metrics"; continue; }
   b="$arm-$TYPE-before" a="$arm-$TYPE-after"
   cpu=$(d "$(sum "$b" '^process_cpu_seconds_total$')" "$(sum "$a" '^process_cpu_seconds_total$')")
-  logins=$(d "$(sum "$b" '^yarilo_login_result_total\{.*result="ok"')" "$(sum "$a" '^yarilo_login_result_total\{.*result="ok"')")
-  refused=$(d "$(sum "$b" '^yarilo_login_compress_refused_total\{.*reason="memory"')" "$(sum "$a" '^yarilo_login_compress_refused_total\{.*reason="memory"')")
-  bin=$(d "$(sum "$b" '^yarilo_login_compress_bytes_total\{.*direction="in"')" "$(sum "$a" '^yarilo_login_compress_bytes_total\{.*direction="in"')")
-  bout=$(d "$(sum "$b" '^yarilo_login_compress_bytes_total\{.*direction="out"')" "$(sum "$a" '^yarilo_login_compress_bytes_total\{.*direction="out"')")
+  logins=$(d "$(sum "$b" '^yarilo_login_result_total[{].*result="ok"')" "$(sum "$a" '^yarilo_login_result_total[{].*result="ok"')")
+  refused=$(d "$(sum "$b" '^yarilo_login_compress_refused_total[{].*reason="memory"')" "$(sum "$a" '^yarilo_login_compress_refused_total[{].*reason="memory"')")
+  bin=$(d "$(sum "$b" '^yarilo_login_compress_bytes_total[{].*direction="in"')" "$(sum "$a" '^yarilo_login_compress_bytes_total[{].*direction="in"')")
+  bout=$(d "$(sum "$b" '^yarilo_login_compress_bytes_total[{].*direction="out"')" "$(sum "$a" '^yarilo_login_compress_bytes_total[{].*direction="out"')")
   awk -v arm="$arm" -v cpu="$cpu" -v l="$logins" -v r="$refused" -v bi="$bin" -v bo="$bout" 'BEGIN {
     printf "%s cpu=%.2fs logins=%d cpu_per_login=%s no_limit=%d bytes_in=%d bytes_out=%d ratio=%s\n",
       arm, cpu, l, (l > 0 ? sprintf("%.3fms", cpu * 1000 / l) : "-"), r, bi, bo, (bi > 0 ? sprintf("%.3f", bo / bi) : "-") }'
   [ -f "$W/restarts-$arm-after.txt" ] && echo "$arm $(restarted "$arm")"
   for s in mid30 mid60; do
     t="$arm-$TYPE-$s"
-    sess=$(sum "$t" '^yarilo_login_sessions\{.*protocol="imap"')
-    comp=$(sum "$t" '^yarilo_login_compress_sessions\{')
+    sess=$(sum "$t" '^yarilo_login_sessions[{].*protocol="imap"')
+    comp=$(sum "$t" '^yarilo_login_compress_sessions[{]')
     heldsum=$(for f in "$W/loginmetrics-$t-yarilo-imap-login-"*.txt; do
       awk '$1 == "go_memstats_sys_bytes" { s = $2 } $1 == "go_memstats_heap_released_bytes" { r = $2 } END { printf "%.0f\n", s - r }' "$f"
     done | awk '{ h += $1 } END { printf "%.0f", h }')
