@@ -152,8 +152,9 @@ type muxSession struct {
 	on   bool   // compressing to the client (backend-to-client goroutine only)
 	dict []byte // nil between replies
 
-	// bytesIn and bytesOut are counted once, when the session ends.
-	bytesIn, bytesOut int64
+	// bytesIn and bytesOut are the session's byte counters, looked up once
+	// when compression starts and added to at every block.
+	bytesIn, bytesOut prometheus.Counter
 }
 
 // compressQuiet is how long the backend may send nothing before its stream
@@ -172,7 +173,7 @@ func (s *Server) proxyMux(clientRd *bufio.Reader, client net.Conn, bs *backendSe
 	}, in, bs.conn, func() { bs.conn.Close() })
 }
 
-// end logs how the stream ended and settles the session's counters. A
+// end logs how the stream ended and takes the session off the gauge. A
 // warning is for what this pod refused; a stream that just ended is not one.
 func (m *muxSession) end(err error) {
 	proto := string(m.s.opts.Protocol)
@@ -185,8 +186,6 @@ func (m *muxSession) end(err error) {
 	}
 	if m.on {
 		compressSessions.WithLabelValues(proto).Dec()
-		compressBytes.WithLabelValues(proto, "in").Add(float64(m.bytesIn))
-		compressBytes.WithLabelValues(proto, "out").Add(float64(m.bytesOut))
 	}
 }
 
@@ -274,6 +273,8 @@ func (m *muxSession) compress(tag string) error {
 		return err
 	}
 	m.on = true
+	m.bytesIn = compressBytes.WithLabelValues(proto, "in")
+	m.bytesOut = compressBytes.WithLabelValues(proto, "out")
 	compressSessions.WithLabelValues(proto).Inc()
 	return nil
 }
@@ -290,8 +291,8 @@ func (m *muxSession) deflate(p []byte) error {
 	if err := flate.StatelessDeflate(out, p, false, m.dict); err != nil {
 		return err
 	}
-	m.bytesIn += int64(len(p))
-	m.bytesOut += int64(out.Len())
+	m.bytesIn.Add(float64(len(p)))
+	m.bytesOut.Add(float64(out.Len()))
 	if _, err := m.client.Write(out.Bytes()); err != nil {
 		return err
 	}
