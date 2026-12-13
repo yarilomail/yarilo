@@ -10,12 +10,18 @@
 # turns them into CPU per login, memory per compressed session and the guard's
 # NO [LIMIT] count.
 #
-# Usage:
-#   KUBECONFIG=~/.kube/sbox.yaml bash hack/stand/compress-window.sh <image-tag> <out-dir>
+# Usage, on the runner; a login shell, since kubectl and helm live in ~/bin:
+#   screen -dmS compress bash -lc 'cd ~/stand && KUBECONFIG=~/.kube/sbox.yaml \
+#     bash hack/stand/compress-window.sh <image-tag> <out-dir> > <out-dir>.out 2>&1'
 
 set -u
 TAG="${1:?image tag}"
 W="${2:?output directory}"
+# Every command the arms call, checked before the window touches the stand: a
+# shell without ~/bin on its PATH otherwise fails inside the first arm.
+for c in kubectl helm git curl python3 timeout awk; do
+  command -v "$c" > /dev/null || { echo "compress-window: $c is not on PATH ($PATH)" >&2; exit 1; }
+done
 NS="${YARILO_NS:-yarilo-sb}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"

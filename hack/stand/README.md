@@ -149,8 +149,13 @@ the ones allowed for it. An overlay is never deployed on its own.
 ## The COMPRESS window
 
 ```
-KUBECONFIG=~/.kube/sbox.yaml bash hack/stand/compress-window.sh <image-tag> <out-dir>
+screen -dmS compress bash -lc 'cd ~/stand && KUBECONFIG=~/.kube/sbox.yaml \
+  bash hack/stand/compress-window.sh <image-tag> <out-dir> > <out-dir>.out 2>&1'
 ```
+
+`bash -lc`: kubectl and helm live in `~/bin` on the runner, which only a login
+shell puts on `PATH`. The window checks every command it calls before its
+first step and names the one missing.
 
 Four arms on one image, one storage type (`YARILO_COMPRESS_TYPE`, mdbox):
 N without the multiplexed backend stream (the `compress-off` overlay), M with
