@@ -132,12 +132,18 @@ var (
 	deflatedPool = sync.Pool{New: func() any { return new(bytes.Buffer) }}
 )
 
+// errUnknownControl is a side-channel message this pod does not know.
+var errUnknownControl = errors.New("unknown multiplex control message")
+
 // muxSession is one proxied session on a multiplexed backend stream.
 type muxSession struct {
 	s      *Server
 	user   string
-	client net.Conn
+	client io.Writer
 	demux  *loginproto.Demux
+	// backend bounds the wait that tells a quiet stream from a reply still
+	// arriving.
+	backend interface{ SetReadDeadline(time.Time) error }
 
 	// inflating: the client compresses from the next byte it sends; set
 	// before the tagged OK goes out, so no compressed byte is read as plain.
@@ -145,27 +151,51 @@ type muxSession struct {
 
 	on   bool   // compressing to the client (backend-to-client goroutine only)
 	dict []byte // nil between replies
+
+	// bytesIn and bytesOut are counted once, when the session ends.
+	bytesIn, bytesOut int64
 }
+
+// compressQuiet is how long the backend may send nothing before its stream
+// counts as quiet and the dictionary is dropped: a reply's frames follow one
+// another far closer than this.
+const compressQuiet = 20 * time.Millisecond
 
 // proxyMux proxies a session whose backend took the multiplexed stream.
 func (s *Server) proxyMux(clientRd *bufio.Reader, client net.Conn, bs *backendSession, user string) {
-	m := &muxSession{s: s, user: user, client: client, demux: bs.demux}
+	m := &muxSession{s: s, user: user, client: client, demux: bs.demux, backend: bs.conn}
 	in := &inboundReader{rd: clientRd, inflating: &m.inflating}
 	defer in.close()
 	biProxyWith(func() {
-		if err := m.pump(); !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
-			slog.Warn("login: multiplexed session ended", "user", user, "err", err)
-		}
-		if m.on {
-			compressSessions.WithLabelValues(string(s.opts.Protocol)).Dec()
-		}
+		m.end(m.pump())
 		halfClose(client)
 	}, in, bs.conn, func() { bs.conn.Close() })
+}
+
+// end logs how the stream ended and settles the session's counters. A
+// warning is for what this pod refused; a stream that just ended is not one.
+func (m *muxSession) end(err error) {
+	proto := string(m.s.opts.Protocol)
+	switch {
+	case errors.Is(err, loginproto.ErrFrameTooLong), errors.Is(err, loginproto.ErrBadFrame),
+		errors.Is(err, errUnknownControl):
+		slog.Warn("login: multiplexed stream refused, closing the session", "user", m.user, "err", err)
+	default:
+		slog.Debug("login: multiplexed session ended", "user", m.user, "err", err)
+	}
+	if m.on {
+		compressSessions.WithLabelValues(proto).Dec()
+		compressBytes.WithLabelValues(proto, "in").Add(float64(m.bytesIn))
+		compressBytes.WithLabelValues(proto, "out").Add(float64(m.bytesOut))
+	}
 }
 
 // pump carries the backend's frames to the client until the stream ends.
 func (m *muxSession) pump() error {
 	for {
+		if err := m.awaitQuiet(); err != nil {
+			return err
+		}
 		typ, _, msg, err := m.demux.Next()
 		if err != nil {
 			return err
@@ -176,22 +206,41 @@ func (m *muxSession) pump() error {
 			}
 			continue
 		}
-		if !m.on {
-			if err := m.demux.CopyData(m.client); err != nil {
-				return err
-			}
-			continue
-		}
 		bp, _ := payloadPool.Get().(*[]byte)
 		p, err := m.demux.Data(*bp)
 		if err == nil {
-			err = m.deflate(p)
+			if m.on {
+				err = m.deflate(p)
+			} else {
+				_, err = m.client.Write(p)
+			}
 		}
 		payloadPool.Put(bp)
 		if err != nil {
 			return err
 		}
 	}
+}
+
+// awaitQuiet drops the dictionary once the backend has sent nothing for
+// compressQuiet. Only while one is held: otherwise the read just blocks.
+func (m *muxSession) awaitQuiet() error {
+	if m.dict == nil || m.demux.Buffered() {
+		return nil
+	}
+	if err := m.backend.SetReadDeadline(time.Now().Add(compressQuiet)); err != nil {
+		return err
+	}
+	err := m.demux.Wait()
+	if rerr := m.backend.SetReadDeadline(time.Time{}); rerr != nil {
+		return rerr
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		m.dict = nil
+		return nil
+	}
+	return err
 }
 
 func (m *muxSession) control(msg string) error {
@@ -202,7 +251,7 @@ func (m *muxSession) control(msg string) error {
 	case strings.HasPrefix(msg, loginproto.ControlCompress+" "):
 		return m.compress(strings.TrimPrefix(msg, loginproto.ControlCompress+" "))
 	}
-	return fmt.Errorf("unknown control message %q", msg)
+	return fmt.Errorf("%w %q", errUnknownControl, msg)
 }
 
 // compress answers a COMPRESS DEFLATE the backend handed over.
@@ -230,7 +279,7 @@ func (m *muxSession) compress(tag string) error {
 }
 
 // deflate compresses p for the client with the reply's previous data as the
-// dictionary, and drops the dictionary when nothing more has arrived.
+// dictionary, and keeps p in it for the reply's next block.
 func (m *muxSession) deflate(p []byte) error {
 	if m.dict == nil {
 		m.dict = make([]byte, 0, compressDict)
@@ -241,15 +290,10 @@ func (m *muxSession) deflate(p []byte) error {
 	if err := flate.StatelessDeflate(out, p, false, m.dict); err != nil {
 		return err
 	}
-	proto := string(m.s.opts.Protocol)
-	compressBytes.WithLabelValues(proto, "in").Add(float64(len(p)))
-	compressBytes.WithLabelValues(proto, "out").Add(float64(out.Len()))
+	m.bytesIn += int64(len(p))
+	m.bytesOut += int64(out.Len())
 	if _, err := m.client.Write(out.Bytes()); err != nil {
 		return err
-	}
-	if m.demux.Quiet() {
-		m.dict = nil
-		return nil
 	}
 	m.keep(p)
 	return nil

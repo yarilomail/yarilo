@@ -44,6 +44,9 @@ const (
 // ErrFrameTooLong is a frame whose payload is over MaxFramePayload.
 var ErrFrameTooLong = errors.New("loginproto: multiplex frame over the bound")
 
+// ErrBadFrame is a frame of no known type.
+var ErrBadFrame = errors.New("loginproto: unknown multiplex frame type")
+
 // framePool holds the buffers a frame is assembled in, so it goes out in one
 // write and a quiet session holds none.
 var framePool = sync.Pool{New: func() any {
@@ -99,6 +102,7 @@ type Demux struct {
 	rd *bufio.Reader
 	// left is the rest of a data frame the caller has not taken yet.
 	left int
+	h    [frameHeader]byte
 }
 
 // NewDemux reads frames from rd.
@@ -118,8 +122,8 @@ func (d *Demux) Next() (typ byte, n int, control string, err error) {
 		}
 		d.left = 0
 	}
-	var h [frameHeader]byte
-	if _, err := io.ReadFull(d.rd, h[:]); err != nil {
+	h := d.h[:]
+	if _, err := io.ReadFull(d.rd, h); err != nil {
 		return 0, 0, "", err
 	}
 	n = int(binary.BigEndian.Uint16(h[1:]))
@@ -137,7 +141,7 @@ func (d *Demux) Next() (typ byte, n int, control string, err error) {
 		}
 		return FrameControl, n, string(b), nil
 	}
-	return 0, 0, "", fmt.Errorf("loginproto: unknown multiplex frame type %#x", h[0])
+	return 0, 0, "", fmt.Errorf("%w %#x", ErrBadFrame, h[0])
 }
 
 // Data reads the current data frame's payload into p, which must hold it.
@@ -151,17 +155,15 @@ func (d *Demux) Data(p []byte) ([]byte, error) {
 	return p, err
 }
 
-// CopyData copies the current data frame's payload to w.
-func (d *Demux) CopyData(w io.Writer) error {
-	n := d.left
-	d.left = 0
-	_, err := io.CopyN(w, d.rd, int64(n))
+// Buffered reports whether more of the stream has already arrived.
+func (d *Demux) Buffered() bool { return d.left > 0 || d.rd.Buffered() > 0 }
+
+// Wait waits for the next byte of the stream without taking it: under a read
+// deadline, a timeout takes nothing and the stream can be read on after it.
+func (d *Demux) Wait() error {
+	_, err := d.rd.Peek(1)
 	return err
 }
-
-// Quiet reports whether nothing more has arrived: the next read would wait
-// for the backend.
-func (d *Demux) Quiet() bool { return d.left == 0 && d.rd.Buffered() == 0 }
 
 // ReadLine reads data frames up to and including a LF, for the greeting the
 // login pod reads before it proxies. A control frame there is an error.

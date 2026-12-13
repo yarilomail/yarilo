@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"compress/flate"
+	"crypto/tls"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -15,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	kflate "github.com/klauspost/compress/flate"
 
 	"github.com/yarilomail/yarilo/v2/internal/loginproto"
 	"github.com/yarilomail/yarilo/v2/pkg/config"
@@ -32,6 +35,8 @@ func writeFrame(t *testing.T, w io.Writer, typ byte, p []byte) {
 // muxBackend is a backend that took the multiplexed stream: it greets in a
 // data frame and answers each command line the script names.
 type muxBackend struct {
+	// tls serves the backend over TLS, as the login pod reaches it.
+	tls      *tls.Config
 	preamble chan string
 	// reply answers one command line; nil ignores it.
 	reply func(t *testing.T, c net.Conn, line string)
@@ -52,6 +57,9 @@ func startMuxBackend(t *testing.T, b *muxBackend, plain bool) string {
 			}
 			go func(c net.Conn) {
 				defer c.Close() //nolint:errcheck
+				if b.tls != nil {
+					c = tls.Server(c, b.tls)
+				}
 				rd := bufio.NewReader(c)
 				pre, err := rd.ReadString('\n')
 				if err != nil {
@@ -248,64 +256,146 @@ func TestCompressOneDecompressorReadsEveryReply(t *testing.T) {
 	}
 }
 
-func TestCompressDictionaryHeldOnlyWithinAReply(t *testing.T) {
-	var frames bytes.Buffer
-	body := fetchBody(10 << 10)
-	m := &muxSession{s: &Server{opts: Options{Protocol: ProtocolIMAP}}, on: true}
-	var out bytes.Buffer
-	client, peer := net.Pipe()
-	t.Cleanup(func() { client.Close(); peer.Close() }) //nolint:errcheck
-	go io.Copy(&out, peer)                             //nolint:errcheck
-	m.client = client
-
-	// IDLE: a session waiting holds no dictionary.
-	if m.dict != nil {
-		t.Fatal("a session that has sent nothing holds a dictionary")
-	}
-
-	// Two frames arrive together: the first keeps the dictionary for the
-	// second, which finds the stream quiet and drops it.
-	writeFrame(t, &frames, loginproto.FrameData, body[:4096])
-	writeFrame(t, &frames, loginproto.FrameData, body[4096:8192])
-	m.demux = loginproto.NewDemux(bufio.NewReaderSize(&frames, 64<<10))
-	step := func() {
-		t.Helper()
-		if _, _, _, err := m.demux.Next(); err != nil {
-			t.Fatalf("next: %v", err)
+// frameRef is what the login pod should write for frames of one reply:
+// each deflated with the reply's previous data as dictionary, or without.
+func frameRef(t *testing.T, frames [][]byte, dict bool) int {
+	t.Helper()
+	m := &muxSession{}
+	n := 0
+	for _, f := range frames {
+		var out bytes.Buffer
+		var d []byte
+		if dict {
+			if m.dict == nil {
+				m.dict = make([]byte, 0, compressDict)
+			}
+			d = m.dict
 		}
-		bp := payloadPool.Get().(*[]byte)
-		defer payloadPool.Put(bp)
-		p, err := m.demux.Data(*bp)
-		if err != nil {
-			t.Fatalf("data: %v", err)
+		if err := kflate.StatelessDeflate(&out, f, false, d); err != nil {
+			t.Fatal(err)
 		}
-		if err := m.deflate(p); err != nil {
-			t.Fatalf("deflate: %v", err)
+		if dict {
+			m.keep(f)
 		}
+		n += out.Len()
 	}
-	step()
-	if m.dict == nil || cap(m.dict) != compressDict {
-		t.Fatalf("with more queued the dictionary is %d/%d bytes, want a %d-byte buffer", len(m.dict), cap(m.dict), compressDict)
-	}
-	step()
-	if m.dict != nil {
-		t.Fatal("the stream went quiet and the dictionary is still held")
-	}
+	return n
+}
 
-	// An untagged response in IDLE takes a buffer for itself and drops it.
-	writeFrame(t, &frames, loginproto.FrameData, []byte("* 3 EXISTS\r\n"))
-	step()
-	if m.dict != nil {
-		t.Fatal("an untagged response in IDLE left a dictionary held")
+func splitFrames(b []byte, size int) [][]byte {
+	var fs [][]byte
+	for len(b) > 0 {
+		n := min(size, len(b))
+		fs = append(fs, b[:n])
+		b = b[n:]
 	}
+	return fs
+}
 
-	// The tagged-reply marker drops it too.
-	m.dict = make([]byte, 0, compressDict)
+// tlsCompressSession is a compressed session whose login pod reaches the
+// backend over TLS, as in a deployment: each backend write arrives on its
+// own there, so nothing of the next frame is buffered when one is done.
+func tlsCompressSession(t *testing.T, reply func(t *testing.T, c net.Conn, line string)) *compressClient {
+	t.Helper()
+	srvTLS, cliTLS := cleartextTLS(t)
+	s := compressServer(t, startMuxBackend(t, &muxBackend{tls: srvTLS, reply: reply}, false), nil)
+	s.opts.BackendTLS = cliTLS
+	c := loginSession(t, s)
+	if got := c.compress("c1"); !strings.HasPrefix(got, "c1 OK") {
+		t.Fatalf("COMPRESS answered %q", got)
+	}
+	return c
+}
+
+// A reply in many frames is compressed with its own earlier frames as the
+// dictionary, to the byte: the dictionary must not be dropped between two
+// frames of one reply because the second is still in flight.
+func TestCompressDictionaryLastsTheReplyOverTLS(t *testing.T) {
+	body := fetchBody(80 << 10)
+	frames := append(splitFrames(body, 4<<10), []byte("f1 OK done\r\n"))
+	c := tlsCompressSession(t, standardReply)
+	before := c.wire.n.Load()
+	c.send("f1 FETCH 80")
+	if got := c.readReply("f1"); got != string(body)+"f1 OK done\r\n" {
+		t.Fatalf("reply differs (%d bytes)", len(got))
+	}
+	got := int(c.wire.n.Load() - before)
+	with, without := frameRef(t, frames, true), frameRef(t, frames, false)
+	if got != with {
+		t.Fatalf("%d bytes on the wire for the reply; with the dictionary %d, without %d", got, with, without)
+	}
+}
+
+// In IDLE the dictionary goes once the backend has gone quiet: an untagged
+// response after a pause is compressed on its own, holding nothing from
+// what came before.
+func TestCompressQuietStreamDropsTheDictionaryOverTLS(t *testing.T) {
+	burst := fetchBody(8 << 10)
+	late := []byte("* 7 FETCH (FLAGS (\\Seen) UID 1007 RFC822.SIZE 4321 ENVELOPE (\"Mon, 7 Dec 2026\" \"status report\"))\r\n")
+	if !bytes.Contains(burst, late) {
+		t.Fatal("the late line must repeat one of the burst, so a held dictionary would show")
+	}
+	c := tlsCompressSession(t, func(t *testing.T, c net.Conn, line string) {
+		if !strings.HasSuffix(line, " IDLE") {
+			standardReply(t, c, line)
+			return
+		}
+		writeFrame(t, c, loginproto.FrameData, []byte("+ idling\r\n"))
+		for _, f := range splitFrames(burst, 4<<10) {
+			writeFrame(t, c, loginproto.FrameData, f)
+		}
+		time.Sleep(10 * compressQuiet)
+		writeFrame(t, c, loginproto.FrameData, late)
+	})
+	c.send("i1 IDLE")
+	c.readLine() // + idling
+	for range bytes.Count(burst, []byte("\n")) {
+		c.readLine()
+	}
+	before := c.wire.n.Load()
+	if got := c.readLine(); got != string(late) {
+		t.Fatalf("late line %q", got)
+	}
+	got := int(c.wire.n.Load() - before)
+	if alone := frameRef(t, [][]byte{late}, true); got != alone {
+		t.Fatalf("the line after the pause took %d bytes, alone it takes %d: the dictionary outlived the quiet stream", got, alone)
+	}
+}
+
+func TestCompressDictionaryDroppedAtTheTaggedReply(t *testing.T) {
+	m := &muxSession{dict: make([]byte, 0, compressDict)}
 	if err := m.control(loginproto.ControlTagged); err != nil {
 		t.Fatal(err)
 	}
 	if m.dict != nil {
 		t.Fatal("the tagged-reply marker left the dictionary held")
+	}
+}
+
+// An uncompressed session, which is every IMAP session that does not ask
+// for COMPRESS, copies frames without allocating.
+func TestMuxCopyAllocatesNothingPerFrame(t *testing.T) {
+	if raceEnabled {
+		t.Skip("the race detector empties sync.Pool at random")
+	}
+	const frames = 1000
+	var stream bytes.Buffer
+	chunk := fetchBody(4 << 10)[:4<<10]
+	for range frames {
+		writeFrame(t, &stream, loginproto.FrameData, chunk)
+	}
+	raw := stream.Bytes()
+	m := &muxSession{s: &Server{opts: Options{Protocol: ProtocolIMAP}}, client: io.Discard}
+	rd := bufio.NewReaderSize(bytes.NewReader(nil), 4096)
+	allocs := testing.AllocsPerRun(5, func() {
+		rd.Reset(bytes.NewReader(raw))
+		m.demux = loginproto.NewDemux(rd)
+		if err := m.pump(); err != io.EOF {
+			t.Fatalf("pump: %v", err)
+		}
+	})
+	if allocs > 2 {
+		t.Fatalf("%v allocations for %d frames", allocs, frames)
 	}
 }
 
@@ -365,7 +455,7 @@ func TestCompressFrameOverTheBoundClosesTheSession(t *testing.T) {
 	if line, err := c.rd.ReadString('\n'); err == nil {
 		t.Fatalf("session went on after an oversized frame: %q", line)
 	}
-	if logs.count("multiplex frame over the bound") != 1 || logs.count("user=alice") == 0 {
+	if logs.count("level=WARN") != 1 || logs.count("multiplex frame over the bound") != 1 || logs.count("user=alice") == 0 {
 		t.Errorf("no log line naming the user: %s", logs.b.String())
 	}
 }
