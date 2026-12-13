@@ -236,7 +236,7 @@ stand_containerd_ids() {
   for node in $("${k[@]}" get nodes -o jsonpath='{.items[*].metadata.name}'); do
     # Not --attach: it can fall back to logs before the pod has run, and print
     # nothing. The pod is left to finish, then its log is read.
-    pod=$("${k[@]}" -n default debug "node/$node" --profile=sysadmin --image=alpine:3.24 -- \
+    pod=$("${k[@]}" -n default debug "node/$node" --profile=sysadmin --image=alpine:3.25 -- \
       chroot /host systemctl show -p InvocationID --value snap.microk8s.daemon-containerd 2>&1 |
       grep -Eo 'node-debugger-[a-z0-9.-]+' | head -1)
     id=
