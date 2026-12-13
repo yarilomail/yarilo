@@ -63,6 +63,8 @@ on a failed arm keeps the stand as the snapshot shows it.
 | `YARILO_ARM_BLOCKPROFILE` | 0 | the profiling overlay; this makes the arm a latency arm, not a throughput one |
 | `YARILO_ARM_CHART` | this checkout | a checkout whose `helm/` and `helm_values/` the arm deploys; checked clean and named in the arm's output as `-- chart:` |
 | `YARILO_ARM_CLIENTS` | 50 | imaptest clients, as in `hack/imaptest/job.yaml`; imaptest runs a closed loop, so fewer clients do not by themselves unload the node (docs-internal#421) |
+| `YARILO_ARM_COMPRESS` | 0 | the percentage of imaptest's plan that sends `COMPRESS DEFLATE`, once a connection; 100 compresses every session |
+| `YARILO_ARM_LOGIN_MID` | 0 | also reads the login path's `/metrics` at 30 s and 60 s into the run, as `loginmetrics-<arm>-<type>-mid{30,60}-<pod>.txt`: sessions and memory are gauges, gone by the run's end |
 
 ### What an arm captures
 
@@ -142,6 +144,27 @@ the ones allowed for it. An overlay is never deployed on its own.
 - `blockprofile-auth248`: the block profile overlay with auth as 2.4.8
   deployed it on the stand, one replica and the in-process cache, so a B arm
   can be read with the 2.4.8 auth topology (docs-internal#421).
+
+## The COMPRESS window
+
+```
+KUBECONFIG=~/.kube/sbox.yaml bash hack/stand/compress-window.sh <image-tag> <out-dir>
+```
+
+Three arms on one image, one storage type (`YARILO_COMPRESS_TYPE`, mdbox):
+N without the multiplexed backend stream (the `compress-off` overlay), M with
+it and imaptest plain, C with it and imaptest sending `COMPRESS DEFLATE` on
+every connection. Each arm reads the login metrics at 30 s and 60 s;
+`compress-report.sh` writes `report.txt`:
+
+- per arm, the imap-login pods' CPU over the run and per login, the guard's
+  `NO [LIMIT]` count (`no_limit`), and the compressor's bytes and ratio;
+- at 30 s and 60 s, sessions, compressed sessions, the memory the Go runtime
+  holds summed and per session, and the most one pod holds of its `GOMEMLIMIT`;
+- one compressed session's memory: C less M at the same second, over C's
+  compressed sessions.
+
+Lines with `Error` or `BYE` in an arm's imaptest log go to `errors-<arm>.txt`.
 
 ## The MAILCRYPT window
 

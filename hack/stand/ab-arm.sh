@@ -204,6 +204,7 @@ overlay_allows() {
     mailcrypt-folder-a|mailcrypt-folder-b|mailcrypt-folder-p) echo '^(mailCrypt(\.secretName|\.userKeySecretName)?|storage(\.mail_crypt)?)$' ;;
     locks-cpu) echo '^components(\.locks)?$' ;;
     lmtp-nocpu) echo '^components(\.lmtp)?$' ;;
+    compress-off) echo '^protocol(\.imap)?$' ;;
     *) return 1 ;;
   esac
 }
@@ -251,6 +252,15 @@ REPEATS="${YARILO_ARM_REPEATS:-1}"
 # CLIENTS is the imaptest connection count, 50 as in job.yaml: a lower one
 # prices a login on a node that is not saturated.
 CLIENTS="${YARILO_ARM_CLIENTS:-50}"
+# COMPRESS_PCT has imaptest send COMPRESS DEFLATE once on each connection, at
+# this percentage of its command plan (0: never, the job's own plan).
+COMPRESS_PCT="${YARILO_ARM_COMPRESS:-0}"
+case "$COMPRESS_PCT" in
+  ''|*[!0-9]*) echo "ab-arm: YARILO_ARM_COMPRESS is a percentage, not $COMPRESS_PCT" >&2; exit 1 ;;
+esac
+# LOGIN_MID reads the login path's /metrics at 30 s and 60 s into the run as
+# well: what a session holds is a gauge, and after the run every session is gone.
+LOGIN_MID="${YARILO_ARM_LOGIN_MID:-0}"
 
 # dict_ops prints the dict service's operation counters, one per line. Read
 # either side of a run, the difference is what that run asked of the service.
@@ -675,6 +685,12 @@ for type in $TYPES; do
       -e "s/- user=u%d@d00001.test/- user=u%d@$domain/" \
       -e "s/- clients=50\$/- clients=$CLIENTS/" \
       "$REPO/hack/imaptest/job.yaml" > "$manifest"
+  if [ "$COMPRESS_PCT" != 0 ]; then
+    awk -v pct="$COMPRESS_PCT" '{ print } /^[[:space:]]*- secs=90$/ { sub(/- secs=90$/, "- compress=" pct); print }' \
+      "$manifest" > "$manifest.tmp" && mv "$manifest.tmp" "$manifest"
+    grep -q -- "- compress=$COMPRESS_PCT\$" "$manifest" ||
+      { echo "ab-arm: compress=$COMPRESS_PCT did not go in; hack/imaptest/job.yaml no longer carries 'secs=90'" >&2; exit 1; }
+  fi
   if ! grep -q -- "- users=$range" "$manifest" || ! grep -q -- "- user=u%d@$domain" "$manifest" ||
     ! grep -q -- "- clients=$CLIENTS\$" "$manifest"; then
     echo "ab-arm: the range, the domain or the clients did not substitute; hack/imaptest/job.yaml no longer carries 'users=1-20', 'user=u%d@d00001.test' and 'clients=50'" >&2
@@ -707,6 +723,12 @@ for type in $TYPES; do
   login_metrics "$ARM-$name-before" || exit 1
   ( sleep 20; login_cpu_profile "$ARM-$name" 40 ) &
   logincapture=$!
+  if [ "$LOGIN_MID" = "1" ]; then
+    ( sleep 30; login_metrics "$ARM-$name-mid30" ) &
+    mid30=$!
+    ( sleep 60; login_metrics "$ARM-$name-mid60" ) &
+    mid60=$!
+  fi
   if [ "$BLOCKPROFILE" = "1" ]; then
     dict_ops > "$OUT/dict-$ARM-$name-before.txt" || exit 1
     # Block profiles run beside the CPU profile, inside the load; the login
@@ -737,6 +759,10 @@ for type in $TYPES; do
   fi
   wait "$logincapture" || { echo "ab-arm: the login-path CPU capture failed for $name" >&2; exit 1; }
   login_metrics "$ARM-$name-after" || exit 1
+  if [ "$LOGIN_MID" = "1" ]; then
+    wait "$mid30" || { echo "ab-arm: the login metrics at 30 s failed for $name" >&2; exit 1; }
+    wait "$mid60" || { echo "ab-arm: the login metrics at 60 s failed for $name" >&2; exit 1; }
+  fi
   if [ "$BLOCKPROFILE" = "1" ]; then
     wait "$blk0" || echo "ab-arm: login counters at the block window start failed for $name" >&2
     wait "$blk1" || echo "ab-arm: login counters at the block window end failed for $name" >&2
