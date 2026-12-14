@@ -600,7 +600,7 @@ SPAM_USER="${SPAM_USER:-u2@d00001.test}"
 SPAM_SUBJ="spamjunk$(date +%s)s" CLEAN_SUBJ="spamjunk$(date +%s)c"
 lmtp_deliver() { # <extra header lines> <subject>
   YARILO_NS="$NS" stand_session yarilo-backend-0 yarilo-imap yarilo-lmtp-login 24 60 \
-    "LHLO accept.invalid\r\nMAIL FROM:<accept@test.invalid>\r\nRCPT TO:<$SPAM_USER>\r\nDATA\r\n$1Subject: $2\r\n\r\nx\r\n.\r\nQUIT\r\n" '' |
+    "LHLO accept.invalid\r\nMAIL FROM:<accept@test.invalid>\r\nRCPT TO:<$SPAM_USER>\r\nDATA\r\n$1Subject: $2\r\n\r\nx\r\n.\r\nQUIT\r\n" '^221 ' |
     tr -d '\r' | grep -c '^250 2\.0\.0' || true
 }
 # in_folder prints how many messages in folder carry subject; it reads only.
@@ -682,15 +682,17 @@ RULE_IMAP_USER="${RULE_IMAP_USER:-ruleimap@d00001.test}"
 RULE_LMTP_USER="${RULE_LMTP_USER:-rulelmtp@d00001.test}"
 right=$(imap_session "a LOGIN $RULE_IMAP_USER $PASSWORD\r\nb LOGOUT\r\n" | grep '^a ' || true)
 wrong=$(imap_session "a LOGIN $RULE_IMAP_USER wrong-$PASSWORD\r\nb LOGOUT\r\n" | grep '^a ' || true)
-pop=$(YARILO_NS="$NS" stand_session yarilo-backend-0 yarilo-imap yarilo-pop3-login 110 60 "USER $RULE_IMAP_USER\r\nPASS $PASSWORD\r\nQUIT\r\n" '' | tr -d '\r' | sed -n 3p)
+pop=$(YARILO_NS="$NS" stand_session yarilo-backend-0 yarilo-imap yarilo-pop3-login 110 60 "USER $RULE_IMAP_USER\r\nPASS $PASSWORD\r\nQUIT\r\n" '^\+OK (yarilo signing off|Goodbye)' | tr -d '\r' | sed -n 3p)
 case "$right|$pop" in
   "a NO "*"|+OK"*) [ "$right" = "$wrong" ] && verdict "protocol rule: IMAP refused as a wrong password, POP3 in" ok "$RULE_IMAP_USER: imap '$right', pop3 '$pop'" ||
     verdict "protocol rule: IMAP refused as a wrong password, POP3 in" fail "right password '$right', wrong one '$wrong'" ;;
   *) verdict "protocol rule: IMAP refused as a wrong password, POP3 in" fail "$RULE_IMAP_USER: imap '${right:-nothing}', pop3 '${pop:-nothing}'" ;;
 esac
 # Refused at RCPT as an unknown recipient, word for word: the login proxy asks
-# userdb on behalf of lmtp. Both are refused, so nothing is stored.
-replies=$(YARILO_NS="$NS" stand_session yarilo-backend-0 yarilo-imap yarilo-lmtp-login 24 60 "LHLO accept.invalid\r\nMAIL FROM:<accept@test.invalid>\r\nRCPT TO:<$RULE_LMTP_USER>\r\nRCPT TO:<nosuch-accept@d00001.test>\r\nDATA\r\nSubject: rule probe\r\n\r\nx\r\n.\r\nQUIT\r\n" '' | tr -d '\r' | grep -E '^5[0-9][0-9] ' || true)
+# userdb on behalf of lmtp. Both are refused, so there is no DATA: with no
+# recipient its lines are read as commands, and the server closes on too many
+# errors before the QUIT (docs-internal#442).
+replies=$(YARILO_NS="$NS" stand_session yarilo-backend-0 yarilo-imap yarilo-lmtp-login 24 60 "LHLO accept.invalid\r\nMAIL FROM:<accept@test.invalid>\r\nRCPT TO:<$RULE_LMTP_USER>\r\nRCPT TO:<nosuch-accept@d00001.test>\r\nQUIT\r\n" '^221 ' | tr -d '\r' | grep -E '^5[0-9][0-9] ' || true)
 ruled=$(echo "$replies" | sed -n 1p); unknown=$(echo "$replies" | sed -n 2p)
 login=$(imap_session "a LOGIN $RULE_LMTP_USER $PASSWORD\r\nb LOGOUT\r\n" | grep '^a ' || true)
 case "$ruled|$login" in

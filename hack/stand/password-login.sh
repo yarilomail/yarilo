@@ -75,7 +75,7 @@ deliver() {
   {
     printf 'LHLO run.invalid\r\nMAIL FROM:<run@test.invalid>\r\nRCPT TO:<%s>\r\nDATA\r\n' "$1"
     printf 'Subject: password run\r\nFrom: <run@test.invalid>\r\nTo: <%s>\r\n\r\nx\r\n.\r\nQUIT\r\n' "$1"
-  } | stand_session "$POD" yarilo-imap yarilo-lmtp-login 24 60 - '' 2>/dev/null | tr -d '\r' |
+  } | stand_session "$POD" yarilo-imap yarilo-lmtp-login 24 60 - '^221 ' 2>/dev/null | tr -d '\r' |
     awk '/^[45][0-9][0-9][ -]/ { print substr($0, 1, 3); found = 1; exit } END { if (!found) print "250" }'
 }
 
