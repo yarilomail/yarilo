@@ -205,6 +205,22 @@ func (r EmailGetRequest) NeedsHeaders() bool {
 	return false
 }
 
+// WantsPreview reports whether the request asks for preview, by name or
+// through the default set. The preview has a cached record of its own, shared
+// with IMAP PREVIEW, so a request asking for it needs the folder's cache even
+// when it names no header property.
+func (r EmailGetRequest) WantsPreview() bool {
+	if r.Properties == nil {
+		return true
+	}
+	for _, p := range *r.Properties {
+		if p == "preview" {
+			return true
+		}
+	}
+	return false
+}
+
 // HeaderProperties returns the parsed header field properties of the request,
 // in the order the client named them.
 func (r EmailGetRequest) HeaderProperties() []HeaderProperty {

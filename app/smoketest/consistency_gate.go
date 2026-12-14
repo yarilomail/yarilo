@@ -107,6 +107,12 @@ func registerConsistency(checks *[]check) {
 		func() error { return checkConsistencyWebSocket(imapUser, imapPass) },
 		imap, jmap, delivery)
 
+	// One generator and one cached record serve both protocols; only a
+	// deployment shows the two surfaces and the cache agreeing.
+	row("consistency imap PREVIEW <-> jmap preview, and the cache between them",
+		func() error { return checkConsistencyPreview(imapUser, imapPass) },
+		imap, jmap, delivery)
+
 	row("consistency imap SEARCH <-> jmap Email/query over one term",
 		func() error { return checkConsistencySearch(imapUser, imapPass) },
 		imap, jmap, delivery, fts)

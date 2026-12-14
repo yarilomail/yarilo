@@ -246,7 +246,7 @@ func (s *Server) buildEmail(h *userHandle, ref messageRef, req jmapcore.EmailGet
 	// ENVELOPE answers whole -- so the commonest request opens no message at
 	// all (#1030). The same file is what IMAP FETCH reads and writes.
 	var cache mailbox.EnvelopeCache = (*msgcache.Handle)(nil)
-	if req.NeedsHeaders() {
+	if req.NeedsHeaders() || req.WantsPreview() {
 		cache = caches.folder(ref)
 	}
 	if req.EnvelopeSuffices() {
