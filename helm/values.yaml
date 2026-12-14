@@ -852,7 +852,7 @@ components:
     master_socket_group: ""
     ## master_session_users - users, by name or uid, whose processes may issue a
     ## session on a unix:/path master listener; pods listen on TCP, where mTLS roles decide.
-    master_session_users: ["yarilo-delivery"]
+    master_session_users: ["yarilo"]
 
     ## startupProbe waits for Redis and (when applicable) the SQL database to accept
     ## a TCP connection before this pod takes traffic, replacing the wait-redis /
