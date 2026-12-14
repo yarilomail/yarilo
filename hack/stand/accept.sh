@@ -29,8 +29,9 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 . "$REPO/hack/stand/session.sh"
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../sandbox/creds.sh"
 PASSWORD="$(sandbox_password)"
-# What one smoketest run passes; it moves with every check added to the binary.
-SMOKE_CHECKS=60
+# What one smoketest run passes; it moves with every check added to the binary,
+# and app/smoketest holds it to the checks the stand job registers.
+SMOKE_CHECKS=61
 # The only rows a run skips: they need the OAuth2 overlay, which acceptance runs without (#2231).
 SMOKE_OAUTH2_SKIPS='oauth2 imap AUTHENTICATE OAUTHBEARER (SASL-IR) + SELECT INBOX
 oauth2 pop3 AUTH OAUTHBEARER + STAT
