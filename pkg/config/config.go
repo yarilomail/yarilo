@@ -109,7 +109,9 @@ type MasterConfig struct {
 	// StopTimeout is how many seconds a component has to exit on SIGTERM
 	// before it is killed.
 	StopTimeout int `koanf:"master_stop_timeout"`
-	// The users of the four roles. None may be root.
+	// The users of the five roles, yarilo by default: the FreeBSD port makes
+	// that one user and may add one for the login proxies (bug 301181). None
+	// may be root.
 	User         string `koanf:"master_user"`
 	AuthUser     string `koanf:"master_auth_user"`
 	LoginUser    string `koanf:"master_login_user"`
@@ -3033,7 +3035,7 @@ func Defaults() *Config {
 			Listen:             "127.0.0.1:9100",
 			SocketMode:         "0660",
 			MasterSocketMode:   "0660",
-			MasterSessionUsers: []string{"yarilo-delivery"},
+			MasterSessionUsers: []string{"yarilo"},
 			Shutdown:           ShutdownConfig{},
 		},
 		Auth: AuthConfig{
@@ -3282,10 +3284,10 @@ func Defaults() *Config {
 		SyslogFacility: "mail",
 		StopTimeout:    60,
 		User:           "yarilo",
-		AuthUser:       "yarilo-auth",
-		LoginUser:      "yarilo-login",
-		DeliveryUser:   "yarilo-delivery",
-		LogUser:        "yarilo-log",
+		AuthUser:       "yarilo",
+		LoginUser:      "yarilo",
+		DeliveryUser:   "yarilo",
+		LogUser:        "yarilo",
 		TelemetryPort:  18079,
 	}
 	c.DictService.DictMaxConns = 8
