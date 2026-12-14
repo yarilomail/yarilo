@@ -14,5 +14,13 @@
   {
     "file": "pkg/dict/file/file.go",
     "text": "defer os.Remove(tmpName) //nolint:errcheck \u2014 best-effort cleanup if rename succeeds."
+  },
+  {
+    "file": "internal/preview/testdata/reference/answers.json",
+    "text": "\"03.eml\": \"T Tom & Jerry <3 caf\u00e9\u00a0now dash\u2014smile\u263a cdata text next joined\","
+  },
+  {
+    "file": "internal/preview/testdata/reference/answers.json",
+    "text": "\"11.eml\": \"Base64 body \u2014 with a dash.\","
   }
 ]
