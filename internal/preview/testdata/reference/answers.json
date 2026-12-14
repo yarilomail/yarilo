@@ -19,5 +19,7 @@
  "18.eml": "first real line second line",
  "19.eml": " ",
  "20.eml": "BEGIN:VCALENDAR SUMMARY:Standup END:VCALENDAR",
- "21.eml": "long html words long html words long html words long html words long html words long html words long html words long html words long html words long html words long html words long html words long htm"
+ "21.eml": "long html words long html words long html words long html words long html words long html words long html words long html words long html words long html words long html words long html words long htm",
+ "22.eml": "From: c@d00001.test Subject: digest item Content-Type: text/plain digest item text",
+ "23.eml": ""
 }

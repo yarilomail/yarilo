@@ -28,10 +28,25 @@ either server is served by the other under the same version byte.
 | 19 | HTML with only spaces, an image and `&nbsp;` |
 | 20 | text/calendar only |
 | 21 | HTML longer than 200 characters |
+| 22 | multipart/digest with an item that has no Content-Type |
+| 23 | multipart/mixed with message/rfc822 and a PDF, nothing else usable |
 
-Row 15 is the case the reference's development branch reworked after 2.4.5.
-That change states that the result does not change, and the answer here is
-the 2.4.5 one.
+Rows 15, 22 and 23 are the cases the reference's development branch reworked
+after 2.4.5, in a change that states the result does not change. Read on
+that branch, the answers here are its answers too (the names of the code
+involved are in docs-internal#408):
+
+- The part is picked by a step that is the same on both and looks only at a
+  part's stored Content-Type. It picks nothing for `message/rfc822`, so rows
+  15 and 23 take the next text part or have no preview.
+- Row 22 carries the item's headers. An item of multipart/digest without a
+  Content-Type is an attached message to the parser and in BODYSTRUCTURE
+  (`("message" "rfc822" ...)`), but it has no stored Content-Type, so the
+  part choice takes it as text. The text is then made from the item alone,
+  where nothing says it sits in a digest, so the attached message's headers
+  and body are read as plain text. The development branch makes the text
+  the same way for such a part. Kept as the reference gives it, so the
+  cached record is the same whichever server wrote it.
 
 ## How they were made
 
@@ -42,5 +57,6 @@ admin -f json fetch -u u2@d00001.test 'uid hdr.subject body.snippet' mailbox Pre
 ```
 
 (where `admin` is the reference server's administration command; the
-fetched text is the cached record without its version byte). The run was
-done twice on 2026-12-14 and gave the same answers both times.
+fetched text is the cached record without its version byte). Rows 01 to 21
+were taken three times on 2026-12-14 with the same answers each time; rows 22
+and 23 in a later run that day, in a folder of their own.
