@@ -204,6 +204,8 @@ overlay_allows() {
     mailcrypt-folder-a|mailcrypt-folder-b|mailcrypt-folder-p) echo '^(mailCrypt(\.secretName|\.userKeySecretName)?|storage(\.mail_crypt)?)$' ;;
     locks-cpu) echo '^components(\.locks)?$' ;;
     lmtp-nocpu) echo '^components(\.lmtp)?$' ;;
+    compress-off) echo '^protocol(\.imap)?$' ;;
+    login-memory) echo '^components(\.imapLogin)?$' ;;
     *) return 1 ;;
   esac
 }
@@ -214,6 +216,11 @@ if [ -n "$OVERLAY_NAME" ]; then
     exit 1
   }
   OVERLAY="$CHART/helm_values/values-sandbox-$OVERLAY_NAME.yaml"
+  # login-memory alone is written by the window from an earlier arm's figures
+  # and lives in the window's directory; its keys are checked like any other.
+  if [ "$OVERLAY_NAME" = "login-memory" ]; then
+    OVERLAY="${YARILO_ARM_OVERLAY_FILE:?login-memory needs YARILO_ARM_OVERLAY_FILE}"
+  fi
   [ -f "$OVERLAY" ] || { echo "ab-arm: $OVERLAY is missing" >&2; exit 1; }
   # Both levels the header promises: a guard that reads only the first lets a
   # sibling key in, and the file then says one thing while the arm does another.
@@ -228,6 +235,7 @@ if [ -n "$OVERLAY_NAME" ]; then
   fi
   overlay_args=(-f "$OVERLAY")
   echo "-- arm $ARM runs with the $OVERLAY_NAME overlay" | tee "$OUT/overlay-$ARM.txt"
+  cat "$OVERLAY" >> "$OUT/overlay-$ARM.txt"
 fi
 
 # FILL is how many messages each user starts with. An empty mailbox is a state
@@ -251,6 +259,30 @@ REPEATS="${YARILO_ARM_REPEATS:-1}"
 # CLIENTS is the imaptest connection count, 50 as in job.yaml: a lower one
 # prices a login on a node that is not saturated.
 CLIENTS="${YARILO_ARM_CLIENTS:-50}"
+# COMPRESS_PCT has imaptest send COMPRESS DEFLATE once on each connection, at
+# this percentage of its command plan (0: never, the job's own plan).
+COMPRESS_PCT="${YARILO_ARM_COMPRESS:-0}"
+case "$COMPRESS_PCT" in
+  ''|*[!0-9]*) echo "ab-arm: YARILO_ARM_COMPRESS is a percentage, not $COMPRESS_PCT" >&2; exit 1 ;;
+esac
+# IMAPTEST_IMAGE replaces job.yaml's imaptest image, by digest: upstream's
+# client drops planned commands while COMPRESS is pending (docs-internal#435),
+# so a COMPRESS arm runs the 0kaba0hub/imaptest build. Empty keeps job.yaml's.
+IMAPTEST_IMAGE="${YARILO_ARM_IMAPTEST_IMAGE:-}"
+case "$IMAPTEST_IMAGE" in
+  ''|*@sha256:*) ;;
+  *) echo "ab-arm: YARILO_ARM_IMAPTEST_IMAGE takes an image by digest, not $IMAPTEST_IMAGE" >&2; exit 1 ;;
+esac
+# LOGIN_MID reads the login path's /metrics at 30 s and 60 s into the run as
+# well: what a session holds is a gauge, and after the run every session is gone.
+LOGIN_MID="${YARILO_ARM_LOGIN_MID:-0}"
+# LOGIN_SAMPLE reads the login path's /metrics every this many seconds while
+# imaptest runs (0: never): the most a pod holds is between two fixed
+# snapshots as often as on one.
+LOGIN_SAMPLE="${YARILO_ARM_LOGIN_SAMPLE:-0}"
+case "$LOGIN_SAMPLE" in
+  ''|*[!0-9]*) echo "ab-arm: YARILO_ARM_LOGIN_SAMPLE is seconds, not $LOGIN_SAMPLE" >&2; exit 1 ;;
+esac
 
 # dict_ops prints the dict service's operation counters, one per line. Read
 # either side of a run, the difference is what that run asked of the service.
@@ -379,7 +411,7 @@ cpu_profile() { retry_capture profile "$1" "${2:-40}"; }
 step "deploy"
 # The knobs beside the tag, so a window says what kind of arm it is: a quick
 # arm's numbers are per-login ratios, not throughput (README.md).
-echo "== arm $ARM: $TAG types=[$TYPES] fill=$FILL clients=$CLIENTS"
+echo "== arm $ARM: $TAG types=[$TYPES] fill=$FILL clients=$CLIENTS imaptest=${IMAPTEST_IMAGE:-job.yaml}"
 . "$REPO/hack/stand/deploy.sh"
 mkdir -p "$OUT/deploy-$ARM"
 # GOMAXPROCS in the yarilo-lmtp container alone: the chart's extraEnv reaches
@@ -675,6 +707,18 @@ for type in $TYPES; do
       -e "s/- user=u%d@d00001.test/- user=u%d@$domain/" \
       -e "s/- clients=50\$/- clients=$CLIENTS/" \
       "$REPO/hack/imaptest/job.yaml" > "$manifest"
+  if [ -n "$IMAPTEST_IMAGE" ]; then
+    sed -e "s|^\([[:space:]]*image:\) dovecot/imaptest:latest\$|\1 $IMAPTEST_IMAGE|" "$manifest" > "$manifest.tmp" &&
+      mv "$manifest.tmp" "$manifest"
+    grep -qF -- "image: $IMAPTEST_IMAGE" "$manifest" ||
+      { echo "ab-arm: the imaptest image did not go in; hack/imaptest/job.yaml no longer carries 'image: dovecot/imaptest:latest'" >&2; exit 1; }
+  fi
+  if [ "$COMPRESS_PCT" != 0 ]; then
+    awk -v pct="$COMPRESS_PCT" '{ print } /^[[:space:]]*- secs=90$/ { sub(/- secs=90$/, "- compress=" pct); print }' \
+      "$manifest" > "$manifest.tmp" && mv "$manifest.tmp" "$manifest"
+    grep -q -- "- compress=$COMPRESS_PCT\$" "$manifest" ||
+      { echo "ab-arm: compress=$COMPRESS_PCT did not go in; hack/imaptest/job.yaml no longer carries 'secs=90'" >&2; exit 1; }
+  fi
   if ! grep -q -- "- users=$range" "$manifest" || ! grep -q -- "- user=u%d@$domain" "$manifest" ||
     ! grep -q -- "- clients=$CLIENTS\$" "$manifest"; then
     echo "ab-arm: the range, the domain or the clients did not substitute; hack/imaptest/job.yaml no longer carries 'users=1-20', 'user=u%d@d00001.test' and 'clients=50'" >&2
@@ -707,6 +751,23 @@ for type in $TYPES; do
   login_metrics "$ARM-$name-before" || exit 1
   ( sleep 20; login_cpu_profile "$ARM-$name" 40 ) &
   logincapture=$!
+  if [ "$LOGIN_MID" = "1" ]; then
+    ( sleep 30; login_metrics "$ARM-$name-mid30" ) &
+    mid30=$!
+    ( sleep 60; login_metrics "$ARM-$name-mid60" ) &
+    mid60=$!
+  fi
+  sampler=
+  if [ "$LOGIN_SAMPLE" -gt 0 ]; then
+    # Until the 90 s run ends; each sample is tagged with its second.
+    ( start=$SECONDS; t=$LOGIN_SAMPLE
+      while [ "$t" -le 90 ]; do
+        sleep $((start + t - SECONDS > 0 ? start + t - SECONDS : 0))
+        login_metrics "$ARM-$name-s$(printf %03d "$t")" || exit 1
+        t=$((t + LOGIN_SAMPLE))
+      done ) &
+    sampler=$!
+  fi
   if [ "$BLOCKPROFILE" = "1" ]; then
     dict_ops > "$OUT/dict-$ARM-$name-before.txt" || exit 1
     # Block profiles run beside the CPU profile, inside the load; the login
@@ -737,6 +798,13 @@ for type in $TYPES; do
   fi
   wait "$logincapture" || { echo "ab-arm: the login-path CPU capture failed for $name" >&2; exit 1; }
   login_metrics "$ARM-$name-after" || exit 1
+  if [ -n "$sampler" ]; then
+    wait "$sampler" || { echo "ab-arm: the login metrics samples failed for $name" >&2; exit 1; }
+  fi
+  if [ "$LOGIN_MID" = "1" ]; then
+    wait "$mid30" || { echo "ab-arm: the login metrics at 30 s failed for $name" >&2; exit 1; }
+    wait "$mid60" || { echo "ab-arm: the login metrics at 60 s failed for $name" >&2; exit 1; }
+  fi
   if [ "$BLOCKPROFILE" = "1" ]; then
     wait "$blk0" || echo "ab-arm: login counters at the block window start failed for $name" >&2
     wait "$blk1" || echo "ab-arm: login counters at the block window end failed for $name" >&2

@@ -84,6 +84,7 @@ func TestTheArmDeploysTheChartItNames(t *testing.T) {
 		`stand_deploy "$OUT/deploy-$ARM" "$TAG" "$CHART/helm"`,
 		`-f "$CHART/helm_values/values-sandbox.yaml"`,
 		`OVERLAY="$CHART/helm_values/`,
+		`if [ "$OVERLAY_NAME" = "login-memory" ]; then`,
 	} {
 		if !strings.Contains(src, want) {
 			t.Errorf("ab-arm.sh lacks %s", want)

@@ -59,14 +59,17 @@ jobs:
           ## job and builds no image. The rest of hack/ holds Go programs the
           ## gate itself runs, and stays code.
           TOOLING_RE='^hack/(stand|sandbox)/'
-          ## code: lint and test run. tooling: the scripts' own job runs.
-          ## image: a push to develop builds and publishes an image.
+          ## code: lint and test run. tooling: the scripts' own job runs, also
+          ## beside code, as only it builds hack/stand/schedwait, a module of
+          ## its own. image: a push to develop builds and publishes an image.
           classify() {
-            local changed="$1" code_hits rest
+            local changed="$1" code_hits rest tools
             code_hits=$(printf '%s\n' "${changed}" | code_files)
             rest=$(printf '%s\n' "${code_hits}" | grep -vE "${TOOLING_RE}" | grep -v '^$' || true)
+            tools=false
+            if printf '%s\n' "${code_hits}" | grep -qE "${TOOLING_RE}"; then tools=true; fi
             if [ -n "${rest}" ]; then
-              echo "code=true" >> "$GITHUB_OUTPUT"; echo "tooling=false" >> "$GITHUB_OUTPUT"; echo "image=true" >> "$GITHUB_OUTPUT"
+              echo "code=true" >> "$GITHUB_OUTPUT"; echo "tooling=${tools}" >> "$GITHUB_OUTPUT"; echo "image=true" >> "$GITHUB_OUTPUT"
             elif [ -n "${code_hits}" ]; then
               echo "code=false" >> "$GITHUB_OUTPUT"; echo "tooling=true" >> "$GITHUB_OUTPUT"; echo "image=false" >> "$GITHUB_OUTPUT"
               echo "::notice::only stand and sandbox scripts changed; their own checks run instead of lint and test, and no image is built"
