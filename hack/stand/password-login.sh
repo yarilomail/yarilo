@@ -28,11 +28,11 @@ REPO="$(cd "$HERE/../.." && pwd)"
 export YARILO_NS="$NS" KCFG
 . "$HERE/../sandbox/creds.sh"
 . "$HERE/session.sh"
+. "$HERE/pods.sh"
 
 kube() { kubectl --kubeconfig="$KCFG" -n "$NS" --request-timeout=60s "$@"; }
 PASSWORD="$(sandbox_password)" || exit 1
-POD=$(kube get pods -l app.kubernetes.io/component=backend -o name | head -1 | cut -d/ -f2)
-[ -n "$POD" ] || { echo "password-login: no backend pod" >&2; exit 1; }
+POD=$(first_pod backend) || { echo "password-login: no backend pod" >&2; exit 1; }
 
 # The accounts that cannot log in over IMAP by design, with the reason.
 no_imap_reason() {

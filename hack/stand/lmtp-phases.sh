@@ -19,8 +19,8 @@ NOW=$(command -v gdate || command -v date)
 kube() { kubectl --kubeconfig="$KCFG" -n "$NS" --request-timeout=60s "$@"; }
 ms() { "$NOW" +%s%3N; }
 
-pod=$(kube get pods -l app.kubernetes.io/component=backend -o name | head -1 | cut -d/ -f2)
-[ -n "$pod" ] || { echo "phases: no backend pod in $NS" >&2; exit 1; }
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pods.sh"
+pod=$(first_pod backend) || { echo "phases: no backend pod in $NS" >&2; exit 1; }
 
 # Named pipes rather than coproc: the bash a Mac ships is 3.2.
 dir=$(mktemp -d); trap 'rm -rf "$dir"' EXIT

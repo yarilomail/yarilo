@@ -32,7 +32,7 @@ cd "$REPO" || exit 1
 kube() { kubectl -n "$NS" --request-timeout=60s "$@"; }
 p() { echo "$(date -u +%H:%M:%S) $*" | tee -a "$W/progress.txt"; }
 master() {
-  kubectl -n redis exec valkey-probe -- sh -c 'REDISCLI_AUTH=$(cat /auth/sentinel/sentinel) valkey-cli --no-auth-warning --user sentinel -h valkey-sentinel -p 26379 SENTINEL get-master-addr-by-name mymaster' | head -1
+  kubectl -n redis exec valkey-probe -- sh -c 'REDISCLI_AUTH=$(cat /auth/sentinel/sentinel) valkey-cli --no-auth-warning --user sentinel -h valkey-sentinel -p 26379 SENTINEL get-master-addr-by-name mymaster | head -1'
 }
 unread() {
   local i

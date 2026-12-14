@@ -109,3 +109,55 @@ func TestNoConditionPipesIntoAnEarlyReaderUnderPipefail(t *testing.T) {
 		}
 	}
 }
+
+// kubectlIntoEarlyReader matches kubectl output, straight or through a kube
+// helper, piped into a reader that leaves early.
+var singleQuoted = regexp.MustCompile(`'[^']*'`)
+
+var kubectlIntoEarlyReader = regexp.MustCompile(`\bkube(ctl)?\s[^|]*\|\s*(head\b|grep\s+(\S+\s+)*-[a-zA-Z]*[qm][a-zA-Z]*\b)`)
+
+// kubectl writes a pod list line by line. Piped into head, it dies of SIGPIPE
+// whenever head leaves before the second line, and under pipefail the lookup
+// fails: fill-over-quota.sh ended with no line at all, once in 40 tries on
+// two backend pods (docs-internal#458). Every script of the stand and of
+// hack/db reads the first pod with first_pod from pods.sh, which takes the
+// whole list.
+func TestNoKubectlOutputIsCutByAnEarlyReader(t *testing.T) {
+	for _, old := range []string{
+		`BACKEND_POD=$(kube get pods -l app.kubernetes.io/component=backend -o name 2>/dev/null | head -1 | cut -d/ -f2)`,
+		`ip=$(kube exec "$(kube get pods -l app.kubernetes.io/component=director -o name | head -1 | cut -d/ -f2)" -- \`,
+		`kubectl -n x get pods -o name | grep -q backend`,
+	} {
+		if !kubectlIntoEarlyReader.MatchString(old) {
+			t.Fatalf("the check misses the old form: %s", old)
+		}
+	}
+	var files []string
+	for _, dir := range []string{".", filepath.Join("..", "db"), filepath.Join("..", "sandbox")} {
+		m, err := filepath.Glob(filepath.Join(dir, "*.sh"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, m...)
+	}
+	if len(files) < 40 {
+		t.Fatalf("found %d scripts: the check reads too little", len(files))
+	}
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, line := range strings.Split(string(raw), "\n") {
+			l := strings.TrimSpace(line)
+			if strings.HasPrefix(l, "#") {
+				continue
+			}
+			// A pipe inside a quoted remote command runs in the pod, on its
+			// own output: kubectl carries one line back.
+			if kubectlIntoEarlyReader.MatchString(singleQuoted.ReplaceAllString(l, "''")) {
+				t.Errorf("%s:%d cuts kubectl output with an early reader; use first_pod or read the whole output: %s", f, i+1, l)
+			}
+		}
+	}
+}

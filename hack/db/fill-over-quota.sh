@@ -26,9 +26,9 @@ kube() { kubectl --kubeconfig="$KCFG" -n "$YARILO_NS" "$@"; }
 # The client's side of a delivery stays open until the server closes after
 # QUIT (docs-internal#390).
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../stand/session.sh"
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../stand/pods.sh"
 
-BACKEND_POD=$(kube get pods -l app.kubernetes.io/component=backend -o name 2>/dev/null | head -1 | cut -d/ -f2)
-if [ -z "$BACKEND_POD" ]; then
+if ! BACKEND_POD=$(first_pod backend); then
   echo "fill-over-quota: no backend pod in $YARILO_NS; nothing was filled or verified" >&2
   exit 1
 fi
