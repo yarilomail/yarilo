@@ -17,6 +17,7 @@ OUT="${2:?output directory}"
 NS="${YARILO_NS:-yarilo-sb}"
 KCFG="${KUBECONFIG:-$HOME/.kube/config}"
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/session.sh"
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pods.sh"
 STREAM_POD="${YARILO_PUSH_POD:-}"
 CANDIDATES="${YARILO_PUSH_USERS:-u1@d00001.test u51@d00002.test u101@d00003.test u2@d00001.test u52@d00002.test u102@d00003.test}"
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../sandbox/creds.sh"
@@ -70,8 +71,7 @@ pin() {
 pinned_elsewhere() {
   local director u at pod ip
   # A pod still terminating after a rollout is listed but refuses exec.
-  director=$(kube get pods -l app.kubernetes.io/component=director -o go-template='{{range .items}}{{if not .metadata.deletionTimestamp}}{{.metadata.name}}{{"\n"}}{{end}}{{end}}' | head -1 || true)
-  [ -n "$director" ] || return 1
+  director=$(first_pod director) || return 1
   for u in $CANDIDATES; do
     at=$(pin "$director" "$u")
     echo "candidate $u pinned to ${at:-nothing}" >> "$LOG"
