@@ -379,7 +379,7 @@ func (e *ftsEvaluator) readParts(sf scopeFolder, m *mailbox.MessageMeta) (messag
 	if err != nil && entity == nil {
 		return message.Header{}, nil, err
 	}
-	return entity.Header, collectParts(entity, ""), nil
+	return entity.Header, collectParts(entity, "", nil), nil
 }
 
 // buildQuery converts the filter's text conditions into the engine query, and

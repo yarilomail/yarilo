@@ -15,13 +15,10 @@ import (
 	"github.com/emersion/go-message/charset"
 
 	"github.com/yarilomail/yarilo/v2/internal/msgcache"
+	"github.com/yarilomail/yarilo/v2/internal/preview"
 	"github.com/yarilomail/yarilo/v2/pkg/jmapcore"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
-
-// previewChars is the length of the preview string (RFC 8621 §4.1.4 leaves it
-// to the server; 256 is what the major implementations settled on).
-const previewChars = 256
 
 // messageRef locates one message: JMAP ids are global to the account, but the
 // store addresses a message by folder and UID.
@@ -298,7 +295,8 @@ func (s *Server) buildEmail(h *userHandle, ref messageRef, req jmapcore.EmailGet
 		return email, headerFields, nil
 	}
 
-	parts := collectParts(entity, "")
+	tree := &preview.Part{}
+	parts := collectParts(entity, "", tree)
 	for _, p := range parts {
 		if p.part.PartID != nil {
 			id := partBlobID(m, *p.part.PartID)
@@ -315,13 +313,11 @@ func (s *Server) buildEmail(h *userHandle, ref messageRef, req jmapcore.EmailGet
 		}
 	}
 
-	// The preview comes from the first text part, which is already decoded, so
-	// it costs nothing beyond what the walk above did.
-	for _, p := range parts {
-		if p.mediaType == "text/plain" && p.body != "" {
-			email.Preview = previewOf(p.body)
-			break
-		}
+	// The preview is made from the bodies the walk above already decoded, so
+	// it costs no second read. It is the text IMAP PREVIEW gives for the same
+	// message, HTML-only mail included.
+	if len(tree.Children) > 0 {
+		email.Preview = preview.Of(tree.Children[0])
 	}
 
 	if req.WantsBodyValues() {
@@ -368,11 +364,19 @@ type walkedPart struct {
 
 // collectParts flattens the MIME tree, numbering parts as RFC 8621 §4.1.4
 // requires: "1", "1.1", "2" and so on.
-func collectParts(e *message.Entity, prefix string) []walkedPart {
+// collectParts walks the MIME tree. When parent is not nil, each part is also
+// added under it as a preview.Part, so the preview can be chosen from the tree
+// without a second walk.
+func collectParts(e *message.Entity, prefix string, parent *preview.Part) []walkedPart {
 	mediaType, params, err := mime.ParseMediaType(e.Header.Get("Content-Type"))
 	if err != nil {
 		mediaType = "text/plain"
 		params = map[string]string{}
+	}
+	var node *preview.Part
+	if parent != nil {
+		node = preview.NewPart(e.Header.Get("Content-Type"))
+		parent.Children = append(parent.Children, node)
 	}
 	if mr := e.MultipartReader(); mr != nil {
 		var out []walkedPart
@@ -388,7 +392,7 @@ func collectParts(e *message.Entity, prefix string) []walkedPart {
 			if prefix != "" {
 				id = prefix + "." + id
 			}
-			out = append(out, collectParts(sub, id)...)
+			out = append(out, collectParts(sub, id, node)...)
 		}
 		return out
 	}
@@ -404,6 +408,9 @@ func collectParts(e *message.Entity, prefix string) []walkedPart {
 	}
 
 	body, readErr := io.ReadAll(e.Body)
+	if node != nil && node.IsText() {
+		node.Text = body
+	}
 	p := walkedPart{
 		mediaType:       mediaType,
 		disposition:     disposition,
@@ -503,14 +510,6 @@ func decodeWord(s string) string {
 		return out
 	}
 	return s
-}
-
-// previewOf renders the plain-text preview: collapsed whitespace, cut on a rune
-// boundary like every other truncation here.
-func previewOf(body string) string {
-	preview := strings.Join(strings.Fields(body), " ")
-	out, _ := jmapcore.TruncateBody(preview, previewChars)
-	return out
 }
 
 func keywordsOf(m *mailbox.MessageMeta) map[string]bool {
