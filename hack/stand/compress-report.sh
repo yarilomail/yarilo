@@ -108,3 +108,30 @@ for s in mid30 mid60; do
         arm, s, c / 1048576, line / 1048576, line / c * 100, (c - line) / 1048576, (per > 0 ? sprintf("%d", (c - line) / per) : "-") }' "$1"
   done
 done
+
+# Over the run (YARILO_ARM_LOGIN_SAMPLE): per arm, the sample where one pod
+# held the most, with the sessions and compressed sessions at that moment.
+for arm in N M C Cp; do
+  set -- "$W/loginmetrics-$arm-$TYPE-s"[0-9][0-9][0-9]"-yarilo-imap-login-"*.txt
+  [ -f "$1" ] || continue
+  for f in "$@"; do
+    t=${f#"$W/loginmetrics-$arm-$TYPE-"}; t=${t%%-*}
+    awk -v t="$t" '$1 == "go_memstats_sys_bytes" { sys = $2 } $1 == "go_memstats_heap_released_bytes" { rel = $2 }
+      $1 == "go_gc_gomemlimit_bytes" { lim = $2 }
+      $1 ~ /^yarilo_login_sessions[{].*protocol="imap"/ { n += $2 } $1 ~ /^yarilo_login_compress_sessions[{]/ { c += $2 }
+      END { printf "%s %.0f %.0f %d %d\n", t, sys - rel, lim, n, c }' "$f"
+  done | awk -v arm="$arm" '{ if ($2 > h) { h = $2; l = $3; t = $1; n = $4; c = $5 }; k++ } END {
+      printf "%s over the run: %d samples, held_max=%.1fMiB at %s", arm, k, h / 1048576, t
+      if (l > 0 && l < 9e18) printf " (share=%.3f of %.0fMiB)", h / l, l / 1048576
+      printf " sessions=%d compressed=%d\n", n, c }'
+done
+
+# The guard's answers as imaptest saw them: COMPRESS answered OK (its Comp
+# total) and refused with NO [LIMIT].
+for arm in C Cp; do
+  log="$W/ab-$arm-$TYPE.log"
+  [ -f "$log" ] || continue
+  ok=$(awk '/^Totals:/ { tot = 1; next } tot && /^Logi/ { for (i = 1; i <= NF; i++) if ($i == "Comp") col = i; next } tot && col && $1 ~ /^[0-9]+$/ { print $col; exit }' "$log")
+  no=$(grep -c 'COMPRESS failed: .* NO \[LIMIT\]' "$log" || true)
+  echo "$arm compress answers: ok=${ok:-?} refused=$no"
+done

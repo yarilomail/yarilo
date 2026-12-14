@@ -60,7 +60,7 @@ restarts() {
 run_arm() { # label overlay compress-percent
   p "arm $1 overlay=${2:-none} compress=$3"
   restarts "$W/restarts-$1-before.txt"
-  YARILO_ARM_OVERLAY_FILE="${YARILO_ARM_OVERLAY_FILE:-}" YARILO_ARM_TYPES="$TYPE" YARILO_ARM_LOGIN_MID=1 YARILO_ARM_OVERLAY="$2" YARILO_ARM_COMPRESS="$3" \
+  YARILO_ARM_OVERLAY_FILE="${YARILO_ARM_OVERLAY_FILE:-}" YARILO_ARM_TYPES="$TYPE" YARILO_ARM_LOGIN_MID=1 YARILO_ARM_LOGIN_SAMPLE="${YARILO_ARM_LOGIN_SAMPLE:-5}" YARILO_ARM_OVERLAY="$2" YARILO_ARM_COMPRESS="$3" \
     bash "$HERE/ab-arm.sh" "$1" "$TAG" "$W" > "$W/arm-$1.out" 2>&1 || { p "arm $1 FAILED"; snap "$1"; }
   # An arm whose imaptest logged errors is not a cost figure.
   grep -E '^Error|BYE|Error:' "$W/ab-$1-$TYPE.log" > "$W/errors-$1.txt" 2>/dev/null || true
@@ -70,21 +70,44 @@ run_arm() { # label overlay compress-percent
 . "$HERE/deploy.sh"
 
 p "start image=$TAG type=$TYPE tooling=$(git -C "$REPO" rev-parse --short HEAD) imaptest=$YARILO_ARM_IMAPTEST_IMAGE"
-run_arm N compress-off 0
-run_arm M "" 0
-run_arm C "" 100
+# ARMS picks the arms, in this order: a repeat of C and Cp leaves N and M to
+# the window they ran in.
+ARMS=" ${YARILO_COMPRESS_ARMS:-N M C Cp} "
+has() { case "$ARMS" in *" $1 "*) return 0 ;; esac; return 1; }
+has N && run_arm N compress-off 0
+has M && run_arm M "" 0
+has C && run_arm C "" 100
+# finish: the report, then the stand back on its own values.
+finish() {
+  bash "$HERE/compress-report.sh" "$W" "$TYPE" > "$W/report.txt" 2>&1 || p "report FAILED"
+  p "back to the stand's own values on $TAG"
+  mkdir -p "$W/deploy-back"
+  stand_deploy "$W/deploy-back" "$TAG" "$REPO/helm" -f "$REPO/helm_values/values-sandbox.yaml" > "$W/back.txt" 2>&1 || p "back FAILED"
+  stand_round_end || p "round void: containerd restarted"
+  p "done"
+}
+has Cp || { finish; exit 0; }
 
 # Cp's limit: the guard's line (the share of GOMEMLIMIT, itself 90 % of the
 # container limit) set at CPRIME_FACTOR of the most C held on one pod, so the
 # guard crosses it while the runtime still has room under the kernel's limit.
 SHARE="${YARILO_COMPRESS_SHARE:-0.8}"
 FACTOR="${YARILO_COMPRESS_CPRIME_FACTOR:-0.85}"
-held=$(for f in "$W"/loginmetrics-C-"$TYPE"-mid30-yarilo-imap-login-*.txt "$W"/loginmetrics-C-"$TYPE"-mid60-yarilo-imap-login-*.txt; do
+held=$(for f in "$W"/loginmetrics-C-"$TYPE"-mid30-yarilo-imap-login-*.txt "$W"/loginmetrics-C-"$TYPE"-mid60-yarilo-imap-login-*.txt \
+    "$W"/loginmetrics-C-"$TYPE"-s[0-9][0-9][0-9]-yarilo-imap-login-*.txt; do
   [ -f "$f" ] && awk '$1 == "go_memstats_sys_bytes" { s = $2 } $1 == "go_memstats_heap_released_bytes" { r = $2 } END { printf "%.0f\n", s - r }' "$f"
 done | sort -n | tail -1)
 [ -n "$held" ] && [ "$held" -gt 0 ] || { p "no held figure from arm C"; snap C; }
 limit=$(awk -v h="$held" -v f="$FACTOR" -v s="$SHARE" 'BEGIN { printf "%d", h * f / (s * 0.9) / 1048576 }')
-p "arm C held at most $((held / 1048576))Mi on one pod; Cp limit ${limit}Mi"
+# A limit given outright wins: the derived one can put the guard's line under
+# what the pod holds before any session compresses, and then every COMPRESS
+# is refused and the arm shows no share.
+if [ -n "${YARILO_COMPRESS_CPRIME_LIMIT_MIB:-}" ]; then
+  p "arm C held at most $((held / 1048576))Mi on one pod; derived Cp limit ${limit}Mi, given ${YARILO_COMPRESS_CPRIME_LIMIT_MIB}Mi"
+  limit=$YARILO_COMPRESS_CPRIME_LIMIT_MIB
+else
+  p "arm C held at most $((held / 1048576))Mi on one pod; Cp limit ${limit}Mi"
+fi
 cat > "$W/values-login-memory.yaml" <<YAML
 # Written by compress-window.sh from arm C: held ${held} bytes, factor ${FACTOR}, share ${SHARE}.
 components:
@@ -97,9 +120,4 @@ components:
 YAML
 echo "$limit" > "$W/cprime-limit-mib.txt"
 YARILO_ARM_OVERLAY_FILE="$W/values-login-memory.yaml" run_arm Cp login-memory 100
-bash "$HERE/compress-report.sh" "$W" "$TYPE" > "$W/report.txt" 2>&1 || p "report FAILED"
-p "back to the stand's own values on $TAG"
-mkdir -p "$W/deploy-back"
-stand_deploy "$W/deploy-back" "$TAG" "$REPO/helm" -f "$REPO/helm_values/values-sandbox.yaml" > "$W/back.txt" 2>&1 || p "back FAILED"
-stand_round_end || p "round void: containerd restarted"
-p "done"
+finish

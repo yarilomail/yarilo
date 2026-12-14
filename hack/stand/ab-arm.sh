@@ -276,6 +276,13 @@ esac
 # LOGIN_MID reads the login path's /metrics at 30 s and 60 s into the run as
 # well: what a session holds is a gauge, and after the run every session is gone.
 LOGIN_MID="${YARILO_ARM_LOGIN_MID:-0}"
+# LOGIN_SAMPLE reads the login path's /metrics every this many seconds while
+# imaptest runs (0: never): the most a pod holds is between two fixed
+# snapshots as often as on one.
+LOGIN_SAMPLE="${YARILO_ARM_LOGIN_SAMPLE:-0}"
+case "$LOGIN_SAMPLE" in
+  ''|*[!0-9]*) echo "ab-arm: YARILO_ARM_LOGIN_SAMPLE is seconds, not $LOGIN_SAMPLE" >&2; exit 1 ;;
+esac
 
 # dict_ops prints the dict service's operation counters, one per line. Read
 # either side of a run, the difference is what that run asked of the service.
@@ -750,6 +757,17 @@ for type in $TYPES; do
     ( sleep 60; login_metrics "$ARM-$name-mid60" ) &
     mid60=$!
   fi
+  sampler=
+  if [ "$LOGIN_SAMPLE" -gt 0 ]; then
+    # Until the 90 s run ends; each sample is tagged with its second.
+    ( start=$SECONDS; t=$LOGIN_SAMPLE
+      while [ "$t" -le 90 ]; do
+        sleep $((start + t - SECONDS > 0 ? start + t - SECONDS : 0))
+        login_metrics "$ARM-$name-s$(printf %03d "$t")" || exit 1
+        t=$((t + LOGIN_SAMPLE))
+      done ) &
+    sampler=$!
+  fi
   if [ "$BLOCKPROFILE" = "1" ]; then
     dict_ops > "$OUT/dict-$ARM-$name-before.txt" || exit 1
     # Block profiles run beside the CPU profile, inside the load; the login
@@ -780,6 +798,9 @@ for type in $TYPES; do
   fi
   wait "$logincapture" || { echo "ab-arm: the login-path CPU capture failed for $name" >&2; exit 1; }
   login_metrics "$ARM-$name-after" || exit 1
+  if [ -n "$sampler" ]; then
+    wait "$sampler" || { echo "ab-arm: the login metrics samples failed for $name" >&2; exit 1; }
+  fi
   if [ "$LOGIN_MID" = "1" ]; then
     wait "$mid30" || { echo "ab-arm: the login metrics at 30 s failed for $name" >&2; exit 1; }
     wait "$mid60" || { echo "ab-arm: the login metrics at 60 s failed for $name" >&2; exit 1; }
