@@ -274,19 +274,23 @@ jobs:
         run: |
           set -euo pipefail
           echo "before: $(df -h / | tail -1)"
-          # Of each yarilo repository, keep the newest dev tag, the highest
-          # release and latest; a tag still used by a container stays.
+          # Of each yarilo repository, every tag but the newest dev tag and
+          # latest goes now, whatever its age; a tag still used by a container
+          # stays. Builds start from the Dockerfile, so no release is kept.
           for repo in ghcr.io/yarilomail/yarilo 0kaba0/yarilo; do
             tags=$(docker image ls "$repo" --format '{{.Tag}}' | grep -vx '<none>' || true)
             keep_dev=$(grep -m1 -- '-dev\.' <<<"$tags" || true)
-            keep_rel=$(grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' <<<"$tags" | sort -V | tail -1 || true)
             for t in $tags; do
-              case "$t" in latest | "$keep_dev" | "$keep_rel") continue ;; esac
-              docker image rm "$repo:$t" >/dev/null 2>&1 || echo "kept $repo:$t: in use"
+              case "$t" in latest | "$keep_dev") continue ;; esac
+              if docker image rm "$repo:$t" >/dev/null 2>&1; then
+                echo "removed $repo:$t"
+              else
+                echo "kept $repo:$t: in use"
+              fi
             done
           done
-          # Everything else unused and a day old, then the build cache down
-          # to 5 GB whatever its age.
+          # Then every unused image older than a day, those two included, and
+          # the build cache down to 5 GB whatever its age.
           docker image prune -af --filter "until=24h"
           docker builder prune -f --max-used-space 5GB
           # Go marks an entry when it uses one, so the gate's variants stay warm.
@@ -295,6 +299,9 @@ jobs:
             find "$cache" -ignore_readdir_race -type f -mmin +2880 -delete
           fi
           docker system df
+          echo "yarilo images left:"
+          docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}} {{.CreatedSince}}' |
+            grep -E '^(ghcr\.io/yarilomail|0kaba0)/yarilo:' || echo "  none"
           used=$(df --output=pcent / | tail -1 | tr -dc '0-9')
           echo "after: $(df -h / | tail -1)"
           # Red before a build dies on a full disk, as two did on 2026-12-14.
