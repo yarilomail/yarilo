@@ -230,6 +230,10 @@ func checkNumbers(cfg *Config) error {
 			return fmt.Errorf("config: protocol.%s.mail_max_userip_connections: %d is negative; 0 lifts the limit", name, *v)
 		}
 	}
+	// A grace that does not parse used to be no grace at all, in silence.
+	if _, _, err := quota.ParseGrace(cfg.Quota.Grace); err != nil {
+		return fmt.Errorf("config: quota.quota_storage_grace: %v", err)
+	}
 	// No size means no rotation by size, which an mdbox has no use for.
 	for path, raw := range map[string]string{"storage.mdbox_rotate_size": cfg.Storage.MdboxRotateSize,
 		"fts.fts_detection_sample_bytes": cfg.FTS.DetectionSampleBytesRaw} {

@@ -160,6 +160,31 @@ func parseRule(rule string, out *Limits) {
 // bytes. "0" or empty means unlimited (0). Exported for config wiring.
 func ParseSize(s string) int64 { return parseSize(s) }
 
+// ParseGrace reads quota_storage_grace: a size as ParseSize takes it, or a
+// whole percentage of the limit from 1 to 100 ("10%"). It returns the bytes or
+// the percentage, and an error for anything else, which a size used to become
+// 0 for in silence.
+func ParseGrace(s string) (bytes int64, percent int, err error) {
+	if num, ok := strings.CutSuffix(s, "%"); ok {
+		n, perr := strconv.Atoi(num)
+		if perr != nil || num == "" || num[0] < '0' || num[0] > '9' || n < 1 || n > 100 {
+			return 0, 0, fmt.Errorf("%q: a percentage is a whole number from 1 to 100, such as 10%%", s)
+		}
+		return 0, n, nil
+	}
+	size := strings.TrimPrefix(s, "+")
+	if size != "" {
+		switch size[len(size)-1] {
+		case 'K', 'k', 'M', 'm', 'G', 'g', 'T', 't':
+			size = size[:len(size)-1]
+		}
+	}
+	if _, perr := strconv.ParseUint(size, 10, 63); perr != nil {
+		return 0, 0, fmt.Errorf("%q is not a size or a percentage (use bytes, a K/M/G/T suffix or a %%, such as 10M or 10%%)", s)
+	}
+	return parseSize(s), 0, nil
+}
+
 // parseSize converts a size like "5G", "500M", "1T" or a plain byte count into
 // bytes. "0" or empty means unlimited (0).
 func parseSize(s string) int64 {

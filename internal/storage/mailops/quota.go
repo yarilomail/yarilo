@@ -295,7 +295,7 @@ func (q *Quota) deliveryUsage(folder string, bytes int64) (*quota.Usage, quota.L
 	}
 	u := *q.counted
 	with := quota.Usage{StorageBytes: u.StorageBytes + q.pending.StorageBytes, Messages: u.Messages + q.pending.Messages}
-	if quota.IsOverWithGrace(with, effLim, bytes, 1, q.cfg.Policy.StorageGrace) {
+	if quota.IsOverWithGrace(with, effLim, bytes, 1, q.cfg.Policy.GraceFor(effLim.StorageBytes)) {
 		return nil, quota.Limits{}, &RefusedError{Reason: RefusedOverQuota}
 	}
 	return &u, lim, nil

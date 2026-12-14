@@ -3243,7 +3243,8 @@ quota:
   quota_storage_extra: ""
   ## Storage overshoot allowed past the limit on inbound delivery (LMTP/LDA)
   ## ONLY - never interactive IMAP. Lets a nearly-full mailbox still accept one
-  ## more delivery. Human size. Default "10M".
+  ## more delivery. A size, or a whole percentage of the user's effective limit
+  ## from 1 to 100 ("10%"); anything else stops the start. Default "10M".
   quota_grace: "10M"
   ## Omit the quota root from IMAP GETQUOTA/GETQUOTAROOT for users whose limits
   ## are all unlimited.

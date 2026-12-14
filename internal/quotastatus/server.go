@@ -240,7 +240,7 @@ func (s *Server) check(attrs map[string]string) string {
 
 	// quota-status is an inbound-delivery pre-check, so storage grace applies;
 	// an unknown size is one byte, so a full mailbox is full without it.
-	if quota.IsOverWithGrace(u, effLim, max(msgSize, 1), 1, s.opts.Policy.StorageGrace) {
+	if quota.IsOverWithGrace(u, effLim, max(msgSize, 1), 1, s.opts.Policy.GraceFor(effLim.StorageBytes)) {
 		// Larger than the whole limit: no amount of cleaning makes it fit.
 		if effLim.StorageBytes > 0 && msgSize > effLim.StorageBytes {
 			return s.refuse(true, s.exceededMessage())

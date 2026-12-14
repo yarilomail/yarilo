@@ -29,6 +29,9 @@ type Policy struct {
 	// StorageGrace is the byte overshoot allowed past the storage limit, applied
 	// ONLY on inbound delivery (LMTP/LDA), never interactive IMAP. 0 = none.
 	StorageGrace int64
+	// StorageGracePercent is the same overshoot as a percentage of the user's
+	// effective storage limit, 1 to 100; when set it replaces StorageGrace.
+	StorageGracePercent int
 	// IgnoreUnlimited omits the quota root from IMAP GETQUOTA/GETQUOTAROOT for a
 	// user whose limits are all unlimited.
 	IgnoreUnlimited bool
@@ -89,6 +92,18 @@ func (w Warning) ResourceUsageLimit(u Usage, limits Limits) (usage, limit int64)
 
 // Unlimited reports whether the limits impose no storage and no message cap.
 func (l Limits) Unlimited() bool { return l.StorageBytes == 0 && l.Messages == 0 }
+
+// GraceFor is the storage grace in bytes on the effective storage limit:
+// the percentage of it when one is set, else the size. No limit, no grace.
+func (p Policy) GraceFor(storageLimit int64) int64 {
+	if storageLimit <= 0 {
+		return 0
+	}
+	if p.StorageGracePercent > 0 {
+		return storageLimit * int64(p.StorageGracePercent) / 100
+	}
+	return p.StorageGrace
+}
 
 // Scale applies StoragePercentage/MessagePercentage and StorageExtra to a
 // resolved limit set. Unlimited resources (0) stay unlimited. Callers pass the
