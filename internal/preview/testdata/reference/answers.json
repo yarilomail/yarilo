@@ -1,0 +1,23 @@
+{
+ "01.eml": "Hello there, the meeting moved to Thursday.",
+ "02.eml": "word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word spaced out text xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+ "03.eml": "T Tom & Jerry <3 café now dash—smile☺ cdata text next joined",
+ "04.eml": "Before After",
+ "05.eml": "plain version",
+ "06.eml": "plain second",
+ "07.eml": "My reply is here.",
+ "08.eml": ">only quoted line one only quoted line two",
+ "09.eml": "Привіт, це тест українського тексту з літерами ґ, є, ї.",
+ "10.eml": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa😀",
+ "11.eml": "Base64 body — with a dash.",
+ "12.eml": "Soft break and café and a very long line that is folded by the encoder here.",
+ "13.eml": "",
+ "14.eml": "",
+ "15.eml": "outer text",
+ "16.eml": "BOM at start",
+ "17.eml": "Кирилиця в cp1251",
+ "18.eml": "first real line second line",
+ "19.eml": " ",
+ "20.eml": "BEGIN:VCALENDAR SUMMARY:Standup END:VCALENDAR",
+ "21.eml": "long html words long html words long html words long html words long html words long html words long html words long html words long html words long html words long html words long html words long htm"
+}

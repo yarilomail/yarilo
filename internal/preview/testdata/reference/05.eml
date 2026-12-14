@@ -1,0 +1,19 @@
+From: a@d00001.test
+To: u2@d00001.test
+Date: Mon, 14 Dec 2026 10:00:00 +0000
+Message-ID: <v5@d00001.test>
+Subject: vector 5
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="b1"
+
+--b1
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+plain version
+--b1
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+<p>html version</p>
+--b1--

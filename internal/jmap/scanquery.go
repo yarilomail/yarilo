@@ -75,7 +75,7 @@ func readMessageText(mbox mailbox.Box, sf scopeFolder, m *mailbox.MessageMeta) (
 		return message.Header{}, "", err
 	}
 	var text strings.Builder
-	for _, p := range collectParts(entity, "") {
+	for _, p := range collectParts(entity, "", nil) {
 		if strings.HasPrefix(p.mediaType, "text/") {
 			text.WriteString(p.body)
 			text.WriteString("\n")
