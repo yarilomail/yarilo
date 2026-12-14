@@ -560,6 +560,10 @@ func newPlanRig(t *testing.T, comps ...string) *planRig {
 	cfg.Master.LogPath = p.logs
 	cfg.Master.RunDir = filepath.Join(dir, "run")
 	cfg.Log.Level = "info"
+	// A user of its own for each role, so the rig tells the roles apart; the
+	// defaults are one user for all.
+	cfg.Master.User, cfg.Master.AuthUser, cfg.Master.LoginUser = "yarilo", "yarilo-auth", "yarilo-login"
+	cfg.Master.DeliveryUser, cfg.Master.LogUser = "yarilo-delivery", "yarilo-log"
 	p.cfg = cfg
 	me := uint32(os.Getuid())
 	p.chk = Checker{
