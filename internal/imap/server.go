@@ -35,6 +35,7 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/loginproto"
 	"github.com/yarilomail/yarilo/v2/internal/mailboxcreate"
 	"github.com/yarilomail/yarilo/v2/internal/msgcache"
+	"github.com/yarilomail/yarilo/v2/internal/preview"
 	"github.com/yarilomail/yarilo/v2/internal/quotawarn"
 	"github.com/yarilomail/yarilo/v2/internal/sieve"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailops"
@@ -353,6 +354,7 @@ func New(opts Options) *Server {
 		imaplib.CapCreateSpecialUse: {},
 		imaplib.CapObjectID:         {}, // RFC 8474 - MAILBOXID / EMAILID / THREADID
 		imaplib.CapNotify:           {}, // RFC 5465 - event notifications
+		imaplib.CapPreview:          {}, // RFC 8970 - FETCH PREVIEW, the text JMAP gives
 		imaplib.CapBinary:           {},
 		imaplib.CapQResync:          {},
 		// RFC 5256. Both algorithms are computed per command from headers,
@@ -3220,10 +3222,11 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 	// Once per command: it is a property of the request, not of each message.
 	// \Seen takes the s right; without it the body is served, the flag kept.
 	markSeen := !s.readOnly && setsSeen(opts) && s.requireRightOnSelected(mailbox.RightWriteSeen) == nil
-	// ENVELOPE and BODYSTRUCTURE from the index cache, once per FETCH (#1030);
-	// a nil handle answers every call as a miss, so a fault only costs a parse.
+	// ENVELOPE, BODYSTRUCTURE and PREVIEW from the index cache, once per FETCH
+	// (#1030); a nil handle answers every call as a miss, so a fault only costs
+	// a parse. PREVIEW (LAZY) has nothing else to answer from but NIL.
 	var envCache mailbox.EnvelopeCache = (*msgcache.Handle)(nil)
-	if opts.Envelope || opts.BodyStructure != nil {
+	if opts.Envelope || opts.BodyStructure != nil || opts.Preview != nil {
 		envCache = openEnvCache(s.folderMailbox(), s.folder.ID, mailbox.EnvelopeCacheOptions{
 			Locker:    s.srv.opts.Locker,
 			User:      s.userInfo.Username,
@@ -3434,6 +3437,32 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 				}
 			} else {
 				mark("bodystructure", ferr)
+			}
+		}
+		if opts.Preview != nil {
+			// RFC 8970: the cached text answers both forms. On a miss LAZY
+			// gets NIL and no disk read (§4.1); the plain form makes the text
+			// and caches it, the record JMAP reads too. A message with no
+			// preview has an empty text, never NIL (§3.2).
+			if text, ok := envCache.Preview(m); ok {
+				mw.WritePreview(&text)
+			} else if opts.Preview.Lazy {
+				mw.WritePreview(nil)
+			} else if !s.readableSelected(m) {
+				mark("preview", errNoRecordAddress)
+			} else if rc, ferr := msgBody.open(); ferr == nil {
+				rd := &missReader{r: rc}
+				text, _ := preview.Generate(rd)
+				rerr := rd.missed(m)
+				rc.Close()
+				if rerr != nil {
+					mark("preview", rerr)
+				} else {
+					mw.WritePreview(&text)
+					envCache.StorePreview(m, text)
+				}
+			} else {
+				mark("preview", ferr)
 			}
 		}
 		for _, section := range opts.BodySection {
