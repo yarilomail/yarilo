@@ -44,3 +44,25 @@ func TestThePreviewIsTheReferencesTextForEveryMessage(t *testing.T) {
 		})
 	}
 }
+
+// A message whose only text is inside an attached message/rfc822, beside a
+// non-text attachment, has no preview: the part choice finds no text part,
+// so no text is made at all and the cache record is the version byte alone.
+// This row is not a stand answer. It follows from the part choice, which is
+// the same in the reference's 2.4.5 and on its development branch. The later
+// change there, 766097d3 ("Don't generate a snippet for parts that have child
+// parts"), is about making the text and is never reached for this message.
+func TestOnlyAnEmbeddedMessageGivesNoPreview(t *testing.T) {
+	f, err := os.Open(filepath.Join("testdata", "derived", "rfc822-only.eml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close() //nolint:errcheck
+	got, err := Generate(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "" {
+		t.Errorf("preview %q, want none", got)
+	}
+}
