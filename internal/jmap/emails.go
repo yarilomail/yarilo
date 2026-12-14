@@ -316,8 +316,13 @@ func (s *Server) buildEmail(h *userHandle, ref messageRef, req jmapcore.EmailGet
 	// The preview is made from the bodies the walk above already decoded, so
 	// it costs no second read. It is the text IMAP PREVIEW gives for the same
 	// message, HTML-only mail included.
-	if len(tree.Children) > 0 {
+	// The cached record is the one IMAP PREVIEW answers from; a miss is made
+	// here and written back for both.
+	if text, ok := cache.Preview(m); ok {
+		email.Preview = text
+	} else if len(tree.Children) > 0 {
 		email.Preview = preview.Of(tree.Children[0])
+		cache.StorePreview(m, email.Preview)
 	}
 
 	if req.WantsBodyValues() {
