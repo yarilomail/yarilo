@@ -146,6 +146,7 @@ as_client() { su -m "$CLIENT" -c "$*"; }
 running() { { service yarilo status 2>/dev/null || true; } | awk -F'\t' '$2 == "running"' | wc -l | tr -d ' '; }
 # The supervisor is /usr/local/sbin/yarilo-master; daemon(8) writes its pid.
 MASTER_PIDFILE="${ACCEPT_MASTER_PIDFILE:-/var/run/yarilo/master.pid}"
+YARCTL="${ACCEPT_YARCTL:-/usr/local/sbin/yarctl}"
 # Empty while there is none, as just after a kill; never a failure, which
 # set -e would end the run on.
 master_pid() {
@@ -155,6 +156,38 @@ master_pid() {
   return 0
 }
 log_pid() { pgrep -f '^/usr/local/sbin/yarilo-master log' | head -1 || true; }
+# role_key prints the master key whose user a component runs as, by
+# yarilo-master's own roles: the log process, lmtp-login as delivery, the other
+# login proxies, auth and warden, and the rest.
+role_key() {
+  case "$1" in
+    log) echo master_log_user ;;
+    lmtp-login) echo master_delivery_user ;;
+    *-login) echo master_login_user ;;
+    auth | warden) echo master_auth_user ;;
+    *) echo master_user ;;
+  esac
+}
+# role_user prints that key's user in the live yarilo.yaml, a default included,
+# read by the servers' own loader: one user or several, as the port's
+# configuration has it.
+role_user() { "$YARCTL" config -c "$CONF" -h "master.$1" 2> /dev/null | grep -v '^#' | head -1 || true; }
+# wrong_users prints "<component> uid <uid>/<ruid>, <key> <user> is <uid>" for
+# every component and the log process not running as its role's user, real and
+# effective.
+wrong_users() {
+  local uid ruid name key user want
+  ps -axo uid,ruid,command |
+    awk '$3 ~ /^\/usr\/local\/libexec\/yarilo\/yarilo-/ { n = $3; sub(/.*\/yarilo-/, "", n); print $1, $2, n; next } $3 == "/usr/local/sbin/yarilo-master" && $4 == "log" { print $1, $2, "log" }' |
+    while read -r uid ruid name; do
+      key=$(role_key "$name"); user=$(role_user "$key")
+      want=$(id -u "$user" 2> /dev/null || true)
+      if [ -z "$want" ] || [ "$uid" != "$want" ] || [ "$ruid" != "$want" ]; then
+        echo "$name uid $uid/$ruid, $key ${user:-?} is ${want:-no user}"
+      fi
+    done
+  return 0
+}
 # Every yarilo process: the components in libexec, the log process, and the
 # supervisor.
 yarilo_procs() {
@@ -240,7 +273,7 @@ smoke_part() {
 date -u +"start %FT%TZ" > "$OUT/times"
 cp "$CONF" "$OUT/yarilo.yaml.start"
 cp "$RCCONF" "$OUT/rc.conf.start"
-# The owner and mode go back as they were: yarilo.yaml is root:yarilo-auth
+# The owner and mode go back as they were: yarilo.yaml is root with the service group,
 # 0640, and a run that left it 0644 failed the next run's log-process row.
 set -- $(stat -f '%Su %Sg %Lp' "$CONF")
 conf_owner=$1 conf_group=$2 conf_mode=$3
@@ -446,14 +479,17 @@ rootc=$(ps -axo uid,ruid,command | awk '$3 ~ /^\/usr\/local\/libexec\/yarilo\/ya
   verdict "only yarilo-master runs as root" ok "master pid $mpid" ||
   verdict "only yarilo-master runs as root" fail "components as root: $rootc, master pid '${mpid:-none}'"
 
-# The log process runs as yarilo-log, which may not read yarilo.yaml.
+# Each component runs as the user its role has in the live yarilo.yaml: the
+# port may set one user for all or a login user of its own (bug 301181).
 lpid=$(log_pid)
-luser=$(ps -o user= -p "${lpid:-0}" 2>/dev/null | tr -d ' ')
-if [ -n "$lpid" ] && [ "$luser" = yarilo-log ] && ! su -m yarilo-log -c "cat $CONF" > /dev/null 2>&1; then
-  verdict "the log process cannot read yarilo.yaml" ok "pid $lpid as yarilo-log, $CONF refused"
-else
-  verdict "the log process cannot read yarilo.yaml" fail "log pid '${lpid:-none}' as '${luser:-?}', or yarilo-log reads $CONF"
-fi
+wrong=$(wrong_users)
+users=""
+for k in master_user master_auth_user master_login_user master_delivery_user master_log_user; do
+  users="$users $k=$(role_user "$k")"
+done
+[ -z "$wrong" ] && [ -n "$lpid" ] &&
+  verdict "each component runs as its master_*_user" ok "${users# }" ||
+  verdict "each component runs as its master_*_user" fail "${wrong:-no log process}; ${users# }"
 
 # kill -KILL of the log process: it is back within 1 s, and no component
 # restarted, their start times all unchanged.
