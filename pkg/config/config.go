@@ -1048,7 +1048,8 @@ type QuotaConfig struct {
 	// percentage scaling (human size). Empty / "0" = none.
 	StorageExtra string `koanf:"quota_storage_extra"`
 	// Grace is the storage overshoot allowed past the limit on inbound delivery
-	// (LMTP/LDA) only - never interactive IMAP (human size). Default "10M".
+	// (LMTP/LDA) only - never interactive IMAP: a size, or a percentage of the
+	// effective limit from 1 to 100 ("10%"). Default "10M".
 	// Canonical spelling; "quota_grace" is the pre-beta alias. The value is a
 	// size, so both spellings must reach the same resolve() branch -- an alias
 	// adopted after the sizes were resolved would leave the canonical field
@@ -1105,11 +1106,14 @@ type QuotaWarning struct {
 // QuotaPolicy builds the runtime quota.Policy from the config, parsing sizes
 // and applying percentage defaults.
 func (q QuotaConfig) QuotaPolicy() quota.Policy {
+	// A value the loader refused never reaches here.
+	graceBytes, gracePercent, _ := quota.ParseGrace(q.Grace)
 	return quota.Policy{
 		StoragePercentage:   q.StoragePercentage,
 		MessagePercentage:   q.MessagePercentage,
 		StorageExtra:        quota.ParseSize(q.StorageExtra),
-		StorageGrace:        quota.ParseSize(q.Grace),
+		StorageGrace:        graceBytes,
+		StorageGracePercent: gracePercent,
 		IgnoreUnlimited:     q.IgnoreUnlimited,
 		MailboxCount:        q.MailboxCount,
 		MailboxMessageCount: q.MailboxMessageCount,

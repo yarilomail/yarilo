@@ -464,3 +464,21 @@ func TestPolicyCheck_CountsFromTheSummary(t *testing.T) {
 		t.Errorf("with a 2 KiB row against 1 KiB, got %q", a)
 	}
 }
+
+// A percentage grace is of the user's limit: on 1000 bytes, 10 % takes a
+// 1100-byte message into an empty mailbox and not a 1101-byte one.
+func TestPolicyCheck_GraceAsAPercentageOfTheLimit(t *testing.T) {
+	for _, tc := range []struct {
+		size string
+		ok   bool
+	}{{"1100", true}, {"1101", false}} {
+		addr := startStorageServerOpts(t, []string{"*:storage=1000"}, nil, 0, map[string]uint32{"alice@example.com": 0},
+			func(o *quotastatus.Options) { o.Policy.StorageGracePercent = 10 })
+		a := policyCheck(t, addr, map[string]string{
+			"request": "smtpd_access_policy", "recipient": "alice@example.com", "size": tc.size,
+		})
+		if (a == "OK") != tc.ok {
+			t.Errorf("a %s-byte message on a 1000-byte limit with 10%% grace answered %q, want OK %v", tc.size, a, tc.ok)
+		}
+	}
+}
