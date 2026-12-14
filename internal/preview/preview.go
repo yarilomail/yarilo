@@ -110,51 +110,184 @@ func Of(root *Part) string {
 	return FromText(p.Text, p.Type == "text" && p.Subtype == "html")
 }
 
-// Generate reads a message and returns its preview. Only the bodies of text
-// leaves are read into memory; every other body is skipped. A body that fails
-// to decode part way keeps what was decoded before the damage.
+// chunk is how much of a body is decoded and fed at a time. The walk stops as
+// soon as the preview is full, so a large part costs one or two chunks.
+const chunk = 4096
+
+// Generate reads a message and returns its preview. Only text bodies are
+// read, in chunks, and reading stops when the preview is full; the rest of
+// the message is left unread. In multipart/alternative an HTML or other text
+// child is read until its preview is full, because a text/plain child after
+// it still wins. A body that fails to decode part way keeps what was decoded
+// before the damage.
 func Generate(r io.Reader) (string, error) {
 	e, err := message.Read(r)
 	if e == nil {
 		return "", err
 	}
-	return Of(walk(e)), nil
+	text, _ := choose(e)
+	return text, nil
 }
 
-func walk(e *message.Entity) *Part {
+// choose is Choose over a message being read: it returns the preview of the
+// part Choose would pick, and whether there was one.
+func choose(e *message.Entity) (string, bool) {
 	p := NewPart(e.Header.Get("Content-Type"))
-	if mr := e.MultipartReader(); mr != nil {
+	// Whether the part has children is the parser's call, as it is for the
+	// tree JMAP builds; a header it reads as multipart while NewPart cannot
+	// parse it gives a text part with no text, the same on both paths.
+	mr := e.MultipartReader()
+	if mr == nil {
+		if p.IsText() {
+			return leafText(e, p.Type == "text" && p.Subtype == "html"), true
+		}
+		return "", false
+	}
+	if p.IsText() {
+		return "", true
+	}
+	if p.Type != "multipart" {
+		return "", false
+	}
+	if p.Subtype == "alternative" {
+		var html, other string
+		var haveHTML, haveOther bool
 		for {
 			sub, err := mr.NextPart()
 			if err != nil {
-				// io.EOF, or a broken boundary: the tree ends where the
-				// parse stopped, as it does for a truncated message.
 				break
 			}
-			p.Children = append(p.Children, walk(sub))
+			c := NewPart(sub.Header.Get("Content-Type"))
+			if !c.IsText() {
+				continue
+			}
+			switch c.Subtype {
+			case "", "plain":
+				return leafText(sub, false), true
+			case "html":
+				html, haveHTML = leafText(sub, true), true
+			default:
+				other, haveOther = leafText(sub, false), true
+			}
 		}
-		return p
+		switch {
+		case haveHTML:
+			return html, true
+		case haveOther:
+			return other, true
+		}
+		return "", false
 	}
-	if p.IsText() {
-		p.Text, _ = io.ReadAll(e.Body)
-	} else {
-		_, _ = io.Copy(io.Discard, e.Body)
+	for {
+		// io.EOF, or a broken boundary: the tree ends where the parse
+		// stopped, as it does for a truncated message.
+		sub, err := mr.NextPart()
+		if err != nil {
+			return "", false
+		}
+		if text, ok := choose(sub); ok {
+			return text, true
+		}
 	}
-	return p
 }
 
-// FromText makes the preview from the decoded text of the chosen part.
+// leafText is the preview of a part picked as text. A part the parser reads
+// as multipart has no text of its own, as in the tree JMAP builds.
+func leafText(e *message.Entity, html bool) string {
+	if e.MultipartReader() != nil {
+		return ""
+	}
+	return fromReader(e.Body, html)
+}
+
+// FromText makes the preview from the decoded text of the chosen part. It
+// stops at the first chunk that fills the preview.
 func FromText(text []byte, html bool) string {
-	text = validUTF8(text)
-	if html {
-		text = htmlToText(text)
+	return fromChunks(text, html, chunk)
+}
+
+func fromChunks(text []byte, html bool, size int) string {
+	s := newStream(html)
+	for len(text) > 0 {
+		n := min(size, len(text))
+		if s.write(text[:n]) {
+			break
+		}
+		text = text[n:]
 	}
-	g := generator{
-		snippet: snippetData{left: MaxChars},
-		// One character is kept for the '>' the quoted text gets.
-		quoted: snippetData{left: MaxChars - 1},
+	return s.result()
+}
+
+func fromReader(r io.Reader, html bool) string {
+	s := newStream(html)
+	buf := make([]byte, chunk)
+	for {
+		n, err := r.Read(buf)
+		if n > 0 && s.write(buf[:n]) {
+			break
+		}
+		if err != nil {
+			break
+		}
 	}
-	g.feed(text)
+	return s.result()
+}
+
+// stream takes a body in chunks of any size and gives the same preview as
+// the whole body at once would: each stage carries what it cannot finish
+// yet (a cut UTF-8 sequence, a tag name, an entity, a closing </script>)
+// into the next chunk. What it carries is never more than a few bytes.
+type stream struct {
+	html     bool
+	conv     htmlConverter
+	gen      generator
+	utfCarry []byte
+	tagCarry []byte
+	full     bool
+}
+
+func newStream(html bool) *stream {
+	return &stream{
+		html: html,
+		gen: generator{
+			snippet: snippetData{left: MaxChars},
+			// One character is kept for the '>' the quoted text gets.
+			quoted: snippetData{left: MaxChars - 1},
+		},
+	}
+}
+
+// write feeds one chunk and reports whether the preview is full.
+func (s *stream) write(p []byte) bool {
+	if s.full {
+		return true
+	}
+	data := append(s.utfCarry, p...)
+	cut := len(data) - incompleteTail(data)
+	s.utfCarry = append([]byte(nil), data[cut:]...)
+	s.feed(validUTF8(data[:cut]))
+	return s.full
+}
+
+func (s *stream) feed(text []byte) {
+	if s.html {
+		in := append(s.tagCarry, text...)
+		used := s.conv.parse(in)
+		s.tagCarry = append([]byte(nil), in[used:]...)
+		text = s.conv.drain()
+	}
+	if s.gen.feed(text) {
+		s.full = true
+	}
+}
+
+// result ends the body: a cut UTF-8 sequence left at the end becomes U+FFFD,
+// and a construct the HTML step was still waiting on is dropped.
+func (s *stream) result() string {
+	if !s.full && len(s.utfCarry) > 0 {
+		s.feed(validUTF8(s.utfCarry))
+	}
+	g := &s.gen
 	if len(g.snippet.buf) > 0 {
 		return trimLeadingSpace(g.snippet.buf)
 	}
@@ -162,6 +295,24 @@ func FromText(text []byte, html bool) string {
 		return ">" + trimLeadingSpace(g.quoted.buf)
 	}
 	return ""
+}
+
+// incompleteTail is the length of a UTF-8 sequence cut off at the end of b,
+// 0 when b ends on a whole character or on bytes that are invalid anyway.
+func incompleteTail(b []byte) int {
+	for i := len(b) - 1; i >= 0 && i >= len(b)-3; i-- {
+		c := b[i]
+		if c < 0x80 {
+			return 0
+		}
+		if c >= 0xC0 {
+			if utf8.FullRune(b[i:]) {
+				return 0
+			}
+			return len(b) - i
+		}
+	}
+	return 0
 }
 
 type state int
@@ -187,7 +338,7 @@ type generator struct {
 // which is used only when the rest gives nothing. Whitespace runs become one
 // space, leading whitespace and a BOM are dropped, and the walk stops as soon
 // as the unquoted text is full.
-func (g *generator) feed(data []byte) {
+func (g *generator) feed(data []byte) bool {
 	target := &g.snippet
 	if g.state == stateQuoted {
 		target = &g.quoted
@@ -208,10 +359,11 @@ func (g *generator) feed(data []byte) {
 			g.add(target, data[i:], &count)
 		}
 		if g.snippet.left == 0 {
-			return
+			return true
 		}
 		i += count
 	}
+	return g.snippet.left == 0
 }
 
 func (g *generator) add(t *snippetData, data []byte, count *int) {

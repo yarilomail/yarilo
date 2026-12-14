@@ -33,19 +33,31 @@ type htmlConverter struct {
 	quoteLevel int
 	addNewline bool
 	out        []byte
+	// last is the last byte drained from out, so a space after a tag is
+	// decided the same whether or not a chunk boundary fell before it.
+	last    byte
+	hasLast bool
 }
 
-func htmlToText(data []byte) []byte {
-	ht := htmlConverter{out: make([]byte, 0, len(data)/2)}
-	ht.parse(data)
-	return ht.out
+// drain returns the text made so far and empties out for the next chunk.
+func (ht *htmlConverter) drain() []byte {
+	text := ht.out
+	if n := len(text); n > 0 {
+		ht.last, ht.hasLast = text[n-1], true
+	}
+	ht.out = nil
+	return text
 }
 
 func isHTMLSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' }
 
-// parse consumes data. A construct cut off by the end of the input (a tag
-// name, an entity, a closing </script>) is dropped with the rest.
-func (ht *htmlConverter) parse(data []byte) {
+// parse consumes data and returns how much of it was used. It stops early
+// only at a construct cut off by the end of the input (a tag name, an entity,
+// a comment's "--", a closing </script>, </style> or "]]>"); the caller hands
+// that tail back with the next chunk, or drops it at the end of the body.
+// The state at the stop is the state at the start of the tail, so parsing the
+// tail again with more input gives what one call over all of it would.
+func (ht *htmlConverter) parse(data []byte) int {
 	size := len(data)
 	for i := 0; i < size; i++ {
 		c := data[i]
@@ -55,13 +67,13 @@ func (ht *htmlConverter) parse(data []byte) {
 			case '<':
 				ret := ht.tagName(data[i+1:])
 				if ret == 0 {
-					return
+					return i
 				}
 				i += ret - 1
 			case '&':
 				ret := ht.entity(data[i+1:])
 				if ret == 0 {
-					return
+					return i
 				}
 				i += ret - 1
 			default:
@@ -102,7 +114,7 @@ func (ht *htmlConverter) parse(data []byte) {
 		case htmlComment:
 			if c == '-' {
 				if i+1 == size {
-					return
+					return i
 				}
 				if data[i+1] == '-' {
 					ht.state = htmlCommentEnd
@@ -124,7 +136,7 @@ func (ht *htmlConverter) parse(data []byte) {
 				n := min(size-i, len(end))
 				if bytes.EqualFold(data[i:i+n], []byte(end[:n])) {
 					if n < len(end) {
-						return
+						return i
 					}
 					ht.space()
 					ht.state = htmlText
@@ -136,7 +148,7 @@ func (ht *htmlConverter) parse(data []byte) {
 				n := min(size-i, 3)
 				if bytes.EqualFold(data[i:i+n], []byte("]]>"[:n])) {
 					if n < 3 {
-						return
+						return i
 					}
 					ht.state = htmlText
 					i += 2
@@ -146,11 +158,16 @@ func (ht *htmlConverter) parse(data []byte) {
 			ht.out = append(ht.out, c)
 		}
 	}
+	return size
 }
 
 // space adds one space unless the output already ends in a space or newline.
 func (ht *htmlConverter) space() {
-	if n := len(ht.out); n > 0 && ht.out[n-1] != ' ' && ht.out[n-1] != '\n' {
+	last, has := ht.last, ht.hasLast
+	if n := len(ht.out); n > 0 {
+		last, has = ht.out[n-1], true
+	}
+	if has && last != ' ' && last != '\n' {
 		ht.out = append(ht.out, ' ')
 	}
 }

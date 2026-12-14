@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("Content-Type: multipart/alternative; boundary=b\n\n--b\nContent-Type: multipart/\n\nx\n--b--\n")
