@@ -42,7 +42,7 @@ deliver_filler() {
     printf 'Subject: over-quota filler %s\r\nFrom: <seed@test.invalid>\r\nTo: <%s>\r\n\r\n' "$1" "$OVER_USER"
     awk -v n="$lines" 'BEGIN { for (i = 0; i < n; i++) printf "%s\r\n", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" }'
     printf '.\r\nQUIT\r\n'
-  } | stand_session "$BACKEND_POD" yarilo-imap "$LMTP_HOST" "$LMTP_PORT" 120 - '' 2>&1
+  } | stand_session "$BACKEND_POD" yarilo-imap "$LMTP_HOST" "$LMTP_PORT" 120 - '^221 ' 2>&1
 }
 
 # usage_bytes prints the storage usage as a number, or fails with what yarctl
