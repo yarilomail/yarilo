@@ -295,3 +295,46 @@ func TestNoStandSessionCallerWaitsForTheClose(t *testing.T) {
 		}
 	}
 }
+
+// stand_session refuses an empty done-regex (docs-internal#442), so a call
+// that passes one fails every time it runs. fill-over-quota.sh kept one after
+// the refusal landed; accept.sh never reached it, since its account is already
+// over quota, and the COMPRESS window's seed failed on it five times running.
+// Every call in the stand, db and sandbox scripts names the answer it waits for.
+func TestNoStandSessionCallPassesAnEmptyDoneRegex(t *testing.T) {
+	empty := regexp.MustCompile(`\bstand_session\b.*\s(''|"")(\s|$)`)
+	if !empty.MatchString(`  } | stand_session "$POD" yarilo-imap "$HOST" 24 120 - '' 2>&1`) {
+		t.Fatal("the check misses the form fill-over-quota.sh had")
+	}
+	var files []string
+	for _, dir := range []string{".", filepath.Join("..", "db"), filepath.Join("..", "sandbox")} {
+		m, err := filepath.Glob(filepath.Join(dir, "*.sh"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, m...)
+	}
+	calls := 0
+	for _, f := range files {
+		if filepath.Base(f) == "session.sh" {
+			continue
+		}
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, line := range strings.Split(string(raw), "\n") {
+			l := strings.TrimSpace(line)
+			if strings.HasPrefix(l, "#") || !strings.Contains(l, "stand_session ") {
+				continue
+			}
+			calls++
+			if empty.MatchString(l) {
+				t.Errorf("%s:%d passes stand_session an empty done-regex, which it refuses: %s", f, i+1, l)
+			}
+		}
+	}
+	if calls < 10 {
+		t.Fatalf("found %d stand_session calls: the scan reads too little", calls)
+	}
+}
