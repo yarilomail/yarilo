@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/emersion/go-sasl"
 	_ "modernc.org/sqlite"
@@ -42,7 +43,7 @@ func scramPassdb(t *testing.T) (*authsql.Passdb, *sasl.ScramCredentials, *sasl.S
 		}
 	}
 	db.Close() //nolint:errcheck
-	p, err := authsql.New(authsql.Config{
+	p, err := authsql.New(authsql.Config{LookupTimeout: 3 * time.Second,
 		Driver: "sqlite", DSN: dsn, SkipSchema: true,
 		PasswordQuery: `SELECT password, enabled FROM users WHERE username = %u`,
 	})

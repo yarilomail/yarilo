@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"time"
 
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 	"github.com/yarilomail/yarilo/v2/pkg/sqlpool"
@@ -27,11 +28,12 @@ import (
 // known typed field lands in UserInfo.Extra so forward-compatibility
 // is preserved without requiring driver changes for every new field.
 type Userdb struct {
-	db           *sql.DB
-	driver       string
-	userQuery    string
-	iterateQuery string
-	filter       protocol.UsernameFilter
+	db            *sql.DB
+	driver        string
+	userQuery     string
+	iterateQuery  string
+	filter        protocol.UsernameFilter
+	lookupTimeout time.Duration
 }
 
 // NewUserdb opens an SQL userdb. The Config is shared with Passdb's
@@ -43,6 +45,9 @@ func NewUserdb(c Config) (*Userdb, error) {
 	drv, ok := sqlDriverName(c.Driver)
 	if !ok {
 		return nil, fmt.Errorf("auth/sql: unsupported driver %q (want sqlite|mysql|postgres)", c.Driver)
+	}
+	if c.LookupTimeout <= 0 {
+		return nil, fmt.Errorf("auth/sql: userdb lookup timeout %v must be positive", c.LookupTimeout)
 	}
 	db, err := sql.Open(drv, c.DSN)
 	if err != nil {
@@ -65,11 +70,12 @@ func NewUserdb(c Config) (*Userdb, error) {
 		uq = defaultUserdbQuery
 	}
 	return &Userdb{
-		db:           db,
-		driver:       c.Driver,
-		userQuery:    uq,
-		iterateQuery: c.IterateQuery,
-		filter:       c.UsernameFilter,
+		db:            db,
+		driver:        c.Driver,
+		userQuery:     uq,
+		iterateQuery:  c.IterateQuery,
+		filter:        c.UsernameFilter,
+		lookupTimeout: c.LookupTimeout,
 	}, nil
 }
 
@@ -100,7 +106,7 @@ func (u *Userdb) LookupFor(username string, v sqlvars.Vars) (*protocol.UserInfo,
 	}
 	query, args := substituteVars(u.driver, u.userQuery, username, v)
 
-	ctx, cancel := context.WithTimeout(context.Background(), lookupTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), u.lookupTimeout)
 	defer cancel()
 	rows, err := u.db.QueryContext(ctx, query, args...)
 	if err != nil {

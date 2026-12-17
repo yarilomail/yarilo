@@ -994,6 +994,13 @@ components:
       ## answers from it, a bearer token never past its own expiry, a
       ## master login never, SCRAM never. Raw value: 0 turns it off.
       auth_cache_outage_ttl: 1800
+      ## backend_lookup_timeout - seconds one login's query to an SQL
+      ## passdb or userdb may take before the backend counts as unreachable.
+      ## Must stay below the 5 s a caller waits for yarilo-auth.
+      backend_lookup_timeout: 3
+      ## backend_unreachable_hold - seconds a backend that gave no answer is
+      ## left alone: logins go to the cache, one per hold probes the backend.
+      backend_unreachable_hold: 5
       ## driver - where the cache lives. "memory": in the yarilo-auth
       ## process, one cache per replica; for one replica. "redis": one
       ## cache for every replica, in the token store's Redis (needs

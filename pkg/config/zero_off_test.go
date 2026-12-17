@@ -54,9 +54,11 @@ func TestZeroTurnsTheSettingOff(t *testing.T) {
 	}
 }
 
-// A required key: left out it keeps its positive default, 7 loads, and an
-// explicit 0 or a negative value is refused by name.
+// A required key: left out it keeps its positive default, 7 loads (or the
+// value probe names for a key bounded below 7), and an explicit 0 or a
+// negative value is refused by name.
 func TestARequiredKeyHasNoOff(t *testing.T) {
+	probe := map[string]int{"auth.cache.backend_lookup_timeout": 4}
 	keys := requiredKeys(&Config{})
 	if len(keys) < 50 {
 		t.Fatalf("only %d keys: the table lost rows", len(keys))
@@ -71,11 +73,15 @@ func TestARequiredKeyHasNoOff(t *testing.T) {
 			if got := field(cfg); got <= 0 || got != field(Defaults()) {
 				t.Errorf("left out, it loads as %d, want the positive default %d", got, field(Defaults()))
 			}
-			if cfg, err = loadYAML(t, yamlAt(key.path, "7")); err != nil {
+			want := 7
+			if v, ok := probe[key.path]; ok {
+				want = v
+			}
+			if cfg, err = loadYAML(t, yamlAt(key.path, fmt.Sprint(want))); err != nil {
 				t.Fatal(err)
 			}
-			if got := field(cfg); got != 7 {
-				t.Errorf("7 loads as %d", got)
+			if got := field(cfg); got != want {
+				t.Errorf("%d loads as %d", want, got)
 			}
 			for _, v := range []string{"0", "-1"} {
 				if _, err := loadYAML(t, yamlAt(key.path, v)); err == nil || !strings.Contains(err.Error(), key.path) {
@@ -182,6 +188,26 @@ func TestAThreadLimitPastOneMemberListIsRefused(t *testing.T) {
 		_, err := loadYAML(t, yamlAt(key, fmt.Sprint(c.value)))
 		if refused := err != nil && strings.Contains(err.Error(), key); refused != c.refused {
 			t.Errorf("%d: %v, want refused %v", c.value, err, c.refused)
+		}
+	}
+}
+
+// backend_lookup_timeout must stay below the caller's VERIFY wait: below it
+// loads, at it or above it is refused by name.
+func TestBackendLookupTimeoutStaysBelowTheVerifyWait(t *testing.T) {
+	const key = "auth.cache.backend_lookup_timeout"
+	for _, c := range []struct {
+		v  int
+		ok bool
+	}{{4, true}, {5, false}, {6, false}} {
+		cfg, err := loadYAML(t, yamlAt(key, fmt.Sprint(c.v)))
+		switch {
+		case c.ok && err != nil:
+			t.Errorf("%d: %v", c.v, err)
+		case c.ok && cfg.Auth.Cache.BackendLookupTimeout != c.v:
+			t.Errorf("%d loads as %d", c.v, cfg.Auth.Cache.BackendLookupTimeout)
+		case !c.ok && (err == nil || !strings.Contains(err.Error(), key)):
+			t.Errorf("%d was not refused naming %s: %v", c.v, key, err)
 		}
 	}
 }

@@ -355,10 +355,10 @@ func TestOutageRefusalsTakeTheSameTime(t *testing.T) {
 	}
 }
 
-// holdFor sets unreachableHold for one test.
+// holdFor sets the hold through its setting for one test.
 func holdFor(t *testing.T, d time.Duration) {
 	t.Helper()
-	old := unreachableHold
-	unreachableHold = d
-	t.Cleanup(func() { unreachableHold = old })
+	old := holdDuration()
+	SetUnreachableHold(d)
+	t.Cleanup(func() { SetUnreachableHold(old) })
 }

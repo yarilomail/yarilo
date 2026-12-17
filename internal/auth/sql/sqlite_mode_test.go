@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/yarilomail/yarilo/v2/pkg/sqlitefile"
 )
@@ -36,7 +37,7 @@ func TestNewCreatesSQLiteFile0600(t *testing.T) {
 		"file URI":   "file:" + filepath.Join(dir, "uri.db") + "?_pragma=busy_timeout(1000)",
 	} {
 		t.Run(name, func(t *testing.T) {
-			p, err := New(Config{Driver: "sqlite", DSN: dsn})
+			p, err := New(Config{LookupTimeout: 3 * time.Second, Driver: "sqlite", DSN: dsn})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -57,7 +58,7 @@ func TestNewKeepsExistingSQLiteMode(t *testing.T) {
 	if err := os.Chmod(path, 0o640); err != nil {
 		t.Fatal(err)
 	}
-	p, err := New(Config{Driver: "sqlite", DSN: path})
+	p, err := New(Config{LookupTimeout: 3 * time.Second, Driver: "sqlite", DSN: path})
 	if err != nil {
 		t.Fatal(err)
 	}

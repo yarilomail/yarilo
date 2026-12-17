@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	_ "modernc.org/sqlite"
 
@@ -52,7 +53,7 @@ func TestPasswordQuerySourceIsLogged(t *testing.T) {
 			slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
 			defer slog.SetDefault(restore)
 
-			p, err := authsql.New(authsql.Config{
+			p, err := authsql.New(authsql.Config{LookupTimeout: 3 * time.Second,
 				Driver:        "sqlite",
 				DSN:           dsn,
 				PasswordQuery: tc.query,
@@ -113,7 +114,7 @@ func TestSkipSchemaWithoutQueryIsRefused(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			p, err := authsql.New(authsql.Config{
+			p, err := authsql.New(authsql.Config{LookupTimeout: 3 * time.Second,
 				Driver:        "sqlite",
 				DSN:           dsn,
 				PasswordQuery: tc.query,

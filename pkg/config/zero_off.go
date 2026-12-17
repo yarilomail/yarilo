@@ -2,9 +2,11 @@ package config
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/knadh/koanf/v2"
 
+	authclient "github.com/yarilomail/yarilo/v2/internal/auth/client"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 	"github.com/yarilomail/yarilo/v2/pkg/quota"
 )
@@ -136,6 +138,8 @@ func requiredKeys(cfg *Config) []intKey {
 		{"auth.auth_max_attempts", &cfg.Auth.MaxAttempts},
 		{"auth.policy.timeout_ms", &cfg.Auth.Policy.TimeoutMs},
 		{"auth.token.ttl_seconds", &cfg.Auth.Token.TTLSeconds},
+		{"auth.cache.backend_lookup_timeout", &cfg.Auth.Cache.BackendLookupTimeout},
+		{"auth.cache.backend_unreachable_hold", &cfg.Auth.Cache.BackendUnreachableHold},
 		{"login.login_proxy_timeout", &cfg.Login.LoginProxyTimeout},
 		{"login.login_greeting_timeout", &cfg.Login.LoginGreetingTimeout},
 		{"director_service.ping_interval", &d.PingInterval},
@@ -193,6 +197,9 @@ func checkNumbers(cfg *Config) error {
 	}
 	if n := cfg.Threading.ThreadingMaxThread; n > MaxThreadMembers {
 		return fmt.Errorf("config: threading.threading_max_thread: %d is more than one stored conversation holds (%d)", n, MaxThreadMembers)
+	}
+	if t := time.Duration(cfg.Auth.Cache.BackendLookupTimeout) * time.Second; t >= authclient.VerifyWait {
+		return fmt.Errorf("config: auth.cache.backend_lookup_timeout: %v must stay below the %v a caller waits for yarilo-auth", t, authclient.VerifyWait)
 	}
 	if w := cfg.Telemetry.LivenessWatchdog; w.TimeoutSeconds >= w.IntervalSeconds {
 		return fmt.Errorf("config: telemetry.liveness_watchdog: timeout %d must stay below interval %d", w.TimeoutSeconds, w.IntervalSeconds)

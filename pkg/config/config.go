@@ -2492,6 +2492,15 @@ type AuthCacheConfig struct {
 	// 0 turns the fallback off.
 	OutageTTLSeconds int `koanf:"auth_cache_outage_ttl"`
 
+	// BackendLookupTimeout bounds one login's query to an SQL passdb or
+	// userdb, seconds; it must stay below the caller's VERIFY wait so an
+	// expired entry can still answer. Default 3.
+	BackendLookupTimeout int `koanf:"backend_lookup_timeout"`
+	// BackendUnreachableHold is how long a backend that gave no answer is left
+	// alone, seconds: its lookups go to the outage path, one per hold goes to
+	// the backend as the probe. Default 5.
+	BackendUnreachableHold int `koanf:"backend_unreachable_hold"`
+
 	// Driver is where the cache lives (#2789): "memory", in this process, as
 	// it always was; or "redis", one cache for every yarilo-auth replica, in
 	// the token store's Redis (auth.token.backend must be redis). Default
@@ -3243,6 +3252,8 @@ func Defaults() *Config {
 	c.Auth.Cache.TTLSeconds = 1800
 	c.Auth.Cache.NegativeTTLSeconds = 0
 	c.Auth.Cache.OutageTTLSeconds = 1800
+	c.Auth.Cache.BackendLookupTimeout = 3
+	c.Auth.Cache.BackendUnreachableHold = 5
 	c.Auth.Cache.Driver = "memory"
 	c.Auth.Cache.KeyPrefix = "yarilo:authcache:"
 	c.Quota.CloneFlushDelay = 10

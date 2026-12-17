@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"path/filepath"
 	"testing"
+	"time"
 
 	_ "modernc.org/sqlite"
 
@@ -16,13 +17,13 @@ import (
 func openTestUserdb(t *testing.T, userQuery string) (*authsql.Userdb, string) {
 	t.Helper()
 	dsn := filepath.Join(t.TempDir(), "users.db")
-	pd, err := authsql.New(authsql.Config{Driver: "sqlite", DSN: dsn})
+	pd, err := authsql.New(authsql.Config{LookupTimeout: 3 * time.Second, Driver: "sqlite", DSN: dsn})
 	if err != nil {
 		t.Fatalf("Passdb.New (schema seed): %v", err)
 	}
 	t.Cleanup(func() { pd.Close() })
 
-	u, err := authsql.NewUserdb(authsql.Config{Driver: "sqlite", DSN: dsn, UserQuery: userQuery})
+	u, err := authsql.NewUserdb(authsql.Config{LookupTimeout: 3 * time.Second, Driver: "sqlite", DSN: dsn, UserQuery: userQuery})
 	if err != nil {
 		t.Fatalf("NewUserdb: %v", err)
 	}
@@ -99,7 +100,7 @@ func TestUserdb_LookupCustomQueryFullFields(t *testing.T) {
 	// column name populates; the per-row Extras column lands in
 	// UserInfo.Extra.
 	dsn := filepath.Join(t.TempDir(), "rich.db")
-	pd, err := authsql.New(authsql.Config{Driver: "sqlite", DSN: dsn})
+	pd, err := authsql.New(authsql.Config{LookupTimeout: 3 * time.Second, Driver: "sqlite", DSN: dsn})
 	if err != nil {
 		t.Fatalf("Passdb.New: %v", err)
 	}
@@ -116,7 +117,7 @@ func TestUserdb_LookupCustomQueryFullFields(t *testing.T) {
 		`VALUES ('alice', 'x', '/h/alice', 'maildir:/m/alice', 1, 1001, 1001, `+
 		`'*:storage=5G,Trash:storage=+1G', '10.0.0.0/8, 192.168.0.0/16', 0, 'gold')`)
 
-	u, err := authsql.NewUserdb(authsql.Config{
+	u, err := authsql.NewUserdb(authsql.Config{LookupTimeout: 3 * time.Second,
 		Driver: "sqlite", DSN: dsn,
 		UserQuery: `SELECT username, home, mail, uid, gid, quota_rule, allow_nets, nologin, custom_tier ` +
 			`FROM yarilo_users WHERE username = %u AND enabled = 1`,
@@ -155,7 +156,7 @@ func TestUserdb_LookupCustomQueryFullFields(t *testing.T) {
 
 func TestUserdb_LookupForwardFieldsPopulateMap(t *testing.T) {
 	dsn := filepath.Join(t.TempDir(), "fwd.db")
-	pd, _ := authsql.New(authsql.Config{Driver: "sqlite", DSN: dsn})
+	pd, _ := authsql.New(authsql.Config{LookupTimeout: 3 * time.Second, Driver: "sqlite", DSN: dsn})
 	defer pd.Close()
 
 	execSeed(t, dsn, `ALTER TABLE yarilo_users ADD COLUMN forward_origin_ip TEXT DEFAULT ''`)
@@ -164,7 +165,7 @@ func TestUserdb_LookupForwardFieldsPopulateMap(t *testing.T) {
 		`INSERT INTO yarilo_users (username, password, enabled, forward_origin_ip, forward_session) `+
 			`VALUES ('alice', 'x', 1, '192.168.1.5', 'sess-abc')`)
 
-	u, err := authsql.NewUserdb(authsql.Config{
+	u, err := authsql.NewUserdb(authsql.Config{LookupTimeout: 3 * time.Second,
 		Driver: "sqlite", DSN: dsn,
 		UserQuery: `SELECT username, forward_origin_ip, forward_session FROM yarilo_users WHERE username = %u`,
 	})
@@ -187,7 +188,7 @@ func TestUserdb_LookupForwardFieldsPopulateMap(t *testing.T) {
 
 func TestUserdb_LookupBooleanColumnsAcceptVariousTruthyValues(t *testing.T) {
 	dsn := filepath.Join(t.TempDir(), "bools.db")
-	pd, _ := authsql.New(authsql.Config{Driver: "sqlite", DSN: dsn})
+	pd, _ := authsql.New(authsql.Config{LookupTimeout: 3 * time.Second, Driver: "sqlite", DSN: dsn})
 	defer pd.Close()
 
 	execSeed(t, dsn, `ALTER TABLE yarilo_users ADD COLUMN nologin TEXT DEFAULT ''`)
@@ -196,7 +197,7 @@ func TestUserdb_LookupBooleanColumnsAcceptVariousTruthyValues(t *testing.T) {
 	execSeed(t, dsn, `INSERT INTO yarilo_users (username, password, enabled, nologin, nodelay, noauthenticate) `+
 		`VALUES ('alice', 'x', 1, 'yes', '1', 'true')`)
 
-	u, err := authsql.NewUserdb(authsql.Config{
+	u, err := authsql.NewUserdb(authsql.Config{LookupTimeout: 3 * time.Second,
 		Driver: "sqlite", DSN: dsn,
 		UserQuery: `SELECT username, nologin, nodelay, noauthenticate FROM yarilo_users WHERE username = %u`,
 	})
@@ -213,14 +214,14 @@ func TestUserdb_LookupBooleanColumnsAcceptVariousTruthyValues(t *testing.T) {
 
 func TestUserdb_LookupInvalidNumericColumnReturnsError(t *testing.T) {
 	dsn := filepath.Join(t.TempDir(), "badnum.db")
-	pd, _ := authsql.New(authsql.Config{Driver: "sqlite", DSN: dsn})
+	pd, _ := authsql.New(authsql.Config{LookupTimeout: 3 * time.Second, Driver: "sqlite", DSN: dsn})
 	defer pd.Close()
 
 	execSeed(t, dsn, `ALTER TABLE yarilo_users ADD COLUMN uid TEXT DEFAULT ''`)
 	execSeed(t, dsn,
 		`INSERT INTO yarilo_users (username, password, enabled, uid) VALUES ('alice', 'x', 1, 'not-a-number')`)
 
-	u, err := authsql.NewUserdb(authsql.Config{
+	u, err := authsql.NewUserdb(authsql.Config{LookupTimeout: 3 * time.Second,
 		Driver: "sqlite", DSN: dsn,
 		UserQuery: `SELECT username, uid FROM yarilo_users WHERE username = %u`,
 	})
@@ -244,7 +245,7 @@ func TestUserdb_IterateRequiresQuery(t *testing.T) {
 
 func TestUserdb_IterateReturnsAllEnabledUsers(t *testing.T) {
 	dsn := filepath.Join(t.TempDir(), "iter.db")
-	pd, _ := authsql.New(authsql.Config{Driver: "sqlite", DSN: dsn})
+	pd, _ := authsql.New(authsql.Config{LookupTimeout: 3 * time.Second, Driver: "sqlite", DSN: dsn})
 	defer pd.Close()
 
 	for _, n := range []string{"alice", "bob", "carol"} {
@@ -253,7 +254,7 @@ func TestUserdb_IterateReturnsAllEnabledUsers(t *testing.T) {
 	}
 	execSeed(t, dsn, `INSERT INTO yarilo_users (username, password, enabled) VALUES ('inactive', 'x', 0)`)
 
-	u, err := authsql.NewUserdb(authsql.Config{
+	u, err := authsql.NewUserdb(authsql.Config{LookupTimeout: 3 * time.Second,
 		Driver: "sqlite", DSN: dsn,
 		IterateQuery: `SELECT username FROM yarilo_users WHERE enabled = 1 ORDER BY username`,
 	})

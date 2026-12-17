@@ -47,6 +47,10 @@ var (
 	ErrTimeout = errors.New("auth/client: request timed out")
 )
 
+// VerifyWait is how long a caller waits for VERIFY and CONSUME; a backend
+// lookup timeout must stay below it.
+const VerifyWait = 5 * time.Second
+
 // Timeouts are internal safety bounds, not config knobs: hitting one means the
 // connection is broken, not mistuned (#926).
 const (
@@ -56,7 +60,7 @@ const (
 	defaultRequestTimeout = 30 * time.Second
 	// VERIFY and CONSUME answer from a token lookup at once: past this the
 	// connection is silent, and it is dropped for a fresh one (#2262).
-	defaultVerifyTimeout = 5 * time.Second
+	defaultVerifyTimeout = VerifyWait
 	// Bounds a single socket write. Separate from RequestTimeout: a healthy
 	// write drains into the send buffer in microseconds, so 5s means a
 	// blackholed peer, whatever the request budget is.

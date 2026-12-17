@@ -35,7 +35,7 @@ func TestStaticUserdbAnswersOnlyKnownUsers(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			_, userdbs, err := Build([]config.PassdbEntry{fileEntry, c.static})
+			_, userdbs, err := Build([]config.PassdbEntry{fileEntry, c.static}, testLookupTimeout)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -52,7 +52,7 @@ func TestStaticUserdbAnswersOnlyKnownUsers(t *testing.T) {
 
 // The passdb chain skips an entry whose filter refuses the name.
 func TestStaticPassdbHonoursTheUsernameFilter(t *testing.T) {
-	passdbs, _, err := Build([]config.PassdbEntry{{Driver: "static", StaticPassword: "{PLAIN}s", UsernameFilter: "static@x.test"}})
+	passdbs, _, err := Build([]config.PassdbEntry{{Driver: "static", StaticPassword: "{PLAIN}s", UsernameFilter: "static@x.test"}}, testLookupTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}
