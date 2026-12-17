@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
+
 	"golang.org/x/time/rate"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
@@ -24,11 +26,9 @@ import (
 // under: expunged, not purged, and still under whatever key sealed them.
 const unreferencedFolder = "(expunged, not purged)"
 
-// cryptJobLease and cryptJobRenew are variables for the rows that wait one out.
-var (
-	cryptJobLease = 60 * time.Second
-	cryptJobRenew = 20 * time.Second
-)
+// cryptJobLease is a crypt job's lease, backend_api.crypt_job_lock_ttl; the
+// hold renews it every third.
+func cryptJobLease() time.Duration { return locktimes.Get().CryptJobTTL }
 
 // cryptJobKeep is how long a finished job stays readable.
 const cryptJobKeep = time.Hour
@@ -327,7 +327,7 @@ func (s *Server) runCryptJob(ctx context.Context, job *cryptJob, req cryptReques
 		// Waits one term for the lease: a pod that died holding it lets it
 		// expire, a job running elsewhere keeps renewing it.
 		err = locks.WithLockWaiting(locks.WithSite(ctx, "crypt-job"), s.opts.Locker, locks.CryptJobKey(req.User), locks.Owner(req.User, "backend-api-crypt"),
-			cryptJobLease, cryptJobRenew, cryptJobLease+cryptJobRenew, run)
+			cryptJobLease(), locktimes.Renew(cryptJobLease()), locktimes.Get().CryptJobWait, run)
 		if !started && (errors.Is(err, locks.ErrBusy) || errors.Is(err, context.DeadlineExceeded)) {
 			err = fmt.Errorf("a crypt job for %s is already running on another backend", req.User)
 		}
@@ -488,7 +488,7 @@ func (s *Server) walkCryptNamespace(ctx context.Context, job *cryptJob, req cryp
 			continue
 		}
 		if rw != nil {
-			if n, err := rw.SweepRewriteTemps(e.Name, 2*cryptJobLease); err != nil {
+			if n, err := rw.SweepRewriteTemps(e.Name, 2*cryptJobLease()); err != nil {
 				return fmt.Errorf("crypt: %s %s: %w", ns, e.Name, err)
 			} else if n > 0 {
 				slog.Info("backendapi/crypt: removed what an interrupted run left", "user", req.User, "namespace", ns, "folder", e.Name, "files", n)

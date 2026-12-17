@@ -8,15 +8,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
+
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
 
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
 )
 
 const (
-	sieveExt       = ".sieve"
-	sieveLockTTL   = 5 * time.Second
-	sieveLockRenew = 2 * time.Second
+	sieveExt = ".sieve"
 
 	// FallbackDefaultName is used when SieveConfig.DefaultName is not set.
 	FallbackDefaultName = "yarilo"
@@ -73,7 +72,7 @@ func withSieveLock(ctx context.Context, l locks.Locker, username, resource strin
 	// The id rides the context: the store interface has no place for one, and
 	// managesieve and delivery both set it at their entry (#1672).
 	return locks.WithLock(locks.WithSite(ctx, "sieve-write"), l, resource, locks.Owner(username, locks.IDFrom(ctx)),
-		sieveLockTTL, sieveLockRenew, fn)
+		locktimes.Get().SieveScriptsTTL, locktimes.Renew(locktimes.Get().SieveScriptsTTL), fn)
 }
 
 func (ss *FsScriptStore) ActiveScriptName(_ context.Context, _, homeDir string) (string, error) {

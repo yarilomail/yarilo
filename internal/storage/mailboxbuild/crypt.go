@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
+
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/pkg/config"
 	"github.com/yarilomail/yarilo/v2/pkg/dict"
@@ -100,14 +102,15 @@ func keyLock(owner string, fn func() error) error {
 	if l == nil {
 		return errNoKeyLocker
 	}
-	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), "crypt-key-repair"), 10*time.Second)
+	lt := locktimes.Get()
+	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), "crypt-key-repair"), lt.ThreadTimeout)
 	defer cancel()
 	var ferr error
 	run := func(context.Context) error { ferr = fn(); return nil }
 	key, who := locks.ThreadsKey(owner), locks.Owner(owner, "crypt-key-repair")
-	err := locks.WithLock(ctx, l, key, who, 15*time.Second, 5*time.Second, run)
+	err := locks.WithLock(ctx, l, key, who, lt.ThreadTTL, locktimes.Renew(lt.ThreadTTL), run)
 	if errors.Is(err, locks.ErrBusy) {
-		err = locks.WithLockWaiting(ctx, l, key, who, 15*time.Second, 5*time.Second, 2*time.Second, run)
+		err = locks.WithLockWaiting(ctx, l, key, who, lt.ThreadTTL, locktimes.Renew(lt.ThreadTTL), lt.ThreadWait, run)
 	}
 	if err != nil {
 		return fmt.Errorf("storage.mail_crypt: key lock: %w", err)

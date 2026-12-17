@@ -18,6 +18,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
+
 	goSmtp "github.com/emersion/go-smtp"
 
 	"github.com/yarilomail/yarilo/v2/pkg/jmapcore"
@@ -77,10 +79,7 @@ func (s *Server) submissionRegistry(lazy *lazyStore, accountID string) jmapcore.
 // ---- records (INTERNALS §41) ----
 
 const (
-	submissionLockTTL   = 15 * time.Second
-	submissionLockRenew = 5 * time.Second
-	submissionLockWait  = 10 * time.Second
-	submissionFile      = "jmap-submissions.json"
+	submissionFile = "jmap-submissions.json"
 )
 
 type submissionRecords struct {
@@ -146,7 +145,7 @@ func (s *Server) withRecords(ctx context.Context, h *userHandle, fn func(*submis
 		return run(ctx)
 	}
 	return locks.WithLockWaiting(locks.WithSite(ctx, "jmap-submission"), locker, locks.SubmissionsKey(h.user),
-		locks.Owner(h.info.Username, h.info.LockID()), submissionLockTTL, submissionLockRenew, submissionLockWait, run)
+		locks.Owner(h.info.Username, h.info.LockID()), locktimes.Get().JMAPTTL, locktimes.Renew(locktimes.Get().JMAPTTL), locktimes.Get().JMAPWait, run)
 }
 
 func (s *Server) expire(recs *submissionRecords, now time.Time) bool {

@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"os"
 	"strings"
-	"time"
 
 	imaplib "github.com/emersion/go-imap/v2"
 
@@ -19,6 +18,7 @@ import (
 
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailindex"
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
@@ -197,9 +197,9 @@ func Open(idx mailbox.UserIndex, folderID uint64, opts Options) *Handle {
 		var h *locks.Held
 		var lerr error
 		if opts.Shared {
-			h, lerr = locks.TakeShared(ctx, lkr, key, owner, cacheLockTTL, 35*time.Second)
+			h, lerr = locks.TakeShared(ctx, lkr, key, owner, locktimes.Get().MailTTL, locktimes.Get().MailWait)
 		} else {
-			h, lerr = locks.Take(ctx, lkr, key, owner, cacheLockTTL, 35*time.Second)
+			h, lerr = locks.Take(ctx, lkr, key, owner, locktimes.Get().MailTTL, locktimes.Get().MailWait)
 		}
 		if lerr != nil {
 			slog.Debug("msgcache: cache lock unavailable; serving uncached", "trace_id", opts.TraceID, "err", lerr)
@@ -706,6 +706,3 @@ func (fc *Handle) release() {
 	}
 	fc.unlock = nil
 }
-
-// cacheLockTTL is the cache window's lock lease, renewed while it is open.
-var cacheLockTTL = 30 * time.Second

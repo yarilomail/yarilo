@@ -23,7 +23,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
+
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
 
 	imaplib "github.com/emersion/go-imap/v2"
 
@@ -246,7 +247,7 @@ func (s *Store) withLock(fn func() error) error {
 	key := locks.SubscriptionsKey(s.lockUser())
 	// Renewed for as long as fn runs (#2835).
 	return locks.Hold(locks.WithSite(context.Background(), "specialuse-write"), s.locker, key, s.owner,
-		30*time.Second, 35*time.Second, "userstate/specialuse: lock", func(context.Context) error { return fn() })
+		locktimes.Get().MailTTL, locktimes.Get().MailWait, "userstate/specialuse: lock", func(context.Context) error { return fn() })
 }
 
 // SetLockName keys this store's write locks by name instead of the user: a

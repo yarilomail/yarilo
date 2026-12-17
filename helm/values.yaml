@@ -245,6 +245,30 @@ storage:
   ## What reaches the disk before a delivery is answered: never, optimized
   ## (the body) or always (plus index, list and directory). See the docs.
   mail_fsync: optimized
+  ## Locks on a user's stored mail (the sdbox and mdbox folder locks, the mdbox
+  ## map lock, the message cache lock, the ACL file lock): seconds of lease,
+  ## renewed every third while held, and seconds a writer waits for one. The
+  ## wait must exceed the lease, so a waiter outlasts a holder that died.
+  mail_lock_ttl: 30
+  mail_lock_wait: 35
+  ## Seconds a writer waits for a maildir folder's uidlist file lock (and the
+  ## shared crypt lock on it), and the maildir crypt swap for its lock.
+  maildir_uidlist_lock_wait: 10
+  maildir_crypt_swap_lock_wait: 2
+  ## The index journal: milliseconds before a stump is left for the next pass,
+  ## seconds a writer waits for the mutation log, seconds a GUID store rebuild
+  ## waits for the index.
+  index_stump_lock_wait_ms: 500
+  index_log_lock_wait: 10
+  index_guid_rebuild_lock_wait: 60
+  ## The map lock an mdbox storage rebuild holds: seconds of lease (renewed
+  ## every third) and seconds the rebuild waits for it, above the lease.
+  mdbox_rebuild_lock_ttl: 90
+  mdbox_rebuild_lock_wait: 95
+  ## A virtual folder's sync lock: seconds of lease (renewed every third) and
+  ## seconds a session waits for another session's sync of the same folder.
+  virtual_sync_lock_ttl: 30
+  virtual_sync_lock_wait: 10
   ## Encryption of message bodies at rest. write: off stores bodies as given,
   ## age encrypts new ones to public_key. Reading needs private_keys (age
   ## identities, one per line during a rotation) and, for a store taken from
@@ -463,6 +487,21 @@ components:
       ## full conversation starts a new one. At most 2047, what one stored member
       ## list holds.
       max_thread: 1000
+      ## The account's thread lock: seconds of lease (renewed every third),
+      ## seconds a save queues for it before going on without recording its
+      ## thread, seconds of one whole thread step (above the wait), and
+      ## milliseconds a save waits to merge the log (below the wait).
+      lock_ttl: 15
+      lock_wait: 2
+      lock_timeout: 10
+      merge_lock_wait_ms: 100
+      ## Seconds yarilo-migrate gives one account's thread rebuild under the
+      ## thread lock.
+      backfill_timeout: 1800
+      ## A read that threads messages a save left out: milliseconds it waits
+      ## for the thread lock (below lock_wait), and messages it threads at most.
+      late_lock_wait_ms: 1000
+      late_max: 64
 
     ## coLocated: true renders the merged StatefulSet and suppresses the legacy
     ## per-protocol backend Deployments. This is the model behind a director.
@@ -1286,6 +1325,16 @@ components:
     enabled: true
     replicas: 1
     listen: ":9105"
+    ## The folder lock an index rebuild holds: seconds of lease (renewed every
+    ## third), and seconds the rebuild waits for it; the wait must exceed
+    ## storage.mail_lock_ttl, the lease of the sessions it waits on.
+    index_rebuild_lock_ttl: 90
+    index_rebuild_lock_wait: 60
+    ## A user's crypt job lock, and the folder locks its split takes: seconds
+    ## of lease (renewed every third) and seconds a job waits for a running
+    ## one, above the lease.
+    crypt_job_lock_ttl: 60
+    crypt_job_lock_wait: 80
 
     internalTLS:
       secretName: ""
@@ -1339,6 +1388,8 @@ components:
     ## Connections a session keeps to one named dict. An iteration holds its
     ## connection to the end, so one connection is a queue (#1902).
     max_conns: 8
+    ## Seconds a file dict's writer waits for the file's lock.
+    file_lock_wait: 30
     ## The service listens with internal mTLS wherever internal_tls is on; the
     ## certificate must be mounted here or it cannot come up at all.
     internalTLS:
@@ -2473,6 +2524,12 @@ protocol:
     managesieve_max_line_length: 65536
 
   jmap:
+    ## The upload store and EmailSubmission locks: seconds of lease (renewed
+    ## every third) and seconds a request waits. The wait is below the lease on
+    ## purpose: a request waits for a live holder, not out the lease of one that
+    ## died, and answers a temporary failure the client retries.
+    jmap_lock_ttl: 15
+    jmap_lock_wait: 10
     ## mail_max_userip_connections - this protocol's own connection limit per
     ## user and IP, counted apart from the other protocols; unset takes
     ## general.limits.max_user_ip_connections, 0 lifts it.
@@ -2541,6 +2598,8 @@ protocol:
 ## koanf tags), even under `sieve:`.
 sieve:
   sieve_enabled: false
+  ## Seconds of lease of a user's Sieve scripts lock, renewed every third.
+  sieve_scripts_lock_ttl: 5
   ## sieve_scripts_driver selects the script storage backend: "fs" (default, files
   ## in user home) or "redis" (dict backend, requires sieve_scripts_dict to
   ## reference an entry in dicts:). Use "redis" for multi-pod without shared NFS.
@@ -3042,6 +3101,10 @@ extraVolumeMounts: []
 ## startup fails fast on a missing or unknown engine name.
 fts:
   enabled: false
+  ## A user's FTS index lock in yarilo-fts: seconds of lease (renewed every
+  ## third) and seconds an index pass waits for it before it is reported busy.
+  fts_index_lock_ttl: 300
+  fts_index_lock_wait: 30
   fts_engine: ""                   # "flatcurve" (fts image) | "bleve" (own stream)
   fts_mode: remote                 # remote (k8s) | embedded (tests/CLI)
   fts_addr: ""                     # sessions dial, e.g. "yarilo-fts:9106"

@@ -5,6 +5,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes/locktimestest"
+
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/mdbox/mdboxmap"
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/locks/lockstest"
@@ -37,9 +40,7 @@ func TestTwoUsersOnOnePublicStoreExcludeEachOther(t *testing.T) {
 	root := t.TempDir()
 	alice := publicMdbox(t, root, "alice@example.com", dial)
 	bob := publicMdbox(t, root, "bob@example.com", dial)
-	prevF, prevM := folderLockWait, mdboxmap.MapLockWait
-	folderLockWait, mdboxmap.MapLockWait = 100*time.Millisecond, 100*time.Millisecond
-	t.Cleanup(func() { folderLockWait, mdboxmap.MapLockWait = prevF, prevM })
+	locktimestest.With(t, func(lt *locktimes.Times) { lt.MailWait = 100 * time.Millisecond })
 
 	t.Run("folder", func(t *testing.T) {
 		err := alice.HoldFolder("INBOX", "test", func() error {

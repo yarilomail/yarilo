@@ -23,6 +23,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
+
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
@@ -577,15 +579,11 @@ func (s *Store) withLock(folder string, fn func() error) error {
 	// Renewed for as long as fn runs, however long the write and the key
 	// copies under it take: a hold past its TTL let a second writer in (#2835).
 	return locks.Hold(locks.WithSite(context.Background(), "acl-write"), s.locker, key, s.owner,
-		aclLockTTL, aclLockWait, "userstate/acl: lock "+key, func(context.Context) error { return fn() })
+		locktimes.Get().MailTTL, locktimes.Get().MailWait, "userstate/acl: lock "+key, func(context.Context) error { return fn() })
 }
 
-// The ACL write lock: held for one write, with its key copies, and renewed;
-// a writer waits up to aclLockWait for it.
-var (
-	aclLockTTL  = 30 * time.Second
-	aclLockWait = 35 * time.Second
-)
+// The ACL write lock is held for one write, with its key copies, and renewed;
+// its lease and wait are the mail locks' (storage.mail_lock_ttl, mail_lock_wait).
 
 // SetLockName keys this store's write locks by name instead of the user: a
 // shared store with no owner is one store for every user (#2598). Events

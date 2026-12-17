@@ -112,6 +112,34 @@ func offKeys(cfg *Config) []intKey {
 func requiredKeys(cfg *Config) []intKey {
 	d := &cfg.DirectorService
 	return []intKey{
+		{"storage.mail_lock_ttl", &cfg.Storage.MailLockTTL},
+		{"storage.mail_lock_wait", &cfg.Storage.MailLockWait},
+		{"storage.maildir_uidlist_lock_wait", &cfg.Storage.MaildirUIDListLockWait},
+		{"storage.maildir_crypt_swap_lock_wait", &cfg.Storage.MaildirCryptSwapLockWait},
+		{"storage.index_stump_lock_wait_ms", &cfg.Storage.IndexStumpLockWaitMs},
+		{"storage.index_log_lock_wait", &cfg.Storage.IndexLogLockWait},
+		{"storage.index_guid_rebuild_lock_wait", &cfg.Storage.IndexGUIDRebuildLockWait},
+		{"threading.threading_lock_ttl", &cfg.Threading.ThreadingLockTTL},
+		{"threading.threading_lock_wait", &cfg.Threading.ThreadingLockWait},
+		{"threading.threading_lock_timeout", &cfg.Threading.ThreadingLockTimeout},
+		{"threading.threading_merge_lock_wait_ms", &cfg.Threading.ThreadingMergeLockWaitMs},
+		{"sieve.sieve_scripts_lock_ttl", &cfg.Sieve.ScriptsLockTTL},
+		{"protocol.jmap.jmap_lock_ttl", &cfg.Protocol.JMAP.LockTTL},
+		{"protocol.jmap.jmap_lock_wait", &cfg.Protocol.JMAP.LockWait},
+		{"backend_api.index_rebuild_lock_ttl", &cfg.BackendAPI.IndexRebuildLockTTL},
+		{"backend_api.index_rebuild_lock_wait", &cfg.BackendAPI.IndexRebuildLockWait},
+		{"fts.fts_index_lock_ttl", &cfg.FTS.IndexLockTTL},
+		{"fts.fts_index_lock_wait", &cfg.FTS.IndexLockWait},
+		{"backend_api.crypt_job_lock_ttl", &cfg.BackendAPI.CryptJobLockTTL},
+		{"backend_api.crypt_job_lock_wait", &cfg.BackendAPI.CryptJobLockWait},
+		{"storage.mdbox_rebuild_lock_ttl", &cfg.Storage.MdboxRebuildLockTTL},
+		{"storage.mdbox_rebuild_lock_wait", &cfg.Storage.MdboxRebuildLockWait},
+		{"storage.virtual_sync_lock_ttl", &cfg.Storage.VirtualSyncLockTTL},
+		{"storage.virtual_sync_lock_wait", &cfg.Storage.VirtualSyncLockWait},
+		{"dict_service.dict_file_lock_wait", &cfg.DictService.DictFileLockWait},
+		{"threading.threading_backfill_timeout", &cfg.Threading.ThreadingBackfillTimeout},
+		{"threading.threading_late_lock_wait_ms", &cfg.Threading.ThreadingLateLockWaitMs},
+		{"threading.threading_late_max", &cfg.Threading.ThreadingLateMax},
 		{"general.haproxy.timeout", &cfg.General.HAProxy.Timeout},
 		{"threading.threading_max_thread", &cfg.Threading.ThreadingMaxThread},
 		{"general.startup_dial_retries", &cfg.General.StartupDialRetries},
@@ -201,6 +229,9 @@ func checkNumbers(cfg *Config) error {
 		if *k.v <= 0 {
 			return fmt.Errorf("config: %s: %d; it must be positive (leave it out for the default)", k.path, *k.v)
 		}
+	}
+	if err := checkLockTimes(cfg); err != nil {
+		return err
 	}
 	for path, v := range map[string]float64{"sieve.sieve_spamtest_max_value": cfg.Sieve.SpamMaxValue,
 		"sieve.sieve_virustest_max_value": cfg.Sieve.VirusMaxValue} {

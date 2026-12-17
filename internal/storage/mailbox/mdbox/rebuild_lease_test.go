@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes/locktimestest"
+
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxbase"
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
@@ -70,9 +73,7 @@ func (l *lapsingLocker) lapseAndWait(t *testing.T, ctx context.Context) {
 }
 
 func shortRebuildLease(t *testing.T) {
-	prevTTL, prevRenew := rebuildLockTTL, rebuildLockRenew
-	rebuildLockTTL, rebuildLockRenew = time.Second, time.Millisecond
-	t.Cleanup(func() { rebuildLockTTL, rebuildLockRenew = prevTTL, prevRenew })
+	locktimestest.With(t, func(lt *locktimes.Times) { lt.MdboxRebuildTTL = time.Second })
 }
 
 // A rebuild whose lease lapsed must not write the map: a save may already be in

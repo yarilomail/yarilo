@@ -288,6 +288,8 @@ data:
         {{- end }}
         jmap_base_url: {{ $jmapP.jmap_base_url | default "" | quote }}
         jmap_max_concurrent_requests: {{ $jmapP.jmap_max_concurrent_requests }}
+        jmap_lock_ttl: {{ $jmapP.jmap_lock_ttl | int64 }}
+        jmap_lock_wait: {{ $jmapP.jmap_lock_wait | int64 }}
         jmap_max_calls_in_request: {{ $jmapP.jmap_max_calls_in_request }}
         jmap_max_objects_in_get: {{ $jmapP.jmap_max_objects_in_get }}
         jmap_max_objects_in_set: {{ $jmapP.jmap_max_objects_in_set }}
@@ -317,6 +319,7 @@ data:
       sieve_scripts_dict: {{ . | quote }}
       {{- end }}
       sieve_max_script_size: {{ $sieve.sieve_max_script_size | int64 }}
+      sieve_scripts_lock_ttl: {{ $sieve.sieve_scripts_lock_ttl | int64 }}
       sieve_max_redirects: {{ $sieve.sieve_max_redirects }}
       sieve_send_rate_limit: {{ $sieve.sieve_send_rate_limit | default 0 }}
       sieve_redirect_duplicate_period: {{ $sieve.sieve_redirect_duplicate_period }}
@@ -672,6 +675,8 @@ data:
 
     fts:
       fts_max_conns: {{ $.Values.fts.fts_max_conns }}
+      fts_index_lock_ttl: {{ $.Values.fts.fts_index_lock_ttl | int64 }}
+      fts_index_lock_wait: {{ $.Values.fts.fts_index_lock_wait | int64 }}
       fts_index_workers: {{ $.Values.fts.fts_index_workers }}
       fts_prefetch_depth: {{ $.Values.fts.fts_prefetch_depth }}
       fts_autoindex_max_recent_msgs: {{ $.Values.fts.fts_autoindex_max_recent_msgs }}
@@ -861,6 +866,17 @@ data:
       mail_cache_purge_min_size: {{ if hasKey $storage "mail_cache_purge_min_size" }}{{ $storage.mail_cache_purge_min_size | toString | quote }}{{ else }}"32k"{{ end }}
       mail_index_idle_cache_size: {{ $storage.mail_index_idle_cache_size | toString | quote }}
       mail_fsync: {{ $storage.mail_fsync | default "optimized" | quote }}
+      mail_lock_ttl: {{ $storage.mail_lock_ttl | int64 }}
+      mail_lock_wait: {{ $storage.mail_lock_wait | int64 }}
+      maildir_uidlist_lock_wait: {{ $storage.maildir_uidlist_lock_wait | int64 }}
+      maildir_crypt_swap_lock_wait: {{ $storage.maildir_crypt_swap_lock_wait | int64 }}
+      index_stump_lock_wait_ms: {{ $storage.index_stump_lock_wait_ms | int64 }}
+      index_log_lock_wait: {{ $storage.index_log_lock_wait | int64 }}
+      index_guid_rebuild_lock_wait: {{ $storage.index_guid_rebuild_lock_wait | int64 }}
+      mdbox_rebuild_lock_ttl: {{ $storage.mdbox_rebuild_lock_ttl | int64 }}
+      mdbox_rebuild_lock_wait: {{ $storage.mdbox_rebuild_lock_wait | int64 }}
+      virtual_sync_lock_ttl: {{ $storage.virtual_sync_lock_ttl | int64 }}
+      virtual_sync_lock_wait: {{ $storage.virtual_sync_lock_wait | int64 }}
       mail_crypt:
         write: {{ $storage.mail_crypt.write | quote }}
         public_key: {{ $storage.mail_crypt.public_key | quote }}
@@ -1141,6 +1157,10 @@ data:
     ## env so it never lands in the ConfigMap.
     backend_api:
       listen: {{ .Values.components.backendAPI.listen | quote }}
+      index_rebuild_lock_ttl: {{ .Values.components.backendAPI.index_rebuild_lock_ttl | int64 }}
+      index_rebuild_lock_wait: {{ .Values.components.backendAPI.index_rebuild_lock_wait | int64 }}
+      crypt_job_lock_ttl: {{ .Values.components.backendAPI.crypt_job_lock_ttl | int64 }}
+      crypt_job_lock_wait: {{ .Values.components.backendAPI.crypt_job_lock_wait | int64 }}
       token: "${BACKEND_API_TOKEN}"
       {{- if .Values.components.backendAPI.auth_master_addr }}
       auth_master_addr: {{ .Values.components.backendAPI.auth_master_addr | quote }}
@@ -1202,6 +1222,7 @@ data:
     ## component reads dict_addr and names a dict (#1733).
     dict_service:
       dict_max_conns: {{ .Values.components.dict.max_conns | int64 }}
+      dict_file_lock_wait: {{ .Values.components.dict.file_lock_wait | int64 }}
       socket_mode: {{ .Values.components.dict.socket_mode | quote }}
       socket_group: {{ .Values.components.dict.socket_group | quote }}
       {{- if .Values.components.dict.enabled }}
@@ -1253,6 +1274,13 @@ data:
       threading_tail_size: {{ .Values.components.backend.threading.tail_size | toString | quote }}
       ## How many messages a conversation holds.
       threading_max_thread: {{ .Values.components.backend.threading.max_thread | int64 }}
+      threading_lock_ttl: {{ .Values.components.backend.threading.lock_ttl | int64 }}
+      threading_lock_wait: {{ .Values.components.backend.threading.lock_wait | int64 }}
+      threading_lock_timeout: {{ .Values.components.backend.threading.lock_timeout | int64 }}
+      threading_merge_lock_wait_ms: {{ .Values.components.backend.threading.merge_lock_wait_ms | int64 }}
+      threading_backfill_timeout: {{ .Values.components.backend.threading.backfill_timeout | int64 }}
+      threading_late_lock_wait_ms: {{ .Values.components.backend.threading.late_lock_wait_ms | int64 }}
+      threading_late_max: {{ .Values.components.backend.threading.late_max | int64 }}
 
     director_service:
       listen: {{ printf ":%d" (int .Values.components.director.directorPort) | quote }}

@@ -8,6 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes/locktimestest"
+
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/locks/lockstest"
 )
@@ -16,9 +19,7 @@ import (
 // started while another backend's job keeps renewing it is refused by name,
 // not with a bare "resource is busy" (#2610).
 func TestACryptJobWaitsOutADeadPodsLease(t *testing.T) {
-	lease, renew := cryptJobLease, cryptJobRenew
-	cryptJobLease, cryptJobRenew = 2*time.Second, 500*time.Millisecond
-	t.Cleanup(func() { cryptJobLease, cryptJobRenew = lease, renew })
+	locktimestest.With(t, func(lt *locktimes.Times) { lt.CryptJobTTL, lt.CryptJobWait = 2*time.Second, 2500*time.Millisecond })
 	const user = "alice@example.com"
 	for _, tc := range []struct {
 		name      string
@@ -42,12 +43,12 @@ func TestACryptJobWaitsOutADeadPodsLease(t *testing.T) {
 				ctx, stop := context.WithCancel(locks.WithSite(context.Background(), "test-live-pod"))
 				held := make(chan struct{})
 				go func() {
-					_ = locks.WithLock(ctx, other, key, locks.Owner(user, "another-pod"), cryptJobLease, cryptJobRenew,
+					_ = locks.WithLock(ctx, other, key, locks.Owner(user, "another-pod"), cryptJobLease(), locktimes.Renew(cryptJobLease()),
 						func(ctx context.Context) error { close(held); <-ctx.Done(); return nil })
 				}()
 				<-held
 				t.Cleanup(stop)
-			} else if _, err := other.Lock(locks.WithSite(context.Background(), "test-dead-pod"), key, locks.Owner(user, "dead-pod"), cryptJobLease); err != nil {
+			} else if _, err := other.Lock(locks.WithSite(context.Background(), "test-dead-pod"), key, locks.Owner(user, "dead-pod"), cryptJobLease()); err != nil {
 				t.Fatal(err)
 			}
 			start := time.Now()
@@ -58,8 +59,8 @@ func TestACryptJobWaitsOutADeadPodsLease(t *testing.T) {
 			if v.State != tc.wantState || !strings.Contains(v.Error, tc.wantError) {
 				t.Fatalf("job ended %s %q, want %s %q", v.State, v.Error, tc.wantState, tc.wantError)
 			}
-			if took := time.Since(start); tc.live && tc.wantState == "failed" && took < cryptJobLease {
-				t.Errorf("refused after %v, before one lease term (%v) had passed", took, cryptJobLease)
+			if took := time.Since(start); tc.live && tc.wantState == "failed" && took < cryptJobLease() {
+				t.Errorf("refused after %v, before one lease term (%v) had passed", took, cryptJobLease())
 			}
 		})
 	}
@@ -68,9 +69,7 @@ func TestACryptJobWaitsOutADeadPodsLease(t *testing.T) {
 // On one pod a status runs beside the user's re-encryption, and each is read
 // by its kind (#2591, owner 2026-11-23).
 func TestAStatusRunsBesideAReencryption(t *testing.T) {
-	lease, renew := cryptJobLease, cryptJobRenew
-	cryptJobLease, cryptJobRenew = 2*time.Second, 500*time.Millisecond
-	t.Cleanup(func() { cryptJobLease, cryptJobRenew = lease, renew })
+	locktimestest.With(t, func(lt *locktimes.Times) { lt.CryptJobTTL, lt.CryptJobWait = 2*time.Second, 2500*time.Millisecond })
 	const user = "alice@example.com"
 	newClient := lockstest.Server(t)
 	ts, _ := storageTestServer(t, func(o *Options) { o.Locker = newClient() })
@@ -80,7 +79,7 @@ func TestAStatusRunsBesideAReencryption(t *testing.T) {
 	t.Cleanup(stop)
 	held := make(chan struct{})
 	go func() {
-		_ = locks.WithLock(ctx, newClient(), locks.CryptJobKey(user), locks.Owner(user, "another-pod"), cryptJobLease, cryptJobRenew,
+		_ = locks.WithLock(ctx, newClient(), locks.CryptJobKey(user), locks.Owner(user, "another-pod"), cryptJobLease(), locktimes.Renew(cryptJobLease()),
 			func(ctx context.Context) error { close(held); <-ctx.Done(); return nil })
 	}()
 	<-held

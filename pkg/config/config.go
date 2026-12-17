@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
+
 	"github.com/knadh/koanf/parsers/yaml"
 	"github.com/knadh/koanf/providers/file"
 	"github.com/knadh/koanf/v2"
@@ -129,6 +131,9 @@ type MasterConfig struct {
 
 // SieveConfig controls per-user Sieve email filtering (RFC 5228) in the LMTP delivery path.
 type SieveConfig struct {
+	// ScriptsLockTTL: seconds of lease of a user's Sieve scripts lock; a held
+	// lock renews it every third. Unset 5.
+	ScriptsLockTTL int `koanf:"sieve_scripts_lock_ttl"`
 	// Enabled activates Sieve script execution during LMTP delivery.
 	Enabled bool `koanf:"sieve_enabled"`
 	// MaxScriptSize is the maximum compiled script size in bytes. Default: 65536.
@@ -322,6 +327,9 @@ type SieveConfig struct {
 // DictServiceConfig points a session at yarilo-dict. The session names a dict;
 // the engines and their URIs live in the service's own Dicts section (#1733).
 type DictServiceConfig struct {
+	// DictFileLockWait: seconds a file dict's writer waits for the file's lock.
+	// Unset 30.
+	DictFileLockWait int `koanf:"dict_file_lock_wait"`
 	// DictAddr is the host:port of yarilo-dict. Empty means the process opens
 	// its own dicts, which only the dict service and the CLI do.
 	DictAddr string `koanf:"dict_addr"`
@@ -688,6 +696,13 @@ type ProtocolConfig struct {
 // limits are published in the session resource as well as enforced, since
 // clients batch against them (RFC 8620 §2).
 type JMAPProtocolConfig struct {
+	// LockTTL: seconds of lease of the upload store and EmailSubmission locks;
+	// a held lock renews it every third. Unset 15.
+	LockTTL int `koanf:"jmap_lock_ttl"`
+	// LockWait: seconds a request waits for one of them. Below LockTTL by
+	// default: a request is held for a live holder, not for the lease of one
+	// that died, and answers a temporary failure instead. Unset 10.
+	LockWait int `koanf:"jmap_lock_wait"`
 	// MailMaxUserIPConnections overrides general.limits for this protocol;
 	// unset takes general's, 0 is unlimited (#2457).
 	MailMaxUserIPConnections *int `koanf:"mail_max_userip_connections"`
@@ -1345,6 +1360,26 @@ func (c AuthServiceConfig) ClientAddr() string {
 // ThreadingConfig controls conversation threading: which messages a delivery
 // records as belonging together.
 type ThreadingConfig struct {
+	// ThreadingLockTTL: seconds of lease of the account's thread lock and of its
+	// merge lock; a held lock renews it every third. Unset 15.
+	ThreadingLockTTL int `koanf:"threading_lock_ttl"`
+	// ThreadingLockWait: seconds a save queues for the thread lock another save
+	// holds before it goes on without recording its thread. Unset 2.
+	ThreadingLockWait int `koanf:"threading_lock_wait"`
+	// ThreadingLockTimeout: seconds of one whole thread step, the wait and the
+	// work under the lock together; above ThreadingLockWait. Unset 10.
+	ThreadingLockTimeout int `koanf:"threading_lock_timeout"`
+	// ThreadingMergeLockWaitMs: milliseconds a save waits to merge the thread
+	// log; below ThreadingLockWait. Unset 100.
+	ThreadingMergeLockWaitMs int `koanf:"threading_merge_lock_wait_ms"`
+	// ThreadingBackfillTimeout: seconds yarilo-migrate gives one account's
+	// thread rebuild under the thread lock. Unset 1800.
+	ThreadingBackfillTimeout int `koanf:"threading_backfill_timeout"`
+	// ThreadingLateLockWaitMs: milliseconds a read waits for the thread lock to
+	// thread what a save left out; below ThreadingLockWait. Unset 1000.
+	ThreadingLateLockWaitMs int `koanf:"threading_late_lock_wait_ms"`
+	// ThreadingLateMax: messages one read threads at most. Unset 64.
+	ThreadingLateMax int `koanf:"threading_late_max"`
 	// Enabled turns on the delivery-time write of the threading sidecar.
 	//
 	// On by default: the readers landed (Thread/get, Thread/changes,
@@ -1450,7 +1485,13 @@ func (c LocksClientConfig) StartupWait() time.Duration {
 // is required when enabled - startup fails fast on a missing or unknown name
 // so the active engine is always stated in config. See https://doc.yarilomail.org/latest/features/fts.html.
 type FTSConfig struct {
-	Enabled bool `koanf:"enabled"`
+	// IndexLockTTL: seconds of lease of a user's FTS index lock in yarilo-fts;
+	// a held lock renews it every third. Unset 300.
+	IndexLockTTL int `koanf:"fts_index_lock_ttl"`
+	// IndexLockWait: seconds an index pass waits for it before it is reported
+	// busy and left to the background retry. Unset 30.
+	IndexLockWait int  `koanf:"fts_index_lock_wait"`
+	Enabled       bool `koanf:"enabled"`
 	// Engine selects the active FTS engine: "flatcurve" (Xapian, cgo image)
 	// or "bleve" (a follow-up stream). No implicit default.
 	Engine string `koanf:"fts_engine"`
@@ -2112,9 +2153,21 @@ type LMTPLoginServiceConfig struct {
 // CLI surfaces both through nested subcommands (`yarctl
 // director ...` vs `yarctl backend ...`).
 type BackendAPIConfig struct {
-	Listen      string   `koanf:"listen"`              // "127.0.0.1:9105" default
-	Token       string   `koanf:"token" secret:"true"` // Bearer token; supports ${ENV_VAR} via koanf
-	AllowedNets []string `koanf:"allowed_nets"`        // CIDRs allowed to call the API
+	// IndexRebuildLockTTL: seconds of lease of the folder lock an index rebuild
+	// holds; a held lock renews it every third. Unset 90.
+	IndexRebuildLockTTL int `koanf:"index_rebuild_lock_ttl"`
+	// IndexRebuildLockWait: seconds a rebuild waits for the folder lock; above
+	// storage.mail_lock_ttl, the lease of the sessions it waits on. Unset 60.
+	IndexRebuildLockWait int `koanf:"index_rebuild_lock_wait"`
+	// CryptJobLockTTL: seconds of lease of a user's crypt job lock and of the
+	// folder locks the split takes; a held lock renews it every third. Unset 60.
+	CryptJobLockTTL int `koanf:"crypt_job_lock_ttl"`
+	// CryptJobLockWait: seconds a crypt job waits for a running one; above
+	// CryptJobLockTTL. Unset 80.
+	CryptJobLockWait int      `koanf:"crypt_job_lock_wait"`
+	Listen           string   `koanf:"listen"`              // "127.0.0.1:9105" default
+	Token            string   `koanf:"token" secret:"true"` // Bearer token; supports ${ENV_VAR} via koanf
+	AllowedNets      []string `koanf:"allowed_nets"`        // CIDRs allowed to call the API
 	// AuthDisabled is the only way to run the API without a token.
 	AuthDisabled bool `koanf:"auth_disabled"`
 
@@ -2622,6 +2675,40 @@ type PassdbEntry struct {
 
 // StorageConfig is the storage section: the mailbox driver and where mail lives.
 type StorageConfig struct {
+	// MailLockTTL: seconds of lease of a lock on a user's stored mail (the sdbox
+	// and mdbox folder locks, the mdbox map lock, the message cache lock, the
+	// ACL file lock); a held lock renews it every third. Unset 30.
+	MailLockTTL int `koanf:"mail_lock_ttl"`
+	// MailLockWait: seconds a writer waits for one of those locks; above
+	// MailLockTTL, so a waiter outlasts a holder that died. Unset 35.
+	MailLockWait int `koanf:"mail_lock_wait"`
+	// MaildirUIDListLockWait: seconds a writer waits for a maildir folder's
+	// uidlist file lock, and for the shared crypt lock on it. Unset 10.
+	MaildirUIDListLockWait int `koanf:"maildir_uidlist_lock_wait"`
+	// MaildirCryptSwapLockWait: seconds the maildir crypt swap waits for the
+	// folder's crypt lock. Unset 2.
+	MaildirCryptSwapLockWait int `koanf:"maildir_crypt_swap_lock_wait"`
+	// IndexStumpLockWaitMs: milliseconds a reader waits for an index's stump
+	// lock. Unset 500.
+	IndexStumpLockWaitMs int `koanf:"index_stump_lock_wait_ms"`
+	// IndexLogLockWait: seconds a writer waits for an index's mutation log
+	// lock. Unset 10.
+	IndexLogLockWait int `koanf:"index_log_lock_wait"`
+	// IndexGUIDRebuildLockWait: seconds a GUID store rebuild waits for the
+	// index's lock. Unset 60.
+	IndexGUIDRebuildLockWait int `koanf:"index_guid_rebuild_lock_wait"`
+	// MdboxRebuildLockTTL: seconds of lease of the map lock an mdbox storage
+	// rebuild holds; a held lock renews it every third. Unset 90.
+	MdboxRebuildLockTTL int `koanf:"mdbox_rebuild_lock_ttl"`
+	// MdboxRebuildLockWait: seconds the rebuild waits for it; above
+	// MdboxRebuildLockTTL. Unset 95.
+	MdboxRebuildLockWait int `koanf:"mdbox_rebuild_lock_wait"`
+	// VirtualSyncLockTTL: seconds of lease of a virtual folder's sync lock; a
+	// held lock renews it every third. Unset 30.
+	VirtualSyncLockTTL int `koanf:"virtual_sync_lock_ttl"`
+	// VirtualSyncLockWait: seconds a session waits for another session's sync
+	// of the same virtual folder. Unset 10.
+	VirtualSyncLockWait int `koanf:"virtual_sync_lock_wait"`
 	// MailDriver names the mailbox storage driver (maildir / mdbox / sdbox).
 	// Canonical spelling; "mailbox" is the pre-beta alias.
 	MailDriver  string `koanf:"mail_driver"`
@@ -3207,6 +3294,7 @@ func Defaults() *Config {
 	}
 	c.Threading.Enabled = true
 	c.Threading.ThreadingCacheIdle = 300
+	setLockTimeDefaults(c)
 	c.Threading.ThreadingTailSizeRaw = "128k"
 	c.Threading.ThreadingMaxThread = 1000
 	c.Storage.LockStaleTimeout = 180
@@ -3439,6 +3527,8 @@ func Load(path string) (*Config, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
+	// Every lock of the process takes its lease and wait from here on.
+	locktimes.Set(cfg.LockTimes())
 	return cfg, nil
 }
 

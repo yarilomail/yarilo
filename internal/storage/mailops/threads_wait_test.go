@@ -269,8 +269,8 @@ func TestASaveQueuesUpToTheBoundThenLeavesTheMessageForThreadLate(t *testing.T) 
 	start := time.Now()
 	m := a.save(t, "Message-ID: <b@x>\r\nSubject: s")
 	took := time.Since(start)
-	if took < threadLockWait || took > threadLockWait+2*time.Second {
-		t.Errorf("the save took %v under a held lock, want about the %v bound", took, threadLockWait)
+	if took < threadLockWait() || took > threadLockWait()+2*time.Second {
+		t.Errorf("the save took %v under a held lock, want about the %v bound", took, threadLockWait())
 	}
 	if _, ok := a.threadOf(t, m); ok {
 		t.Fatal("threaded under a held lock, so this row proves nothing")

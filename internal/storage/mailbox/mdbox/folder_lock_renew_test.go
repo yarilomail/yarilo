@@ -9,14 +9,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes/locktimestest"
+
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/locks/lockstest"
 )
 
 func shortFolderLock(t *testing.T) {
-	ttl := folderLockTTL
-	folderLockTTL = 300 * time.Millisecond
-	t.Cleanup(func() { folderLockTTL = ttl })
+	locktimestest.With(t, func(lt *locktimes.Times) { lt.MailTTL = 300 * time.Millisecond })
 }
 
 func openLocked(t *testing.T, home string, l locks.Locker) *userMailbox {
@@ -38,7 +39,7 @@ func TestAFolderHoldPastItsTTLKeepsTheSecondWriterOut(t *testing.T) {
 	go func() {
 		done <- p1.withMailboxLockSite("INBOX", "test", func() error {
 			close(in)
-			time.Sleep(4 * folderLockTTL)
+			time.Sleep(4 * locktimes.Get().MailTTL)
 			mu.Lock()
 			firstEnd = time.Now()
 			mu.Unlock()
@@ -89,7 +90,7 @@ func TestAWriterThatLostItsLockChangesNothingOnDisk(t *testing.T) {
 	var delErr error
 	err := u.withMailboxLockSite("Doomed", "test", func() error {
 		l.out.Store(true)
-		time.Sleep(folderLockTTL + 200*time.Millisecond)
+		time.Sleep(locktimes.Get().MailTTL + 200*time.Millisecond)
 		delErr = u.deleteOnDiskHeld("Doomed")
 		return nil
 	})
