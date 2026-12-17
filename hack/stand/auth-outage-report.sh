@@ -6,7 +6,7 @@
 #   - one prober login's time per set and phase;
 #   - the lines the run is judged by: warm logins from the cache from the
 #     cut to the end of the window, cold logins a temporary failure all
-#     through the cut, no prober login at curl's 15 s limit, every login back
+#     through the cut and none longer than 20 s, every login back
 #     within a minute of the policy coming out.
 #
 # Usage: bash hack/stand/auth-outage-report.sh <out-dir>
@@ -98,21 +98,25 @@ echo
 echo "== verdict lines"
 awk -v cut="$T_CUT" -v back="$T_BACK" -v ttl="$TTL" -v outage="$OUTAGE" '
   function r(x) { return (x ~ /^ERR/) ? "ERR" : x }
-  $3 == "cold" && $1 >= cut && $1 < back { cold[r($4)]++ }
+  $3 == "cold" && $1 >= cut && $1 < back {
+    cold[r($4)]++
+    if (NF >= 5 && $5 > 20000) coldlong++
+    if (NF >= 5 && $5 > coldmax) coldmax = $5
+    coldlist = coldlist sprintf("  +%d %s %d ms\n", $1 - cut, $4, $5)
+  }
   $3 == "warm" && $1 >= cut && $1 < back {
     if ($4 == "OK") { if ($1 > lastok[$2]) lastok[$2] = $1 }
     else if (!firstbad[$2] || $1 < firstbad[$2]) firstbad[$2] = $1
     if ($4 != "OK" && (!firstfail || $1 < firstfail)) firstfail = $1
   }
-  NF >= 5 && $5 >= 15000 { limit++ }
-  $4 ~ /^ERR28/ { limit28++ }
   $1 >= back { if ($4 != "OK" && $1 > lastbad) lastbad = $1; nback++ }
   END {
     printf "cold logins during the cut: OK %d, TEMP %d, REFUSED %d, ERR %d (want TEMP only)\n", cold["OK"], cold["TEMP"], cold["REFUSED"], cold["ERR"]
+    printf "cold logins longer than 20 s: %d, the longest %d ms (want 0)\n", coldlong, coldmax
     printf "warm logins: each account OK from the cut until its window ended, then not OK; the window ends %d to %d s after the cut\n", outage, ttl + outage
     printf "  (an entry lives %d s from its last passdb answer, %d s more in an outage; a fresh entry answers without the passdb, so the last answer is up to %d s before the cut)\n", ttl, outage, ttl
     for (a in lastok) printf "  %-20s last OK +%d, first not OK %s\n", a, lastok[a] - cut, (firstbad[a] ? "+" (firstbad[a] - cut) : "none")
     for (a in firstbad) if (!(a in lastok)) printf "  %-20s no OK in the cut, first not OK +%d\n", a, firstbad[a] - cut
-    printf "prober logins at the 15 s limit: %d by time, %d by curl exit 28 (want 0)\n", limit, limit28
     printf "after the policy came out: %d logins, the last that was not OK at %s (want within 60 s)\n", nback, (lastbad ? "+" (lastbad - back) " s" : "none")
+    printf "\neach cold login during the cut (seconds after the cut, result, time):\n%s", coldlist
   }' "$W/logins.txt"

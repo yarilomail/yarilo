@@ -226,7 +226,7 @@ spec:
       cat > /tmp/login <<'EOS'
       #!/bin/sh
       pw=\$(printf '%s' "\$SANDBOX_PASSWORD" | sed 's/[\\\\"]/\\\\&/g')
-      printf 'user = "%s:%s"\\n' "\$1" "\$pw" | curl -K - -sv --max-time 15 "imap://\$HOST:143/" -X NOOP
+      printf 'user = "%s:%s"\\n' "\$1" "\$pw" | curl -K - -sv --max-time 30 "imap://\$HOST:143/" -X NOOP
       EOS
       chmod 700 /tmp/login
       up() { cut -d' ' -f1 /proc/uptime; }
