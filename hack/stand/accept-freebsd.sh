@@ -125,8 +125,7 @@ director admin API status (authenticated)
 consistency imap<->admin API quota numbers
 jmap connection limit refused with 429 and Retry-After
 jmap WebSocket opened with a ticket alone pushes a StateChange
-jmap forged client address header from an untrusted peer is ignored
-imap welcome message in a new mailbox, once'
+jmap forged client address header from an untrusted peer is ignored'
 # Skipped only while FTS is off.
 NOFTS_SKIPS='consistency imap SEARCH <-> jmap Email/query over one term
 jmap Email/query over full-text search'

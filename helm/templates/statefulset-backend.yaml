@@ -338,7 +338,6 @@ spec:
         - name: tmp
           emptyDir: {{ include "yarilo.tmpEmptyDir" $ }}
         {{- include "yarilo.sieveGlobalVolume" . | nindent 8 }}
-        {{- include "yarilo.welcomeVolume" . | nindent 8 }}
         {{- include "yarilo.imapsieveVolume" . | nindent 8 }}
         # shared readiness signal (#788): protocol containers touch, sidecar reads
         - name: ready

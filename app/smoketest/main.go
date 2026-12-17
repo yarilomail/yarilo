@@ -94,8 +94,6 @@ var (
 	flagPasswdFilePass = flag.String("passwd-file-pass", "", "password for -passwd-file-user")
 	flagStaticUser     = flag.String("static-user", "", "IMAP username backed by the static passdb (enables the check)")
 	flagStaticPass     = flag.String("static-pass", "", "password for -static-user")
-	flagWelcomeUser    = flag.String("welcome-user", "", "a user the run made new, whose first login finds the welcome message")
-	flagWelcomePass    = flag.String("welcome-pass", "", "password for -welcome-user")
 
 	flagQuotaUser     = flag.String("quota-user", "", "IMAP username for the QUOTA extension check (enables it)")
 	flagQuotaPass     = flag.String("quota-pass", "", "password for -quota-user")
@@ -328,9 +326,6 @@ func register() []check {
 	})
 	want("imap", *flagStaticUser != "", "imap login (static passdb)", "needs -static-user", func() error {
 		return checkIMAPLogin(*flagStaticUser, *flagStaticPass)
-	})
-	want("imap", *flagWelcomeUser != "", welcomeCheck, "needs -welcome-user", func() error {
-		return checkWelcome(*flagWelcomeUser, *flagWelcomePass)
 	})
 	want("imap", *flagQuotaUser != "", "imap QUOTA (GETQUOTA)", "needs -quota-user", func() error {
 		return checkQuota(*flagQuotaUser, *flagQuotaPass)

@@ -82,7 +82,6 @@ spec:
             {{- end }}
             {{- include "yarilo.internalTLSMount" (dict "root" $ "itls" .Values.components.lmtp.internalTLS "role" "lmtp") | nindent 12 }}
             {{- include "yarilo.mailCryptMount" $ | nindent 12 }}
-            {{- include "yarilo.welcomeMount" (dict "root" $ "role" "lmtp") | nindent 12 }}
             {{- include "yarilo.sieveGlobalMount" (dict "root" $ "role" "lmtp") | nindent 12 }}
             {{- with .Values.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
@@ -100,7 +99,6 @@ spec:
         {{- end }}
         {{- include "yarilo.internalTLSVolume" (dict "root" $ "itls" .Values.components.lmtp.internalTLS "role" "lmtp") | nindent 8 }}
         {{- include "yarilo.mailCryptVolume" $ | nindent 8 }}
-        {{- include "yarilo.welcomeVolume" $ | nindent 8 }}
         {{- include "yarilo.sieveGlobalVolume" $ | nindent 8 }}
         {{- with .Values.extraVolumes }}
         {{- toYaml . | nindent 8 }}

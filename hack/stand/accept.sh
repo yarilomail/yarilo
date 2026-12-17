@@ -31,7 +31,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PASSWORD="$(sandbox_password)"
 # What one smoketest run passes; it moves with every check added to the binary,
 # and app/smoketest holds it to the checks the stand job registers.
-SMOKE_CHECKS=62
+SMOKE_CHECKS=61
 # The only rows a run skips: they need the OAuth2 overlay, which acceptance runs without (#2231).
 SMOKE_OAUTH2_SKIPS='oauth2 imap AUTHENTICATE OAUTHBEARER (SASL-IR) + SELECT INBOX
 oauth2 pop3 AUTH OAUTHBEARER + STAT
@@ -522,58 +522,17 @@ else
   verdict "over@ over quota" fail "$(tr '\r\n' '  ' < "$OUT/over-quota.err" | cut -c1-400)"
 fi
 
-# welcome_fresh makes welcome-new@<domain> a user no login has seen: its
-# row, its home (and with it the METADATA entry the welcome is kept in) and
-# its auth cache entries gone, then the row again as a copy of $1's, with the
-# same password. welcome_gone removes it once more.
-welcome_gone() {
-  local u="welcome-new@${1#*@}" pod
-  welcome_flush "$u"
-  db_sql "DELETE FROM mailbox WHERE username='$u'" > /dev/null
-  for pod in $(kube get pods -l app.kubernetes.io/component=backend -o name | cut -d/ -f2); do
-    kube exec "$pod" -c yarilo-imap -- rm -rf "/var/mail/vhosts/${1#*@}/$u" || return 1
-  done
-}
-welcome_fresh() {
-  local d="${1#*@}"
-  welcome_gone "$1" || return 1
-  db_sql "INSERT INTO mailbox (username, password, mbtype, home, maildir, quota_bytes, local_part, domain, active, mpath)
-    SELECT 'welcome-new@$d', password, mbtype, home, maildir, quota_bytes, 'welcome-new', domain, 1, '$d/welcome-new@$d'
-    FROM mailbox WHERE username='$1'" > /dev/null
-}
-db_sql() {
-  kubectl -n "${DB_NS:-db}" --request-timeout=60s exec mysql-0 -- sh -c "mysql -uroot -p\"\$MYSQL_ROOT_PASSWORD\" yarilo -N -B -e \"$1\"" 2> >(sed '/Using a password/d' >&2)
-}
-# welcome_flush drops the user's entries in a redis auth cache: one an earlier
-# run left would answer for the new row. Nothing to do with the cache in memory.
-welcome_flush() {
-  local prefix p role
-  prefix=$(helm -n "$NS" get values yarilo -a -o json 2>/dev/null |
-    awk 'match($0, /"cache":\{[^}]*"driver":"redis"[^}]*\}/) { c = substr($0, RSTART, RLENGTH); if (match(c, /"key_prefix":"[^"]*"/)) print substr(c, RSTART + 14, RLENGTH - 15) }')
-  [ -n "$prefix" ] || return 0
-  for p in $(kubectl -n "${YARILO_REDIS_NS:-redis}" get pods -o name | cut -d/ -f2); do
-    role=$(kubectl -n "${YARILO_REDIS_NS:-redis}" exec "$p" -c valkey -- sh -c 'REDISCLI_AUTH=$VALKEY_PROBE_PASSWORD valkey-cli --no-auth-warning ROLE' 2>/dev/null) || continue
-    [ "$(sed -n 1p <<< "$role")" = master ] || continue
-    kubectl -n "${YARILO_REDIS_NS:-redis}" exec "$p" -c valkey -- sh -c "REDISCLI_AUTH=\$VALKEY_PROBE_PASSWORD valkey-cli --no-auth-warning EVAL \"for _, k in ipairs(redis.call('KEYS', ARGV[1])) do redis.call('DEL', k) end; return redis.call('ZREM', ARGV[2], ARGV[3])\" 0 '${prefix}*$1' '${prefix}users' '$1'" > /dev/null
-  done
-}
-
 echo "== smoketest"
 for user in u1@d00001.test u51@d00002.test u101@d00003.test; do
-  if ! welcome_fresh "$user" 2> "$OUT/welcome-fresh-$user.err"; then
-    verdict "smoketest $user" fail "no new welcome user: $(tr '\n' ' ' < "$OUT/welcome-fresh-$user.err" | cut -c1-300)"
-    continue
-  fi
   dir=$(mktemp -d)
   cp "$REPO/hack/smoketest/run.sh" "$dir/"
-  sed "s/u1@d00001\.test/$user/g; s/welcome-new@d00001\.test/welcome-new@${user#*@}/g" "$REPO/hack/smoketest/job.yaml" > "$dir/job.yaml"
+  sed "s/u1@d00001\.test/$user/g" "$REPO/hack/smoketest/job.yaml" > "$dir/job.yaml"
   NAMESPACE="$NS" bash "$dir/run.sh" "$TAG" > "$OUT/smoke-$user.log" 2>&1 || true
   judged=$(smoke_judge "$OUT/smoke-$user.log")
   case "$judged" in
     ok*) verdict "smoketest $user" ok "${judged#ok }" ;;
     *) verdict "smoketest $user" fail "${judged#fail }; $(grep '"smoke: FAIL"' "$OUT/smoke-$user.log" | head -3 | cut -c1-200 | tr '\n' ' ')" ;;
   esac
-  welcome_gone "$user" 2>> "$OUT/welcome-fresh-$user.err" || verdict "welcome user removed after $user" fail "$(tr '\n' ' ' < "$OUT/welcome-fresh-$user.err" | cut -c1-300)"
 done
 
 for spec in u51@d00002.test:maildir u101@d00003.test:sdbox; do
