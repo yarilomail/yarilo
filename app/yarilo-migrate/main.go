@@ -32,6 +32,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/yarilomail/yarilo/v2/internal/welcome"
+	"github.com/yarilomail/yarilo/v2/pkg/dict"
+
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/refimport"
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/refstream"
@@ -196,7 +199,7 @@ func main() {
 	}
 	// The METADATA dict and the lock service, as the backend has them: under
 	// keys: folder a folder's key is made before its first save (§14.13).
-	closeDict, err := setupCrypt(cryptCfg, copyLocker)
+	metadataDict, closeDict, err := setupCrypt(cryptCfg, copyLocker)
 	if err != nil {
 		slog.Error("crypt", "err", err)
 		os.Exit(1)
@@ -231,6 +234,7 @@ func main() {
 		Skipped:   &skippedUsers{},
 	}
 	opts.Locker = copyLocker
+	opts.Metadata = metadataDict
 	// With a userdb in the config each account is written with the driver it
 	// names; the copy keeps its own root (--to), so only the driver is taken.
 	closeUserdb, err := userDrivers(cryptCfg, crypt, box, &opts)
@@ -333,6 +337,9 @@ type importOpts struct {
 	// Crypt opens a source body the reference encrypted, before the save
 	// would refuse it as planted, and seals the destination.
 	Crypt *mailcrypt.Layer
+	// Metadata is the METADATA dict; each user brought in is marked skipped
+	// there, so a mailbox from elsewhere gets no welcome. Nil when none.
+	Metadata dict.Dict
 	// Locker serializes the drop of a user's count summary with the
 	// services' writers; nil without a locks_client config.
 	Locker locks.Locker
@@ -418,6 +425,11 @@ func migrateUser(walker sourceWalker, srcRoot string, boxBE mailbox.MailboxBacke
 
 	if err := box.Init(); err != nil {
 		return 0, 0, fmt.Errorf("migrate: init %s: %w", user, err)
+	}
+	if o.Metadata != nil && !*flagDry {
+		if err := welcome.MarkSkipped(context.Background(), o.Metadata, user, info.Home); err != nil {
+			return 0, 0, fmt.Errorf("migrate: welcome entry %s: %w", user, err)
+		}
 	}
 	// The import writes the index directly, past the count summary's writers:
 	// the summary goes, and deliveries count from the index until rows return.

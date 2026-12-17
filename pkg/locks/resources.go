@@ -80,6 +80,10 @@ func SubscriptionsKey(user string) string { return "subs:" + user }
 // SubmissionsKey guards one user's EmailSubmission records.
 func SubmissionsKey(user string) string { return "jmapsubmissions:" + user }
 
+// WelcomeKey guards one user's welcome: the check of its entry, the message and
+// the entry written after it.
+func WelcomeKey(user string) string { return "welcome:" + user }
+
 // IdentitiesKey guards one user's stored JMAP identities.
 func IdentitiesKey(user string) string { return "jmapidentities:" + user }
 

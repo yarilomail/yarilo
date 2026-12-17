@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/internal/welcome"
+
 	authclient "github.com/yarilomail/yarilo/v2/internal/auth/client"
 
 	goSmtp "github.com/emersion/go-smtp"
@@ -59,6 +61,8 @@ type Options struct {
 	// `delivered` EVENT after each delivery so IMAP IDLE on other pods
 	// wakes up; nil disables cross-pod notifications.
 	Locker locks.Locker
+	// Welcome puts the welcome message into a new mailbox; nil is off.
+	Welcome *welcome.Welcome
 
 	// FTSClient, when set with FTSAutoindex, queues an INDEX after each
 	// accepted delivery. Best-effort: rescan heals lost hooks.
@@ -741,6 +745,8 @@ func (s *session) deliverRcpt(rcpt string, data []byte, status goSmtp.StatusColl
 	rcptIdx := s.opts.Index.OpenUser(userInfo)
 	rcptMbox := mailboxbase.Open(rcptBox, rcptIdx, mailboxbase.SaveOnly(), mailboxbase.WithAuto(s.personalAuto(userInfo)))
 	rcptBox.Init() //nolint:errcheck // idempotent; provisioned in rcptLocal
+	// A first delivery to a new mailbox lands after its welcome message.
+	s.opts.Welcome.Ensure(context.Background(), s.mailopsConfig(), rcptMbox, userInfo)
 
 	// The quota is checked at the saves, with the usage counted once. The
 	// script's messages go out only once the delivery is accepted, so a

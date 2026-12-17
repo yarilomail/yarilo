@@ -153,6 +153,8 @@ func requiredKeys(cfg *Config) []intKey {
 		{"auth_client.auth_client_pool_probe_after", &cfg.AuthClient.PoolProbeAfterSecs},
 		{"auth_client.auth_client_pool_close_wait_ms", &cfg.AuthClient.PoolCloseWaitMs},
 		{"login.transient_retry_backoff_ms", &cfg.Login.TransientRetryBackoffMs},
+		{"welcome.welcome_lock_ttl", &cfg.Welcome.LockTTL},
+		{"welcome.welcome_lock_wait", &cfg.Welcome.LockWait},
 		{"login.login_proxy_timeout", &cfg.Login.LoginProxyTimeout},
 		{"login.login_greeting_timeout", &cfg.Login.LoginGreetingTimeout},
 		{"director_service.ping_interval", &d.PingInterval},

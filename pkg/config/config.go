@@ -79,6 +79,7 @@ type Config struct {
 	SASLLogin               SASLLoginConfig               `koanf:"sasl_login"`
 	Login                   LoginConfig                   `koanf:"login"`
 	Sieve                   SieveConfig                   `koanf:"sieve"`
+	Welcome                 WelcomeConfig                 `koanf:"welcome"`
 	ManageSieveLoginService ManageSieveLoginServiceConfig `koanf:"managesieve_login_service"`
 	Telemetry               TelemetryConfig               `koanf:"telemetry"`
 	Log                     LogConfig                     `koanf:"log"`
@@ -1409,6 +1410,18 @@ type AuthClientConfig struct {
 	// for each slot still in use.
 	PoolProbeAfterSecs int `koanf:"auth_client_pool_probe_after"`
 	PoolCloseWaitMs    int `koanf:"auth_client_pool_close_wait_ms"`
+}
+
+// WelcomeConfig is the message a new mailbox gets at its first open.
+type WelcomeConfig struct {
+	// MessageFile is the message, RFC 5322 with %u, %n and %d; the path may
+	// hold %d, with "default" standing for a domain that has no file. Empty
+	// turns the welcome off, and then no open reads its entry.
+	MessageFile string `koanf:"welcome_message_file"`
+	// LockTTL and LockWait, seconds, are the welcome:<user> lock's TTL and how
+	// long an open waits for it; the wait stays above the TTL.
+	LockTTL  int `koanf:"welcome_lock_ttl"`
+	LockWait int `koanf:"welcome_lock_wait"`
 }
 
 // PoolIdleTimeout reports the eviction period; 0 never evicts.
@@ -3240,6 +3253,8 @@ func Defaults() *Config {
 	c.AuthClient.PoolProbeAfterSecs = 75
 	c.AuthClient.PoolCloseWaitMs = 1000
 	c.Login.TransientRetries = 3
+	c.Welcome.LockTTL = 30
+	c.Welcome.LockWait = 35
 	c.Login.TransientRetryBackoffMs = 150
 	c.Login.TransientReloginCap = 3
 	c.Login.LookupHoldMax = 20
@@ -3498,6 +3513,9 @@ func (cfg *Config) validate() error {
 		return err
 	}
 	if err := checkNumbers(cfg); err != nil {
+		return err
+	}
+	if err := validateWelcome(cfg); err != nil {
 		return err
 	}
 	if err := validateSQLQueryVars(cfg.Auth); err != nil {

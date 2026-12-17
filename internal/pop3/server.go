@@ -11,6 +11,8 @@ import (
 	"net"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/internal/welcome"
+
 	proxyproto "github.com/pires/go-proxyproto"
 
 	authrelay "github.com/yarilomail/yarilo/v2/internal/auth/client"
@@ -88,6 +90,8 @@ type Options struct {
 	// QUIT-time expunge batch under one X lock on mbox:<user>:INBOX;
 	// nil falls back to per-message locking (correct but not batch-atomic).
 	Locker locks.Locker
+	// Welcome puts the welcome message into a new mailbox; nil is off.
+	Welcome *welcome.Welcome
 
 	// The mutation layer's hooks, as IMAP and LMTP run them: a deletion
 	// retracts its FTS document and moves the quota warnings (#2213).
