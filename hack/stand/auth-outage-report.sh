@@ -2,7 +2,10 @@
 # The auth outage run's report (auth-outage.sh), from its directory:
 #   - logins per 30 s window from the warm start, per set and result;
 #   - per sampler interval, the auth pods' outage answers by result, their
-#     skipped lookups and their CPU;
+#     skipped lookups, their passdb calls by driver and result (ok, fail and
+#     next are the database's answers, error is none) and their CPU;
+#   - each passdb answer from an expired entry 240 s or more after the cut,
+#     with its user, from the auth pods' debug lines;
 #   - one prober login's time per set and phase;
 #   - the lines the run is judged by: warm logins from the cache from the
 #     cut to the end of the window, cold logins a temporary failure all
@@ -51,6 +54,10 @@ if [ -s "$W/samples.txt" ]; then
       } else if (s ~ /^yarilo_auth_backend_unreachable_skips_total/) {
         match(s, /kind="[^"]*"/); kind = substr(s, RSTART + 6, RLENGTH - 7)
         skey[s] = kind; skeys[kind] = 1
+      } else if (s ~ /^yarilo_auth_passdb_seconds_count/) {
+        match(s, /driver="[^"]*"/); drv = substr(s, RSTART + 8, RLENGTH - 9)
+        match(s, /result="[^"]*"/); res = substr(s, RSTART + 8, RLENGTH - 9)
+        pkey[s] = drv "/" res; pkeys[drv "/" res] = 1
       }
     }
     function delta(sk, pod, a, b) {
@@ -59,22 +66,42 @@ if [ -s "$W/samples.txt" ]; then
     }
     END {
       for (i = 2; i <= nt; i++) {
-        a = times[i - 1]; b = times[i]; line = ""; skips = ""
-        delete d; delete sd
+        a = times[i - 1]; b = times[i]; line = ""; skips = ""; calls = ""
+        delete d; delete sd; delete pd
         for (sk in key) for (pod in pods) d[key[sk]] += delta(sk, pod, a, b)
         for (sk in skey) for (pod in pods) sd[skey[sk]] += delta(sk, pod, a, b)
+        for (sk in pkey) for (pod in pods) pd[pkey[sk]] += delta(sk, pod, a, b)
         for (k in keys) if (d[k] != 0) line = line " " k "=" d[k]
         for (k in skeys) if (sd[k] != 0) skips = skips " " k "=" sd[k]
+        for (k in pkeys) if (pd[k] != 0) calls = calls " " k "=" pd[k]
         cpu = ""
         for (pod in pods) {
           c = "process_cpu_seconds_total"
           if (((a, pod, c) in val) && ((b, pod, c) in val)) cpu = cpu sprintf(" %s=%.2f", pod, (val[b, pod, c] - val[a, pod, c]) / (b - a))
         }
-        printf "%+6d answers:%s | skipped:%s | cpu:%s\n", b - cut, (line == "" ? " none" : line), (skips == "" ? " none" : skips), cpu
+        printf "%+6d answers:%s | skipped:%s | passdb calls:%s | cpu:%s\n", b - cut, (line == "" ? " none" : line), (skips == "" ? " none" : skips), (calls == "" ? " none" : calls), cpu
       }
     }' "$W/samples.txt"
 else
   echo "no samples"
+fi
+
+echo
+echo "== passdb answers from an expired entry 240 s or more after the cut, from the auth pods' debug lines"
+if ls "$W"/expired-answers-*.txt > /dev/null 2>&1; then
+  for f in "$W"/expired-answers-*.txt; do
+    pod=${f##*/expired-answers-}
+    awk -v pod="${pod%.txt}" '{ print $0, pod }' "$f"
+  done | sort -n -k1,1 > "$W/expired-answers.txt"
+  awk -v cut="$T_CUT" -v back="$T_BACK" -v ttl="$TTL" -v outage="$OUTAGE" '
+    $2 == "passdb" && $1 >= cut + ttl + outage && $1 < back { n++; printf "  +%.1f s %s %s %s\n", $1 - cut, $3, $4, $5; per[$3]++ }
+    $2 == "passdb" { all++ }
+    END {
+      printf "passdb answers from an expired entry: %d in all, %d at +%d s or later\n", all, n, ttl + outage
+      for (u in per) printf "  per user: %s %d\n", u, per[u]
+    }' "$W/expired-answers.txt"
+else
+  echo "no debug lines collected"
 fi
 
 echo

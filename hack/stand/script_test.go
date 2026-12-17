@@ -187,8 +187,9 @@ func TestEveryOverlayCarriesOnlyItsOwnKeys(t *testing.T) {
 		{name: "oauth2-discovery", allow: `^components(\.auth)?$`, notAnArm: true},
 		// The policy overlay: every login would reach wforce, so never an arm (#2317).
 		{name: "wforce", allow: `^(components(\.auth)?|protocol(\.imap)?)$`, notAnArm: true},
-		// The auth outage run's cache lifetimes: logins fail on purpose, so never an arm.
-		{name: "auth-outage", allow: `^components(\.auth)?$`, notAnArm: true},
+		// The auth outage run's cache lifetimes and yarilo-auth at debug: logins
+		// fail on purpose, so never an arm.
+		{name: "auth-outage", allow: `^(components(\.auth)?|logLevelOverrides(\.yarilo-auth)?)$`, notAnArm: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
