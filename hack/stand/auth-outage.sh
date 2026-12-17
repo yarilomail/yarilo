@@ -11,15 +11,20 @@
 #   3. Load: imaptest on the three storage types' accounts, for the whole run.
 #      Two probers log in account by account and print each result: the warm
 #      set from the start, the cold set (never logged in before) from the cut.
-#   4. Two minutes warm, the policy in for six, out for two more. Every 30 s
-#      the auth pods' outage counter by result and their CPU.
+#   4. Two minutes warm, the policy in for six, out for two more. The policy
+#      stops new connections only: right after it, a privileged pod on the
+#      auth pods' node deletes the conntrack entries of their connections to
+#      the database port, so the pool's open connections stop too. If neither
+#      the outage counter nor the skip counter moves within 30 s, the policy
+#      is deleted and the run stops. Every 30 s the auth pods' outage answers
+#      by result, their skipped lookups and their CPU.
 #   5. Return: the policy deleted, one login of an account no run used (it
 #      can only go through the database), the stand on its own values. A
 #      return step that fails stops the run with the stand as it is.
 #
-# Each prober line is "<epoch> <account> <set> <result>", the result OK, TEMP
+# Each prober line is "<epoch> <account> <set> <result> <ms>", the result OK, TEMP
 # (NO [UNAVAILABLE], the auth server's temp_fail), REFUSED
-# (NO [AUTHENTICATIONFAILED]) or ERR<curl exit>. A prober never prints what it
+# (NO [AUTHENTICATIONFAILED]) or ERR<curl exit>, ms the login's time. A prober never prints what it
 # sent; the password reaches it from the Secret, never through this script.
 #
 # Usage, on the runner; a login shell, since kubectl and helm live in ~/bin:
@@ -121,6 +126,38 @@ kube delete pod auth-outage-netcheck --ignore-not-found --wait=false > /dev/null
 [ "$ok" = 1 ] || stop "the stand's network does not enforce the policy as the run needs"
 p "the network enforces the policy"
 
+# The conntrack pod, on the node of the auth pods: the policy alone leaves
+# the pool's open connections working until the pool retires them (300 s).
+auth_nodes() {
+  kube get pods -l app.kubernetes.io/component=auth \
+    -o go-template='{{range .items}}{{if not .metadata.deletionTimestamp}}{{.spec.nodeName}}{{"\n"}}{{end}}{{end}}' | sort -u
+}
+NODE=$(auth_nodes)
+[ "$(wc -l <<< "$NODE")" = 1 ] && [ -n "$NODE" ] || stop "the auth pods are not on one node ($NODE); the conntrack pod covers one"
+kube apply -f - > /dev/null <<YAML || stop "the conntrack pod was not created"
+apiVersion: v1
+kind: Pod
+metadata:
+  name: auth-outage-ct
+  namespace: $NS
+spec:
+  restartPolicy: Never
+  nodeName: $NODE
+  hostNetwork: true
+  containers:
+  - name: ct
+    image: $PROBE_IMAGE
+    securityContext: {privileged: true}
+    command: [sh, -c, "apk add -q --no-cache conntrack-tools > /dev/null && sleep 1800"]
+YAML
+kube wait --for=condition=Ready pod/auth-outage-ct --timeout=120s > /dev/null || stop "the conntrack pod is not Ready"
+for _ in $(seq 1 24); do
+  kube exec auth-outage-ct -- conntrack -C > "$W/conntrack-count.txt" 2>&1 && break
+  sleep 5
+done
+grep -qE '^[0-9]+$' "$W/conntrack-count.txt" || stop "conntrack does not work in the conntrack pod: $(head -1 "$W/conntrack-count.txt")"
+p "conntrack pod on $NODE: $(cat "$W/conntrack-count.txt") entries on the node"
+
 # 2. The image with the overlay.
 p "deploy $TAG with the auth-outage overlay"
 stand_deploy "$W/deploy" "$TAG" "$REPO/helm" -f "$REPO/helm_values/values-sandbox.yaml" \
@@ -133,7 +170,10 @@ unset cm
 AUTH_PODS=$(kube get pods -l app.kubernetes.io/component=auth \
   -o go-template='{{range .items}}{{if not .metadata.deletionTimestamp}}{{.metadata.name}} {{end}}{{end}}')
 [ -n "$AUTH_PODS" ] || stop "no auth pod"
-p "auth pods: $AUTH_PODS"
+[ "$(auth_nodes)" = "$NODE" ] || stop "the auth pods moved off $NODE in the deploy"
+AUTH_IPS=$(kube get pods -l app.kubernetes.io/component=auth \
+  -o go-template='{{range .items}}{{if not .metadata.deletionTimestamp}}{{.status.podIP}} {{end}}{{end}}')
+p "auth pods: $AUTH_PODS ($AUTH_IPS) on $NODE"
 
 # The sampler: every EVERY s, each auth pod's outage counter and CPU.
 sample() {
@@ -142,10 +182,18 @@ sample() {
     t=$(date +%s)
     for pod in $AUTH_PODS; do
       kubectl --request-timeout=20s get --raw "/api/v1/namespaces/$NS/pods/$pod:8080/proxy/metrics" 2>/dev/null |
-        awk -v t="$t" -v pod="$pod" '/^yarilo_auth_cache_outage_answers_total\{|^process_cpu_seconds_total / { print t, pod, $1, $2 }' >> "$W/samples.txt"
+        awk -v t="$t" -v pod="$pod" '/^yarilo_auth_cache_outage_answers_total\{|^yarilo_auth_backend_unreachable_skips_total\{|^process_cpu_seconds_total / { print t, pod, $1, $2 }' >> "$W/samples.txt"
     done
     sleep "$EVERY"
   done
+}
+
+# moved: the auth pods' outage answers and skipped lookups, summed.
+moved() {
+  local pod
+  for pod in $AUTH_PODS; do
+    kubectl --request-timeout=20s get --raw "/api/v1/namespaces/$NS/pods/$pod:8080/proxy/metrics" 2>/dev/null
+  done | awk '/^yarilo_auth_cache_outage_answers_total\{|^yarilo_auth_backend_unreachable_skips_total\{/ { s += $2 } END { printf "%d\n", s }'
 }
 
 # prober <name> <set> <accounts>: a pod logging in each account in turn.
@@ -181,17 +229,21 @@ spec:
       printf 'user = "%s:%s"\\n' "\$1" "\$pw" | curl -K - -sv --max-time 15 "imap://\$HOST:143/" -X NOOP
       EOS
       chmod 700 /tmp/login
+      up() { cut -d' ' -f1 /proc/uptime; }
       one() {
+        t0=\$(up)
         out=\$(/tmp/login "\$1" 2>&1)
         rc=\$?
-        if [ "\$rc" = 0 ]; then echo OK
-        elif printf '%s\n' "\$out" | grep -q 'NO \[UNAVAILABLE\]'; then echo TEMP
-        elif printf '%s\n' "\$out" | grep -q 'NO \[AUTHENTICATIONFAILED\]'; then echo REFUSED
-        else echo "ERR\$rc"; fi
+        ms=\$(awk -v a="\$t0" -v b="\$(up)" 'BEGIN { printf "%d", (b - a) * 1000 }')
+        if [ "\$rc" = 0 ]; then r=OK
+        elif printf '%s\n' "\$out" | grep -q 'NO \[UNAVAILABLE\]'; then r=TEMP
+        elif printf '%s\n' "\$out" | grep -q 'NO \[AUTHENTICATIONFAILED\]'; then r=REFUSED
+        else r="ERR\$rc"; fi
+        echo "\$r \$ms"
       }
       echo ready
       while [ ! -e /tmp/stop ]; do
-        for a in \$ACCOUNTS; do echo "\$(date +%s) \$a \$SET \$(one "\$a")"; done
+        for a in \$ACCOUNTS; do s=\$(date +%s); echo "\$s \$a \$SET \$(one "\$a")"; done
         sleep 1
       done
       # Stays up for the return's login through the database.
@@ -228,11 +280,26 @@ p "warm: imaptest and the warm prober running"
 sleep "$WARM_SECS"
 
 policy auth-outage app.kubernetes.io/component auth > "$W/policy.yaml"
+base=$(moved)
 kube apply -f "$W/policy.yaml" > /dev/null || stop "the policy did not go in"
 T_CUT=$(date +%s)
-p "cut: the auth pods' path to $DB_NS:$DB_PORT is closed"
+for ip in $AUTH_IPS; do
+  kube exec auth-outage-ct -- conntrack -D -p tcp --orig-src "$ip" --orig-port-dst "$DB_PORT" >> "$W/conntrack-delete.txt" 2>&1
+done
+p "cut: the auth pods' path to $DB_NS:$DB_PORT is closed; conntrack: $(grep -hoE '[0-9]+ flow entries have been deleted' "$W/conntrack-delete.txt" | tr '\n' ';')"
 start_prober cold "$COLD"
-sleep "$CUT_SECS"
+now=$base
+for _ in $(seq 1 6); do
+  sleep 5
+  now=$(moved)
+  [ "$now" -gt "$base" ] && break
+done
+if [ "$now" -le "$base" ]; then
+  kube delete networkpolicy auth-outage > /dev/null || stop "the outage counters did not move within 30 s, and the policy could not be deleted"
+  stop "the outage counters did not move within 30 s of the cut ($base before, $now after); the policy is deleted"
+fi
+p "the outage counters moved: $base before the cut, $now at +$(( $(date +%s) - T_CUT )) s"
+sleep $(( CUT_SECS - ($(date +%s) - T_CUT) ))
 
 kube delete networkpolicy auth-outage > /dev/null || stop "the policy could not be deleted"
 kube get networkpolicy auth-outage > /dev/null 2>&1 && stop "the policy is still there after the delete"
@@ -251,6 +318,7 @@ for s in warm cold; do
   kube logs "auth-outage-$s" > "$W/prober-$s.txt" 2>&1
   kube delete pod "auth-outage-$s" --ignore-not-found --wait=false > /dev/null
 done
+kube delete pod auth-outage-ct --ignore-not-found --wait=false > /dev/null
 touch "$W/sampler.stop"
 wait "$SAMPLER"
 for t in d00001 d00002 d00003; do
@@ -258,6 +326,7 @@ for t in d00001 d00002 d00003; do
   kube logs "job/auth-outage-imaptest-$t" > "$W/imaptest-$t.log" 2>&1
 done
 echo "$T0 $T_CUT $T_BACK" > "$W/marks.txt"
+echo "60 180" > "$W/window.txt"
 [ "$through" = OK ] || stop "no login through the database after the policy came out"
 
 p "back to the stand's own values on $TAG"
