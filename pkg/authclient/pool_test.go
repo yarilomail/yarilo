@@ -172,7 +172,7 @@ func TestAnIdleConnectionIsDropped(t *testing.T) {
 func TestTheProbeFiresOnlyAfterSilence(t *testing.T) {
 	m := newFakeMaster(t)
 	// idle 400ms → probe threshold 100ms.
-	p := NewPool(m.addr(), nil, 1, 400*time.Millisecond, testSettings)
+	p := NewPool(m.addr(), nil, 1, 400*time.Millisecond, probeAfter(100*time.Millisecond))
 	defer p.Close() //nolint:errcheck
 
 	for i := 0; i < 3; i++ {
@@ -201,7 +201,7 @@ func TestTheProbeFiresOnlyAfterSilence(t *testing.T) {
 // discovered by failing the user's lookup.
 func TestASilentPeerIsReplacedBeforeTheLookup(t *testing.T) {
 	m := newFakeMaster(t)
-	p := NewPool(m.addr(), nil, 1, 400*time.Millisecond, testSettings)
+	p := NewPool(m.addr(), nil, 1, 400*time.Millisecond, probeAfter(100*time.Millisecond))
 	defer p.Close() //nolint:errcheck
 
 	if err := lookup(t, p); err != nil {

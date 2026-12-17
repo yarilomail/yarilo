@@ -1404,11 +1404,11 @@ type AuthClientConfig struct {
 	ReconnectBackoffMaxMs int `koanf:"auth_client_reconnect_backoff_max_ms"`
 	StartupBackoffMinMs   int `koanf:"auth_client_startup_backoff_min_ms"`
 	StartupBackoffMaxMs   int `koanf:"auth_client_startup_backoff_max_ms"`
-	// A pooled master connection idle for pool_idle_timeout divided by
-	// PoolProbeDivisor is probed before use; closing waits PoolCloseWaitMs for
-	// each slot still in use.
-	PoolProbeDivisor int `koanf:"auth_client_pool_probe_divisor"`
-	PoolCloseWaitMs  int `koanf:"auth_client_pool_close_wait_ms"`
+	// A pooled master connection idle for PoolProbeAfterSecs is probed before
+	// use; it must stay below pool_idle_timeout. Closing waits PoolCloseWaitMs
+	// for each slot still in use.
+	PoolProbeAfterSecs int `koanf:"auth_client_pool_probe_after"`
+	PoolCloseWaitMs    int `koanf:"auth_client_pool_close_wait_ms"`
 }
 
 // PoolIdleTimeout reports the eviction period; 0 never evicts.
@@ -3237,7 +3237,7 @@ func Defaults() *Config {
 	c.AuthClient.ReconnectBackoffMaxMs = 5000
 	c.AuthClient.StartupBackoffMinMs = 100
 	c.AuthClient.StartupBackoffMaxMs = 3200
-	c.AuthClient.PoolProbeDivisor = 4
+	c.AuthClient.PoolProbeAfterSecs = 75
 	c.AuthClient.PoolCloseWaitMs = 1000
 	c.Login.TransientRetries = 3
 	c.Login.TransientRetryBackoffMs = 150

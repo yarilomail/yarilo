@@ -170,10 +170,10 @@ func (p *Pool) prepare(ctx context.Context, slot *poolSlot) error {
 }
 
 func (p *Pool) probeThreshold() time.Duration {
-	if p.idleTimeout <= 0 || p.settings.ProbeDivisor <= 0 {
+	if p.idleTimeout <= 0 {
 		return 0
 	}
-	return p.idleTimeout / time.Duration(p.settings.ProbeDivisor)
+	return p.settings.ProbeAfter
 }
 
 func (s *poolSlot) drop() {

@@ -852,9 +852,10 @@ components:
       auth_client_reconnect_backoff_max_ms: 5000
       auth_client_startup_backoff_min_ms: 100
       auth_client_startup_backoff_max_ms: 3200
-      ## A pooled connection idle for pool_idle_timeout / this is probed
-      ## before it is handed out; closing waits this many ms per busy slot.
-      auth_client_pool_probe_divisor: 4
+      ## Seconds a pooled connection may sit idle before it is probed when
+      ## handed out; must stay below pool_idle_timeout. Closing waits
+      ## auth_client_pool_close_wait_ms per busy slot.
+      auth_client_pool_probe_after: 75
       auth_client_pool_close_wait_ms: 1000
 
     ## listen - client protocol (login pods speak here).
@@ -1020,7 +1021,8 @@ components:
       auth_cache_outage_ttl: 1800
       ## backend_lookup_timeout - seconds one login's query to an SQL
       ## passdb or userdb may take before the backend counts as unreachable.
-      ## Must stay below the 5 s a caller waits for yarilo-auth.
+      ## Must stay below auth_client.auth_client_verify_timeout, how long a
+      ## caller waits for yarilo-auth (components.auth.client).
       backend_lookup_timeout: 3
       ## backend_unreachable_hold - seconds a backend that gave no answer is
       ## left alone: logins go to the cache, one per hold probes the backend.

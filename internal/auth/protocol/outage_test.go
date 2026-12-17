@@ -68,6 +68,12 @@ func outagePlain(user, pw string) string { return b64("\x00" + user + "\x00" + p
 
 func outageAuth(t *testing.T, conn net.Conn, sc *bufio.Scanner, id int, mech, resp string) string {
 	t.Helper()
+	// Each request gets its own deadline, above the 2 s failure delay a reply
+	// may carry: one set at the handshake would also count the test's own
+	// waits between requests.
+	if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
 	fmt.Fprintf(conn, "AUTH\t%d\t%s\tservice=imap\tresp=%s\n", id, mech, resp)
 	if !sc.Scan() {
 		t.Fatalf("no reply: %v", sc.Err())

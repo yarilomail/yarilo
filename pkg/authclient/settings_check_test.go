@@ -12,9 +12,9 @@ import (
 // Each auth_client setting the master client reads lands in its own field.
 func TestSettingsComeFromTheConfig(t *testing.T) {
 	got := SettingsFrom(config.AuthClientConfig{DialTimeout: 2, StartupBackoffMinMs: 3, StartupBackoffMaxMs: 4,
-		PoolProbeDivisor: 5, PoolCloseWaitMs: 6})
+		PoolProbeAfterSecs: 5, PoolCloseWaitMs: 6})
 	want := Settings{DialTimeout: 2 * time.Second, StartupBackoffMin: 3 * time.Millisecond,
-		StartupBackoffMax: 4 * time.Millisecond, ProbeDivisor: 5, CloseWait: 6 * time.Millisecond}
+		StartupBackoffMax: 4 * time.Millisecond, ProbeAfter: 5 * time.Second, CloseWait: 6 * time.Millisecond}
 	if got != want {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
@@ -31,17 +31,17 @@ func TestDialRefusesANonPositiveTimeout(t *testing.T) {
 	}
 }
 
-// The probe threshold follows the divisor: idle 300 s probes after 75 s at 4
-// and after 150 s at 2.
-func TestPoolProbeThresholdFollowsTheDivisor(t *testing.T) {
+// The probe threshold follows its setting, and a pool that never evicts
+// never probes.
+func TestPoolProbeThresholdFollowsTheSetting(t *testing.T) {
 	for _, c := range []struct {
-		div  int
-		want time.Duration
-	}{{4, 75 * time.Second}, {2, 150 * time.Second}} {
+		after, idle, want time.Duration
+	}{{75 * time.Second, 300 * time.Second, 75 * time.Second}, {150 * time.Second, 300 * time.Second, 150 * time.Second},
+		{75 * time.Second, 0, 0}} {
 		s := testSettings
-		s.ProbeDivisor = c.div
-		if got := NewPool("127.0.0.1:1", nil, 1, 300*time.Second, s).probeThreshold(); got != c.want {
-			t.Errorf("divisor %d: %v, want %v", c.div, got, c.want)
+		s.ProbeAfter = c.after
+		if got := NewPool("127.0.0.1:1", nil, 1, c.idle, s).probeThreshold(); got != c.want {
+			t.Errorf("probe after %v, idle %v: %v, want %v", c.after, c.idle, got, c.want)
 		}
 	}
 }

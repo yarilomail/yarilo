@@ -1233,7 +1233,7 @@ data:
       auth_client_reconnect_backoff_max_ms: {{ .Values.components.auth.client.auth_client_reconnect_backoff_max_ms | int64 }}
       auth_client_startup_backoff_min_ms: {{ .Values.components.auth.client.auth_client_startup_backoff_min_ms | int64 }}
       auth_client_startup_backoff_max_ms: {{ .Values.components.auth.client.auth_client_startup_backoff_max_ms | int64 }}
-      auth_client_pool_probe_divisor: {{ .Values.components.auth.client.auth_client_pool_probe_divisor | int64 }}
+      auth_client_pool_probe_after: {{ .Values.components.auth.client.auth_client_pool_probe_after | int64 }}
       auth_client_pool_close_wait_ms: {{ .Values.components.auth.client.auth_client_pool_close_wait_ms | int64 }}
 
     ## Conversation threading: which delivered messages are recorded as

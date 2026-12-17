@@ -150,7 +150,7 @@ func requiredKeys(cfg *Config) []intKey {
 		{"auth_client.auth_client_reconnect_backoff_max_ms", &cfg.AuthClient.ReconnectBackoffMaxMs},
 		{"auth_client.auth_client_startup_backoff_min_ms", &cfg.AuthClient.StartupBackoffMinMs},
 		{"auth_client.auth_client_startup_backoff_max_ms", &cfg.AuthClient.StartupBackoffMaxMs},
-		{"auth_client.auth_client_pool_probe_divisor", &cfg.AuthClient.PoolProbeDivisor},
+		{"auth_client.auth_client_pool_probe_after", &cfg.AuthClient.PoolProbeAfterSecs},
 		{"auth_client.auth_client_pool_close_wait_ms", &cfg.AuthClient.PoolCloseWaitMs},
 		{"login.transient_retry_backoff_ms", &cfg.Login.TransientRetryBackoffMs},
 		{"login.login_proxy_timeout", &cfg.Login.LoginProxyTimeout},
@@ -213,6 +213,9 @@ func checkNumbers(cfg *Config) error {
 	}
 	if l, v := cfg.Auth.Cache.BackendLookupTimeout, cfg.AuthClient.VerifyTimeout; l >= v {
 		return fmt.Errorf("config: auth.cache.backend_lookup_timeout: %d must stay below auth_client.auth_client_verify_timeout %d", l, v)
+	}
+	if a, idle := cfg.AuthClient.PoolProbeAfterSecs, cfg.AuthClient.PoolIdleTimeoutSecs; idle > 0 && a >= idle {
+		return fmt.Errorf("config: auth_client.auth_client_pool_probe_after: %d must stay below auth_client_pool_idle_timeout %d", a, idle)
 	}
 	for _, b := range []struct {
 		name     string

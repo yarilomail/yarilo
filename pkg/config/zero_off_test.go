@@ -21,8 +21,10 @@ func yamlAt(path, value string) string {
 }
 
 // An off key: left out it keeps Defaults(), an explicit 0 loads as 0 (off), 7
-// as 7, and a negative value is refused by name.
+// as 7 (or the value probe names), and a negative value is refused by name.
 func TestZeroTurnsTheSettingOff(t *testing.T) {
+	// 7 for each key, or the value probe names for a key bounded below 7.
+	probe := map[string]int{"auth_client.auth_client_pool_idle_timeout": 300}
 	keys := offKeys(&Config{})
 	if len(keys) < 65 {
 		t.Fatalf("only %d keys: the table lost rows", len(keys))
@@ -37,7 +39,11 @@ func TestZeroTurnsTheSettingOff(t *testing.T) {
 			if got, want := field(cfg), field(Defaults()); got != want {
 				t.Errorf("left out, it loads as %d, want the default %d", got, want)
 			}
-			for _, v := range []int{0, 7} {
+			seven := 7
+			if v, ok := probe[key.path]; ok {
+				seven = v
+			}
+			for _, v := range []int{0, seven} {
 				cfg, err := loadYAML(t, yamlAt(key.path, fmt.Sprint(v)))
 				if err != nil {
 					t.Fatalf("%d: %v", v, err)
@@ -229,6 +235,25 @@ func TestAuthClientBackoffMinimumStaysAtOrBelowItsMaximum(t *testing.T) {
 			case !c.ok && (err == nil || !strings.Contains(err.Error(), name)):
 				t.Errorf("%s %d/%d was not refused naming %s: %v", pair, c.min, c.max, name, err)
 			}
+		}
+	}
+}
+
+// auth_client_pool_probe_after must stay below a pool idle timeout that is
+// on; with eviction off (0) any positive value loads.
+func TestPoolProbeAfterStaysBelowTheIdleTimeout(t *testing.T) {
+	const key = "auth_client.auth_client_pool_probe_after"
+	for _, c := range []struct {
+		after, idle int
+		ok          bool
+	}{{75, 300, true}, {300, 300, false}, {400, 300, false}, {400, 0, true}} {
+		yaml := fmt.Sprintf("auth_client:\n  auth_client_pool_probe_after: %d\n  auth_client_pool_idle_timeout: %d\n", c.after, c.idle)
+		_, err := loadYAML(t, yaml)
+		switch {
+		case c.ok && err != nil:
+			t.Errorf("%d with idle %d: %v", c.after, c.idle, err)
+		case !c.ok && (err == nil || !strings.Contains(err.Error(), key)):
+			t.Errorf("%d with idle %d was not refused naming %s: %v", c.after, c.idle, key, err)
 		}
 	}
 }

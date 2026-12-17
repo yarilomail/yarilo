@@ -31,9 +31,9 @@ type Settings struct {
 	// first, doubling, up to the second.
 	StartupBackoffMin time.Duration
 	StartupBackoffMax time.Duration
-	// ProbeDivisor: a pooled connection idle for idleTimeout/ProbeDivisor is
-	// probed before it is handed out.
-	ProbeDivisor int
+	// ProbeAfter: a pooled connection idle this long is probed before it is
+	// handed out.
+	ProbeAfter time.Duration
 	// CloseWait is how long Pool.Close waits for each slot still in use.
 	CloseWait time.Duration
 }
@@ -44,7 +44,7 @@ func SettingsFrom(c config.AuthClientConfig) Settings {
 		DialTimeout:       time.Duration(c.DialTimeout) * time.Second,
 		StartupBackoffMin: time.Duration(c.StartupBackoffMinMs) * time.Millisecond,
 		StartupBackoffMax: time.Duration(c.StartupBackoffMaxMs) * time.Millisecond,
-		ProbeDivisor:      c.PoolProbeDivisor,
+		ProbeAfter:        time.Duration(c.PoolProbeAfterSecs) * time.Second,
 		CloseWait:         time.Duration(c.PoolCloseWaitMs) * time.Millisecond,
 	}
 }
