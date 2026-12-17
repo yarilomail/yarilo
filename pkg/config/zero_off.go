@@ -92,6 +92,7 @@ func offKeys(cfg *Config) []intKey {
 		{"auth.internal_failure_delay_ms", &cfg.Auth.InternalFailureDelayMs},
 		{"auth.cache.auth_cache_ttl", &cfg.Auth.Cache.TTLSeconds},
 		{"auth.cache.auth_cache_negative_ttl", &cfg.Auth.Cache.NegativeTTLSeconds},
+		{"auth.cache.auth_cache_outage_ttl", &cfg.Auth.Cache.OutageTTLSeconds},
 		{"quota.quota_clone_flush_delay", &cfg.Quota.CloneFlushDelay},
 		{"quota_status.alias_max_hops", &cfg.QuotaStatus.AliasMaxHops},
 		{"fts.fts_flatcurve_min_term_size", &cfg.FTS.FlatcurveMinTermSize},

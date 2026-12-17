@@ -187,3 +187,12 @@ func noteMasterRequest(verb string) { masterRequestsTotal.WithLabelValues(verb).
 func observeMasterRequest(verb, result string, start time.Time) {
 	masterRequestSeconds.WithLabelValues(verb, result).Observe(time.Since(start).Seconds())
 }
+
+// outageAnswers counts what an expired cache entry did for a login whose
+// passdb or userdb could not be reached (auth_cache_outage_ttl).
+var outageAnswers = promauto.NewCounterVec(prometheus.CounterOpts{
+	Namespace: "yarilo",
+	Subsystem: "auth",
+	Name:      "cache_outage_answers_total",
+	Help:      "Logins with an unreachable passdb or userdb, by what the expired cache entry did (ok, refused_mismatch, refused_negative, refused_too_old, refused_token_expired, no_entry).",
+}, []string{"kind", "mechanism", "result"})

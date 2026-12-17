@@ -100,15 +100,17 @@ func (u *Userdb) LookupFor(username string, v sqlvars.Vars) (*protocol.UserInfo,
 	}
 	query, args := substituteVars(u.driver, u.userQuery, username, v)
 
-	rows, err := u.db.QueryContext(context.Background(), query, args...)
+	ctx, cancel := context.WithTimeout(context.Background(), lookupTimeout)
+	defer cancel()
+	rows, err := u.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("auth/sql: userdb query: %w", err)
+		return nil, fmt.Errorf("auth/sql: userdb query: %w", reachErr(err))
 	}
 	defer rows.Close()
 
 	if !rows.Next() {
 		if err := rows.Err(); err != nil {
-			return nil, fmt.Errorf("auth/sql: userdb scan: %w", err)
+			return nil, fmt.Errorf("auth/sql: userdb scan: %w", reachErr(err))
 		}
 		return nil, nil
 	}

@@ -369,19 +369,21 @@ func ipInAllowNets(remoteIP string, nets []string) bool {
 // column-name → string map (integer/bool columns normalised to strings
 // via stringify). Returns sql.ErrNoRows when no rows.
 func scanRowByName(db *sql.DB, query string, args ...any) (map[string]string, error) {
-	rows, err := db.QueryContext(context.Background(), query, args...)
+	ctx, cancel := context.WithTimeout(context.Background(), lookupTimeout)
+	defer cancel()
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, err
+		return nil, reachErr(err)
 	}
 	defer rows.Close()
 
 	cols, err := rows.Columns()
 	if err != nil {
-		return nil, err
+		return nil, reachErr(err)
 	}
 	if !rows.Next() {
 		if err := rows.Err(); err != nil {
-			return nil, err
+			return nil, reachErr(err)
 		}
 		return nil, sql.ErrNoRows
 	}

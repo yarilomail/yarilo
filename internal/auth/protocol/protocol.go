@@ -146,6 +146,10 @@ type Request struct {
 	Unknown bool
 	// PassdbID is the 1-based place in the chain of the driver that answered.
 	PassdbID int
+	// NotAfter is when the credential stops being valid on its own: a
+	// token's expiry. A cache entry never answers past it. Zero: no such
+	// limit.
+	NotAfter time.Time
 }
 
 // Result classifies a passdb outcome. Separate from AuthResult
@@ -1442,7 +1446,7 @@ func (s *Server) authenticatePassword(conn net.Conn, id, service, remoteIP, loca
 		}
 	}
 
-	res, err := s.authenticate(target, master, password, service, remoteIP, localIP, bearer)
+	res, err := s.authenticate(target, master, password, service, remoteIP, localIP, cc.mechanism, bearer)
 
 	// Penalty update: success resets to 0; client-visible failure
 	// increments by 1 (capped server-side). Internal failures
@@ -2045,7 +2049,7 @@ func extractAltDir(f *Fields) string {
 // and ≠ master (impersonation request) the call routes through
 // RunMasterAuth: masterdb / passdb master_user flag → switch
 // identity → userdb for target.
-func (s *Server) authenticate(target, master, password, service, remoteIP, localIP string, bearer bool) (*AuthResponse, error) {
+func (s *Server) authenticate(target, master, password, service, remoteIP, localIP, mech string, bearer bool) (*AuthResponse, error) {
 	// Cache key shape mirrors chainAuthenticator so the in-process
 	// and wire paths stay interchangeable for the same input.
 	// Regular flow: `<service>\t<user>`. Master flow: prefixed
@@ -2108,6 +2112,11 @@ func (s *Server) authenticate(target, master, password, service, remoteIP, local
 	case err != nil:
 	case result == ResultOK || result == ResultFail:
 		s.cache.insert(key, cacheUser, cacheTarget, password, result, req)
+	}
+	if err == nil {
+		noteBackendAnswers("passdb")
+	} else if resp := s.outageAnswer(key, password, master, target, mech, err); resp != nil {
+		return resp, nil
 	}
 
 	resp := &AuthResponse{
@@ -2204,4 +2213,30 @@ func SplitMasterFromAuthid(authid, sep string) (master, target string) {
 		return authid, ""
 	}
 	return master, target
+}
+
+// outageAnswer answers a login whose passdb could not be reached from an
+// expired cache entry, within auth_cache_outage_ttl; nil when it may not.
+// A master's login as another user is never answered so: what lets a master
+// in is the masterdb's to say, and an impersonation is not let through on a
+// stale record. Every other failure keeps the passdb's own error, so the
+// client is told the failure is temporary, never that the password is wrong.
+func (s *Server) outageAnswer(key, password, master, target, mech string, err error) *AuthResponse {
+	if !IsUnreachable(err) || (target != "" && target != master) {
+		return nil
+	}
+	entry, outcome := s.cache.LookupOutage(key, password)
+	if outcome == "" {
+		return nil
+	}
+	outageAnswers.WithLabelValues("passdb", mech, outcome).Inc()
+	if entry == nil {
+		return nil
+	}
+	noteOutageAnswer("passdb", err)
+	slog.Debug("auth: passdb unreachable; login answered from an expired cache entry",
+		"user", master, "mech", mech, "err", err)
+	resp := responseFromCache(master, entry)
+	s.applyMailPathDefaults(resp)
+	return resp
 }

@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 )
 
 // IntrospectionMode picks how the validator transports the token
@@ -120,18 +122,18 @@ func (v *IntrospectionValidator) Validate(ctx context.Context, token string) (*C
 
 	resp, err := v.hc.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrUpstream, err)
+		return nil, fmt.Errorf("%w: %w: %v", ErrUpstream, protocol.ErrUnreachable, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode/100 != 2 {
 		_, _ = io.Copy(io.Discard, resp.Body)
-		return nil, fmt.Errorf("%w: HTTP %d", ErrUpstream, resp.StatusCode)
+		return nil, httpStatusError(resp.StatusCode)
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 	if err != nil {
-		return nil, fmt.Errorf("%w: read body: %v", ErrUpstream, err)
+		return nil, fmt.Errorf("%w: %w: read body: %v", ErrUpstream, protocol.ErrUnreachable, err)
 	}
 
 	var raw map[string]interface{}
