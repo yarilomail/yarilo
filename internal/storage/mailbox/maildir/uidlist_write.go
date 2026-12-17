@@ -18,6 +18,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
+
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/pkg/filelock"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
@@ -411,7 +413,7 @@ var (
 // list itself: a rewrite renames over it, and the next writer would lock the
 // new inode while the old holder still writes (#2179).
 func (u *userMailbox) dotlock(path string) (func(), error) {
-	h, err := filelock.Take(path+".lock", u.b.lockMethod, uidListLockWait)
+	h, err := filelock.Take(path+".lock", u.b.lockMethod, locktimes.Get().MaildirUIDListWait)
 	if err != nil {
 		return nil, fmt.Errorf("maildir/uidlist: %w", err)
 	}
@@ -422,9 +424,9 @@ func (u *userMailbox) dotlock(path string) (func(), error) {
 	}, nil
 }
 
-// uidListLockWait bounds a writer's wait for the list: the hold is one append
-// and an fsync, so a wait past this is a wedged mount, not a queue (#1840).
-var uidListLockWait = 10 * time.Second
+// A writer's wait for the list is storage.maildir_uidlist_lock_wait: the hold
+// is one append and an fsync, so a wait past it is a wedged mount, not a queue
+// (#1840).
 
 // listEntry is one uid the caller has just assigned to a name.
 type listEntry struct {

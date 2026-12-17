@@ -10,6 +10,8 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
+
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailindex"
 	"github.com/yarilomail/yarilo/v2/pkg/filelock"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
@@ -464,7 +466,7 @@ func (u *userIndex) RebuildGUIDStore(folderIDs []uint64) (int, error) {
 // holdGUIDStoreForRebuild locks on a descriptor of its own, so a writer of this
 // process inside the store finishes first; its own write then skips the wait.
 func (u *userIndex) holdGUIDStoreForRebuild(store *folderState) (func(), error) {
-	h, err := filelock.Take(store.indexPath+".lock", store.lockMethod, guidRebuildLockWait)
+	h, err := filelock.Take(store.indexPath+".lock", store.lockMethod, locktimes.Get().IndexGUIDRebuildWait)
 	if err != nil {
 		return nil, fmt.Errorf("fileindex/guid-rebuild: lock the store: %w", err)
 	}

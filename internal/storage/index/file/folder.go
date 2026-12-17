@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
+
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailindex"
 	"github.com/yarilomail/yarilo/v2/pkg/filelock"
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
@@ -2811,7 +2813,7 @@ func encU32Update(offset uint16, v uint32) []byte {
 // holdJournal excludes another process for one cycle. The lock file sits beside
 // the journal: locking it would create it empty before the base exists (#1840).
 func (fs *folderState) holdJournal(site string) (func(), error) {
-	return fs.holdJournalFor(site, mutLogLockWait)
+	return fs.holdJournalFor(site, locktimes.Get().IndexLogWait)
 }
 
 // holdJournalFor is holdJournal with the wait named: dropping a stump is
@@ -2873,17 +2875,11 @@ func logEnd(f *os.File) (int64, error) {
 // cannot otherwise land bytes there.
 var stumpGrew = func() {}
 
-// stumpLockWait bounds the wait for the journal before dropping a stump: the
-// next pass drops it just as well, so nothing queues for this.
-var stumpLockWait = 500 * time.Millisecond
-
-// mutLogLockWait bounds a writer's wait for the journal: the hold is one
-// write(2), so a longer wait is a wedged mount, not a queue (#1840).
-var mutLogLockWait = 10 * time.Second
-
-// guidRebuildLockWait bounds the rebuild's wait for the store: it queues behind
-// one writer, while writers queue behind it only up to mutLogLockWait.
-var guidRebuildLockWait = time.Minute
+// The journal's waits are settings: storage.index_stump_lock_wait_ms before
+// dropping a stump (the next pass drops it just as well, so nothing queues for
+// it), storage.index_log_lock_wait for a writer (the hold is one write(2), so a
+// longer wait is a wedged mount, #1840), and storage.index_guid_rebuild_lock_wait
+// for the GUID store rebuild, which queues behind one writer.
 
 // appendMutLog writes pre-encoded tx records wrapped in a BOUNDARY, atomic on
 // recovery. Caller holds fs.mu; closeFDs() runs before the log is replaced.
@@ -3451,7 +3447,7 @@ func (fs *folderState) dropStump(committedEnd, readEnd int64) {
 		fs.truncateLog(logPath, committedEnd, readEnd)
 		return
 	}
-	release, err := fs.holdJournalFor("log-stump", stumpLockWait)
+	release, err := fs.holdJournalFor("log-stump", locktimes.Get().IndexStumpWait)
 	stumpGrew()
 	if err != nil {
 		// A held journal is a writer at work, and the stump may be its append

@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
+
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
@@ -70,7 +72,7 @@ func (s *Server) handleIndexCachePurge(w http.ResponseWriter, r *http.Request) {
 	if s.opts.Locker != nil {
 		key := locks.MailboxKey(bundle.info.LockUser(), req.Folder)
 		// Renewed for as long as the purge runs (#2835).
-		h, lerr := locks.Take(locks.WithSite(r.Context(), "admin-cache-purge"), s.opts.Locker, key, uc.lockOwner(), 90*time.Second, 60*time.Second)
+		h, lerr := locks.Take(locks.WithSite(r.Context(), "admin-cache-purge"), s.opts.Locker, key, uc.lockOwner(), locktimes.Get().IndexRebuildTTL, locktimes.Get().IndexRebuildWait)
 		if lerr != nil {
 			apiError(w, fmt.Sprintf("acquire mailbox lock: %v", lerr), http.StatusServiceUnavailable)
 			return

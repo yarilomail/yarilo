@@ -7,6 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes/locktimestest"
+
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/locks/lockstest"
 )
@@ -15,9 +18,8 @@ import (
 // the folder out until it ends: the hold is renewed. Before, a 90 s lease ran
 // out under a long rebuild (#2835).
 func TestARebuildHeldPastItsTTLKeepsTheSecondWriterOut(t *testing.T) {
-	ttl := rebuildLockTTL
-	rebuildLockTTL = 300 * time.Millisecond
-	t.Cleanup(func() { rebuildLockTTL = ttl; rebuildHeld = func() {} })
+	locktimestest.With(t, func(lt *locktimes.Times) { lt.IndexRebuildTTL = 300 * time.Millisecond })
+	t.Cleanup(func() { rebuildHeld = func() {} })
 	dial := lockstest.Server(t)
 	ts, root := storageTestServer(t, func(o *Options) { o.Locker = dial() })
 	const user = "alice@example.com"
@@ -33,7 +35,7 @@ func TestARebuildHeldPastItsTTLKeepsTheSecondWriterOut(t *testing.T) {
 	held := make(chan struct{})
 	rebuildHeld = func() {
 		close(held)
-		time.Sleep(4 * rebuildLockTTL)
+		time.Sleep(4 * locktimes.Get().IndexRebuildTTL)
 		mu.Lock()
 		firstEnd = time.Now()
 		mu.Unlock()

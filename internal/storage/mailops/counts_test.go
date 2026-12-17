@@ -341,8 +341,8 @@ func TestABusyLockLeavesTheRowForTheNextWrite(t *testing.T) {
 	}
 	start := time.Now()
 	save(t, o, box, "Late", 3)
-	if took := time.Since(start); took > threadLockWait+time.Second {
-		t.Fatalf("the save took %v under a held lock, want about the %v bound", took, threadLockWait)
+	if took := time.Since(start); took > threadLockWait()+time.Second {
+		t.Fatalf("the save took %v under a held lock, want about the %v bound", took, threadLockWait())
 	}
 	if _, ok := foldercounts.Read(dir)["Late"]; ok {
 		t.Fatal("a row was written without the lock")

@@ -183,7 +183,7 @@ func (o *Ops) underLockMode(box mailbox.Box, wait bool, caller string, fn func()
 	if o.user != nil && o.user.LockID() != "" {
 		lockID = o.user.LockID()
 	}
-	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), o.cfg.Protocol+"-counts"), threadLockTimeout)
+	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), o.cfg.Protocol+"-counts"), threadLockTimeout())
 	defer cancel()
 	start := time.Now()
 	run := func(context.Context) error {
@@ -195,7 +195,7 @@ func (o *Ops) underLockMode(box mailbox.Box, wait bool, caller string, fn func()
 	if wait {
 		err = withThreadLock(ctx, o.cfg.Locker, owner, locks.Owner(owner, lockID), run)
 	} else {
-		err = locks.WithLock(ctx, o.cfg.Locker, locks.ThreadsKey(owner), locks.Owner(owner, lockID), threadLockTTL, threadLockRenew, run)
+		err = locks.WithLock(ctx, o.cfg.Locker, locks.ThreadsKey(owner), locks.Owner(owner, lockID), threadLockTTL(), threadLockRenew(), run)
 	}
 	if errors.Is(err, locks.ErrBusy) && !wait {
 		metricCountsPending.Inc()
@@ -296,7 +296,7 @@ func DropSummary(locker locks.Locker, user, dir string) error {
 	if locker == nil {
 		return foldercounts.Drop(dir)
 	}
-	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), "admin-counts"), threadLockTimeout)
+	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), "admin-counts"), threadLockTimeout())
 	defer cancel()
 	return withThreadLock(ctx, locker, user, locks.Owner(user, "counts"), func(context.Context) error {
 		return foldercounts.Drop(dir)

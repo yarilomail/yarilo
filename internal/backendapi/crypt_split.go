@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"syscall"
 
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
+
 	"golang.org/x/time/rate"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
@@ -32,7 +34,7 @@ func (s *Server) resumeSplit(ctx context.Context, job *cryptJob, req cryptReques
 		return err
 	}
 	h, err := locks.Take(locks.WithSite(ctx, "crypt-split"), s.opts.Locker, locks.MailboxKey(b.info.LockUser(), folder),
-		locks.Owner(req.User, "backend-api-crypt"), cryptJobLease, cryptJobRenew)
+		locks.Owner(req.User, "backend-api-crypt"), cryptJobLease(), locktimes.Renew(cryptJobLease()))
 	if err != nil {
 		return fmt.Errorf("crypt: %s: folder lock: %w", folder, err)
 	}
@@ -85,7 +87,7 @@ func (s *Server) splitRecord(ctx context.Context, view *mailcrypt.Layer, sp reco
 		return rewriteFailed, fmt.Errorf("crypt: the %s index moves no record to a new storage key", driver)
 	}
 	h, err := locks.Take(locks.WithSite(ctx, "crypt-split"), s.opts.Locker, locks.MailboxKey(b.info.LockUser(), folder),
-		locks.Owner(req.User, "backend-api-crypt"), cryptJobLease, cryptJobRenew)
+		locks.Owner(req.User, "backend-api-crypt"), cryptJobLease(), locktimes.Renew(cryptJobLease()))
 	if err != nil {
 		return rewriteFailed, fmt.Errorf("crypt: %s: folder lock: %w", folder, err)
 	}

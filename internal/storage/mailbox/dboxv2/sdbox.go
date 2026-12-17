@@ -27,6 +27,7 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/mboxenc"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxmetrics"
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
@@ -199,7 +200,7 @@ func (u *userMailbox) withMailboxLockSite(folder, site string, fn func() error) 
 	}
 	// Renewed for as long as fn runs (#2835).
 	return locks.Hold(locks.WithSite(context.Background(), site), u.b.locker, key, u.owner,
-		folderLockTTL, folderLockWait, "sdbox/lock "+folder, func(context.Context) error { return fn() })
+		locktimes.Get().MailTTL, locktimes.Get().MailWait, "sdbox/lock "+folder, func(context.Context) error { return fn() })
 }
 
 // ---- Init / Create / Delete / Rename --------------------------
@@ -383,7 +384,7 @@ func (u *userMailbox) withTwoMailboxLocks(folderA, folderB string, fn func() err
 		if mode != locks.HoldNone {
 			continue
 		}
-		h, err := locks.Take(ctx, u.b.locker, key, u.owner, folderLockTTL, folderLockWait)
+		h, err := locks.Take(ctx, u.b.locker, key, u.owner, locktimes.Get().MailTTL, locktimes.Get().MailWait)
 		if err != nil {
 			return fmt.Errorf("sdbox/lock %s: %w", f, err)
 		}
@@ -1170,12 +1171,6 @@ func (u *userMailbox) LockUser() string { return u.lockUser }
 
 // DriverName is the label this driver's messages are counted under.
 func (u *userMailbox) DriverName() string { return driverName }
-
-// folderLockWait bounds the wait for a folder's lock. Test seam.
-var folderLockWait = 35 * time.Second
-
-// folderLockTTL is a folder lock's lease, renewed for as long as it is held.
-var folderLockTTL = 30 * time.Second
 
 // syncFile is the durability call. A test seam: a row counts it, because
 // nothing else in the package observes whether it happened (#1847).

@@ -7,6 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes/locktimestest"
+
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
 )
 
@@ -65,9 +68,7 @@ func (l *leaseLocker) Close() error { return nil }
 // A placement whose lease lapsed while a peer took the lock must not register
 // its record: the peer may already own that end of the file (#2234).
 func TestPlacementPastALapsedLeaseIsRefused(t *testing.T) {
-	prevTTL, prevRenew := mapLockTTL, mapLockRenew
-	mapLockTTL, mapLockRenew = time.Second, time.Millisecond
-	t.Cleanup(func() { mapLockTTL, mapLockRenew = prevTTL, prevRenew })
+	locktimestest.With(t, func(lt *locktimes.Times) { lt.MailTTL = time.Second })
 
 	dir := t.TempDir()
 	l := &leaseLocker{}

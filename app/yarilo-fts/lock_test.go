@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes/locktimestest"
+
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
 )
 
@@ -126,9 +129,7 @@ func TestAPassWaitsForAHeldIndex(t *testing.T) {
 // Past the limit the wait ends as ErrBusy, which is the one error the
 // background retry defers on (ftsservice/retry.go); anything else drops it.
 func TestAPassPastTheWaitLimitReportsBusy(t *testing.T) {
-	old := lockWaitLimit
-	lockWaitLimit = 200 * time.Millisecond
-	t.Cleanup(func() { lockWaitLimit = old })
+	locktimestest.With(t, func(lt *locktimes.Times) { lt.FTSIndexWait = 200 * time.Millisecond })
 
 	dial := ftsLockService(t)
 	const user = "u2@example.com"
@@ -152,7 +153,7 @@ func TestAPassPastTheWaitLimitReportsBusy(t *testing.T) {
 func TestAHoldIsRenewedWhileThePassRuns(t *testing.T) {
 	// A 1.8 s margin between renewals and the TTL: a full run's scheduling
 	// delays must not lapse a renewed hold (#2352).
-	defer swapLockTiming(t, 2*time.Second, 200*time.Millisecond)()
+	locktimestest.With(t, func(lt *locktimes.Times) { lt.FTSIndexTTL = 2 * time.Second })
 
 	dial := ftsLockService(t)
 	const user = "u3@example.com"
@@ -178,12 +179,4 @@ func TestAHoldIsRenewedWhileThePassRuns(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Errorf("the pass failed: %v", err)
 	}
-}
-
-// swapLockTiming shortens the hold's TTL for one row and restores it.
-func swapLockTiming(t *testing.T, ttl, renew time.Duration) func() {
-	t.Helper()
-	oldTTL, oldRenew := lockTTL, lockRenewEvery
-	lockTTL, lockRenewEvery = ttl, renew
-	return func() { lockTTL, lockRenewEvery = oldTTL, oldRenew }
 }

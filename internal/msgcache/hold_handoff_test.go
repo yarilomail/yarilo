@@ -7,6 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes/locktimestest"
+
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
@@ -30,9 +33,7 @@ func (f *failingRenewals) Renew(ctx context.Context, id string, ttl time.Duratio
 // written: the check is the window's own hold, not the writer's goroutine
 // (#2835). The same write with the lock still held lands.
 func TestACacheWriteFromAnotherGoroutineSeesTheLostLock(t *testing.T) {
-	ttl := cacheLockTTL
-	cacheLockTTL = 300 * time.Millisecond
-	t.Cleanup(func() { cacheLockTTL = ttl })
+	locktimestest.With(t, func(lt *locktimes.Times) { lt.MailTTL = 300 * time.Millisecond })
 	for _, lose := range []bool{false, true} {
 		name := map[bool]string{false: "held", true: "lost"}[lose]
 		t.Run(name, func(t *testing.T) {
@@ -49,7 +50,7 @@ func TestACacheWriteFromAnotherGoroutineSeesTheLostLock(t *testing.T) {
 			}
 			if lose {
 				l.out.Store(true)
-				time.Sleep(cacheLockTTL + 200*time.Millisecond)
+				time.Sleep(locktimes.Get().MailTTL + 200*time.Millisecond)
 			}
 			m := &mailbox.MessageMeta{UID: 1}
 			wrote := make(chan struct{})

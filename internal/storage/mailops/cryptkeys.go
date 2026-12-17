@@ -159,7 +159,7 @@ func (o *Ops) underKeyLock(box mailbox.Box, fn func() error) error {
 	if o.user != nil && o.user.LockID() != "" {
 		lockID = o.user.LockID()
 	}
-	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), o.cfg.Protocol+"-crypt-key"), threadLockTimeout)
+	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), o.cfg.Protocol+"-crypt-key"), threadLockTimeout())
 	defer cancel()
 	var ferr error
 	err := withThreadLock(ctx, o.cfg.Locker, owner, locks.Owner(owner, lockID), func(context.Context) error {

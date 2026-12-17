@@ -12,47 +12,46 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
+
 	"github.com/yarilomail/yarilo/v2/internal/userstate/threads"
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
 // The account's thread lock: a save would rather be slow than blocked, and a
-// lock nobody releases must not hold an account.
-const (
-	threadLockTimeout = 10 * time.Second
-	threadLockTTL     = 15 * time.Second
-	threadLockRenew   = 5 * time.Second
-	// threadLockWait is how long a save queues for the account's thread lock.
-	// Taken once, a lock any other save of the account held turned the
-	// message away at once; a save holds it for one append.
-	threadLockWait = 2 * time.Second
-	// mergeLockWait is how long a save waits to merge: another merge running
-	// is the one that folds this log, so it does not wait for it.
-	mergeLockWait = 100 * time.Millisecond
-)
+// lock nobody releases must not hold an account. Its lease, wait and step
+// deadline are threading.threading_lock_ttl, _wait and _timeout; a save waits
+// threading.threading_merge_lock_wait_ms to merge, since another merge running
+// is the one that folds this log. Taken once, a lock any other save of the
+// account held turned the message away at once; a save holds it for one append.
+func threadLockTTL() time.Duration     { return locktimes.Get().ThreadTTL }
+func threadLockRenew() time.Duration   { return locktimes.Renew(locktimes.Get().ThreadTTL) }
+func threadLockWait() time.Duration    { return locktimes.Get().ThreadWait }
+func threadLockTimeout() time.Duration { return locktimes.Get().ThreadTimeout }
+func mergeLockWait() time.Duration     { return locktimes.Get().ThreadMergeWait }
 
 // withThreadLock runs fn under the account's thread lock. One plain request
 // first, as a free lock costs no more than that; only a lock someone holds
-// (ErrBusy) queues, up to threadLockWait. A free lock taken through the
+// (ErrBusy) queues, up to threading_lock_wait. A free lock taken through the
 // waiting path cost an IMAP save tens of milliseconds (#2591).
 func withThreadLock(ctx context.Context, l locks.Locker, user, owner string, fn func(context.Context) error) error {
-	err := locks.WithLock(ctx, l, locks.ThreadsKey(user), owner, threadLockTTL, threadLockRenew, fn)
+	err := locks.WithLock(ctx, l, locks.ThreadsKey(user), owner, threadLockTTL(), threadLockRenew(), fn)
 	if !errors.Is(err, locks.ErrBusy) {
 		return err
 	}
-	return locks.WithLockWaiting(ctx, l, locks.ThreadsKey(user), owner, threadLockTTL, threadLockRenew, threadLockWait, fn)
+	return locks.WithLockWaiting(ctx, l, locks.ThreadsKey(user), owner, threadLockTTL(), threadLockRenew(), threadLockWait(), fn)
 }
 
 // withThreadLockEvents is withThreadLock carrying events: before goes with the
 // first lock request, published whatever it answers, so the queued attempt
 // that may follow does not send it again; after goes with the release.
 func withThreadLockEvents(ctx context.Context, l locks.Locker, user, owner string, before *locks.Event, after func() *locks.Event, fn func(context.Context) error) error {
-	err := locks.WithLockEvents(ctx, l, locks.ThreadsKey(user), owner, threadLockTTL, threadLockRenew, before, after, fn)
+	err := locks.WithLockEvents(ctx, l, locks.ThreadsKey(user), owner, threadLockTTL(), threadLockRenew(), before, after, fn)
 	if !errors.Is(err, locks.ErrBusy) {
 		return err
 	}
-	return locks.WithLockWaitingEvents(ctx, l, locks.ThreadsKey(user), owner, threadLockTTL, threadLockRenew, threadLockWait, after, fn)
+	return locks.WithLockWaitingEvents(ctx, l, locks.ThreadsKey(user), owner, threadLockTTL(), threadLockRenew(), threadLockWait(), after, fn)
 }
 
 // recordThread puts a saved message into its conversation (#2217), queueing
@@ -87,7 +86,7 @@ func (o *Ops) recordThread(guid [16]byte, raw []byte, folderEv *locks.Event) {
 		timeCountsWrite(countsThreadHold, o.writeCounts)
 		return err
 	}
-	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), o.cfg.Protocol+"-threads"), threadLockTimeout)
+	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), o.cfg.Protocol+"-threads"), threadLockTimeout())
 	defer cancel()
 	var err error
 	if o.cfg.Locker != nil {
@@ -151,7 +150,7 @@ func (o *Ops) mergeNow(user, path string) {
 		if o.cfg.Locker == nil {
 			return fn()
 		}
-		ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), o.cfg.Protocol+"-threads-swap"), threadLockTimeout)
+		ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), o.cfg.Protocol+"-threads-swap"), threadLockTimeout())
 		defer cancel()
 		return withThreadLock(ctx, o.cfg.Locker, user, owner, func(context.Context) error { return fn() })
 	}
@@ -160,22 +159,19 @@ func (o *Ops) mergeNow(user, path string) {
 	if o.cfg.Locker == nil {
 		err = merge(context.Background())
 	} else {
-		ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), o.cfg.Protocol+"-threads-merge"), mergeLockWait)
+		ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), o.cfg.Protocol+"-threads-merge"), mergeLockWait())
 		defer cancel()
-		err = locks.WithLock(ctx, o.cfg.Locker, locks.ThreadsMergeKey(user), owner, threadLockTTL, threadLockRenew, merge)
+		err = locks.WithLock(ctx, o.cfg.Locker, locks.ThreadsMergeKey(user), owner, threadLockTTL(), threadLockRenew(), merge)
 	}
 	if err != nil {
 		slog.Warn(o.cfg.Protocol+": thread log not merged into its base", "user", user, "err", err)
 	}
 }
 
-// A reader threads what a save left out (#2420): it waits a second for the
-// lock, not a delivery's ten, and records a bounded number per read, so a
-// fetch over many gaps cannot hold the account's lock for long.
-const (
-	lateThreadWait = time.Second
-	lateThreadMax  = 64
-)
+// A reader threads what a save left out (#2420): it waits
+// threading_late_lock_wait_ms for the lock, below a write's wait, and records
+// at most threading_late_max per read, so a fetch over many gaps cannot hold
+// the account's lock for long.
 
 // ThreadLate records messages of folder that the sidecar does not have, as
 // their save would have: one header read and one append each. It returns the
@@ -193,8 +189,8 @@ func (o *Ops) ThreadLate(folder string, msgs []*mailbox.MessageMeta) (map[string
 	if _, err := os.Stat(path); err != nil {
 		return nil, nil
 	}
-	if len(msgs) > lateThreadMax {
-		msgs = msgs[:lateThreadMax]
+	if limit := locktimes.Get().ThreadLateMax; len(msgs) > limit {
+		msgs = msgs[:limit]
 	}
 	user := o.user.Username
 	// Headers are read before the lock, as a save captures its own: only the
@@ -232,12 +228,12 @@ func (o *Ops) ThreadLate(folder string, msgs []*mailbox.MessageMeta) (map[string
 		}
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), o.cfg.Protocol+"-threads-late"), lateThreadWait)
+	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), o.cfg.Protocol+"-threads-late"), locktimes.Get().ThreadLateWait)
 	defer cancel()
 	var err error
 	if o.cfg.Locker != nil {
 		err = locks.WithLock(ctx, o.cfg.Locker, locks.ThreadsKey(user),
-			locks.Owner(user, o.user.LockID()), threadLockTTL, threadLockRenew, rec)
+			locks.Owner(user, o.user.LockID()), threadLockTTL(), threadLockRenew(), rec)
 	} else {
 		err = rec(ctx)
 	}
@@ -409,7 +405,7 @@ func (o *Ops) LeaveConversations(box mailbox.Box, guids [][16]byte, onRead bool)
 	}
 	var err error
 	if o.cfg.Locker != nil {
-		ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), o.cfg.Protocol+"-threads-leave"), threadLockTimeout)
+		ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), o.cfg.Protocol+"-threads-leave"), threadLockTimeout())
 		defer cancel()
 		err = withThreadLock(ctx, o.cfg.Locker, user, locks.Owner(user, o.user.LockID()), run)
 	} else {

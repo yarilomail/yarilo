@@ -16,6 +16,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
+
 	"github.com/yarilomail/yarilo/v2/pkg/jmapcore"
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
@@ -195,7 +197,7 @@ func (s *Server) withIdentities(ctx context.Context, h *userHandle, fn func(*sto
 		return run(ctx)
 	}
 	return locks.WithLockWaiting(locks.WithSite(ctx, "jmap-identity"), locker, locks.IdentitiesKey(h.user),
-		locks.Owner(h.info.Username, h.info.LockID()), submissionLockTTL, submissionLockRenew, submissionLockWait, run)
+		locks.Owner(h.info.Username, h.info.LockID()), locktimes.Get().JMAPTTL, locktimes.Renew(locktimes.Get().JMAPTTL), locktimes.Get().JMAPWait, run)
 }
 
 // allowedBy says whether addr is one of the identity's addresses: the identity

@@ -4,6 +4,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes/locktimestest"
+
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/locks/lockstest"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
@@ -36,9 +39,7 @@ func TestTwoUsersOnOnePublicFolderExcludeEachOther(t *testing.T) {
 	root := t.TempDir()
 	alice := publicHandle(t, root, "alice@example.com", dial)
 	bob := publicHandle(t, root, "bob@example.com", dial)
-	prev := folderLockWait
-	folderLockWait = 100 * time.Millisecond
-	t.Cleanup(func() { folderLockWait = prev })
+	locktimestest.With(t, func(lt *locktimes.Times) { lt.MailWait = 100 * time.Millisecond })
 	err := alice.HoldFolder("INBOX", "test", func() error {
 		return bob.HoldFolder("INBOX", "test", func() error { return nil })
 	})

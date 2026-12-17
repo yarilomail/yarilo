@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
+
 	"github.com/yarilomail/yarilo/v2/internal/storage/idxrebuild"
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
@@ -92,7 +94,7 @@ func (s *Server) rebuildFolder(ctx context.Context, req rebuildRequest) (*rebuil
 	if s.opts.Locker != nil {
 		key := locks.MailboxKey(bundle.info.LockUser(), req.Folder)
 		// Renewed for as long as the rebuild runs (#2835).
-		h, err := locks.Take(locks.WithSite(ctx, "admin-rebuild"), s.opts.Locker, key, uc.lockOwner(), rebuildLockTTL, 60*time.Second)
+		h, err := locks.Take(locks.WithSite(ctx, "admin-rebuild"), s.opts.Locker, key, uc.lockOwner(), locktimes.Get().IndexRebuildTTL, locktimes.Get().IndexRebuildWait)
 		if err != nil {
 			return nil, http.StatusServiceUnavailable, fmt.Errorf("acquire mailbox lock: %w", err)
 		}
@@ -354,7 +356,7 @@ func (s *Server) optimizeFolder(ctx context.Context, req optimizeRequest) (*opti
 	if s.opts.Locker != nil {
 		key := locks.MailboxKey(bundle.info.LockUser(), req.Folder)
 		// Renewed for as long as the rebuild runs (#2835).
-		h, err := locks.Take(locks.WithSite(ctx, "admin-rebuild"), s.opts.Locker, key, uc.lockOwner(), rebuildLockTTL, 60*time.Second)
+		h, err := locks.Take(locks.WithSite(ctx, "admin-rebuild"), s.opts.Locker, key, uc.lockOwner(), locktimes.Get().IndexRebuildTTL, locktimes.Get().IndexRebuildWait)
 		if err != nil {
 			return nil, http.StatusServiceUnavailable, fmt.Errorf("acquire mailbox lock: %w", err)
 		}
@@ -514,9 +516,9 @@ func (s *Server) handleFolderRepair(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// rebuildLockTTL is the folder lock's lease under an index rebuild or
-// optimize, renewed for as long as it runs.
-var rebuildLockTTL = 90 * time.Second
+// An index rebuild or optimize holds the folder lock under
+// backend_api.index_rebuild_lock_ttl, renewed for as long as it runs, and waits
+// backend_api.index_rebuild_lock_wait for it.
 
 // rebuildHeld runs once a rebuild holds its folder lock, for a test that
 // keeps it there.
