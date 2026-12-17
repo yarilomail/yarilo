@@ -33,6 +33,9 @@ type countingDict struct {
 	lookups    atomic.Int64
 	failLookup atomic.Bool
 	failCommit atomic.Bool
+	// failFrom, above 0, lets failFrom-1 writes through and fails the rest.
+	failFrom atomic.Int64
+	begins   atomic.Int64
 }
 
 func (d *countingDict) Lookup(ctx context.Context, set *dict.OpSettings, key string) ([][]byte, bool, error) {
@@ -44,7 +47,8 @@ func (d *countingDict) Lookup(ctx context.Context, set *dict.OpSettings, key str
 }
 
 func (d *countingDict) Begin(ctx context.Context, set *dict.OpSettings) (dict.Tx, error) {
-	if d.failCommit.Load() {
+	n := d.begins.Add(1)
+	if d.failCommit.Load() || d.failFrom.Load() > 0 && n >= d.failFrom.Load() {
 		return nil, errors.New("dict down")
 	}
 	return d.Dict.Begin(ctx, set)
@@ -238,15 +242,17 @@ func TestAFailedStepIsRetriedAndNeverSentTwice(t *testing.T) {
 		step  string
 		fail  func(r *rig, saves *atomic.Bool, held func())
 		heal  func(r *rig, saves *atomic.Bool)
-		after int // messages after the failed open
+		after int    // messages after the failed open
+		entry string // the entry's state after it
 	}{
 		{"read", func(r *rig, _ *atomic.Bool, _ func()) { r.dict.failLookup.Store(true) },
-			func(r *rig, _ *atomic.Bool) { r.dict.failLookup.Store(false) }, 0},
-		{"lock", func(_ *rig, _ *atomic.Bool, held func()) { held() }, func(*rig, *atomic.Bool) {}, 0},
+			func(r *rig, _ *atomic.Bool) { r.dict.failLookup.Store(false) }, 0, ""},
+		{"lock", func(_ *rig, _ *atomic.Bool, held func()) { held() }, func(*rig, *atomic.Bool) {}, 0, ""},
 		{"append", func(_ *rig, s *atomic.Bool, _ func()) { s.Store(true) },
-			func(_ *rig, s *atomic.Bool) { s.Store(false) }, 0},
+			func(_ *rig, s *atomic.Bool) { s.Store(false) }, 0, "pending"},
+		// The pending write fails: nothing is added.
 		{"entry", func(r *rig, _ *atomic.Bool, _ func()) { r.dict.failCommit.Store(true) },
-			func(r *rig, _ *atomic.Bool) { r.dict.failCommit.Store(false) }, 1},
+			func(r *rig, _ *atomic.Bool) { r.dict.failCommit.Store(false) }, 0, ""},
 	} {
 		t.Run(c.step, func(t *testing.T) {
 			r := newRig(t, "erin@example.com")
@@ -272,8 +278,8 @@ func TestAFailedStepIsRetriedAndNeverSentTwice(t *testing.T) {
 			if n := len(r.inbox(inner)); n != c.after {
 				t.Fatalf("after the failed open: %d messages, want %d", n, c.after)
 			}
-			if r.entry() != "" {
-				t.Fatalf("an entry was written by the failed open: %q", r.entry())
+			if got, _, _ := strings.Cut(r.entry(), " "); got != c.entry {
+				t.Fatalf("entry after the failed open %q, want state %q", r.entry(), c.entry)
 			}
 			c.heal(r, &saves)
 			if release != nil {
@@ -284,8 +290,8 @@ func TestAFailedStepIsRetriedAndNeverSentTwice(t *testing.T) {
 			if n := len(r.inbox(inner)); n != 1 {
 				t.Errorf("after the next opens: %d messages, want 1", n)
 			}
-			if r.entry() == "" {
-				t.Error("no entry after the next opens")
+			if !strings.HasPrefix(r.entry(), "welcomed ") {
+				t.Errorf("entry after the next opens %q, want welcomed", r.entry())
 			}
 		})
 	}
@@ -397,5 +403,104 @@ func TestALostLockWritesNothing(t *testing.T) {
 	w.Ensure(context.Background(), cfg, box, r.info)
 	if n := len(r.inbox(box)); n != 1 || !strings.HasPrefix(r.entry(), "welcomed ") {
 		t.Fatalf("next open: %d messages, entry %q; want one, welcomed", n, r.entry())
+	}
+}
+
+// burnsUID records the save, which gives out the UID, then takes the message
+// away and fails: the INBOX's UIDNEXT moved, and no message is there.
+type burnsUID struct {
+	mailbox.Box
+	on *atomic.Bool
+}
+
+func (b burnsUID) RecordSaved(f *mailbox.Folder, folder, saved string, m *mailbox.MessageMeta) error {
+	if err := b.Box.RecordSaved(f, folder, saved, m); err != nil || !b.on.Load() {
+		return err
+	}
+	if _, _, err := b.Box.ExpungeMarked(f, folder, []*mailbox.MessageMeta{m}); err != nil {
+		return err
+	}
+	return errors.New("record: the write after the UID failed")
+}
+
+// An append that fails after the INBOX gave out its UID leaves UIDNEXT at 2
+// and the entry pending: the next open sends the message, it is not skipped.
+func TestAnAppendThatFailedAfterItsUIDIsRetried(t *testing.T) {
+	r := newRig(t, "uid@example.com")
+	w := r.welcome()
+	inner, cfg := r.open()
+	var on atomic.Bool
+	on.Store(true)
+	w.Ensure(context.Background(), cfg, burnsUID{Box: inner, on: &on}, r.info)
+	f, err := inner.Folder("INBOX", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.NextUID < 2 || len(r.inbox(inner)) != 0 || !strings.HasPrefix(r.entry(), "pending ") {
+		t.Fatalf("after the failed append: UIDNEXT %d, %d messages, entry %q; want above 1, none, pending", f.NextUID, len(r.inbox(inner)), r.entry())
+	}
+	on.Store(false)
+	w.Ensure(context.Background(), cfg, inner, r.info)
+	w.Ensure(context.Background(), cfg, inner, r.info)
+	if n := len(r.inbox(inner)); n != 1 || !strings.HasPrefix(r.entry(), "welcomed ") {
+		t.Fatalf("next opens: %d messages, entry %q; want one, welcomed", n, r.entry())
+	}
+}
+
+// A process that dies between the append and welcomed leaves pending and the
+// message: the next open finds it by its Message-ID and adds no second one.
+func TestPendingWithTheMessageThereIsFinished(t *testing.T) {
+	r := newRig(t, "crash@example.com")
+	w := r.welcome()
+	box, cfg := r.open()
+	r.dict.failFrom.Store(2) // pending goes through, welcomed does not
+	w.Ensure(context.Background(), cfg, box, r.info)
+	if n := len(r.inbox(box)); n != 1 || !strings.HasPrefix(r.entry(), "pending ") {
+		t.Fatalf("after the lost welcomed: %d messages, entry %q; want one, pending", n, r.entry())
+	}
+	r.dict.failFrom.Store(0)
+	w.Ensure(context.Background(), cfg, box, r.info)
+	w.Ensure(context.Background(), cfg, box, r.info)
+	if n := len(r.inbox(box)); n != 1 || !strings.HasPrefix(r.entry(), "welcomed ") {
+		t.Fatalf("next opens: %d messages, entry %q; want still one, welcomed", n, r.entry())
+	}
+}
+
+// Pending with the message already expunged by the user sends it once more:
+// the one case a user sees it twice, accepted (docs-internal#474).
+func TestPendingWithTheMessageGoneSendsItAgain(t *testing.T) {
+	r := newRig(t, "gone@example.com")
+	w := r.welcome()
+	box, cfg := r.open()
+	r.dict.failFrom.Store(2)
+	w.Ensure(context.Background(), cfg, box, r.info)
+	r.dict.failFrom.Store(0)
+	f, err := box.Folder("INBOX", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := box.ExpungeMarked(f, "INBOX", r.inbox(box)); err != nil {
+		t.Fatal(err)
+	}
+	w.Ensure(context.Background(), cfg, box, r.info)
+	msgs := r.inbox(box)
+	if len(msgs) != 1 || msgs[0].UID < 2 || !strings.HasPrefix(r.entry(), "welcomed ") {
+		t.Fatalf("after the user expunged it: %d messages, entry %q; want it sent again under a new UID, welcomed", len(msgs), r.entry())
+	}
+}
+
+// The Message-ID comes from the user: the same for one user every time, and
+// another for another user.
+func TestTheMessageIDComesFromTheUser(t *testing.T) {
+	a, b := messageID("a@example.com"), messageID("b@example.com")
+	if a != messageID("a@example.com") || a == b || !strings.HasPrefix(a, "welcome.") || !strings.HasSuffix(a, "@example.com") {
+		t.Errorf("ids %q %q", a, b)
+	}
+	id, err := headerMessageID(strings.NewReader("Subject: x\r\nmessage-id:  <Welcome.ABC@x>\r\n\r\nMessage-ID: <body@x>\r\n"))
+	if err != nil || id != "<welcome.abc@x>" {
+		t.Errorf("header id %q %v", id, err)
+	}
+	if id, _ := headerMessageID(strings.NewReader("Subject: x\r\n\r\nMessage-ID: <body@x>\r\n")); id != "" {
+		t.Errorf("an id from the body: %q", id)
 	}
 }

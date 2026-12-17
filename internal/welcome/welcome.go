@@ -4,12 +4,14 @@
 package welcome
 
 import (
+	"bufio"
 	"bytes"
 	"context"
-	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/mail"
@@ -28,9 +30,17 @@ import (
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
-// Entry is the user's welcome record in the METADATA dict: "welcomed <time>"
-// or "skipped <time>" for a mailbox that already held mail.
+// Entry is the user's welcome record in the METADATA dict: "pending <time>"
+// while the message is being added, "welcomed <time>" once it is, "skipped
+// <time>" for a mailbox that already held mail. Only pending is ever replaced.
 const Entry = "priv/vendor/yarilo/pvt/welcome"
+
+// The entry's states.
+const (
+	statePending  = "pending"
+	stateWelcomed = "welcomed"
+	stateSkipped  = "skipped"
+)
 
 // defaultDomain stands for %d in the message path when a domain has no file.
 const defaultDomain = "default"
@@ -77,19 +87,22 @@ func New(c config.WelcomeConfig, d dict.Dict, l locks.Locker) (*Welcome, error) 
 	}, nil
 }
 
-// Ensure welcomes ui once: a user with the entry costs one read; otherwise,
-// under the user's welcome lock, an INBOX that never held mail gets the
-// message, and the entry is written after it. A failure is logged and counted,
-// and the next open tries again.
+// Ensure gives a new mailbox its welcome. With no entry, an INBOX whose
+// UIDNEXT is 1 gets the message, written as pending before the append and
+// welcomed after it; any other INBOX is skipped. A pending entry, left by an
+// append that failed or a process that died, is finished: the message is
+// looked for by its Message-ID, which comes from the user, and added again
+// only when it is not there. Every step that fails is a Warn and a count; the
+// next open tries again, and the session goes on.
 func (w *Welcome) Ensure(ctx context.Context, cfg mailops.Config, box mailbox.Box, ui *mailbox.UserInfo) {
 	if w == nil || ui == nil {
 		return
 	}
 	op := &dict.OpSettings{Username: ui.Username, HomeDir: ui.Home}
-	if done, err := w.done(ctx, op); err != nil {
+	if state, err := w.state(ctx, op); err != nil {
 		w.fail("read", ui.Username, err)
 		return
-	} else if done {
+	} else if state == stateWelcomed || state == stateSkipped {
 		return
 	}
 	h, err := locks.Take(locks.WithSite(ctx, "welcome"), w.locker, locks.WelcomeKey(ui.Username), locks.Owner(ui.Username, ui.LockID()), w.ttl, w.wait)
@@ -98,10 +111,12 @@ func (w *Welcome) Ensure(ctx context.Context, cfg mailops.Config, box mailbox.Bo
 		return
 	}
 	defer h.Release() //nolint:errcheck // the entry is written; the lock expires on its own
-	if done, err := w.done(ctx, op); err != nil {
+	state, err := w.state(ctx, op)
+	if err != nil {
 		w.fail("read", ui.Username, err)
 		return
-	} else if done {
+	}
+	if state == stateWelcomed || state == stateSkipped {
 		return
 	}
 	f, err := box.Folder("INBOX", 0)
@@ -109,39 +124,112 @@ func (w *Welcome) Ensure(ctx context.Context, cfg mailops.Config, box mailbox.Bo
 		w.fail("inbox", ui.Username, err)
 		return
 	}
-	state := "skipped"
-	if f.NextUID <= 1 {
-		msg := w.message(ui.Username, time.Now())
-		// A lock lost while waiting on the store lets the other session in: write nothing.
-		if err := locks.Check(); err != nil {
-			w.fail("lock", ui.Username, err)
-			return
-		}
-		ops := mailops.New(cfg, box, ui)
-		_, err := ops.Save(box, "INBOX", f, mailops.SaveRequest{Body: bytes.NewReader(msg), Size: int64(len(msg))})
-		ops.FlushCounts()
+	switch {
+	case state == statePending:
+		found, err := hasMessageID(box, f, messageID(ui.Username))
 		if err != nil {
-			w.fail("append", ui.Username, err)
+			w.fail("find", ui.Username, err)
 			return
 		}
-		state = "welcomed"
+		if found {
+			w.finish(ctx, op, ui.Username, stateWelcomed)
+			return
+		}
+	case f.NextUID > 1:
+		w.finish(ctx, op, ui.Username, stateSkipped)
+		return
+	default:
+		if err := w.mark(ctx, op, statePending); err != nil {
+			w.fail("entry", ui.Username, err)
+			return
+		}
 	}
-	if err := w.mark(ctx, op, state); err != nil {
-		w.fail("entry", ui.Username, err)
+	// A lock lost while waiting on the store lets the other session in: write nothing.
+	if err := locks.Check(); err != nil {
+		w.fail("lock", ui.Username, err)
 		return
 	}
-	slog.Info("welcome: "+state, "user", ui.Username)
+	msg := w.message(ui.Username, time.Now())
+	ops := mailops.New(cfg, box, ui)
+	_, err = ops.Save(box, "INBOX", f, mailops.SaveRequest{Body: bytes.NewReader(msg), Size: int64(len(msg))})
+	ops.FlushCounts()
+	if err != nil {
+		w.fail("append", ui.Username, err)
+		return
+	}
+	w.finish(ctx, op, ui.Username, stateWelcomed)
+}
+
+// finish writes the entry's last state.
+func (w *Welcome) finish(ctx context.Context, op *dict.OpSettings, user, state string) {
+	if err := w.mark(ctx, op, state); err != nil {
+		w.fail("entry", user, err)
+		return
+	}
+	slog.Info("welcome: "+state, "user", user)
+}
+
+// hasMessageID answers whether folder f holds a message with Message-ID id,
+// reading each message's header only. It runs for a pending entry alone.
+func hasMessageID(box mailbox.Box, f *mailbox.Folder, id string) (bool, error) {
+	msgs, err := box.Messages(f.ID, mailbox.SeqSet{{From: 1, To: 0}})
+	if err != nil {
+		return false, err
+	}
+	want := "<" + strings.ToLower(id) + ">"
+	for _, m := range msgs {
+		rc, err := box.OpenMessage("INBOX", m)
+		if err != nil {
+			return false, err
+		}
+		got, err := headerMessageID(rc)
+		rc.Close() //nolint:errcheck
+		if err != nil {
+			return false, err
+		}
+		if got == want {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// headerMessageID reads r up to the end of the header and returns its
+// Message-ID, lower case, or "".
+func headerMessageID(r io.Reader) (string, error) {
+	br := bufio.NewReader(r)
+	for {
+		line, err := br.ReadString('\n')
+		t := strings.TrimRight(line, "\r\n")
+		if t == "" {
+			return "", nil
+		}
+		if name, v, ok := strings.Cut(t, ":"); ok && strings.EqualFold(strings.TrimSpace(name), "message-id") {
+			return strings.ToLower(strings.TrimSpace(v)), nil
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return "", nil
+			}
+			return "", err
+		}
+	}
 }
 
 // MarkSkipped writes "skipped" for user without a message: a mailbox brought
 // in from elsewhere is not new.
 func MarkSkipped(ctx context.Context, d dict.Dict, user, home string) error {
-	return mark(ctx, d, &dict.OpSettings{Username: user, HomeDir: home}, "skipped")
+	return mark(ctx, d, &dict.OpSettings{Username: user, HomeDir: home}, stateSkipped)
 }
 
-func (w *Welcome) done(ctx context.Context, op *dict.OpSettings) (bool, error) {
-	_, found, err := w.dict.Lookup(ctx, op, Entry)
-	return found, err
+// state is the entry's state, "" with no entry.
+func (w *Welcome) state(ctx context.Context, op *dict.OpSettings) (string, error) {
+	v, found, err := w.dict.Lookup(ctx, op, Entry)
+	if err != nil || !found || len(v) == 0 {
+		return "", err
+	}
+	state, _, _ := strings.Cut(string(v[0]), " ")
+	return state, nil
 }
 
 func (w *Welcome) mark(ctx context.Context, op *dict.OpSettings, state string) error {
@@ -195,7 +283,7 @@ func (w *Welcome) message(user string, now time.Time) []byte {
 			w.fail("domain_file", user, err)
 		}
 	}
-	return build([]byte(varexpand.Expand(string(raw), varexpand.Vars{Username: user})), domain, now)
+	return build([]byte(varexpand.Expand(string(raw), varexpand.Vars{Username: user})), messageID(user), now)
 }
 
 // parse checks that raw is a message with a header block and a body.
@@ -205,12 +293,12 @@ func parse(raw []byte) error {
 }
 
 // build gives the message CRLF line ends and its own Date and Message-ID.
-func build(raw []byte, domain string, now time.Time) []byte {
+func build(raw []byte, id string, now time.Time) []byte {
 	text := strings.ReplaceAll(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n", "\r\n")
 	head, body, _ := strings.Cut(text, "\r\n\r\n")
 	var b strings.Builder
 	b.WriteString("Date: " + now.Format(time.RFC1123Z) + "\r\n")
-	b.WriteString("Message-ID: <" + messageID(domain) + ">\r\n")
+	b.WriteString("Message-ID: <" + id + ">\r\n")
 	dropping := false
 	for _, line := range strings.Split(head, "\r\n") {
 		if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
@@ -229,11 +317,13 @@ func build(raw []byte, domain string, now time.Time) []byte {
 	return []byte(b.String())
 }
 
-func messageID(domain string) string {
-	var r [12]byte
-	_, _ = rand.Read(r[:])
-	if domain == "" {
-		domain = "localhost"
+// messageID is the welcome's Message-ID for user, the same every time: a
+// retry finds the message an earlier attempt added by it.
+func messageID(user string) string {
+	domain := "localhost"
+	if i := strings.LastIndexByte(user, '@'); i >= 0 && i < len(user)-1 {
+		domain = user[i+1:]
 	}
-	return "welcome." + hex.EncodeToString(r[:]) + "@" + domain
+	sum := sha256.Sum256([]byte(user))
+	return "welcome." + hex.EncodeToString(sum[:12]) + "@" + domain
 }
