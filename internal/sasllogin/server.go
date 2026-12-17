@@ -17,6 +17,8 @@ import (
 	"sync"
 	"time"
 
+	authclient "github.com/yarilomail/yarilo/v2/internal/auth/client"
+
 	proxyproto "github.com/pires/go-proxyproto"
 
 	"github.com/yarilomail/yarilo/v2/pkg/lineio"
@@ -29,6 +31,8 @@ type Options struct {
 	AuthAddr string
 	// AuthTLS is the mTLS config for dialing yarilo-auth. nil = plain TCP.
 	AuthTLS *tls.Config
+	// AuthClient sets how the yarilo-auth client waits (auth_client settings).
+	AuthClient authclient.Options
 	// TrustedNets lists CIDRs allowed to connect. nil = allow all.
 	TrustedNets []*net.IPNet
 	// HAProxy enables PROXY protocol v1/v2 on the listener.

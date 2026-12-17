@@ -425,6 +425,7 @@ data:
         auth_cache_outage_ttl: {{ .Values.components.auth.cache.auth_cache_outage_ttl | int64 }}
         backend_lookup_timeout: {{ .Values.components.auth.cache.backend_lookup_timeout | int64 }}
         backend_unreachable_hold: {{ .Values.components.auth.cache.backend_unreachable_hold | int64 }}
+        redis_op_timeout_ms: {{ .Values.components.auth.cache.redis_op_timeout_ms | int64 }}
         driver: {{ .Values.components.auth.cache.driver | default "memory" | quote }}
         key_prefix: {{ .Values.components.auth.cache.key_prefix | default "yarilo:authcache:" | quote }}
         {{- if eq (.Values.components.auth.cache.driver | default "memory") "redis" }}
@@ -1221,6 +1222,19 @@ data:
       ## Closes a pooled connection that has gone unused, so a process that
       ## resolved nobody for an hour is not holding one open; 0 never evicts.
       auth_client_pool_idle_timeout: {{ .Values.components.auth.client.pool_idle_timeout | int64 }}
+      auth_client_verify_timeout: {{ .Values.components.auth.client.auth_client_verify_timeout | int64 }}
+      auth_client_request_timeout: {{ .Values.components.auth.client.auth_client_request_timeout | int64 }}
+      auth_client_dial_timeout: {{ .Values.components.auth.client.auth_client_dial_timeout | int64 }}
+      auth_client_write_timeout: {{ .Values.components.auth.client.auth_client_write_timeout | int64 }}
+      auth_client_keepalive_idle: {{ .Values.components.auth.client.auth_client_keepalive_idle | int64 }}
+      auth_client_keepalive_interval: {{ .Values.components.auth.client.auth_client_keepalive_interval | int64 }}
+      auth_client_keepalive_count: {{ .Values.components.auth.client.auth_client_keepalive_count | int64 }}
+      auth_client_reconnect_backoff_min_ms: {{ .Values.components.auth.client.auth_client_reconnect_backoff_min_ms | int64 }}
+      auth_client_reconnect_backoff_max_ms: {{ .Values.components.auth.client.auth_client_reconnect_backoff_max_ms | int64 }}
+      auth_client_startup_backoff_min_ms: {{ .Values.components.auth.client.auth_client_startup_backoff_min_ms | int64 }}
+      auth_client_startup_backoff_max_ms: {{ .Values.components.auth.client.auth_client_startup_backoff_max_ms | int64 }}
+      auth_client_pool_probe_divisor: {{ .Values.components.auth.client.auth_client_pool_probe_divisor | int64 }}
+      auth_client_pool_close_wait_ms: {{ .Values.components.auth.client.auth_client_pool_close_wait_ms | int64 }}
 
     ## Conversation threading: which delivered messages are recorded as
     ## belonging together (#1425).
@@ -1373,6 +1387,7 @@ data:
       lookup_hold_backoff_ms: {{ .Values.login.lookupHoldBackoffMs }}
       session_grace_period: {{ .Values.login.sessionGracePeriodSeconds }}
       transient_retries: {{ .Values.login.transientRetries | int64 }}
+      transient_retry_backoff_ms: {{ .Values.login.transient_retry_backoff_ms | int64 }}
       transient_relogin_cap: {{ .Values.login.transientReloginCap | int64 }}
       session_sync_interval: {{ .Values.login.sessionSyncIntervalSeconds }}
       login_proxy_timeout: {{ .Values.login.login_proxy_timeout | int64 }}

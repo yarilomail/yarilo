@@ -2,11 +2,9 @@ package config
 
 import (
 	"fmt"
-	"time"
 
 	"github.com/knadh/koanf/v2"
 
-	authclient "github.com/yarilomail/yarilo/v2/internal/auth/client"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 	"github.com/yarilomail/yarilo/v2/pkg/quota"
 )
@@ -140,6 +138,21 @@ func requiredKeys(cfg *Config) []intKey {
 		{"auth.token.ttl_seconds", &cfg.Auth.Token.TTLSeconds},
 		{"auth.cache.backend_lookup_timeout", &cfg.Auth.Cache.BackendLookupTimeout},
 		{"auth.cache.backend_unreachable_hold", &cfg.Auth.Cache.BackendUnreachableHold},
+		{"auth.cache.redis_op_timeout_ms", &cfg.Auth.Cache.RedisOpTimeoutMs},
+		{"auth_client.auth_client_verify_timeout", &cfg.AuthClient.VerifyTimeout},
+		{"auth_client.auth_client_request_timeout", &cfg.AuthClient.RequestTimeout},
+		{"auth_client.auth_client_dial_timeout", &cfg.AuthClient.DialTimeout},
+		{"auth_client.auth_client_write_timeout", &cfg.AuthClient.WriteTimeout},
+		{"auth_client.auth_client_keepalive_idle", &cfg.AuthClient.KeepAliveIdle},
+		{"auth_client.auth_client_keepalive_interval", &cfg.AuthClient.KeepAliveInterval},
+		{"auth_client.auth_client_keepalive_count", &cfg.AuthClient.KeepAliveCount},
+		{"auth_client.auth_client_reconnect_backoff_min_ms", &cfg.AuthClient.ReconnectBackoffMinMs},
+		{"auth_client.auth_client_reconnect_backoff_max_ms", &cfg.AuthClient.ReconnectBackoffMaxMs},
+		{"auth_client.auth_client_startup_backoff_min_ms", &cfg.AuthClient.StartupBackoffMinMs},
+		{"auth_client.auth_client_startup_backoff_max_ms", &cfg.AuthClient.StartupBackoffMaxMs},
+		{"auth_client.auth_client_pool_probe_divisor", &cfg.AuthClient.PoolProbeDivisor},
+		{"auth_client.auth_client_pool_close_wait_ms", &cfg.AuthClient.PoolCloseWaitMs},
+		{"login.transient_retry_backoff_ms", &cfg.Login.TransientRetryBackoffMs},
 		{"login.login_proxy_timeout", &cfg.Login.LoginProxyTimeout},
 		{"login.login_greeting_timeout", &cfg.Login.LoginGreetingTimeout},
 		{"director_service.ping_interval", &d.PingInterval},
@@ -198,8 +211,19 @@ func checkNumbers(cfg *Config) error {
 	if n := cfg.Threading.ThreadingMaxThread; n > MaxThreadMembers {
 		return fmt.Errorf("config: threading.threading_max_thread: %d is more than one stored conversation holds (%d)", n, MaxThreadMembers)
 	}
-	if t := time.Duration(cfg.Auth.Cache.BackendLookupTimeout) * time.Second; t >= authclient.VerifyWait {
-		return fmt.Errorf("config: auth.cache.backend_lookup_timeout: %v must stay below the %v a caller waits for yarilo-auth", t, authclient.VerifyWait)
+	if l, v := cfg.Auth.Cache.BackendLookupTimeout, cfg.AuthClient.VerifyTimeout; l >= v {
+		return fmt.Errorf("config: auth.cache.backend_lookup_timeout: %d must stay below auth_client.auth_client_verify_timeout %d", l, v)
+	}
+	for _, b := range []struct {
+		name     string
+		min, max int
+	}{
+		{"reconnect", cfg.AuthClient.ReconnectBackoffMinMs, cfg.AuthClient.ReconnectBackoffMaxMs},
+		{"startup", cfg.AuthClient.StartupBackoffMinMs, cfg.AuthClient.StartupBackoffMaxMs},
+	} {
+		if b.min > b.max {
+			return fmt.Errorf("config: auth_client.auth_client_%s_backoff_min_ms: %d is above auth_client_%s_backoff_max_ms %d", b.name, b.min, b.name, b.max)
+		}
 	}
 	if w := cfg.Telemetry.LivenessWatchdog; w.TimeoutSeconds >= w.IntervalSeconds {
 		return fmt.Errorf("config: telemetry.liveness_watchdog: timeout %d must stay below interval %d", w.TimeoutSeconds, w.IntervalSeconds)

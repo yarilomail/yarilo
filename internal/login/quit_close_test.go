@@ -8,6 +8,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	yauth "github.com/yarilomail/yarilo/v2/internal/auth/client"
+	"github.com/yarilomail/yarilo/v2/pkg/config"
 )
 
 // startQuittingPOP3Backend takes the preamble, accepts the login and answers
@@ -57,6 +60,7 @@ func TestPOP3QUITThroughTheLoginPodClosesTheConnection(t *testing.T) {
 		opts: testOpts(Options{
 			Protocol:    ProtocolPOP3,
 			AuthAddr:    startOKAuth(t),
+			AuthClient:  yauth.OptionsFrom(config.Defaults().AuthClient),
 			WardenAddr:  wardenAddr,
 			WardenConns: 4,
 			BackendAddr: startQuittingPOP3Backend(t),

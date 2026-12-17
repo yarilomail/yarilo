@@ -72,7 +72,7 @@ func spawnAuthMaster(t *testing.T, userdb protocol.Userdb, opts ...protocol.Mast
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	c, err := authclient.Dial(addr, nil)
+	c, err := authclient.Dial(addr, nil, authclient.SettingsFrom(config.Defaults().AuthClient))
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
 	}

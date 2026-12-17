@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	authclient "github.com/yarilomail/yarilo/v2/internal/auth/client"
@@ -110,6 +112,7 @@ func loginOnce(t *testing.T, authAddr, backend string, timeout time.Duration) (s
 		opts: testOpts(Options{
 			Protocol:            ProtocolIMAP,
 			AuthAddr:            authAddr,
+			AuthClient:          authclient.OptionsFrom(config.Defaults().AuthClient),
 			WardenAddr:          wardenAddr,
 			WardenConns:         4,
 			BackendAddr:         backend,

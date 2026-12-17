@@ -129,7 +129,7 @@ func lookup(t *testing.T, p *Pool) error {
 // times the lookup it carries (#1402).
 func TestPooledLookupsShareAConnection(t *testing.T) {
 	m := newFakeMaster(t)
-	p := NewPool(m.addr(), nil, 1, time.Minute)
+	p := NewPool(m.addr(), nil, 1, time.Minute, testSettings)
 	defer p.Close() //nolint:errcheck
 
 	for i := 0; i < 3; i++ {
@@ -151,7 +151,7 @@ func TestPooledLookupsShareAConnection(t *testing.T) {
 // for the same reason, on the same five-minute default.
 func TestAnIdleConnectionIsDropped(t *testing.T) {
 	m := newFakeMaster(t)
-	p := NewPool(m.addr(), nil, 1, 100*time.Millisecond)
+	p := NewPool(m.addr(), nil, 1, 100*time.Millisecond, testSettings)
 	defer p.Close() //nolint:errcheck
 
 	if err := lookup(t, p); err != nil {
@@ -172,7 +172,7 @@ func TestAnIdleConnectionIsDropped(t *testing.T) {
 func TestTheProbeFiresOnlyAfterSilence(t *testing.T) {
 	m := newFakeMaster(t)
 	// idle 400ms → probe threshold 100ms.
-	p := NewPool(m.addr(), nil, 1, 400*time.Millisecond)
+	p := NewPool(m.addr(), nil, 1, 400*time.Millisecond, testSettings)
 	defer p.Close() //nolint:errcheck
 
 	for i := 0; i < 3; i++ {
@@ -201,7 +201,7 @@ func TestTheProbeFiresOnlyAfterSilence(t *testing.T) {
 // discovered by failing the user's lookup.
 func TestASilentPeerIsReplacedBeforeTheLookup(t *testing.T) {
 	m := newFakeMaster(t)
-	p := NewPool(m.addr(), nil, 1, 400*time.Millisecond)
+	p := NewPool(m.addr(), nil, 1, 400*time.Millisecond, testSettings)
 	defer p.Close() //nolint:errcheck
 
 	if err := lookup(t, p); err != nil {
@@ -230,7 +230,7 @@ func TestASilentPeerIsReplacedBeforeTheLookup(t *testing.T) {
 func TestATransportFailureRedialsOnceAndThenReports(t *testing.T) {
 	m := newFakeMaster(t)
 	m.set(func(f *fakeMaster) { f.dieAfter = 1 })
-	p := NewPool(m.addr(), nil, 2, time.Minute)
+	p := NewPool(m.addr(), nil, 2, time.Minute, testSettings)
 	defer p.Close() //nolint:errcheck
 
 	// The first lookup is answered; the second finds the peer gone mid-request
@@ -257,7 +257,7 @@ func TestATransportFailureRedialsOnceAndThenReports(t *testing.T) {
 // lookup, reachable by config rather than by a release.
 func TestPoolSizeZeroDialsPerLookup(t *testing.T) {
 	m := newFakeMaster(t)
-	p := NewPool(m.addr(), nil, 0, time.Minute)
+	p := NewPool(m.addr(), nil, 0, time.Minute, testSettings)
 	defer p.Close() //nolint:errcheck
 
 	for i := 0; i < 3; i++ {
@@ -276,7 +276,7 @@ func TestPoolSizeZeroDialsPerLookup(t *testing.T) {
 // session holding its own connection anyway.
 func TestPoolServesEveryMasterCall(t *testing.T) {
 	m := newFakeMaster(t)
-	p := NewPool(m.addr(), nil, 1, time.Minute)
+	p := NewPool(m.addr(), nil, 1, time.Minute, testSettings)
 	defer p.Close() //nolint:errcheck
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

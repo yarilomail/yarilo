@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	authclient "github.com/yarilomail/yarilo/v2/internal/auth/client"
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 	"github.com/yarilomail/yarilo/v2/pkg/sockaddr"
@@ -36,7 +38,7 @@ func TestAuthOverAUnixSocket(t *testing.T) {
 	go srv.Serve(ctx, ln)                      //nolint:errcheck
 	t.Cleanup(func() { cancel(); ln.Close() }) //nolint:errcheck
 
-	c, err := authclient.Dial(addr, &tls.Config{ServerName: "yarilo-internal"})
+	c, err := authclient.Dial(addr, &tls.Config{ServerName: "yarilo-internal"}, authclient.OptionsFrom(config.Defaults().AuthClient))
 	if err != nil {
 		t.Fatal(err)
 	}

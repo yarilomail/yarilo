@@ -30,7 +30,7 @@ var cacheDrivers = []cacheDriver{
 		m := miniredis.RunT(t)
 		rdb := redis.NewClient(&redis.Options{Addr: m.Addr()})
 		t.Cleanup(func() { rdb.Close() }) //nolint:errcheck
-		return NewRedisCache(rdb, "t:", []byte("digest-key"), ttl, neg)
+		return NewRedisCache(rdb, "t:", []byte("digest-key"), ttl, neg, 500*time.Millisecond)
 	}},
 }
 
@@ -213,9 +213,9 @@ func TestAZeroLifetimeReadsNothingWrittenBefore(t *testing.T) {
 			m := miniredis.RunT(t)
 			rdb := redis.NewClient(&redis.Options{Addr: m.Addr()})
 			t.Cleanup(func() { rdb.Close() }) //nolint:errcheck
-			return NewRedisCache(rdb, "t:", []byte("k"), time.Hour, time.Hour)
+			return NewRedisCache(rdb, "t:", []byte("k"), time.Hour, time.Hour, 500*time.Millisecond)
 		}, func(_ *testing.T, w *Cache, ttl, neg time.Duration) *Cache {
-			return NewRedisCache(w.rds.rdb, "t:", []byte("k"), ttl, neg)
+			return NewRedisCache(w.rds.rdb, "t:", []byte("k"), ttl, neg, 500*time.Millisecond)
 		}},
 	}
 	for _, s := range setups {

@@ -1,10 +1,21 @@
 package login
 
-import "time"
+import (
+	"time"
+
+	authclient "github.com/yarilomail/yarilo/v2/internal/auth/client"
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+)
 
 // testOpts fills what a test leaves unset with the chart's values: the package
 // substitutes nothing, the config and these tests do.
 func testOpts(o Options) Options {
+	if o.AuthClient == (authclient.Options{}) {
+		o.AuthClient = authclient.OptionsFrom(config.Defaults().AuthClient)
+	}
+	if o.TransientRetryBackoff == 0 {
+		o.TransientRetryBackoff = time.Duration(config.Defaults().Login.TransientRetryBackoffMs) * time.Millisecond
+	}
 	if o.AuthMaxAttempts == 0 {
 		o.AuthMaxAttempts = 3
 	}

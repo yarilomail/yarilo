@@ -6,6 +6,9 @@ import (
 	"io"
 	"testing"
 	"time"
+
+	ymaster "github.com/yarilomail/yarilo/v2/pkg/authclient"
+	"github.com/yarilomail/yarilo/v2/pkg/config"
 )
 
 // A QUIT through lmtp-login ends with the sender's connection closed at once,
@@ -19,6 +22,7 @@ func TestQUITThroughLMTPLoginClosesTheConnection(t *testing.T) {
 				Hostname:         "test.local",
 				BackendAddr:      backendAddr,
 				AuthMasterAddr:   startTestAuth(t),
+				AuthMasterClient: ymaster.SettingsFrom(config.Defaults().AuthClient),
 				WardenAddr:       startTestWarden(t),
 				ConcurrencyLimit: 5,
 			}))

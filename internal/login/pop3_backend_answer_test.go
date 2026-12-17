@@ -7,6 +7,9 @@ import (
 	"testing"
 	"time"
 
+	yauth "github.com/yarilomail/yarilo/v2/internal/auth/client"
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
@@ -58,6 +61,7 @@ func TestThePASSReplyIsTheBackendsOwnAnswer(t *testing.T) {
 				opts: testOpts(Options{
 					Protocol:    ProtocolPOP3,
 					AuthAddr:    authAddr,
+					AuthClient:  yauth.OptionsFrom(config.Defaults().AuthClient),
 					WardenAddr:  wardenAddr,
 					WardenConns: 4,
 					BackendAddr: startPOP3Backend(t, c.first),
@@ -102,6 +106,7 @@ func TestADeclinedSessionIsCountedOnce(t *testing.T) {
 		opts: testOpts(Options{
 			Protocol:    ProtocolPOP3,
 			AuthAddr:    startOKAuth(t),
+			AuthClient:  yauth.OptionsFrom(config.Defaults().AuthClient),
 			WardenAddr:  wardenAddr,
 			WardenConns: 4,
 			BackendAddr: startPOP3Backend(t, "-ERR [IN-USE] mailbox already in use, try again later\r\n"),

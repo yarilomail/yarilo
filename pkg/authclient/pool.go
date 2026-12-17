@@ -30,6 +30,7 @@ type Pool struct {
 
 	idle        chan *poolSlot
 	idleTimeout time.Duration
+	settings    Settings
 
 	closeOnce sync.Once
 	closed    chan struct{}
@@ -40,29 +41,18 @@ type poolSlot struct {
 	lastUsed time.Time
 }
 
-// probeDivisor derives the "this has been idle long enough to be suspect"
-// threshold from the eviction period, rather than adding a knob nobody would
-// tune independently: a connection idle for a quarter of its lifetime is
-// probed before it is handed out.
-//
-// Not probed on every lookup, deliberately. A probe is a round trip, and a
-// round trip per lookup would return half of what the pool saves. The
-// assumption this encodes: a connection used within the last idleTimeout/4 is
-// almost certainly still alive, and if it is not, the redial in exchange()
-// covers it at the cost of one failed request.
-const probeDivisor = 4
-
 // NewPool returns a pool of size connections to addr. A size of zero or less
 // is not an error and not a pool: callers get a fresh connection per lookup,
 // which is the behaviour this replaces and the rollback for it.
 //
 // Nothing is dialled here. A pod that starts while auth is rolling must not
 // fail because of it (#1369); the first lookup pays for the first connection.
-func NewPool(addr string, tlsCfg *tls.Config, size int, idleTimeout time.Duration) *Pool {
+func NewPool(addr string, tlsCfg *tls.Config, size int, idleTimeout time.Duration, s Settings) *Pool {
 	p := &Pool{
 		addr:        addr,
 		tlsCfg:      tlsCfg,
 		idleTimeout: idleTimeout,
+		settings:    s,
 		closed:      make(chan struct{}),
 	}
 	if size < 1 {
@@ -120,7 +110,7 @@ func (p *Pool) do(ctx context.Context, fn func(*Client) error) error {
 
 	// No pool configured: the old shape, one connection per call.
 	if p.idle == nil {
-		c, err := DialContext(ctx, p.addr, p.tlsCfg)
+		c, err := DialContext(ctx, p.addr, p.tlsCfg, p.settings)
 		if err != nil {
 			return err
 		}
@@ -170,7 +160,7 @@ func (p *Pool) prepare(ctx context.Context, slot *poolSlot) error {
 	if slot.c != nil {
 		return nil
 	}
-	c, err := DialContext(ctx, p.addr, p.tlsCfg)
+	c, err := DialContext(ctx, p.addr, p.tlsCfg, p.settings)
 	if err != nil {
 		return err
 	}
@@ -180,10 +170,10 @@ func (p *Pool) prepare(ctx context.Context, slot *poolSlot) error {
 }
 
 func (p *Pool) probeThreshold() time.Duration {
-	if p.idleTimeout <= 0 {
+	if p.idleTimeout <= 0 || p.settings.ProbeDivisor <= 0 {
 		return 0
 	}
-	return p.idleTimeout / probeDivisor
+	return p.idleTimeout / time.Duration(p.settings.ProbeDivisor)
 }
 
 func (s *poolSlot) drop() {
@@ -210,7 +200,7 @@ func (p *Pool) Close() error {
 					}
 					slot.c = nil
 				}
-			case <-time.After(time.Second):
+			case <-time.After(p.settings.CloseWait):
 				// A slot still in use by an in-flight lookup. Its connection
 				// closes with the process; waiting for it would hold shutdown
 				// on a request that may be blocked on a dependency that is

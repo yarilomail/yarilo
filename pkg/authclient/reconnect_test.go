@@ -115,7 +115,7 @@ func TestALookupSurvivesTheConnectionGoingAway(t *testing.T) {
 		serve(second, true)
 	}()
 
-	c, err := Dial(ln.Addr().String(), nil)
+	c, err := Dial(ln.Addr().String(), nil, testSettings)
 	if err != nil {
 		t.Fatal(err)
 	}

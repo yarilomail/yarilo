@@ -16,6 +16,7 @@ import (
 // ManageSieve server.
 func TestManageSieveTakesTheSieveLimits(t *testing.T) {
 	cfg := &config.Config{}
+	cfg.AuthClient = config.Defaults().AuthClient
 	cfg.Storage.MaildirRoot = t.TempDir()
 	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {

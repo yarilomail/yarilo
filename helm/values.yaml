@@ -134,6 +134,8 @@ login:
   ## and the fix is upstream, not a larger budget.
   ## 0 fails on the first transient error.
   transientRetries: 3
+  ## Pause between those attempts, milliseconds.
+  transient_retry_backoff_ms: 150
 
   ## transientReloginCap (#896) is the DIFFERENT, second-layer knob. Once the
   ## per-hop transientRetries above are exhausted, the proxy answers a tagged
@@ -823,15 +825,37 @@ components:
       ## 0 = a connection per lookup, i.e. the
       ## behaviour before pooling - the rollback, by config rather than by a
       ## release.
-      ## Raising it costs at shutdown: closing waits up to a second per slot
-      ## still serving a lookup, so a large pool of stuck lookups delays exit by
-      ## roughly its size in seconds.
+      ## Raising it costs at shutdown: closing waits up to
+      ## auth_client_pool_close_wait_ms per slot still serving a lookup, so a
+      ## large pool of stuck lookups delays exit by its size times that wait.
       pool_size: 4
       ## Seconds before an unused pooled connection is closed, so a process
       ## that resolved nobody for an hour is not holding one (matching fts
       ## handle_idle_timeout); 0 never evicts. A connection idle for a quarter of this is probed before it is
       ## handed out, rather than discovering a dead peer by failing a lookup.
       pool_idle_timeout: 300
+      ## How a process waits on yarilo-auth, seconds: one VERIFY or CONSUME
+      ## (must stay above cache.backend_lookup_timeout), one AUTH or other
+      ## request, one connection attempt, one socket write.
+      auth_client_verify_timeout: 5
+      auth_client_request_timeout: 30
+      auth_client_dial_timeout: 5
+      auth_client_write_timeout: 5
+      ## TCP keepalive of a connection to yarilo-auth: idle and interval in
+      ## seconds, probes before it is torn down.
+      auth_client_keepalive_idle: 15
+      auth_client_keepalive_interval: 15
+      auth_client_keepalive_count: 4
+      ## Redial after a lost connection and the wait for yarilo-auth at
+      ## startup, ms: from min, doubling, up to max.
+      auth_client_reconnect_backoff_min_ms: 200
+      auth_client_reconnect_backoff_max_ms: 5000
+      auth_client_startup_backoff_min_ms: 100
+      auth_client_startup_backoff_max_ms: 3200
+      ## A pooled connection idle for pool_idle_timeout / this is probed
+      ## before it is handed out; closing waits this many ms per busy slot.
+      auth_client_pool_probe_divisor: 4
+      auth_client_pool_close_wait_ms: 1000
 
     ## listen - client protocol (login pods speak here).
     listen: ":9100"
@@ -1001,6 +1025,8 @@ components:
       ## backend_unreachable_hold - seconds a backend that gave no answer is
       ## left alone: logins go to the cache, one per hold probes the backend.
       backend_unreachable_hold: 5
+      ## redis_op_timeout_ms - one operation of the redis driver, ms.
+      redis_op_timeout_ms: 500
       ## driver - where the cache lives. "memory": in the yarilo-auth
       ## process, one cache per replica; for one replica. "redis": one
       ## cache for every replica, in the token store's Redis (needs

@@ -15,6 +15,7 @@ import (
 // do: without them a POP3 deletion stays in FTS and moves no quota (#2213).
 func TestPOP3IsWiredWithTheMutationHooks(t *testing.T) {
 	cfg := &config.Config{}
+	cfg.AuthClient = config.Defaults().AuthClient
 	cfg.Storage.MaildirRoot = t.TempDir()
 	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {

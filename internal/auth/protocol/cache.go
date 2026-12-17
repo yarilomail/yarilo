@@ -383,7 +383,7 @@ func (c *Cache) Remove(key string) bool {
 		return false
 	}
 	if c.rds != nil {
-		ctx, cancel := opCtx()
+		ctx, cancel := c.rds.opCtx()
 		defer cancel()
 		n, _ := c.rds.rdb.Del(ctx, c.rds.loginKey(key)).Result()
 		return n > 0

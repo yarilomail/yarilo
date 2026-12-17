@@ -72,7 +72,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	auth, err := authclient.DialWaiting(context.Background(), authAddr(cfg), intTLS, cfg.AuthService.StartupWait())
+	auth, err := authclient.DialWaiting(context.Background(), authAddr(cfg), intTLS, cfg.AuthService.StartupWait(), authclient.OptionsFrom(cfg.AuthClient))
 	if err != nil {
 		slog.Error("auth client failed", "err", err, "addr", authAddr(cfg))
 		os.Exit(1)

@@ -36,7 +36,7 @@ func TestTheBinaryWiresBearerToTheAuthService(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	go protocol.NewServer([]protocol.Passdb{db}).Serve(ctx, ln) //nolint:errcheck
 	t.Cleanup(func() { cancel(); ln.Close() })                  //nolint:errcheck
-	auth, err := authclient.Dial(ln.Addr().String(), nil)
+	auth, err := authclient.Dial(ln.Addr().String(), nil, authclient.OptionsFrom(config.Defaults().AuthClient))
 	if err != nil {
 		t.Fatal(err)
 	}

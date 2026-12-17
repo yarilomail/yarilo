@@ -43,7 +43,7 @@ func TestDialWaitingConnectsOnceTheServiceAppears(t *testing.T) {
 	}()
 
 	start := time.Now()
-	c, err := DialWaiting(context.Background(), addr, nil, 5*time.Second)
+	c, err := DialWaiting(context.Background(), addr, nil, 5*time.Second, testSettings)
 	if err != nil {
 		t.Fatalf("the dial gave up on a service that came up in 400ms: %v", err)
 	}
@@ -64,7 +64,7 @@ func TestDialWaitingGivesUpLoudly(t *testing.T) {
 	probe.Close()
 
 	start := time.Now()
-	_, err = DialWaiting(context.Background(), addr, nil, 500*time.Millisecond)
+	_, err = DialWaiting(context.Background(), addr, nil, 500*time.Millisecond, testSettings)
 	if err == nil {
 		t.Fatal("connected to a service that does not exist")
 	}
@@ -87,7 +87,7 @@ func TestDialWaitingWithoutWaitFailsImmediately(t *testing.T) {
 	probe.Close()
 
 	start := time.Now()
-	if _, err := DialWaiting(context.Background(), addr, nil, 0); err == nil {
+	if _, err := DialWaiting(context.Background(), addr, nil, 0, testSettings); err == nil {
 		t.Fatal("connected to a service that does not exist")
 	}
 	if elapsed := time.Since(start); elapsed > time.Second {

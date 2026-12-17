@@ -58,7 +58,8 @@ func TestZeroTurnsTheSettingOff(t *testing.T) {
 // value probe names for a key bounded below 7), and an explicit 0 or a
 // negative value is refused by name.
 func TestARequiredKeyHasNoOff(t *testing.T) {
-	probe := map[string]int{"auth.cache.backend_lookup_timeout": 4}
+	probe := map[string]int{"auth.cache.backend_lookup_timeout": 4,
+		"auth_client.auth_client_reconnect_backoff_max_ms": 7000, "auth_client.auth_client_startup_backoff_max_ms": 7000}
 	keys := requiredKeys(&Config{})
 	if len(keys) < 50 {
 		t.Fatalf("only %d keys: the table lost rows", len(keys))
@@ -192,22 +193,42 @@ func TestAThreadLimitPastOneMemberListIsRefused(t *testing.T) {
 	}
 }
 
-// backend_lookup_timeout must stay below the caller's VERIFY wait: below it
-// loads, at it or above it is refused by name.
-func TestBackendLookupTimeoutStaysBelowTheVerifyWait(t *testing.T) {
+// backend_lookup_timeout must stay below auth_client_verify_timeout, both
+// settings: below it loads, at it or above it is refused by name, and a
+// raised verify timeout lets a longer lookup timeout load.
+func TestBackendLookupTimeoutStaysBelowTheVerifyTimeout(t *testing.T) {
 	const key = "auth.cache.backend_lookup_timeout"
 	for _, c := range []struct {
-		v  int
-		ok bool
-	}{{4, true}, {5, false}, {6, false}} {
-		cfg, err := loadYAML(t, yamlAt(key, fmt.Sprint(c.v)))
+		lookup, verify int
+		ok             bool
+	}{{4, 5, true}, {5, 5, false}, {6, 5, false}, {6, 10, true}, {9, 9, false}} {
+		yaml := fmt.Sprintf("auth:\n  cache:\n    backend_lookup_timeout: %d\nauth_client:\n  auth_client_verify_timeout: %d\n", c.lookup, c.verify)
+		_, err := loadYAML(t, yaml)
 		switch {
 		case c.ok && err != nil:
-			t.Errorf("%d: %v", c.v, err)
-		case c.ok && cfg.Auth.Cache.BackendLookupTimeout != c.v:
-			t.Errorf("%d loads as %d", c.v, cfg.Auth.Cache.BackendLookupTimeout)
+			t.Errorf("%d below %d: %v", c.lookup, c.verify, err)
 		case !c.ok && (err == nil || !strings.Contains(err.Error(), key)):
-			t.Errorf("%d was not refused naming %s: %v", c.v, key, err)
+			t.Errorf("%d with verify %d was not refused naming %s: %v", c.lookup, c.verify, key, err)
+		}
+	}
+}
+
+// A backoff minimum above its maximum is refused by name; equal loads.
+func TestAuthClientBackoffMinimumStaysAtOrBelowItsMaximum(t *testing.T) {
+	for _, pair := range []string{"reconnect", "startup"} {
+		for _, c := range []struct {
+			min, max int
+			ok       bool
+		}{{300, 300, true}, {300, 299, false}} {
+			yaml := fmt.Sprintf("auth_client:\n  auth_client_%s_backoff_min_ms: %d\n  auth_client_%s_backoff_max_ms: %d\n", pair, c.min, pair, c.max)
+			_, err := loadYAML(t, yaml)
+			name := "auth_client_" + pair + "_backoff_min_ms"
+			switch {
+			case c.ok && err != nil:
+				t.Errorf("%s %d/%d: %v", pair, c.min, c.max, err)
+			case !c.ok && (err == nil || !strings.Contains(err.Error(), name)):
+				t.Errorf("%s %d/%d was not refused naming %s: %v", pair, c.min, c.max, name, err)
+			}
 		}
 	}
 }

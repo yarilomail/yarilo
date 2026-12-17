@@ -63,11 +63,11 @@ func TestASilentVerifyFailsFastAndTheNextOneRedials(t *testing.T) {
 		{"CONSUME", func(c *Client) error { return c.Consume("tok") }},
 	} {
 		t.Run(op.name, func(t *testing.T) {
-			c, err := New(silentThenAnswering(t), nil, Options{
+			c, err := New(silentThenAnswering(t), nil, optsWith(Options{
 				RequestTimeout: 10 * time.Second,
 				VerifyTimeout:  300 * time.Millisecond,
 				DialTimeout:    time.Second,
-			})
+			}))
 			if err != nil {
 				t.Fatal(err)
 			}

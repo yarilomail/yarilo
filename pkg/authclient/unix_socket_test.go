@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 	"github.com/yarilomail/yarilo/v2/pkg/authclient"
 	"github.com/yarilomail/yarilo/v2/pkg/sockaddr"
@@ -43,7 +45,7 @@ func TestMasterOverAUnixSocket(t *testing.T) {
 	}
 	done := make(chan dialed, 1)
 	go func() {
-		c, err := authclient.DialContext(context.Background(), addr, &tls.Config{ServerName: "yarilo-internal"})
+		c, err := authclient.DialContext(context.Background(), addr, &tls.Config{ServerName: "yarilo-internal"}, authclient.SettingsFrom(config.Defaults().AuthClient))
 		done <- dialed{c, err}
 	}()
 	var c *authclient.Client

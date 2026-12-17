@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	authclient "github.com/yarilomail/yarilo/v2/internal/auth/client"
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 	"github.com/yarilomail/yarilo/v2/pkg/authtoken"
@@ -38,7 +40,7 @@ func TestATokenOpensOneSessionAndSurvivesABackendThatDied(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		l := &PreambleListener{Listener: base, AuthAddr: authLn.Addr().String(), ExpectedService: "imap"}
+		l := &PreambleListener{Listener: base, AuthAddr: authLn.Addr().String(), AuthClient: authclient.OptionsFrom(config.Defaults().AuthClient), ExpectedService: "imap"}
 		t.Cleanup(func() { l.Close() })
 		c, err := new(net.Dialer).DialContext(ctx, "tcp", base.Addr().String())
 		if err != nil {
@@ -88,7 +90,7 @@ func TestATokenOpensOneSessionAndSurvivesABackendThatDied(t *testing.T) {
 
 	// A second retirement is the trace of a token that opened another session:
 	// it reaches the backend as an error, which the backend logs.
-	cl, err := authclient.Dial(authLn.Addr().String(), nil)
+	cl, err := authclient.Dial(authLn.Addr().String(), nil, authclient.OptionsFrom(config.Defaults().AuthClient))
 	if err != nil {
 		t.Fatal(err)
 	}

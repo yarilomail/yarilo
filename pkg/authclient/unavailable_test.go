@@ -23,7 +23,7 @@ func TestDialFailureIsUnavailable(t *testing.T) {
 	addr := probe.Addr().String()
 	probe.Close()
 
-	_, err = Dial(addr, nil)
+	_, err = Dial(addr, nil, testSettings)
 	if err == nil {
 		t.Fatal("dial to a closed port succeeded")
 	}
@@ -52,7 +52,7 @@ func TestRefusedHandshakeIsNotUnavailable(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 	}()
 
-	_, err = Dial(ln.Addr().String(), nil)
+	_, err = Dial(ln.Addr().String(), nil, testSettings)
 	if err == nil {
 		t.Fatal("a major version this client does not speak was accepted")
 	}
@@ -78,7 +78,7 @@ func TestTruncatedHandshakeIsUnavailable(t *testing.T) {
 		conn.Close() // no DONE: the read below fails
 	}()
 
-	_, err = Dial(ln.Addr().String(), nil)
+	_, err = Dial(ln.Addr().String(), nil, testSettings)
 	if err == nil {
 		t.Fatal("a truncated handshake was accepted")
 	}
@@ -107,7 +107,7 @@ func TestDeadlineIsUnavailableButCancellationIsNot(t *testing.T) {
 		accepted <- conn // held open, never answering the USER lookup
 	}()
 
-	c, err := Dial(ln.Addr().String(), nil)
+	c, err := Dial(ln.Addr().String(), nil, testSettings)
 	if err != nil {
 		t.Fatal(err)
 	}

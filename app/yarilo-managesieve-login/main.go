@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"time"
 
+	authclient "github.com/yarilomail/yarilo/v2/internal/auth/client"
+
 	"github.com/yarilomail/yarilo/v2/internal/login"
 	"github.com/yarilomail/yarilo/v2/internal/sieve"
 	"github.com/yarilomail/yarilo/v2/internal/telemetry"
@@ -112,38 +114,40 @@ func main() {
 	}
 	var loginServers []*login.Server
 	srv := login.New(login.Options{
-		GreetingTimeout:     time.Duration(cfg.Login.LoginGreetingTimeout) * time.Second,
-		Protocol:            login.ProtocolManageSieve,
-		DirectorAddr:        cfg.ManageSieveLoginService.DirectorAddr,
-		DirectorTLS:         intTLS,
-		BackendAddr:         cfg.ManageSieveLoginService.BackendAddr,
-		BackendPort:         cfg.ManageSieveLoginService.BackendPort,
-		Tag:                 cfg.ManageSieveLoginService.DirectorTag,
-		LocalIP:             localIP,
-		BackendTLS:          intTLS,
-		StarttlsTLS:         extTLS,
-		AuthAddr:            cfg.AuthService.ClientAddr(),
-		AuthTLS:             intTLS,
-		AuthMaxAttempts:     cfg.Auth.MaxAttempts,
-		DisablePlainAuth:    svcs.ManageSieveLogin.PlainAuthDisabled(),
-		SSLRequired:         svcs.ManageSieveLogin.SSLRequired(),
-		XClientNets:         parseCIDRs(cfg.General.XClient.TrustedNets),
-		SieveExtensions:     sieveCapability(cfg.Sieve),
-		SieveMaxInvalidCmds: cfg.Protocol.ManageSieve.MaxInvalidCommands,
-		WardenAddr:          cfg.WardenService.ClientAddr(),
-		WardenTLS:           intTLS,
-		WardenFailOpen:      cfg.WardenService.FailOpen,
-		WardenConns:         cfg.WardenService.Conns,
-		DialRetries:         cfg.General.StartupDialRetries,
-		LookupHoldMax:       cfg.Login.LookupHoldMax,
-		SessionSyncInterval: time.Duration(cfg.Login.SessionSyncInterval) * time.Second,
-		TransientRetries:    cfg.Login.TransientRetries,
-		TransientReloginCap: cfg.Login.TransientReloginCap,
-		ProxyTimeout:        time.Duration(cfg.Login.LoginProxyTimeout) * time.Second,
-		LookupHoldBackoff:   time.Duration(cfg.Login.LookupHoldBackoffMs) * time.Millisecond,
-		HAProxy:             cfg.Services.ManageSieveLogin.HAProxy || cfg.ManageSieveLoginService.HAProxy,
-		HAProxyTimeout:      haproxyTimeout,
-		HAProxyNets:         haproxyNets,
+		GreetingTimeout:       time.Duration(cfg.Login.LoginGreetingTimeout) * time.Second,
+		Protocol:              login.ProtocolManageSieve,
+		DirectorAddr:          cfg.ManageSieveLoginService.DirectorAddr,
+		DirectorTLS:           intTLS,
+		BackendAddr:           cfg.ManageSieveLoginService.BackendAddr,
+		BackendPort:           cfg.ManageSieveLoginService.BackendPort,
+		Tag:                   cfg.ManageSieveLoginService.DirectorTag,
+		LocalIP:               localIP,
+		BackendTLS:            intTLS,
+		StarttlsTLS:           extTLS,
+		AuthAddr:              cfg.AuthService.ClientAddr(),
+		AuthTLS:               intTLS,
+		AuthClient:            authclient.OptionsFrom(cfg.AuthClient),
+		AuthMaxAttempts:       cfg.Auth.MaxAttempts,
+		DisablePlainAuth:      svcs.ManageSieveLogin.PlainAuthDisabled(),
+		SSLRequired:           svcs.ManageSieveLogin.SSLRequired(),
+		XClientNets:           parseCIDRs(cfg.General.XClient.TrustedNets),
+		SieveExtensions:       sieveCapability(cfg.Sieve),
+		SieveMaxInvalidCmds:   cfg.Protocol.ManageSieve.MaxInvalidCommands,
+		WardenAddr:            cfg.WardenService.ClientAddr(),
+		WardenTLS:             intTLS,
+		WardenFailOpen:        cfg.WardenService.FailOpen,
+		WardenConns:           cfg.WardenService.Conns,
+		DialRetries:           cfg.General.StartupDialRetries,
+		LookupHoldMax:         cfg.Login.LookupHoldMax,
+		SessionSyncInterval:   time.Duration(cfg.Login.SessionSyncInterval) * time.Second,
+		TransientRetries:      cfg.Login.TransientRetries,
+		TransientRetryBackoff: time.Duration(cfg.Login.TransientRetryBackoffMs) * time.Millisecond,
+		TransientReloginCap:   cfg.Login.TransientReloginCap,
+		ProxyTimeout:          time.Duration(cfg.Login.LoginProxyTimeout) * time.Second,
+		LookupHoldBackoff:     time.Duration(cfg.Login.LookupHoldBackoffMs) * time.Millisecond,
+		HAProxy:               cfg.Services.ManageSieveLogin.HAProxy || cfg.ManageSieveLoginService.HAProxy,
+		HAProxyTimeout:        haproxyTimeout,
+		HAProxyNets:           haproxyNets,
 	})
 	loginServers = append(loginServers, srv)
 	go func(srv *login.Server, ln net.Listener) {

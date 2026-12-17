@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	"github.com/yarilomail/yarilo/v2/pkg/authclient"
 )
 
@@ -84,7 +86,7 @@ func (m *fakeMaster) count() int {
 // service (warden) and a backend to prove the same thing.
 func TestDeliveriesShareTheMasterConnection(t *testing.T) {
 	m := newFakeMaster(t)
-	pool := authclient.NewPool(m.ln.Addr().String(), nil, 2, time.Minute)
+	pool := authclient.NewPool(m.ln.Addr().String(), nil, 2, time.Minute, authclient.SettingsFrom(config.Defaults().AuthClient))
 	defer pool.Close() //nolint:errcheck
 
 	opts := testOpts(Options{AuthMasterAddr: m.ln.Addr().String(), AuthMasterPool: pool})

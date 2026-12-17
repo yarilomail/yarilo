@@ -11,6 +11,7 @@ import (
 
 	authrelay "github.com/yarilomail/yarilo/v2/internal/auth/client"
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
+	"github.com/yarilomail/yarilo/v2/pkg/config"
 )
 
 // RelayTo serves auth against the given chain and returns a client dialled at
@@ -35,7 +36,7 @@ func relayServing(t *testing.T, chain []protocol.Passdb, opts ...protocol.Server
 		ln.Close() //nolint:errcheck
 	})
 
-	c, err := authrelay.Dial(ln.Addr().String(), nil)
+	c, err := authrelay.Dial(ln.Addr().String(), nil, authrelay.OptionsFrom(config.Defaults().AuthClient))
 	if err != nil {
 		t.Fatalf("authtest: dial: %v", err)
 	}

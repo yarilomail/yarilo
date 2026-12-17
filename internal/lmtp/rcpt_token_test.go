@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	yauth "github.com/yarilomail/yarilo/v2/internal/auth/client"
+
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 	fileindex "github.com/yarilomail/yarilo/v2/internal/storage/index/file"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/maildir"
@@ -116,7 +118,8 @@ func newTokenStandWith(t *testing.T, o tokenStandOpts) *tokenStand {
 			record(user, ui)
 			return ui
 		},
-		AuthAddr: st.authProxy(t, ctx, authLn.Addr().String(), o.oldAuth),
+		AuthAddr:   st.authProxy(t, ctx, authLn.Addr().String(), o.oldAuth),
+		AuthClient: yauth.OptionsFrom(config.Defaults().AuthClient),
 	}))
 	ln, err := new(net.ListenConfig).Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {

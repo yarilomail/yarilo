@@ -74,12 +74,16 @@ type Options struct {
 	// carry a valid YARILO preamble.
 	AuthAddr string
 	AuthTLS  *tls.Config
+	// AuthClient sets how the yarilo-auth client waits (auth_client settings).
+	AuthClient authrelay.Options
 	// PreambleTLS terminates internal mTLS on the data path from login to backend.
 	PreambleTLS *tls.Config
 	// MasterAddr is the yarilo-auth master-protocol address used for userdb
 	// lookups after token verification.
 	MasterAddr string
 	MasterTLS  *tls.Config
+	// MasterClient sets how the master client connects (auth_client settings).
+	MasterClient authclient.Settings
 	// MasterPool serves the session userdb lookup from a shared connection
 	// instead of dialling one per session (#1419).
 	MasterPool         *authclient.Pool
@@ -436,8 +440,10 @@ func (s *Server) wrapProxy(ln net.Listener) net.Listener {
 			Listener:        ln,
 			AuthAddr:        s.opts.AuthAddr,
 			AuthTLS:         s.opts.AuthTLS,
+			AuthClient:      s.opts.AuthClient,
 			MasterAddr:      s.opts.MasterAddr,
 			MasterTLS:       s.opts.MasterTLS,
+			MasterClient:    s.opts.MasterClient,
 			MasterPool:      s.opts.MasterPool,
 			ExpectedService: "imap",
 			TLSConfig:       s.opts.PreambleTLS,

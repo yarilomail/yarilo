@@ -6,6 +6,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	yauth "github.com/yarilomail/yarilo/v2/internal/auth/client"
+	"github.com/yarilomail/yarilo/v2/pkg/config"
 )
 
 // startSilentBackend accepts connections and then sends NOTHING - modelling a
@@ -46,6 +49,7 @@ func TestBackendBringupDeadlineDoesNotHang(t *testing.T) {
 		opts: testOpts(Options{
 			Protocol:            ProtocolIMAP,
 			AuthAddr:            authAddr,
+			AuthClient:          yauth.OptionsFrom(config.Defaults().AuthClient),
 			WardenAddr:          wardenAddr,
 			WardenConns:         4,
 			BackendAddr:         silent,

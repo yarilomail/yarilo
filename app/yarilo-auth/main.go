@@ -127,7 +127,8 @@ func main() {
 	switch {
 	case cfg.Auth.Cache.CacheSizeBytes() <= 0:
 	case cfg.Auth.Cache.Driver == "redis":
-		authCache = protocol.NewRedisCache(tokenRedis, cfg.Auth.Cache.KeyPrefix, []byte(cfg.Auth.Cache.DigestKey), cacheTTL, cacheNegTTL)
+		authCache = protocol.NewRedisCache(tokenRedis, cfg.Auth.Cache.KeyPrefix, []byte(cfg.Auth.Cache.DigestKey), cacheTTL, cacheNegTTL,
+			time.Duration(cfg.Auth.Cache.RedisOpTimeoutMs)*time.Millisecond)
 		slog.Info("auth: cache driver=redis", "key_prefix", cfg.Auth.Cache.KeyPrefix)
 	default:
 		authCache = protocol.NewCache(cfg.Auth.Cache.CacheSizeBytes(), cacheTTL, cacheNegTTL)

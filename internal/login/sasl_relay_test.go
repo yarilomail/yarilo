@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	authclient "github.com/yarilomail/yarilo/v2/internal/auth/client"
 )
 
@@ -100,7 +102,7 @@ func (a *authLines) last() string {
 
 func relayTo(t *testing.T, addr string) relayDialer {
 	t.Helper()
-	cl, err := authclient.Dial(addr, nil)
+	cl, err := authclient.Dial(addr, nil, authclient.OptionsFrom(config.Defaults().AuthClient))
 	if err != nil {
 		t.Fatalf("dial relay: %v", err)
 	}
@@ -465,6 +467,7 @@ func TestALoginWithoutATokenIsRefusedBeforeTheBackend(t *testing.T) {
 	srv := New(testOpts(Options{
 		Protocol:    ProtocolIMAP,
 		AuthAddr:    ln.Addr().String(),
+		AuthClient:  authclient.OptionsFrom(config.Defaults().AuthClient),
 		BackendAddr: backend.Addr().String(),
 		LocalIP:     "127.0.0.1",
 	}))
@@ -513,7 +516,7 @@ func plainService() relayContext {
 				}()
 			}
 		}()
-		cl, err := authclient.Dial(ln.Addr().String(), nil)
+		cl, err := authclient.Dial(ln.Addr().String(), nil, authclient.OptionsFrom(config.Defaults().AuthClient))
 		if err != nil {
 			panic(err)
 		}

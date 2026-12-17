@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	yauth "github.com/yarilomail/yarilo/v2/internal/auth/client"
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 	"github.com/yarilomail/yarilo/v2/internal/warden"
 )
@@ -51,6 +54,7 @@ func TestTransientReloginKeepsConnectionOpen(t *testing.T) {
 		opts: testOpts(Options{
 			Protocol:            ProtocolIMAP,
 			AuthAddr:            addr,
+			AuthClient:          yauth.OptionsFrom(config.Defaults().AuthClient),
 			TransientRetries:    -1, // fail the dial on the first error
 			TransientReloginCap: 2,
 		}),
@@ -116,6 +120,7 @@ func TestTransientReloginReleasesWardenSlot(t *testing.T) {
 		opts: testOpts(Options{
 			Protocol:            ProtocolIMAP,
 			AuthAddr:            authAddr,
+			AuthClient:          yauth.OptionsFrom(config.Defaults().AuthClient),
 			WardenAddr:          wardenAddr,
 			WardenConns:         4,
 			BackendAddr:         deadBackend,

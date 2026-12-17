@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 	"github.com/yarilomail/yarilo/v2/pkg/authclient"
 )
@@ -76,7 +78,7 @@ func spawnMaster(t *testing.T, userdb protocol.Userdb) string {
 
 func dial(t *testing.T, addr string) *authclient.Client {
 	t.Helper()
-	c, err := authclient.Dial(addr, nil)
+	c, err := authclient.Dial(addr, nil, authclient.SettingsFrom(config.Defaults().AuthClient))
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
 	}
@@ -86,7 +88,7 @@ func dial(t *testing.T, addr string) *authclient.Client {
 
 func TestClient_DialConsumesHandshake(t *testing.T) {
 	addr := spawnMaster(t, nil)
-	c, err := authclient.Dial(addr, nil)
+	c, err := authclient.Dial(addr, nil, authclient.SettingsFrom(config.Defaults().AuthClient))
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
 	}
@@ -302,7 +304,7 @@ func TestClient_ContextDeadlinePropagates(t *testing.T) {
 }
 
 func TestClient_DialRejectsBadAddress(t *testing.T) {
-	_, err := authclient.Dial("127.0.0.1:1", nil) // port 1 - refused
+	_, err := authclient.Dial("127.0.0.1:1", nil, authclient.SettingsFrom(config.Defaults().AuthClient)) // port 1 - refused
 	if err == nil {
 		t.Fatal("expected Dial to fail against a port that refuses connections")
 	}

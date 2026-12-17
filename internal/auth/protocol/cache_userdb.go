@@ -197,7 +197,7 @@ func (c *Cache) removeUserdb(key string) {
 		return
 	}
 	if c.rds != nil {
-		ctx, cancel := opCtx()
+		ctx, cancel := c.rds.opCtx()
 		defer cancel()
 		c.rds.rdb.Del(ctx, c.rds.recordKey(key)) //nolint:errcheck // best effort: the record expires on its own
 		return

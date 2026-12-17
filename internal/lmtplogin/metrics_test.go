@@ -4,6 +4,9 @@ import (
 	"testing"
 	"time"
 
+	ymaster "github.com/yarilomail/yarilo/v2/pkg/authclient"
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	dto "github.com/prometheus/client_model/go"
 )
 
@@ -34,6 +37,7 @@ func TestRcptRecordsEachPhase(t *testing.T) {
 		Hostname:         "test.local",
 		BackendAddr:      backendAddr,
 		AuthMasterAddr:   startTestAuth(t),
+		AuthMasterClient: ymaster.SettingsFrom(config.Defaults().AuthClient),
 		WardenAddr:       startTestWarden(t),
 		ConcurrencyLimit: 5,
 	}))
