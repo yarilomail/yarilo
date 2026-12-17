@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 )
 
 // ErrGrantRefused is the token endpoint's invalid_grant: a wrong password,
@@ -60,12 +62,15 @@ func (g *Grant) Exchange(ctx context.Context, username, password string) (string
 	req.Header.Set("Accept", "application/json")
 	resp, err := g.cfg.HTTPClient.Do(req)
 	if err != nil {
-		return "", nil, fmt.Errorf("%w: %v", ErrUpstream, err)
+		return "", nil, fmt.Errorf("%w: %w: %v", ErrUpstream, protocol.ErrUnreachable, err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 	if err != nil {
-		return "", nil, fmt.Errorf("%w: read body: %v", ErrUpstream, err)
+		return "", nil, fmt.Errorf("%w: %w: read body: %v", ErrUpstream, protocol.ErrUnreachable, err)
+	}
+	if unreachableStatus(resp.StatusCode) {
+		return "", nil, httpStatusError(resp.StatusCode)
 	}
 	var raw map[string]interface{}
 	if err := json.Unmarshal(body, &raw); err != nil {

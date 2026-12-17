@@ -103,6 +103,7 @@ func TestRedisCacheWriteIsOneRoundTrip(t *testing.T) {
 func TestRedisCacheIndexesDoNotGrowWithoutBound(t *testing.T) {
 	m := miniredis.RunT(t)
 	c, _, _ := redisCacheOn(t, m, "k")
+	c.SetOutageTTL(time.Hour)
 	c.Insert("imap\talice", "alice", "pw", ResultOK, nil)
 	c.insertUserdb(userdbCacheKey(&askedUserdb{}, "alice", lmtpVars), "alice", ui("alice"))
 	for _, k := range m.Keys() {
@@ -113,8 +114,8 @@ func TestRedisCacheIndexesDoNotGrowWithoutBound(t *testing.T) {
 			t.Errorf("key %q has no expiry", k)
 		}
 	}
-	// The record lives two hours (lifetime plus fallback), the login one:
-	// the index must cover the longer.
+	// Both live two hours (lifetime plus the outage window): the index must
+	// cover them.
 	if ttl := m.TTL("t:i:alice"); ttl < 2*time.Hour-time.Minute {
 		t.Errorf("the index expires in %v, before the record it lists", ttl)
 	}

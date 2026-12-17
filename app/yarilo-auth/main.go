@@ -129,6 +129,7 @@ func main() {
 	default:
 		authCache = protocol.NewCache(cfg.Auth.Cache.CacheSizeBytes(), cacheTTL, cacheNegTTL)
 	}
+	authCache.SetOutageTTL(time.Duration(cfg.Auth.Cache.OutageTTLSeconds) * time.Second)
 
 	// Telemetry starts after the cache exists so the liveness watchdog can
 	// probe it: a wedged cache mutex is exactly the "up but cannot

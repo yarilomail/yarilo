@@ -2484,6 +2484,14 @@ type AuthCacheConfig struct {
 	NegativeTTLSeconds      int `koanf:"auth_cache_negative_ttl"`
 	NegativeTTLSecondsAlias int `koanf:"negative_ttl_seconds"`
 
+	// OutageTTLSeconds is how long past its lifetime a positive entry may
+	// still answer while the passdb or userdb cannot be reached: a transport
+	// failure, a timeout, HTTP 5xx or 429, a lost SQL connection. A refusal,
+	// a wrong password and a negative entry never answer from it, a bearer
+	// token never past its own expiry, a master login never. Default 1800;
+	// 0 turns the fallback off.
+	OutageTTLSeconds int `koanf:"auth_cache_outage_ttl"`
+
 	// Driver is where the cache lives (#2789): "memory", in this process, as
 	// it always was; or "redis", one cache for every yarilo-auth replica, in
 	// the token store's Redis (auth.token.backend must be redis). Default
@@ -3234,6 +3242,7 @@ func Defaults() *Config {
 	c.Auth.InternalFailureDelayMs = 2000
 	c.Auth.Cache.TTLSeconds = 1800
 	c.Auth.Cache.NegativeTTLSeconds = 0
+	c.Auth.Cache.OutageTTLSeconds = 1800
 	c.Auth.Cache.Driver = "memory"
 	c.Auth.Cache.KeyPrefix = "yarilo:authcache:"
 	c.Quota.CloneFlushDelay = 10

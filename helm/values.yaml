@@ -988,6 +988,12 @@ components:
       ## 0: no negative entries, so a user created after a refused
       ## delivery receives the next one at once.
       negative_ttl_seconds: 0
+      ## auth_cache_outage_ttl - seconds past ttl_seconds a cached login
+      ## still answers while the passdb or userdb cannot be reached
+      ## (timeout, lost connection, HTTP 5xx or 429). A refusal never
+      ## answers from it, a bearer token never past its own expiry, a
+      ## master login never, SCRAM never. Raw value: 0 turns it off.
+      auth_cache_outage_ttl: 1800
       ## driver - where the cache lives. "memory": in the yarilo-auth
       ## process, one cache per replica; for one replica. "redis": one
       ## cache for every replica, in the token store's Redis (needs

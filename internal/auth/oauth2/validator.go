@@ -29,6 +29,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 )
 
 // Claims holds the validated token's claim set. Common claims are struct
@@ -133,4 +135,19 @@ func CheckActive(c *Claims, activeAttribute, activeValue string) error {
 		return fmt.Errorf("%w: %s=%q (want %q)", ErrInactiveAccount, activeAttribute, got, activeValue)
 	}
 	return nil
+}
+
+// unreachableStatus reports an HTTP status that says the endpoint could not
+// answer: a server error, or 429. Any other status is an answer.
+func unreachableStatus(code int) bool { return code >= 500 || code == 429 }
+
+// httpStatusError is the error for a non-2xx reply. A 5xx or 429 is also
+// protocol.ErrUnreachable, so an expired cache entry may answer the login; a
+// 4xx is the endpoint's answer, which may be how it reports a disabled
+// account, and is not.
+func httpStatusError(code int) error {
+	if unreachableStatus(code) {
+		return fmt.Errorf("%w: %w: HTTP %d", ErrUpstream, protocol.ErrUnreachable, code)
+	}
+	return fmt.Errorf("%w: HTTP %d", ErrUpstream, code)
 }
