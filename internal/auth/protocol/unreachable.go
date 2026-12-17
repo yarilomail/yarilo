@@ -16,3 +16,8 @@ var ErrUnreachable = errors.New("backend unreachable")
 
 // IsUnreachable reports whether err is a failure to reach the backend.
 func IsUnreachable(err error) bool { return errors.Is(err, ErrUnreachable) }
+
+// errOutageMismatch marks a login refused in an outage because its password
+// differs from the cached one: the client still gets temp_fail, and the
+// penalty counts it as the wrong password it is.
+var errOutageMismatch = errors.New("password differs from the cached one")

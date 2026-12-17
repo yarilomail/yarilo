@@ -81,3 +81,29 @@ func TestLookupOnASilentDatabaseTimesOut(t *testing.T) {
 		t.Errorf("%v, want unreachable", err)
 	}
 }
+
+// A row value of any driver type reaches the userdb as text: numbers in
+// decimal, booleans as yes/no, NULL as empty.
+func TestStringifyRendersEveryColumnType(t *testing.T) {
+	for _, tc := range []struct {
+		in   any
+		want string
+	}{
+		{nil, ""},
+		{[]byte("maildir:~/Maildir"), "maildir:~/Maildir"},
+		{"home", "home"},
+		{int64(-5), "-5"},
+		{int32(1000), "1000"},
+		{7, "7"},
+		{uint64(18446744073709551615), "18446744073709551615"},
+		{true, "yes"},
+		{false, "no"},
+		{1.5, "1.5"},
+		{float64(1e21), "1000000000000000000000"},
+		{time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC), "2026-12-17 00:00:00 +0000 UTC"},
+	} {
+		if got := stringify(tc.in); got != tc.want {
+			t.Errorf("stringify(%#v) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

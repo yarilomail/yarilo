@@ -232,3 +232,122 @@ func TestOutageLogsTwoInfoLines(t *testing.T) {
 		t.Errorf("a per-login line reached Info:\n%s", out)
 	}
 }
+
+// penaltyRun serves db behind a penalty store and returns the connection, the
+// store, and the penalty counts each login was delayed for, in order.
+func penaltyRun(t *testing.T, db Passdb, cache *Cache) (net.Conn, *bufio.Scanner, *stubPenalty, func() []int) {
+	t.Helper()
+	p := newStubPenalty()
+	var mu sync.Mutex
+	var delayedFor []int
+	srv := NewServer([]Passdb{db}, WithCache(cache), WithFailureDelay(0), WithInternalFailureDelay(0),
+		WithPenalty(p, func(n int) int {
+			mu.Lock()
+			defer mu.Unlock()
+			delayedFor = append(delayedFor, n)
+			return 0
+		}))
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	addr := freeAddr(t)
+	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	time.Sleep(20 * time.Millisecond)
+	conn, sc := dialAndHandshake(t, addr)
+	t.Cleanup(func() { conn.Close() })
+	return conn, sc, p, func() []int {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]int(nil), delayedFor...)
+	}
+}
+
+// N wrong passwords in an outage raise the penalty as N wrong passwords do
+// with the passdb up, though each reply is temp_fail; the right password that
+// follows is delayed for the same count in both, and resets it.
+func TestOutageWrongPasswordsCountTowardThePenalty(t *testing.T) {
+	const n = 3
+	run := func(t *testing.T, outage bool) ([]int, map[string]int) {
+		db := &downPassdb{}
+		cache := NewCache(1<<20, time.Millisecond, 0)
+		cache.SetOutageTTL(time.Hour)
+		conn, sc, p, delayed := penaltyRun(t, db, cache)
+		if r := outageAuth(t, conn, sc, 1, "PLAIN", outagePlain("alice", "secret")); !strings.HasPrefix(r, "OK\t1") {
+			t.Fatalf("seeding login: %q", r)
+		}
+		time.Sleep(5 * time.Millisecond)
+		if outage {
+			db.down(errCutOff)
+		}
+		for i := range n {
+			r := outageAuth(t, conn, sc, i+2, "PLAIN", outagePlain("alice", "guess"))
+			if outage && !strings.HasPrefix(r, fmt.Sprintf("FAIL\t%d\t%s", i+2, tempFail)) {
+				t.Errorf("wrong password %d in the outage: %q, want temp_fail", i+1, r)
+			}
+			if !strings.HasPrefix(r, "FAIL\t") {
+				t.Errorf("wrong password %d: %q", i+1, r)
+			}
+		}
+		p.mu.Lock()
+		before := map[string]int{}
+		for k, v := range p.counters {
+			before[k] = v
+		}
+		p.mu.Unlock()
+		if r := outageAuth(t, conn, sc, n+2, "PLAIN", outagePlain("alice", "secret")); !strings.HasPrefix(r, "OK\t") {
+			t.Fatalf("right password after them: %q", r)
+		}
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if len(p.counters) != 0 {
+			t.Errorf("the right password left the penalty at %v", p.counters)
+		}
+		return delayed(), before
+	}
+	liveDelays, liveCount := run(t, false)
+	downDelays, downCount := run(t, true)
+	if liveCount["127.0.0.1"] != n {
+		t.Fatalf("live: penalty %v after %d wrong passwords, want %d", liveCount, n, n)
+	}
+	if fmt.Sprint(downCount) != fmt.Sprint(liveCount) {
+		t.Errorf("penalty after %d wrong passwords: outage %v, live %v", n, downCount, liveCount)
+	}
+	if fmt.Sprint(downDelays) != fmt.Sprint(liveDelays) {
+		t.Errorf("delays: outage %v, live %v", downDelays, liveDelays)
+	}
+}
+
+// Every login the outage could not serve waits the same: a wrong password
+// takes as long as a user with no entry, so the delay tells nothing.
+func TestOutageRefusalsTakeTheSameTime(t *testing.T) {
+	const delay = 150 * time.Millisecond
+	db := &downPassdb{}
+	cache := NewCache(1<<20, time.Millisecond, 0)
+	cache.SetOutageTTL(time.Hour)
+	srv := NewServer([]Passdb{db}, WithCache(cache), WithFailureDelay(400*time.Millisecond), WithInternalFailureDelay(delay))
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	addr := freeAddr(t)
+	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	time.Sleep(20 * time.Millisecond)
+	conn, sc := dialAndHandshake(t, addr)
+	t.Cleanup(func() { conn.Close() })
+	if r := outageAuth(t, conn, sc, 1, "PLAIN", outagePlain("alice", "secret")); !strings.HasPrefix(r, "OK\t1") {
+		t.Fatalf("seeding login: %q", r)
+	}
+	time.Sleep(5 * time.Millisecond)
+	db.down(errCutOff)
+	took := func(id int, user, pw string) time.Duration {
+		start := time.Now()
+		if r := outageAuth(t, conn, sc, id, "PLAIN", outagePlain(user, pw)); !strings.Contains(r, tempFail) {
+			t.Fatalf("%s/%s: %q, want temp_fail", user, pw, r)
+		}
+		return time.Since(start)
+	}
+	mismatch := took(2, "alice", "guess")
+	noEntry := took(3, "bob", "secret")
+	for name, d := range map[string]time.Duration{"mismatch": mismatch, "no entry": noEntry} {
+		if d < delay || d > delay+100*time.Millisecond {
+			t.Errorf("%s took %v, want the internal failure delay %v", name, d, delay)
+		}
+	}
+}
