@@ -1,8 +1,5 @@
-// Package locktimes holds the lease and wait of every lock the process takes.
-// The config loader sets them once it has checked them; each site reads them
-// when it takes its lock. Defaults is the one place their defaults are written:
-// config.Defaults takes them from it, and a process or test that loads no
-// config runs on them.
+// Package locktimes holds every lock's lease and wait, set by the config
+// loader; Defaults is the one place their defaults are written.
 package locktimes
 
 import (
@@ -48,9 +45,8 @@ type Times struct {
 	// ThreadBackfillTimeout: yarilo-migrate's deadline for one account's thread
 	// rebuild under the thread lock.
 	ThreadBackfillTimeout time.Duration
-	// ThreadLateWait and ThreadLateMax: a read that threads what a save left
-	// out waits this long for the thread lock and threads at most this many
-	// messages, so a fetch over many gaps holds the lock briefly.
+	// ThreadLateWait and ThreadLateMax: a read's wait for the thread lock and
+	// the most messages it threads that a save left out.
 	ThreadLateWait time.Duration
 	ThreadLateMax  int
 }

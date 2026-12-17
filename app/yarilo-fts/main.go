@@ -216,11 +216,8 @@ func userResolver(masterAddr string, resolver *mailbox.Resolver, pool *authclien
 	}
 }
 
-// A pass queues fts.fts_index_lock_wait for the user's index before it is
-// reported busy, leaving the background retry to carry it (retry.go). The
-// walk's length is the account's folder count, so the hold is renewed rather
-// than sized (fts.fts_index_lock_ttl): a lapse mid-walk would admit the next
-// writer.
+// A pass queues fts.fts_index_lock_wait, then reports busy for the retry
+// (retry.go); the hold is renewed, not sized, as the walk grows per folder.
 
 // lockMailbox wraps every index write in the cross-process mailbox lock
 // (project rule). nil locker (locks disabled in config) runs direct.
