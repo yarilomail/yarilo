@@ -1,14 +1,11 @@
 package jmap
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
 	"time"
-
-	"github.com/yarilomail/yarilo/v2/internal/welcome"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/keyfile"
@@ -41,8 +38,6 @@ type Storage struct {
 	// differs from the global one, as the other services do.
 	MailboxByDriver func(driver string) mailbox.MailboxBackend
 	Locker          locks.Locker
-	// Welcome puts the welcome message into a new mailbox; nil is off.
-	Welcome *welcome.Welcome
 	// Threads is the shared fold cache for the account threading sidecars.
 	// Nil disables threading, and the account reads as it did before the
 	// feature: every message its own conversation (#1425).
@@ -142,7 +137,6 @@ func (s *Storage) open(username, sessionID string, password []byte) (*userHandle
 	h.mbox = mailboxbase.Open(h.box, s.Index.OpenUser(info), mailboxbase.WithAuto(s.boxAuto(h)))
 	h.ops = mailops.New(s.mailopsConfig(), h.mbox, info)
 	h.unlockUserKey(password)
-	s.Welcome.Ensure(context.Background(), s.mailopsConfig(), h.mbox, info)
 	h.specialUse = specialuse.New(info.Home, username, owner, s.Locker, s.SpecialUseDefaults)
 	h.acl = acl.New(info.Home, info.MailPath, info.Driver, info.Separator, info.StorageEscapeChar, username, owner, acl.Policy{}, s.Locker)
 	s.wireKeyShares(h)

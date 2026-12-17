@@ -71,8 +71,6 @@ var checkedSteps = []checkedStep{
 	{"internal/userstate/threads/threads.go", "Compact", "os.Rename"},
 	{"internal/userstate/uidvalidity/uidvalidity.go", "Allocator.read", "os.Rename"},
 	{"internal/userstate/uidvalidity/uidvalidity.go", "Allocator.write", "os.Rename"},
-	{"internal/welcome/welcome.go", "Welcome.Ensure", "ops.Save"},
-	{"internal/welcome/welcome.go", "mark", "tx.Commit"},
 }
 
 // Packages that take a lock and write through another package's checked

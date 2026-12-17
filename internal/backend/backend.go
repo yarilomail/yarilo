@@ -13,8 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/yarilomail/yarilo/v2/internal/welcome"
-
 	"github.com/yarilomail/yarilo/v2/pkg/dict/proxy"
 
 	authrelay "github.com/yarilomail/yarilo/v2/internal/auth/client"
@@ -151,10 +149,6 @@ func New(cfg *config.Config) (*Server, error) {
 	}
 	// user_key: none keeps user keys in it (MAILCRYPT §14.4).
 	mailboxbuild.SetMetadataDict(cfg, metadataDict)
-	welcomer, err := welcome.New(cfg.Welcome, metadataDict, locker)
-	if err != nil {
-		return nil, fmt.Errorf("backend: %w", err)
-	}
 	// Owner-discovery registry (#1168); empty name resolves to nil = disabled.
 	sharedDict, err := buildDict(cfg, cfg.ACL.SharedDict)
 	if err != nil {
@@ -334,7 +328,6 @@ func New(cfg *config.Config) (*Server, error) {
 			LogoutFormat:         p.LogoutFormat,
 			ClientWorkarounds:    imapWorkarounds,
 			Locker:               locker,
-			Welcome:              welcomer,
 			SpecialUseDefaults:   p.SpecialUseDefaults,
 			MetadataDict:         metadataDict,
 			SharedDict:           sharedDict,
@@ -409,7 +402,6 @@ func New(cfg *config.Config) (*Server, error) {
 			LockSession:        p.LockSession,
 			ConnLimit:          pop3ConnLimiter,
 			Locker:             locker,
-			Welcome:            welcomer,
 			FailureDelay:       time.Duration(cfg.Auth.FailureDelaySeconds) * time.Second,
 
 			DboxReactiveRebuild: cfg.Storage.DboxReactiveRebuild,
@@ -488,7 +480,6 @@ func New(cfg *config.Config) (*Server, error) {
 			Resolver:             resolver,
 			TLSConfig:            lmtpTLS,
 			Locker:               locker,
-			Welcome:              welcomer,
 			QuotaEngine:          cfg.Quota.Enabled,
 			QuotaExceededMessage: cfg.Quota.ExceededMessage,
 			QuotaMailSize:        quota.ParseSize(cfg.Quota.MailSize),

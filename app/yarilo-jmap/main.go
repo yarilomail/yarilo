@@ -16,8 +16,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/yarilomail/yarilo/v2/internal/welcome"
-
 	"github.com/yarilomail/yarilo/v2/internal/backend"
 	"github.com/yarilomail/yarilo/v2/internal/fts/language"
 	"github.com/yarilomail/yarilo/v2/internal/jmap"
@@ -163,12 +161,6 @@ func main() {
 		os.Exit(1)
 	}
 	mailboxbuild.SetMetadataDict(cfg, metadataDict)
-	welcomer, err := welcome.New(cfg.Welcome, metadataDict, store.Locker)
-	if err != nil {
-		slog.Error("welcome", "err", err)
-		os.Exit(1)
-	}
-	store.Welcome = welcomer
 	// The readers of a folder's first key under user_key: password
 	// (MAILCRYPT §14.7).
 	if err := mailboxbuild.SetShareReaders(cfg.ACL, store.CryptRoot); err != nil {
