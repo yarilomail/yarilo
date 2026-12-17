@@ -110,6 +110,9 @@ type Options struct {
 	// TransientRetries is the extra-attempt budget for transient failures
 	// (auth temp-fail, auth dial, backend bring-up). 0 selects the default (3).
 	TransientRetries int
+	// TransientRetryBackoff is the pause between those attempts
+	// (login.transient_retry_backoff_ms).
+	TransientRetryBackoff time.Duration
 	// TransientReloginCap is how many transient failures one connection may
 	// answer with a tagged NO. Independent of AuthMaxAttempts; 0 = 3.
 	TransientReloginCap int
@@ -135,6 +138,8 @@ type Options struct {
 	// AuthTLS is the mTLS config for connecting to yarilo-auth.
 	// Nil means plain TCP.
 	AuthTLS *tls.Config
+	// AuthClient sets how the yarilo-auth client waits (auth_client settings).
+	AuthClient authclient.Options
 
 	// AuthMaxAttempts is the failed authentications one connection may make
 	// before it is closed; 0 = 3. Mirrors auth_max_attempts.
@@ -403,7 +408,7 @@ func (s *Server) authClient() (*authclient.Client, error) {
 	if s.authCl != nil {
 		return s.authCl, nil
 	}
-	cl, err := authclient.Dial(s.opts.AuthAddr, s.opts.AuthTLS)
+	cl, err := authclient.Dial(s.opts.AuthAddr, s.opts.AuthTLS, s.opts.AuthClient)
 	if err != nil {
 		return nil, err
 	}
@@ -441,10 +446,6 @@ func (s *Server) closeAuthClient() {
 		_ = cl.Close()
 	}
 }
-
-// transientRetryBackoff is the pause between attempts. Short: the failures it
-// covers (pod rolling, connection re-established) resolve in under a second.
-const transientRetryBackoff = 150 * time.Millisecond
 
 func (s *Server) transientRetries() int { return max(s.opts.TransientRetries, 0) }
 
@@ -677,7 +678,7 @@ func (s *Server) handleConn(conn net.Conn) {
 			}
 			log.Warn("login: yarilo-auth dial failed, retrying", "addr", s.opts.AuthAddr, "attempt", attempt+1, "err", derr)
 			s.incTransientRetry(stageAuthDial)
-			time.Sleep(transientRetryBackoff)
+			time.Sleep(s.opts.TransientRetryBackoff)
 		}
 		s.observePhase(phaseAuthDial, authDialStart)
 
@@ -731,7 +732,7 @@ func (s *Server) handleConn(conn net.Conn) {
 				}
 				log.Warn("login: auth temp fail, retrying", "user", pre.username, "attempt", tfAttempt+1)
 				s.incTransientRetry(stageAuth)
-				time.Sleep(transientRetryBackoff)
+				time.Sleep(s.opts.TransientRetryBackoff)
 			}
 
 			authFailed := aerr != nil
@@ -889,7 +890,7 @@ func (s *Server) handleConn(conn net.Conn) {
 			if berr == nil {
 				break
 			}
-			if attempt >= retries || time.Until(deadline) <= transientRetryBackoff {
+			if attempt >= retries || time.Until(deadline) <= s.opts.TransientRetryBackoff {
 				log.Error("login: backend session failed", "addr", backendAddr, "attempts", attempt+1, "err", berr)
 				s.observePhase(phaseBackendDial, backendDialStart)
 				s.incTransientExhausted(stageBackendSession)
@@ -899,7 +900,7 @@ func (s *Server) handleConn(conn net.Conn) {
 			}
 			log.Warn("login: backend session failed, retrying", "addr", backendAddr, "attempt", attempt+1, "err", berr)
 			s.incTransientRetry(stageBackendSession)
-			time.Sleep(transientRetryBackoff)
+			time.Sleep(s.opts.TransientRetryBackoff)
 		}
 		s.observePhase(phaseBackendDial, backendDialStart)
 

@@ -35,9 +35,6 @@ import (
 // apart, "s" ends the second, "x" is a token's own expiry. A Redis that does not answer is a miss and a dropped write: the
 // lookup goes to the databases and the request does not fail.
 
-// redisOpTimeout bounds one exchange with Redis; past it the lookup is a miss.
-const redisOpTimeout = 500 * time.Millisecond
-
 var cacheWrites = promauto.NewCounterVec(prometheus.CounterOpts{
 	Namespace: "yarilo",
 	Subsystem: "auth",
@@ -48,6 +45,9 @@ var cacheWrites = promauto.NewCounterVec(prometheus.CounterOpts{
 type redisCache struct {
 	rdb    redis.UniversalClient
 	prefix string
+	// opTimeout bounds one exchange with Redis (auth.cache.redis_op_timeout_ms);
+	// past it the lookup is a miss.
+	opTimeout time.Duration
 }
 
 // redisEntry is a cache value in Redis.
@@ -74,13 +74,13 @@ type redisEntry struct {
 // prefix. digestKey keys the password digests, the same on every replica;
 // ttl and negTTL are auth_cache_ttl and auth_cache_negative_ttl. Nothing
 // bounds its size but the lifetimes and the Redis server's own memory policy.
-func NewRedisCache(rdb redis.UniversalClient, prefix string, digestKey []byte, ttl, negTTL time.Duration) *Cache {
+func NewRedisCache(rdb redis.UniversalClient, prefix string, digestKey []byte, ttl, negTTL, opTimeout time.Duration) *Cache {
 	if rdb == nil || len(digestKey) == 0 {
 		return nil
 	}
 	return &Cache{
 		ttl: ttl, negTTL: negTTL, hmacKey: digestKey,
-		rds: &redisCache{rdb: rdb, prefix: prefix},
+		rds: &redisCache{rdb: rdb, prefix: prefix, opTimeout: opTimeout},
 	}
 }
 
@@ -89,13 +89,13 @@ func (r *redisCache) recordKey(k string) string { return r.prefix + "u:" + k }
 func (r *redisCache) indexKey(u string) string  { return r.prefix + "i:" + u }
 func (r *redisCache) usersKey() string          { return r.prefix + "users" }
 
-func opCtx() (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), redisOpTimeout)
+func (r *redisCache) opCtx() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), r.opTimeout)
 }
 
 // get reads one value; a missing key or an error is a miss, the error counted.
 func (r *redisCache) get(key string) (*redisEntry, bool) {
-	ctx, cancel := opCtx()
+	ctx, cancel := r.opCtx()
 	defer cancel()
 	raw, err := r.rdb.Get(ctx, key).Bytes()
 	if err == redis.Nil {
@@ -130,7 +130,7 @@ func (r *redisCache) put(key string, users []string, e *redisEntry, life time.Du
 	if err != nil {
 		return
 	}
-	ctx, cancel := opCtx()
+	ctx, cancel := r.opCtx()
 	defer cancel()
 	now := time.Now()
 	until := now.Add(life)

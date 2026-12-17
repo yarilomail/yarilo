@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	yauth "github.com/yarilomail/yarilo/v2/internal/auth/client"
+
 	kflate "github.com/klauspost/compress/flate"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
@@ -224,6 +226,7 @@ func compressServer(t *testing.T, backend string, guard *memGuard) *Server {
 		opts: testOpts(Options{
 			Protocol:        ProtocolIMAP,
 			AuthAddr:        startOKAuth(t),
+			AuthClient:      yauth.OptionsFrom(config.Defaults().AuthClient),
 			BackendAddr:     backend,
 			CompressDeflate: true,
 		}),

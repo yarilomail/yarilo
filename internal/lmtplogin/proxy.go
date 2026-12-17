@@ -69,6 +69,8 @@ type Options struct {
 	AuthMasterPool *authclient.Pool
 	// AuthMasterTLS optionally wraps the auth master dialer with mTLS.
 	AuthMasterTLS *tls.Config
+	// AuthMasterClient sets how the master client connects (auth_client settings).
+	AuthMasterClient authclient.Settings
 
 	// WardenAddr is the yarilo-warden address for per-recipient CONNECT /
 	// DISCONNECT and the optional cluster-wide concurrency gate. Empty
@@ -491,7 +493,7 @@ func (s *session) ensureAuthClient() (*authclient.Client, error) {
 	if s.authErr != nil {
 		return nil, s.authErr
 	}
-	c, err := authclient.DialContext(context.Background(), s.opts.AuthMasterAddr, s.opts.AuthMasterTLS)
+	c, err := authclient.DialContext(context.Background(), s.opts.AuthMasterAddr, s.opts.AuthMasterTLS, s.opts.AuthMasterClient)
 	if err != nil {
 		s.authErr = fmt.Errorf("lmtplogin/auth: dial master: %w", err)
 		return nil, s.authErr

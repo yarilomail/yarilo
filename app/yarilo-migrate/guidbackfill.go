@@ -347,7 +347,7 @@ func guidAuthClient(cfg *config.Config, o guidOpts) (*authclient.Client, error) 
 			return nil, fmt.Errorf("auth mtls client config: %w", err)
 		}
 	}
-	cl, err := authclient.Dial(addr, tlsCfg)
+	cl, err := authclient.Dial(addr, tlsCfg, authclient.SettingsFrom(cfg.AuthClient))
 	if err != nil {
 		return nil, fmt.Errorf("auth master dial %s: %w", addr, err)
 	}

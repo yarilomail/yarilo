@@ -21,8 +21,10 @@ func yamlAt(path, value string) string {
 }
 
 // An off key: left out it keeps Defaults(), an explicit 0 loads as 0 (off), 7
-// as 7, and a negative value is refused by name.
+// as 7 (or the value probe names), and a negative value is refused by name.
 func TestZeroTurnsTheSettingOff(t *testing.T) {
+	// 7 for each key, or the value probe names for a key bounded below 7.
+	probe := map[string]int{"auth_client.auth_client_pool_idle_timeout": 300}
 	keys := offKeys(&Config{})
 	if len(keys) < 65 {
 		t.Fatalf("only %d keys: the table lost rows", len(keys))
@@ -37,7 +39,11 @@ func TestZeroTurnsTheSettingOff(t *testing.T) {
 			if got, want := field(cfg), field(Defaults()); got != want {
 				t.Errorf("left out, it loads as %d, want the default %d", got, want)
 			}
-			for _, v := range []int{0, 7} {
+			seven := 7
+			if v, ok := probe[key.path]; ok {
+				seven = v
+			}
+			for _, v := range []int{0, seven} {
 				cfg, err := loadYAML(t, yamlAt(key.path, fmt.Sprint(v)))
 				if err != nil {
 					t.Fatalf("%d: %v", v, err)
@@ -54,9 +60,12 @@ func TestZeroTurnsTheSettingOff(t *testing.T) {
 	}
 }
 
-// A required key: left out it keeps its positive default, 7 loads, and an
-// explicit 0 or a negative value is refused by name.
+// A required key: left out it keeps its positive default, 7 loads (or the
+// value probe names for a key bounded below 7), and an explicit 0 or a
+// negative value is refused by name.
 func TestARequiredKeyHasNoOff(t *testing.T) {
+	probe := map[string]int{"auth.cache.backend_lookup_timeout": 4,
+		"auth_client.auth_client_reconnect_backoff_max_ms": 7000, "auth_client.auth_client_startup_backoff_max_ms": 7000}
 	keys := requiredKeys(&Config{})
 	if len(keys) < 50 {
 		t.Fatalf("only %d keys: the table lost rows", len(keys))
@@ -71,11 +80,15 @@ func TestARequiredKeyHasNoOff(t *testing.T) {
 			if got := field(cfg); got <= 0 || got != field(Defaults()) {
 				t.Errorf("left out, it loads as %d, want the positive default %d", got, field(Defaults()))
 			}
-			if cfg, err = loadYAML(t, yamlAt(key.path, "7")); err != nil {
+			want := 7
+			if v, ok := probe[key.path]; ok {
+				want = v
+			}
+			if cfg, err = loadYAML(t, yamlAt(key.path, fmt.Sprint(want))); err != nil {
 				t.Fatal(err)
 			}
-			if got := field(cfg); got != 7 {
-				t.Errorf("7 loads as %d", got)
+			if got := field(cfg); got != want {
+				t.Errorf("%d loads as %d", want, got)
 			}
 			for _, v := range []string{"0", "-1"} {
 				if _, err := loadYAML(t, yamlAt(key.path, v)); err == nil || !strings.Contains(err.Error(), key.path) {
@@ -182,6 +195,65 @@ func TestAThreadLimitPastOneMemberListIsRefused(t *testing.T) {
 		_, err := loadYAML(t, yamlAt(key, fmt.Sprint(c.value)))
 		if refused := err != nil && strings.Contains(err.Error(), key); refused != c.refused {
 			t.Errorf("%d: %v, want refused %v", c.value, err, c.refused)
+		}
+	}
+}
+
+// backend_lookup_timeout must stay below auth_client_verify_timeout, both
+// settings: below it loads, at it or above it is refused by name, and a
+// raised verify timeout lets a longer lookup timeout load.
+func TestBackendLookupTimeoutStaysBelowTheVerifyTimeout(t *testing.T) {
+	const key = "auth.cache.backend_lookup_timeout"
+	for _, c := range []struct {
+		lookup, verify int
+		ok             bool
+	}{{4, 5, true}, {5, 5, false}, {6, 5, false}, {6, 10, true}, {9, 9, false}} {
+		yaml := fmt.Sprintf("auth:\n  cache:\n    backend_lookup_timeout: %d\nauth_client:\n  auth_client_verify_timeout: %d\n", c.lookup, c.verify)
+		_, err := loadYAML(t, yaml)
+		switch {
+		case c.ok && err != nil:
+			t.Errorf("%d below %d: %v", c.lookup, c.verify, err)
+		case !c.ok && (err == nil || !strings.Contains(err.Error(), key)):
+			t.Errorf("%d with verify %d was not refused naming %s: %v", c.lookup, c.verify, key, err)
+		}
+	}
+}
+
+// A backoff minimum above its maximum is refused by name; equal loads.
+func TestAuthClientBackoffMinimumStaysAtOrBelowItsMaximum(t *testing.T) {
+	for _, pair := range []string{"reconnect", "startup"} {
+		for _, c := range []struct {
+			min, max int
+			ok       bool
+		}{{300, 300, true}, {300, 299, false}} {
+			yaml := fmt.Sprintf("auth_client:\n  auth_client_%s_backoff_min_ms: %d\n  auth_client_%s_backoff_max_ms: %d\n", pair, c.min, pair, c.max)
+			_, err := loadYAML(t, yaml)
+			name := "auth_client_" + pair + "_backoff_min_ms"
+			switch {
+			case c.ok && err != nil:
+				t.Errorf("%s %d/%d: %v", pair, c.min, c.max, err)
+			case !c.ok && (err == nil || !strings.Contains(err.Error(), name)):
+				t.Errorf("%s %d/%d was not refused naming %s: %v", pair, c.min, c.max, name, err)
+			}
+		}
+	}
+}
+
+// auth_client_pool_probe_after must stay below a pool idle timeout that is
+// on; with eviction off (0) any positive value loads.
+func TestPoolProbeAfterStaysBelowTheIdleTimeout(t *testing.T) {
+	const key = "auth_client.auth_client_pool_probe_after"
+	for _, c := range []struct {
+		after, idle int
+		ok          bool
+	}{{75, 300, true}, {300, 300, false}, {400, 300, false}, {400, 0, true}} {
+		yaml := fmt.Sprintf("auth_client:\n  auth_client_pool_probe_after: %d\n  auth_client_pool_idle_timeout: %d\n", c.after, c.idle)
+		_, err := loadYAML(t, yaml)
+		switch {
+		case c.ok && err != nil:
+			t.Errorf("%d with idle %d: %v", c.after, c.idle, err)
+		case !c.ok && (err == nil || !strings.Contains(err.Error(), key)):
+			t.Errorf("%d with idle %d was not refused naming %s: %v", c.after, c.idle, key, err)
 		}
 	}
 }

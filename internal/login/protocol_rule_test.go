@@ -7,6 +7,7 @@ import (
 	"net"
 	"path/filepath"
 	"testing"
+	"time"
 
 	_ "modernc.org/sqlite"
 
@@ -38,7 +39,7 @@ func ruleAuth(t *testing.T, off map[string]bool) string {
 		}
 	}
 	db.Close() //nolint:errcheck
-	p, err := authsql.New(authsql.Config{Driver: "sqlite", DSN: dsn, SkipSchema: true,
+	p, err := authsql.New(authsql.Config{LookupTimeout: 3 * time.Second, Driver: "sqlite", DSN: dsn, SkipSchema: true,
 		PasswordQuery: `SELECT password FROM users WHERE username = %u AND CASE %s
 			WHEN 'imap' THEN imap WHEN 'pop3' THEN pop3 WHEN 'submission' THEN submission ELSE 1 END = 1`})
 	if err != nil {

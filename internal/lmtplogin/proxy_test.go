@@ -11,6 +11,9 @@ import (
 	"testing"
 	"time"
 
+	ymaster "github.com/yarilomail/yarilo/v2/pkg/authclient"
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	goSmtp "github.com/emersion/go-smtp"
 
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
@@ -474,6 +477,7 @@ func TestServer_HappyPath(t *testing.T) {
 		Hostname:         "test.local",
 		BackendAddr:      backendAddr,
 		AuthMasterAddr:   authAddr,
+		AuthMasterClient: ymaster.SettingsFrom(config.Defaults().AuthClient),
 		WardenAddr:       wardenAddr,
 		ConcurrencyLimit: 5,
 	}))
@@ -515,9 +519,10 @@ func TestServer_PlusDetailStripped(t *testing.T) {
 	stub, backendAddr := newStubBackend(t)
 
 	proxyAddr := startLMTPLogin(t, testOpts(Options{
-		Hostname:       "test.local",
-		BackendAddr:    backendAddr,
-		AuthMasterAddr: authAddr,
+		Hostname:         "test.local",
+		BackendAddr:      backendAddr,
+		AuthMasterAddr:   authAddr,
+		AuthMasterClient: ymaster.SettingsFrom(config.Defaults().AuthClient),
 	}))
 
 	mta := dialMTA(t, proxyAddr)
@@ -548,6 +553,7 @@ func TestServer_MultiRecipient(t *testing.T) {
 		Hostname:         "test.local",
 		BackendAddr:      backendAddr,
 		AuthMasterAddr:   authAddr,
+		AuthMasterClient: ymaster.SettingsFrom(config.Defaults().AuthClient),
 		WardenAddr:       wardenAddr,
 		ConcurrencyLimit: 5,
 	}))
@@ -626,6 +632,7 @@ func TestServer_WardenConcurrencyLimit(t *testing.T) {
 		Hostname:         "test.local",
 		BackendAddr:      backendAddr,
 		AuthMasterAddr:   authAddr,
+		AuthMasterClient: ymaster.SettingsFrom(config.Defaults().AuthClient),
 		WardenAddr:       wardenAddr,
 		ConcurrencyLimit: 2,
 	}))
@@ -648,10 +655,11 @@ func TestServer_WardenUnavailable(t *testing.T) {
 	stub, backendAddr := newStubBackend(t)
 
 	proxyAddr := startLMTPLogin(t, testOpts(Options{
-		Hostname:       "test.local",
-		BackendAddr:    backendAddr,
-		AuthMasterAddr: authAddr,
-		WardenAddr:     "127.0.0.1:1", // unreachable
+		Hostname:         "test.local",
+		BackendAddr:      backendAddr,
+		AuthMasterAddr:   authAddr,
+		AuthMasterClient: ymaster.SettingsFrom(config.Defaults().AuthClient),
+		WardenAddr:       "127.0.0.1:1", // unreachable
 	}))
 
 	mta := dialMTA(t, proxyAddr)
@@ -712,6 +720,7 @@ func TestServer_Reset(t *testing.T) {
 		Hostname:         "test.local",
 		BackendAddr:      backendAddr,
 		AuthMasterAddr:   authAddr,
+		AuthMasterClient: ymaster.SettingsFrom(config.Defaults().AuthClient),
 		WardenAddr:       wardenAddr,
 		ConcurrencyLimit: 5,
 	}))

@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	authclient "github.com/yarilomail/yarilo/v2/internal/auth/client"
+
 	goSmtp "github.com/emersion/go-smtp"
 
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
@@ -101,7 +103,9 @@ type Options struct {
 	// verification (unit tests, or lmtp-login not in the path).
 	AuthAddr string
 	// AuthTLS optionally wraps the auth-client dialer with mTLS.
-	AuthTLS     *tls.Config
+	AuthTLS *tls.Config
+	// AuthClient sets how the yarilo-auth client waits (auth_client settings).
+	AuthClient  authclient.Options
 	PreambleTLS *tls.Config // internal mTLS on the data path (#824)
 
 	// SieveEngine executes per-user Sieve scripts during local delivery.
@@ -181,6 +185,7 @@ func (s *Server) Serve(ln net.Listener) error {
 			Listener:        ln,
 			AuthAddr:        s.opts.AuthAddr,
 			AuthTLS:         s.opts.AuthTLS,
+			AuthClient:      s.opts.AuthClient,
 			ExpectedService: "lmtp",
 			TLSConfig:       s.opts.PreambleTLS,
 			RecipientTokens: true,

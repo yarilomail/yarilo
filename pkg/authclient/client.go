@@ -17,13 +17,37 @@ import (
 	"time"
 
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
+	"github.com/yarilomail/yarilo/v2/pkg/config"
 	"github.com/yarilomail/yarilo/v2/pkg/lineio"
 	"github.com/yarilomail/yarilo/v2/pkg/sockaddr"
 )
 
-// defaultDialTimeout caps the initial TCP/TLS handshake so a stalled master
-// listener cannot wedge startup. Use [DialContext] for a different bound.
-const defaultDialTimeout = 5 * time.Second
+// Settings sets how a Client connects and how a Pool keeps its connections,
+// from the auth_client settings (SettingsFrom).
+type Settings struct {
+	// DialTimeout caps one TCP/TLS handshake.
+	DialTimeout time.Duration
+	// StartupBackoffMin and StartupBackoffMax pace DialWaiting: from the
+	// first, doubling, up to the second.
+	StartupBackoffMin time.Duration
+	StartupBackoffMax time.Duration
+	// ProbeAfter: a pooled connection idle this long is probed before it is
+	// handed out.
+	ProbeAfter time.Duration
+	// CloseWait is how long Pool.Close waits for each slot still in use.
+	CloseWait time.Duration
+}
+
+// SettingsFrom builds Settings from the auth_client settings.
+func SettingsFrom(c config.AuthClientConfig) Settings {
+	return Settings{
+		DialTimeout:       time.Duration(c.DialTimeout) * time.Second,
+		StartupBackoffMin: time.Duration(c.StartupBackoffMinMs) * time.Millisecond,
+		StartupBackoffMax: time.Duration(c.StartupBackoffMaxMs) * time.Millisecond,
+		ProbeAfter:        time.Duration(c.PoolProbeAfterSecs) * time.Second,
+		CloseWait:         time.Duration(c.PoolCloseWaitMs) * time.Millisecond,
+	}
+}
 
 // ErrNotImplemented is returned by [Client.PassdbLookup] while the master
 // PASS handler still replies `FAIL reason=PASS not implemented`. Callers can
@@ -66,15 +90,16 @@ type Client struct {
 	nextID atomic.Uint64
 	closed atomic.Bool
 
-	addr   string
-	tlsCfg *tls.Config
+	addr        string
+	tlsCfg      *tls.Config
+	dialTimeout time.Duration
 }
 
 // Dial opens a connection to the yarilo-auth master listener at addr and
 // consumes the handshake. A non-nil tlsCfg wraps the connection in (m)TLS.
 // Only major version 1 is accepted; other versions return a typed error.
-func Dial(addr string, tlsCfg *tls.Config) (*Client, error) {
-	return DialContext(context.Background(), addr, tlsCfg)
+func Dial(addr string, tlsCfg *tls.Config, s Settings) (*Client, error) {
+	return DialContext(context.Background(), addr, tlsCfg, s)
 }
 
 // DialWaiting is Dial with a bounded wait for the service to come up.
@@ -87,8 +112,8 @@ func Dial(addr string, tlsCfg *tls.Config) (*Client, error) {
 //
 // A wait of zero or less is a plain Dial, so the waiting can be turned off
 // without a second code path.
-func DialWaiting(ctx context.Context, addr string, tlsCfg *tls.Config, wait time.Duration) (*Client, error) {
-	c, err := DialContext(ctx, addr, tlsCfg)
+func DialWaiting(ctx context.Context, addr string, tlsCfg *tls.Config, wait time.Duration, s Settings) (*Client, error) {
+	c, err := DialContext(ctx, addr, tlsCfg, s)
 	if err == nil || wait <= 0 {
 		return c, err
 	}
@@ -96,7 +121,7 @@ func DialWaiting(ctx context.Context, addr string, tlsCfg *tls.Config, wait time
 	// Said once, at the start of waiting: a line per attempt would bury the
 	// startup log of a pod that came up a second early.
 	slog.Warn("authclient: service not reachable yet, waiting", "addr", addr, "wait", wait, "err", err)
-	for delay := 100 * time.Millisecond; ; {
+	for delay := s.StartupBackoffMin; ; {
 		if time.Now().After(deadline) {
 			// Loud, and naming the bound: a process that gives up after
 			// waiting must say what it waited for, or the reader sees the same
@@ -108,10 +133,8 @@ func DialWaiting(ctx context.Context, addr string, tlsCfg *tls.Config, wait time
 			return nil, ctx.Err()
 		case <-time.After(delay):
 		}
-		if delay < 2*time.Second {
-			delay *= 2
-		}
-		c, err = DialContext(ctx, addr, tlsCfg)
+		delay = min(delay*2, s.StartupBackoffMax)
+		c, err = DialContext(ctx, addr, tlsCfg, s)
 		if err == nil {
 			slog.Info("authclient: service reachable, continuing startup", "addr", addr)
 			return c, nil
@@ -121,8 +144,11 @@ func DialWaiting(ctx context.Context, addr string, tlsCfg *tls.Config, wait time
 
 // DialContext is Dial with a context that bounds the TCP + TLS handshake.
 // After the handshake the context no longer affects the returned Client.
-func DialContext(ctx context.Context, addr string, tlsCfg *tls.Config) (*Client, error) {
-	d := net.Dialer{Timeout: defaultDialTimeout}
+func DialContext(ctx context.Context, addr string, tlsCfg *tls.Config, s Settings) (*Client, error) {
+	if s.DialTimeout <= 0 {
+		return nil, fmt.Errorf("authclient: dial timeout %v must be positive", s.DialTimeout)
+	}
+	d := net.Dialer{Timeout: s.DialTimeout}
 	network, address := sockaddr.Network(addr)
 	conn, err := d.DialContext(ctx, network, address)
 	if err != nil {
@@ -140,7 +166,7 @@ func DialContext(ctx context.Context, addr string, tlsCfg *tls.Config) (*Client,
 		_ = tc.SetDeadline(time.Time{})
 		conn = tc
 	}
-	c := &Client{conn: conn, rd: bufio.NewReader(conn), addr: addr, tlsCfg: tlsCfg}
+	c := &Client{conn: conn, rd: bufio.NewReader(conn), addr: addr, tlsCfg: tlsCfg, dialTimeout: s.DialTimeout}
 	if err := c.consumeHandshake(); err != nil {
 		conn.Close()
 		return nil, err
@@ -430,7 +456,7 @@ func (c *Client) exchangeLocked(ctx context.Context, line string) (string, error
 // and c.rd on success. Must be called with c.mu held.
 func (c *Client) redial() error {
 	_ = c.conn.Close()
-	d := net.Dialer{Timeout: defaultDialTimeout}
+	d := net.Dialer{Timeout: c.dialTimeout}
 	conn, err := d.DialContext(context.Background(), "tcp", c.addr)
 	if err != nil {
 		return fmt.Errorf("authclient: redial %s: %w: %w", c.addr, ErrUnavailable, err)

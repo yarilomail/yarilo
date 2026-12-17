@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/yarilomail/yarilo/v2/pkg/config"
 )
@@ -13,7 +14,7 @@ func TestBuild_PasswdFile(t *testing.T) {
 	if err := os.WriteFile(p, []byte("alice@x:{PLAIN}secret\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	dbs, userdbs, err := Build([]config.PassdbEntry{{Driver: "passwd-file", PasswdFile: p}})
+	dbs, userdbs, err := Build([]config.PassdbEntry{{Driver: "passwd-file", PasswdFile: p}}, testLookupTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +29,7 @@ func TestBuild_Static(t *testing.T) {
 		Driver:         "static",
 		StaticPassword: "{PLAIN}secret",
 		Fields:         map[string]string{"userdb_home": "/mail/%d/%n"},
-	}})
+	}}, testLookupTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,19 +40,21 @@ func TestBuild_Static(t *testing.T) {
 
 func TestBuild_StaticInvalid(t *testing.T) {
 	// Neither static_password nor nopassword → error.
-	if _, _, err := Build([]config.PassdbEntry{{Driver: "static"}}); err == nil {
+	if _, _, err := Build([]config.PassdbEntry{{Driver: "static"}}, testLookupTimeout); err == nil {
 		t.Errorf("static without password or nopassword should error")
 	}
 }
 
 func TestBuild_UnknownDriver(t *testing.T) {
-	if _, _, err := Build([]config.PassdbEntry{{Driver: "carrier-pigeon"}}); err == nil {
+	if _, _, err := Build([]config.PassdbEntry{{Driver: "carrier-pigeon"}}, testLookupTimeout); err == nil {
 		t.Errorf("unknown driver should error")
 	}
 }
 
 func TestBuild_MissingPasswdFile(t *testing.T) {
-	if _, _, err := Build([]config.PassdbEntry{{Driver: "passwd-file", PasswdFile: "/no/such/file"}}); err == nil {
+	if _, _, err := Build([]config.PassdbEntry{{Driver: "passwd-file", PasswdFile: "/no/such/file"}}, testLookupTimeout); err == nil {
 		t.Errorf("missing passwd_file should error")
 	}
 }
+
+const testLookupTimeout = 3 * time.Second

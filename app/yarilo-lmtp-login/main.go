@@ -91,7 +91,7 @@ func main() {
 	var authMasterPool *authclient.Pool
 	if cfg.AuthService.MasterAddr != "" {
 		authMasterPool = authclient.NewPool(cfg.AuthService.MasterAddr, intTLS,
-			cfg.AuthClient.PoolSize, cfg.AuthClient.PoolIdleTimeout())
+			cfg.AuthClient.PoolSize, cfg.AuthClient.PoolIdleTimeout(), authclient.SettingsFrom(cfg.AuthClient))
 		defer authMasterPool.Close() //nolint:errcheck
 	}
 
@@ -141,6 +141,7 @@ func options(cfg *config.Config, hostname string, intTLS *tls.Config, authMaster
 		AuthMasterAddr:   cfg.AuthService.MasterAddr,
 		AuthMasterPool:   authMasterPool,
 		AuthMasterTLS:    intTLS,
+		AuthMasterClient: authclient.SettingsFrom(cfg.AuthClient),
 		WardenAddr:       cfg.WardenService.ClientAddr(),
 		WardenTLS:        intTLS,
 		ConcurrencyLimit: cfg.Protocol.LMTP.UserConcurrencyLimit,

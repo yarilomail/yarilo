@@ -156,7 +156,7 @@ func main() {
 				os.Exit(1)
 			}
 		}
-		authcl, err = authclient.DialWaiting(context.Background(), cfg.BackendAPI.AuthMasterAddr, authTLS, cfg.AuthService.StartupWait())
+		authcl, err = authclient.DialWaiting(context.Background(), cfg.BackendAPI.AuthMasterAddr, authTLS, cfg.AuthService.StartupWait(), authclient.SettingsFrom(cfg.AuthClient))
 		if err != nil {
 			slog.Error("backend-api: authclient dial",
 				"addr", cfg.BackendAPI.AuthMasterAddr, "err", err)

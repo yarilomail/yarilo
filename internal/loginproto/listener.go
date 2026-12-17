@@ -230,9 +230,13 @@ type PreambleListener struct {
 	// AuthAddr is the yarilo-auth login-protocol address for VERIFY.
 	AuthAddr string
 	AuthTLS  *tls.Config
+	// AuthClient sets how the yarilo-auth client waits (auth_client settings).
+	AuthClient authclient.Options
 	// MasterAddr is the yarilo-auth master-protocol address for userdb lookup.
 	MasterAddr string
 	MasterTLS  *tls.Config
+	// MasterClient sets how the master client connects (auth_client settings).
+	MasterClient masterclient.Settings
 	// MasterPool, when set, serves the userdb lookup below from a shared
 	// connection instead of dialling one per session.
 	//
@@ -358,7 +362,7 @@ func (l *PreambleListener) authClient() (*authclient.Client, error) {
 	if l.authCl != nil {
 		return l.authCl, nil
 	}
-	cl, err := authclient.Dial(l.AuthAddr, l.AuthTLS)
+	cl, err := authclient.Dial(l.AuthAddr, l.AuthTLS, l.AuthClient)
 	if err != nil {
 		return nil, err
 	}
@@ -471,7 +475,7 @@ func (l *PreambleListener) masterUserdb(username string) (*protocol.UserInfo, er
 		}
 		return ui, nil
 	}
-	masterCl, err := masterclient.Dial(l.MasterAddr, l.MasterTLS)
+	masterCl, err := masterclient.Dial(l.MasterAddr, l.MasterTLS, l.MasterClient)
 	if err != nil {
 		return nil, fmt.Errorf("master dial: %w", err)
 	}

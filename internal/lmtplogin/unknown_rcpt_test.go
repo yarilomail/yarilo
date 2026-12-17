@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 	authclient "github.com/yarilomail/yarilo/v2/pkg/authclient"
 	"github.com/yarilomail/yarilo/v2/pkg/sqlvars"
@@ -124,7 +126,7 @@ func TestARuledRecipientIsRefusedAsAnUnknownOne(t *testing.T) {
 			director, lookups := startLookupCountingDirector(t)
 			opts := Options{Hostname: "test.local", DirectorAddr: director, AuthMasterAddr: auth}
 			if pooled {
-				opts.AuthMasterPool = authclient.NewPool(auth, nil, 2, time.Minute)
+				opts.AuthMasterPool = authclient.NewPool(auth, nil, 2, time.Minute, authclient.SettingsFrom(config.Defaults().AuthClient))
 			}
 			proxy := startLMTPLogin(t, testOpts(opts))
 			mta := dialMTA(t, proxy)

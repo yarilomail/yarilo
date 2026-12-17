@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -51,7 +52,8 @@ func TestReachErrMarksOnlyNoAnswer(t *testing.T) {
 }
 
 // A database that accepts the connection and never answers fails the lookup
-// at lookupTimeout, marked unreachable, instead of waiting for the kernel.
+// at the configured timeout, marked unreachable, instead of waiting for the
+// kernel; a different setting gives a different wait.
 func TestLookupOnASilentDatabaseTimesOut(t *testing.T) {
 	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
@@ -72,13 +74,28 @@ func TestLookupOnASilentDatabaseTimesOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	start := time.Now()
-	_, err = scanRowByName(db, "SELECT 1")
-	if took := time.Since(start); took > lookupTimeout+2*time.Second {
-		t.Errorf("took %v, want about %v", took, lookupTimeout)
+	for _, timeout := range []time.Duration{500 * time.Millisecond, 1500 * time.Millisecond} {
+		start := time.Now()
+		_, err = scanRowByName(db, timeout, "SELECT 1")
+		if took := time.Since(start); took < timeout || took > timeout+500*time.Millisecond {
+			t.Errorf("timeout %v: took %v", timeout, took)
+		}
+		if !protocol.IsUnreachable(err) {
+			t.Errorf("timeout %v: %v, want unreachable", timeout, err)
+		}
 	}
-	if !protocol.IsUnreachable(err) {
-		t.Errorf("%v, want unreachable", err)
+}
+
+// New and NewUserdb refuse a lookup timeout that is not positive.
+func TestLookupTimeoutMustBePositive(t *testing.T) {
+	for _, d := range []time.Duration{0, -time.Second} {
+		c := Config{Driver: "sqlite", DSN: filepath.Join(t.TempDir(), "a.db"), LookupTimeout: d}
+		if _, err := New(c); err == nil {
+			t.Errorf("New with lookup timeout %v: no error", d)
+		}
+		if _, err := NewUserdb(c); err == nil {
+			t.Errorf("NewUserdb with lookup timeout %v: no error", d)
+		}
 	}
 }
 

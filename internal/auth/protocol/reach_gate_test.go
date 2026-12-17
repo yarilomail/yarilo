@@ -50,6 +50,23 @@ func TestReachGateHoldsAnUnreachableBackend(t *testing.T) {
 	}
 }
 
+// The hold follows its setting: 100 ms after a backend failed, a 40 ms hold
+// lets the probe through and a 300 ms hold still skips.
+func TestReachGateHoldFollowsTheSetting(t *testing.T) {
+	for _, c := range []struct {
+		hold  time.Duration
+		admit bool
+	}{{40 * time.Millisecond, true}, {300 * time.Millisecond, false}} {
+		holdFor(t, c.hold)
+		g := &reachGate{}
+		g.settle("passdb", fmt.Errorf("dial: %w", ErrUnreachable))
+		time.Sleep(100 * time.Millisecond)
+		if got := g.admit(); got != c.admit {
+			t.Errorf("hold %v: admitted %v after 100 ms, want %v", c.hold, got, c.admit)
+		}
+	}
+}
+
 // Of many lookups at once on a held backend, one is the probe.
 func TestReachGateLetsOneProbeThrough(t *testing.T) {
 	holdFor(t, time.Hour)

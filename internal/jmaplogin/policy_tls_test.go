@@ -5,6 +5,8 @@ import (
 	"net"
 	"testing"
 
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	authclient "github.com/yarilomail/yarilo/v2/internal/auth/client"
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 )
@@ -33,7 +35,7 @@ func TestAJMAPLoginIsTLSToThePolicy(t *testing.T) {
 	srv := protocol.NewServer([]protocol.Passdb{alicePassword{}}, protocol.WithPolicy(p, protocol.PolicyMode{CheckBefore: true}))
 	go srv.Serve(ctx, ln)                      //nolint:errcheck
 	t.Cleanup(func() { cancel(); ln.Close() }) //nolint:errcheck
-	cl, err := authclient.Dial(ln.Addr().String(), nil)
+	cl, err := authclient.Dial(ln.Addr().String(), nil, authclient.OptionsFrom(config.Defaults().AuthClient))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	authrelay "github.com/yarilomail/yarilo/v2/internal/auth/client"
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
@@ -171,7 +174,7 @@ func TestRcptTokensRetiredAtOnceBesideARcpt(t *testing.T) {
 		t.Fatal(err)
 	}
 	pl := &loginproto.PreambleListener{Listener: inner, AuthAddr: authLn.Addr().String(),
-		ExpectedService: "lmtp", RecipientTokens: true}
+		AuthClient: authrelay.OptionsFrom(config.Defaults().AuthClient), ExpectedService: "lmtp", RecipientTokens: true}
 	t.Cleanup(func() { pl.Close() }) //nolint:errcheck
 	go func() {
 		cl, err := new(net.Dialer).DialContext(ctx, "tcp", inner.Addr().String())

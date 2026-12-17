@@ -73,7 +73,7 @@ func main() {
 		slog.Error("auth_service mtls config failed", "err", err)
 		os.Exit(1)
 	}
-	authRelay, err := dialAuthService(authAddr, authTLS)
+	authRelay, err := dialAuthService(authAddr, authTLS, authrelay.OptionsFrom(cfg.AuthClient))
 	if err != nil {
 		slog.Error("submission: cannot start", "addr", authAddr, "err", err)
 		os.Exit(1)
@@ -87,6 +87,7 @@ func main() {
 		AuthRelay:        authRelay,
 		Mechanisms:       cfg.Auth.Mechanisms,
 		AuthTLS:          authTLS,
+		AuthClient:       authrelay.OptionsFrom(cfg.AuthClient),
 		DisablePlainAuth: svc.PlainAuthDisabled(),
 		Config:           cfg.Protocol.Submission,
 		Proxy:            relay,
@@ -130,11 +131,11 @@ func main() {
 
 // dialAuthService is the one path a direct client on 587 authenticates through:
 // without an address there is nothing to fall back to, so this refuses (#1733).
-func dialAuthService(addr string, tlsCfg *tls.Config) (*authrelay.Client, error) {
+func dialAuthService(addr string, tlsCfg *tls.Config, opts authrelay.Options) (*authrelay.Client, error) {
 	if addr == "" {
 		return nil, authrelay.ErrNoAuthService
 	}
-	return authrelay.Dial(addr, tlsCfg)
+	return authrelay.Dial(addr, tlsCfg, opts)
 }
 
 // newServer adds the internal mTLS the login pod dials this backend with; the

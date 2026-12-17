@@ -1199,6 +1199,8 @@ type LoginConfig struct {
 	SessionGracePeriod int `koanf:"session_grace_period"`
 	// TransientRetries: extra attempts on a transient failure. Unset 3; 0 fails on the first.
 	TransientRetries int `koanf:"transient_retries"`
+	// TransientRetryBackoffMs is the pause between those attempts, milliseconds.
+	TransientRetryBackoffMs int `koanf:"transient_retry_backoff_ms"`
 	// TransientReloginCap: tagged NO [UNAVAILABLE] answers one connection takes before
 	// it is closed. Unset 3; 0 closes on the first.
 	TransientReloginCap int `koanf:"transient_relogin_cap"`
@@ -1379,11 +1381,34 @@ func (c ThreadingConfig) CacheIdle() time.Duration {
 // call it, and the master ADDRESS is already spelled four times across
 // sections (#994) without this making it worse.
 type AuthClientConfig struct {
-	// PoolSize: pooled master-protocol connections (#1402); Close waits up to 1 s per busy slot.
+	// PoolSize: pooled master-protocol connections (#1402); Close waits PoolCloseWaitMs per busy slot.
 	// Unset 4; 0 dials per lookup.
 	PoolSize int `koanf:"auth_client_pool_size"`
 	// PoolIdleTimeoutSecs closes a pooled connection unused this long. Unset 300; 0 never.
 	PoolIdleTimeoutSecs int `koanf:"auth_client_pool_idle_timeout"`
+
+	// How a process waits on yarilo-auth, seconds: one VERIFY or CONSUME, one
+	// AUTH or other request, one connection attempt, one socket write.
+	VerifyTimeout  int `koanf:"auth_client_verify_timeout"`
+	RequestTimeout int `koanf:"auth_client_request_timeout"`
+	DialTimeout    int `koanf:"auth_client_dial_timeout"`
+	WriteTimeout   int `koanf:"auth_client_write_timeout"`
+	// TCP keepalive of a connection to yarilo-auth: idle and interval in
+	// seconds, and the probes before it is torn down.
+	KeepAliveIdle     int `koanf:"auth_client_keepalive_idle"`
+	KeepAliveInterval int `koanf:"auth_client_keepalive_interval"`
+	KeepAliveCount    int `koanf:"auth_client_keepalive_count"`
+	// Redial after a lost connection, and the wait for yarilo-auth at startup:
+	// from the minimum, doubling, up to the maximum, milliseconds.
+	ReconnectBackoffMinMs int `koanf:"auth_client_reconnect_backoff_min_ms"`
+	ReconnectBackoffMaxMs int `koanf:"auth_client_reconnect_backoff_max_ms"`
+	StartupBackoffMinMs   int `koanf:"auth_client_startup_backoff_min_ms"`
+	StartupBackoffMaxMs   int `koanf:"auth_client_startup_backoff_max_ms"`
+	// A pooled master connection idle for PoolProbeAfterSecs is probed before
+	// use; it must stay below pool_idle_timeout. Closing waits PoolCloseWaitMs
+	// for each slot still in use.
+	PoolProbeAfterSecs int `koanf:"auth_client_pool_probe_after"`
+	PoolCloseWaitMs    int `koanf:"auth_client_pool_close_wait_ms"`
 }
 
 // PoolIdleTimeout reports the eviction period; 0 never evicts.
@@ -2492,6 +2517,17 @@ type AuthCacheConfig struct {
 	// 0 turns the fallback off.
 	OutageTTLSeconds int `koanf:"auth_cache_outage_ttl"`
 
+	// BackendLookupTimeout bounds one login's query to an SQL passdb or
+	// userdb, seconds; it must stay below the caller's VERIFY wait so an
+	// expired entry can still answer. Default 3.
+	BackendLookupTimeout int `koanf:"backend_lookup_timeout"`
+	// BackendUnreachableHold is how long a backend that gave no answer is left
+	// alone, seconds: its lookups go to the outage path, one per hold goes to
+	// the backend as the probe. Default 5.
+	BackendUnreachableHold int `koanf:"backend_unreachable_hold"`
+	// RedisOpTimeoutMs bounds one operation of the redis driver, milliseconds.
+	RedisOpTimeoutMs int `koanf:"redis_op_timeout_ms"`
+
 	// Driver is where the cache lives (#2789): "memory", in this process, as
 	// it always was; or "redis", one cache for every yarilo-auth replica, in
 	// the token store's Redis (auth.token.backend must be redis). Default
@@ -3190,7 +3226,21 @@ func Defaults() *Config {
 	c.LocksClient.StartupWaitSeconds = 30
 	c.AuthClient.PoolSize = 4
 	c.AuthClient.PoolIdleTimeoutSecs = 300
+	c.AuthClient.VerifyTimeout = 5
+	c.AuthClient.RequestTimeout = 30
+	c.AuthClient.DialTimeout = 5
+	c.AuthClient.WriteTimeout = 5
+	c.AuthClient.KeepAliveIdle = 15
+	c.AuthClient.KeepAliveInterval = 15
+	c.AuthClient.KeepAliveCount = 4
+	c.AuthClient.ReconnectBackoffMinMs = 200
+	c.AuthClient.ReconnectBackoffMaxMs = 5000
+	c.AuthClient.StartupBackoffMinMs = 100
+	c.AuthClient.StartupBackoffMaxMs = 3200
+	c.AuthClient.PoolProbeAfterSecs = 75
+	c.AuthClient.PoolCloseWaitMs = 1000
 	c.Login.TransientRetries = 3
+	c.Login.TransientRetryBackoffMs = 150
 	c.Login.TransientReloginCap = 3
 	c.Login.LookupHoldMax = 20
 	c.Login.LookupHoldBackoffMs = 150
@@ -3243,6 +3293,9 @@ func Defaults() *Config {
 	c.Auth.Cache.TTLSeconds = 1800
 	c.Auth.Cache.NegativeTTLSeconds = 0
 	c.Auth.Cache.OutageTTLSeconds = 1800
+	c.Auth.Cache.BackendLookupTimeout = 3
+	c.Auth.Cache.BackendUnreachableHold = 5
+	c.Auth.Cache.RedisOpTimeoutMs = 500
 	c.Auth.Cache.Driver = "memory"
 	c.Auth.Cache.KeyPrefix = "yarilo:authcache:"
 	c.Quota.CloneFlushDelay = 10

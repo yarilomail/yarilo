@@ -7,6 +7,7 @@ package passdbs
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/yarilomail/yarilo/v2/internal/auth/passwdfile"
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
@@ -22,7 +23,7 @@ import (
 // passwd-file) contributes to both; a passdb-only driver contributes to the
 // passdb chain alone. Entry order is preserved so chain precedence matches the
 // config.
-func Build(entries []config.PassdbEntry) (passdbs []protocol.Passdb, userdbs []protocol.Userdb, err error) {
+func Build(entries []config.PassdbEntry, lookupTimeout time.Duration) (passdbs []protocol.Passdb, userdbs []protocol.Userdb, err error) {
 	var statics []*static.DB
 	for _, e := range entries {
 		switch strings.ToLower(e.Driver) {
@@ -42,6 +43,7 @@ func Build(entries []config.PassdbEntry) (passdbs []protocol.Passdb, userdbs []p
 					ConnMaxLifetimeSeconds: e.ConnMaxLifetime,
 					ConnMaxIdleTimeSeconds: e.ConnMaxIdleTime,
 				},
+				LookupTimeout: lookupTimeout,
 			}
 			pdb, err := authsql.New(cfg)
 			if err != nil {

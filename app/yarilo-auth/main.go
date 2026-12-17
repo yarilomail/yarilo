@@ -56,10 +56,13 @@ func main() {
 		"telemetry", cfg.Telemetry.Listen,
 	)
 
+	lookupTimeout, hold := backendTimeouts(cfg.Auth.Cache)
+	protocol.SetUnreachableHold(hold)
+
 	// Each passdb that can serve userdb lookups (SQL, passwd-file) is also
 	// exposed as a userdb, so backend-api admin lookups and the
 	// master-protocol LIST command run off the same store.
-	dbs, userdbs, err := passdbs.Build(cfg.Auth.Passdb)
+	dbs, userdbs, err := passdbs.Build(cfg.Auth.Passdb, lookupTimeout)
 	if err != nil {
 		slog.Error("passdb init failed", "err", err)
 		os.Exit(1)
@@ -124,7 +127,8 @@ func main() {
 	switch {
 	case cfg.Auth.Cache.CacheSizeBytes() <= 0:
 	case cfg.Auth.Cache.Driver == "redis":
-		authCache = protocol.NewRedisCache(tokenRedis, cfg.Auth.Cache.KeyPrefix, []byte(cfg.Auth.Cache.DigestKey), cacheTTL, cacheNegTTL)
+		authCache = protocol.NewRedisCache(tokenRedis, cfg.Auth.Cache.KeyPrefix, []byte(cfg.Auth.Cache.DigestKey), cacheTTL, cacheNegTTL,
+			time.Duration(cfg.Auth.Cache.RedisOpTimeoutMs)*time.Millisecond)
 		slog.Info("auth: cache driver=redis", "key_prefix", cfg.Auth.Cache.KeyPrefix)
 	default:
 		authCache = protocol.NewCache(cfg.Auth.Cache.CacheSizeBytes(), cacheTTL, cacheNegTTL)
@@ -214,7 +218,7 @@ func main() {
 		)
 	}
 	if cfg.Auth.MasterUsers.Enabled {
-		masterdbs, _, err := passdbs.Build(cfg.Auth.MasterUsers.Masterdb)
+		masterdbs, _, err := passdbs.Build(cfg.Auth.MasterUsers.Masterdb, lookupTimeout)
 		if err != nil {
 			slog.Error("masterdb init failed", "err", err)
 			os.Exit(1)
@@ -399,6 +403,12 @@ func buildTokenStore(cfg config.AuthTokenConfig, dialRetries int) (protocol.Toke
 }
 
 // policyConfig is the policy client's configuration from yarilo.yaml.
+// backendTimeouts returns the per-login backend query timeout and the hold of
+// a backend that gave no answer.
+func backendTimeouts(c config.AuthCacheConfig) (lookup, hold time.Duration) {
+	return time.Duration(c.BackendLookupTimeout) * time.Second, time.Duration(c.BackendUnreachableHold) * time.Second
+}
+
 func policyConfig(cfg *config.Config) policy.Config {
 	p := cfg.Auth.Policy
 	return policy.Config{

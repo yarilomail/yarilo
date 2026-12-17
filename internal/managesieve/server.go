@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"net"
 
+	authrelay "github.com/yarilomail/yarilo/v2/internal/auth/client"
+
 	"github.com/yarilomail/yarilo/v2/internal/loginproto"
 	"github.com/yarilomail/yarilo/v2/internal/sieve"
 	"github.com/yarilomail/yarilo/v2/pkg/authclient"
@@ -53,12 +55,16 @@ type Options struct {
 	// PreambleListener to verify session tokens forwarded by the login pod.
 	AuthAddr string
 	// AuthTLS is the mTLS client config for the yarilo-auth login connection.
-	AuthTLS     *tls.Config
+	AuthTLS *tls.Config
+	// AuthClient sets how the yarilo-auth client waits (auth_client settings).
+	AuthClient  authrelay.Options
 	PreambleTLS *tls.Config // internal mTLS on the data path (#824)
 	// MasterAddr is the host:port of yarilo-auth master protocol for userdb lookups.
 	MasterAddr string
 	// MasterTLS is the mTLS client config for the yarilo-auth master connection.
 	MasterTLS *tls.Config
+	// MasterClient sets how the master client connects (auth_client settings).
+	MasterClient authclient.Settings
 	// MasterPool serves the session userdb lookup from a shared connection
 	// instead of dialling one per session (#1419).
 	MasterPool *authclient.Pool
@@ -78,8 +84,10 @@ func (srv *Server) ServeManageSieve(ctx context.Context, ln net.Listener) error 
 			Listener:        ln,
 			AuthAddr:        srv.opts.AuthAddr,
 			AuthTLS:         srv.opts.AuthTLS,
+			AuthClient:      srv.opts.AuthClient,
 			MasterAddr:      srv.opts.MasterAddr,
 			MasterTLS:       srv.opts.MasterTLS,
+			MasterClient:    srv.opts.MasterClient,
 			MasterPool:      srv.opts.MasterPool,
 			ExpectedService: "managesieve",
 			TLSConfig:       srv.opts.PreambleTLS,

@@ -22,6 +22,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 	"github.com/yarilomail/yarilo/v2/pkg/lineio"
 	"github.com/yarilomail/yarilo/v2/pkg/sockaddr"
@@ -47,31 +49,6 @@ var (
 	ErrTimeout = errors.New("auth/client: request timed out")
 )
 
-// Timeouts are internal safety bounds, not config knobs: hitting one means the
-// connection is broken, not mistuned (#926).
-const (
-	defaultDialTimeout = 5 * time.Second
-	// Generous on purpose: the server sleeps on the AUTH path (auth-penalty
-	// tarpit up to 15s, failure delay), so a legitimate reply can take seconds.
-	defaultRequestTimeout = 30 * time.Second
-	// VERIFY and CONSUME answer from a token lookup at once: past this the
-	// connection is silent, and it is dropped for a fresh one (#2262).
-	defaultVerifyTimeout = 5 * time.Second
-	// Bounds a single socket write. Separate from RequestTimeout: a healthy
-	// write drains into the send buffer in microseconds, so 5s means a
-	// blackholed peer, whatever the request budget is.
-	defaultWriteTimeout = 5 * time.Second
-	// Explicit probe cadence tears down a blackholed idle connection in
-	// ~keepAlive + Count*Interval instead of the ~11 min Linux defaults.
-	keepAlive         = 15 * time.Second
-	keepAliveInterval = 15 * time.Second
-	keepAliveCount    = 4
-	// Redial backoff doubles up to the cap and never gives up while the client
-	// is open; callers still bail on their own request timeout.
-	initialReconnectBackoff = 200 * time.Millisecond
-	maxReconnectBackoff     = 5 * time.Second
-)
-
 // AuthResult carries the fields from a successful AUTH OK response.
 type AuthResult struct {
 	Username  string
@@ -93,7 +70,8 @@ type AuthResult struct {
 	Userdb *protocol.AuthResponse
 }
 
-// Options tunes a Client. Zero values select the documented defaults.
+// Options tunes a Client; every field is required, from the auth_client
+// settings (OptionsFrom).
 type Options struct {
 	// RequestTimeout bounds one request end to end, including any wait for an
 	// in-progress reconnect.
@@ -106,6 +84,60 @@ type Options struct {
 	WriteTimeout time.Duration
 	// VerifyTimeout bounds VERIFY and CONSUME; reaching it redials (#2262).
 	VerifyTimeout time.Duration
+	// KeepAliveIdle, KeepAliveInterval and KeepAliveCount set the TCP probes
+	// that tear down a silent connection.
+	KeepAliveIdle     time.Duration
+	KeepAliveInterval time.Duration
+	KeepAliveCount    int
+	// ReconnectBackoffMin and ReconnectBackoffMax pace the redial after a lost
+	// connection: from the first, doubling, up to the second.
+	ReconnectBackoffMin time.Duration
+	ReconnectBackoffMax time.Duration
+	// StartupBackoffMin and StartupBackoffMax pace DialWaiting the same way.
+	StartupBackoffMin time.Duration
+	StartupBackoffMax time.Duration
+}
+
+// OptionsFrom builds Options from the auth_client settings.
+func OptionsFrom(c config.AuthClientConfig) Options {
+	sec := func(n int) time.Duration { return time.Duration(n) * time.Second }
+	ms := func(n int) time.Duration { return time.Duration(n) * time.Millisecond }
+	return Options{
+		RequestTimeout:      sec(c.RequestTimeout),
+		DialTimeout:         sec(c.DialTimeout),
+		WriteTimeout:        sec(c.WriteTimeout),
+		VerifyTimeout:       sec(c.VerifyTimeout),
+		KeepAliveIdle:       sec(c.KeepAliveIdle),
+		KeepAliveInterval:   sec(c.KeepAliveInterval),
+		KeepAliveCount:      c.KeepAliveCount,
+		ReconnectBackoffMin: ms(c.ReconnectBackoffMinMs),
+		ReconnectBackoffMax: ms(c.ReconnectBackoffMaxMs),
+		StartupBackoffMin:   ms(c.StartupBackoffMinMs),
+		StartupBackoffMax:   ms(c.StartupBackoffMaxMs),
+	}
+}
+
+// check refuses Options with a field that is not positive or a backoff whose
+// minimum is above its maximum.
+func (o Options) check() error {
+	for name, d := range map[string]time.Duration{
+		"request timeout": o.RequestTimeout, "dial timeout": o.DialTimeout,
+		"write timeout": o.WriteTimeout, "verify timeout": o.VerifyTimeout,
+		"keepalive idle": o.KeepAliveIdle, "keepalive interval": o.KeepAliveInterval,
+		"reconnect backoff min": o.ReconnectBackoffMin, "reconnect backoff max": o.ReconnectBackoffMax,
+		"startup backoff min": o.StartupBackoffMin, "startup backoff max": o.StartupBackoffMax,
+	} {
+		if d <= 0 {
+			return fmt.Errorf("auth/client: %s %v must be positive", name, d)
+		}
+	}
+	if o.KeepAliveCount <= 0 {
+		return fmt.Errorf("auth/client: keepalive count %d must be positive", o.KeepAliveCount)
+	}
+	if o.ReconnectBackoffMin > o.ReconnectBackoffMax || o.StartupBackoffMin > o.StartupBackoffMax {
+		return errors.New("auth/client: a backoff minimum is above its maximum")
+	}
+	return nil
 }
 
 type connState int
@@ -143,8 +175,8 @@ type Client struct {
 
 // Dial connects to addr (TCP or Unix socket) and performs the VERSION
 // handshake. tlsCfg may be nil for plain (non-TLS) connections.
-func Dial(addr string, tlsCfg *tls.Config) (*Client, error) {
-	return New(addr, tlsCfg, Options{})
+func Dial(addr string, tlsCfg *tls.Config, opts Options) (*Client, error) {
+	return New(addr, tlsCfg, opts)
 }
 
 // DialWaiting is Dial with a bounded wait for the service to come up.
@@ -158,8 +190,8 @@ func Dial(addr string, tlsCfg *tls.Config) (*Client, error) {
 //
 // A wait of zero or less is a plain Dial, so an operator can turn the waiting
 // off without a second code path.
-func DialWaiting(ctx context.Context, addr string, tlsCfg *tls.Config, wait time.Duration) (*Client, error) {
-	c, err := Dial(addr, tlsCfg)
+func DialWaiting(ctx context.Context, addr string, tlsCfg *tls.Config, wait time.Duration, opts Options) (*Client, error) {
+	c, err := Dial(addr, tlsCfg, opts)
 	if err == nil || wait <= 0 {
 		return c, err
 	}
@@ -167,7 +199,7 @@ func DialWaiting(ctx context.Context, addr string, tlsCfg *tls.Config, wait time
 	// Said once, at the start of waiting: a line per attempt would bury the
 	// startup log of a pod that came up a second early.
 	slog.Warn("auth: service not reachable yet, waiting", "addr", addr, "wait", wait, "err", err)
-	for delay := 100 * time.Millisecond; ; {
+	for delay := opts.StartupBackoffMin; ; {
 		if time.Now().After(deadline) {
 			// Loud, and naming the bound: a process that gives up after
 			// waiting must say what it waited for, or the next reader sees
@@ -179,10 +211,8 @@ func DialWaiting(ctx context.Context, addr string, tlsCfg *tls.Config, wait time
 			return nil, ctx.Err()
 		case <-time.After(delay):
 		}
-		if delay < 2*time.Second {
-			delay *= 2
-		}
-		c, err = Dial(addr, tlsCfg)
+		delay = min(delay*2, opts.StartupBackoffMax)
+		c, err = Dial(addr, tlsCfg, opts)
 		if err == nil {
 			slog.Info("auth: service reachable, continuing startup", "addr", addr)
 			return c, nil
@@ -192,17 +222,8 @@ func DialWaiting(ctx context.Context, addr string, tlsCfg *tls.Config, wait time
 
 // New is Dial with explicit Options.
 func New(addr string, tlsCfg *tls.Config, opts Options) (*Client, error) {
-	if opts.RequestTimeout <= 0 {
-		opts.RequestTimeout = defaultRequestTimeout
-	}
-	if opts.DialTimeout <= 0 {
-		opts.DialTimeout = defaultDialTimeout
-	}
-	if opts.WriteTimeout <= 0 {
-		opts.WriteTimeout = defaultWriteTimeout
-	}
-	if opts.VerifyTimeout <= 0 {
-		opts.VerifyTimeout = defaultVerifyTimeout
+	if err := opts.check(); err != nil {
+		return nil, err
 	}
 	c := &Client{
 		addr:    addr,
@@ -669,7 +690,7 @@ func (c *Client) redial() {
 	// The redial goroutine owns recovery: loop with capped backoff until a dial
 	// succeeds or Close wakes us. Giving up would leave the client stuck in
 	// stateReconnecting with nothing to revive it (#932).
-	backoff := initialReconnectBackoff
+	backoff := c.opts.ReconnectBackoffMin
 	for {
 		conn, rd, derr := c.dial()
 		if derr == nil {
@@ -704,9 +725,7 @@ func (c *Client) redial() {
 		case <-c.done:
 			return
 		}
-		if backoff *= 2; backoff > maxReconnectBackoff {
-			backoff = maxReconnectBackoff
-		}
+		backoff = min(backoff*2, c.opts.ReconnectBackoffMax)
 	}
 }
 
@@ -745,9 +764,9 @@ func (c *Client) dial() (net.Conn, *bufio.Reader, error) {
 		Timeout: c.opts.DialTimeout,
 		KeepAliveConfig: net.KeepAliveConfig{
 			Enable:   true,
-			Idle:     keepAlive,
-			Interval: keepAliveInterval,
-			Count:    keepAliveCount,
+			Idle:     c.opts.KeepAliveIdle,
+			Interval: c.opts.KeepAliveInterval,
+			Count:    c.opts.KeepAliveCount,
 		},
 	}
 	var raw net.Conn

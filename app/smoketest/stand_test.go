@@ -276,7 +276,7 @@ func (s *localStand) authMaster(t *testing.T) *authclient.Client {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go func() { _ = protocol.NewMasterServer(standUserdb{}).Serve(ctx, ln) }()
-	c, err := authclient.Dial(ln.Addr().String(), nil)
+	c, err := authclient.Dial(ln.Addr().String(), nil, authclient.SettingsFrom(config.Defaults().AuthClient))
 	if err != nil {
 		t.Fatal(err)
 	}

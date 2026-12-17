@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	authclient "github.com/yarilomail/yarilo/v2/internal/auth/client"
 	"github.com/yarilomail/yarilo/v2/internal/auth/oauth2"
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
@@ -50,7 +52,7 @@ func authService(t *testing.T, chain ...protocol.Passdb) AuthService {
 	ctx, cancel := context.WithCancel(context.Background())
 	go protocol.NewServer(chain).Serve(ctx, ln) //nolint:errcheck
 	t.Cleanup(func() { cancel(); ln.Close() })  //nolint:errcheck
-	cl, err := authclient.Dial(ln.Addr().String(), nil)
+	cl, err := authclient.Dial(ln.Addr().String(), nil, authclient.OptionsFrom(config.Defaults().AuthClient))
 	if err != nil {
 		t.Fatal(err)
 	}

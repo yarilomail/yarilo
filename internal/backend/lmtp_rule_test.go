@@ -5,6 +5,8 @@ import (
 	"net"
 	"testing"
 
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 	authclient "github.com/yarilomail/yarilo/v2/pkg/authclient"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
@@ -38,13 +40,15 @@ func TestTheRecipientLookupNamesLMTP(t *testing.T) {
 	go protocol.NewMasterServer(lmtpOff{}).Serve(ctx, ln) //nolint:errcheck
 	t.Cleanup(func() { cancel(); ln.Close() })            //nolint:errcheck
 	addr := ln.Addr().String()
-	dial := func() (*authclient.Client, error) { return authclient.Dial(addr, nil) }
+	dial := func() (*authclient.Client, error) {
+		return authclient.Dial(addr, nil, authclient.SettingsFrom(config.Defaults().AuthClient))
+	}
 
 	delivery := lazyUserdbLookup(addr, "lmtp", dial, &mailbox.Resolver{})
 	if ui, err := delivery(context.Background(), "alice@d.test"); err != nil || ui != nil {
 		t.Errorf("delivery lookup: %v, %v; want the recipient unknown", ui, err)
 	}
-	owner := ownerUserdbLookup(addr, nil, &mailbox.Resolver{})
+	owner := ownerUserdbLookup(addr, nil, authclient.SettingsFrom(config.Defaults().AuthClient), &mailbox.Resolver{})
 	if ui, err := owner(context.Background(), "alice@d.test"); err != nil || ui == nil {
 		t.Errorf("owner lookup: %v, %v; want alice", ui, err)
 	}

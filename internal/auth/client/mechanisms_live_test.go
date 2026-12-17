@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	"github.com/yarilomail/yarilo/v2/internal/auth/authtest"
 	authclient "github.com/yarilomail/yarilo/v2/internal/auth/client"
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
@@ -21,7 +23,7 @@ func (refuseAll) Authenticate(string, string, string, string) (*protocol.AuthRes
 func TestTheMechanismsBelongToTheLiveConnection(t *testing.T) {
 	o := authtest.NewOutage(t, refuseAll{})
 	o.Start([]string{"PLAIN"})
-	cl, err := authclient.Dial(o.Addr, nil)
+	cl, err := authclient.Dial(o.Addr, nil, authclient.OptionsFrom(config.Defaults().AuthClient))
 	if err != nil {
 		t.Fatal(err)
 	}

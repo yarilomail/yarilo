@@ -5,14 +5,19 @@ import (
 	"log/slog"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 // unreachableHold is how long a backend that could not be reached is left
-// alone: its lookups go straight to the outage path, but for one per hold that
-// is let through as the probe. Without it every login in an outage waits out
-// the backend's timeout before the cache may answer. Internal, no setting.
-var unreachableHold = 5 * time.Second
+// alone (auth.cache.backend_unreachable_hold): its lookups go to the outage
+// path, but for one per hold that is let through as the probe.
+var unreachableHold atomic.Int64
+
+// SetUnreachableHold sets how long a backend that could not be reached is held.
+func SetUnreachableHold(d time.Duration) { unreachableHold.Store(int64(d)) }
+
+func holdDuration() time.Duration { return time.Duration(unreachableHold.Load()) }
 
 // errHeldUnreachable is the answer for a lookup skipped while its backend is
 // held as unreachable.
@@ -55,7 +60,7 @@ func (g *reachGate) admit() bool {
 	if now.Before(g.probeAt) {
 		return false
 	}
-	g.probeAt = now.Add(unreachableHold)
+	g.probeAt = now.Add(holdDuration())
 	return true
 }
 
@@ -70,7 +75,7 @@ func (g *reachGate) settle(kind string, err error) {
 	if IsUnreachable(err) {
 		if !g.down {
 			g.down = true
-			g.probeAt = time.Now().Add(unreachableHold)
+			g.probeAt = time.Now().Add(holdDuration())
 			slog.Debug("auth: backend unreachable; lookups go to the outage path until it answers", "kind", kind, "err", err)
 		}
 		return

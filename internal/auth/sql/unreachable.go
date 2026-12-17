@@ -9,19 +9,12 @@ import (
 	"io"
 	"net"
 	"strings"
-	"time"
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 )
-
-// lookupTimeout bounds one login's query. It is a safety bound, not a knob: a
-// healthy lookup takes milliseconds, and a database the network lost must fail
-// well inside the caller's 5 s VERIFY wait, so an expired cache entry can still
-// answer. Without it a dropped connection waits for the kernel's TCP timeout.
-const lookupTimeout = 3 * time.Second
 
 // reachErr marks err as protocol.ErrUnreachable when the database gave no
 // answer, so an expired cache entry may answer the login; any other error is

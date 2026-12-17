@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	"github.com/yarilomail/yarilo/v2/internal/auth/authtest"
 	authrelay "github.com/yarilomail/yarilo/v2/internal/auth/client"
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
@@ -83,7 +85,7 @@ func TestAReplyForAnotherIDIsDropped(t *testing.T) {
 			fmt.Fprintf(conn, "FAIL\t%s\n", f[1])
 		}
 	}()
-	c, err := authrelay.Dial(ln.Addr().String(), nil)
+	c, err := authrelay.Dial(ln.Addr().String(), nil, authrelay.OptionsFrom(config.Defaults().AuthClient))
 	if err != nil {
 		t.Fatal(err)
 	}

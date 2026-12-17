@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/emersion/go-sasl"
 	_ "modernc.org/sqlite"
@@ -50,7 +51,7 @@ func ruleDB(t *testing.T) string {
 
 func rulePassdb(t *testing.T, passwordCol string) *authsql.Passdb {
 	t.Helper()
-	p, err := authsql.New(authsql.Config{
+	p, err := authsql.New(authsql.Config{LookupTimeout: 3 * time.Second,
 		Driver: "sqlite", DSN: ruleDB(t), SkipSchema: true,
 		PasswordQuery: `SELECT ` + passwordCol + ` AS password, home FROM users` + ruleWhere,
 	})
@@ -110,7 +111,7 @@ func TestTheRequestValuesReachEveryPassdbLookup(t *testing.T) {
 }
 
 func TestAUserQueryRuleReadsTheProtocol(t *testing.T) {
-	u, err := authsql.NewUserdb(authsql.Config{
+	u, err := authsql.NewUserdb(authsql.Config{LookupTimeout: 3 * time.Second,
 		Driver: "sqlite", DSN: ruleDB(t), SkipSchema: true,
 		UserQuery: `SELECT username, home FROM users WHERE username = %u
 			AND CASE %{protocol} WHEN 'imap' THEN imap_enabled ELSE 1 END = 1`,
