@@ -49,6 +49,9 @@ type Times struct {
 	// the most messages it threads that a save left out.
 	ThreadLateWait time.Duration
 	ThreadLateMax  int
+	// UserTTL and UserWait: the admin API's lock on one user's account, held
+	// while it creates the account's structure.
+	UserTTL, UserWait time.Duration
 }
 
 // Defaults are the keys' defaults, the values the locks had as constants.
@@ -73,6 +76,8 @@ func Defaults() Times {
 		ThreadBackfillTimeout: 1800 * time.Second,
 		ThreadLateWait:        time.Second,
 		ThreadLateMax:         64,
+		UserTTL:               30 * time.Second,
+		UserWait:              35 * time.Second,
 	}
 }
 

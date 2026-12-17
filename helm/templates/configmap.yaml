@@ -1161,6 +1161,8 @@ data:
       index_rebuild_lock_wait: {{ .Values.components.backendAPI.index_rebuild_lock_wait | int64 }}
       crypt_job_lock_ttl: {{ .Values.components.backendAPI.crypt_job_lock_ttl | int64 }}
       crypt_job_lock_wait: {{ .Values.components.backendAPI.crypt_job_lock_wait | int64 }}
+      user_lock_ttl: {{ .Values.components.backendAPI.user_lock_ttl | int64 }}
+      user_lock_wait: {{ .Values.components.backendAPI.user_lock_wait | int64 }}
       token: "${BACKEND_API_TOKEN}"
       {{- if .Values.components.backendAPI.auth_master_addr }}
       auth_master_addr: {{ .Values.components.backendAPI.auth_master_addr | quote }}

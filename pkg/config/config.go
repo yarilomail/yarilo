@@ -2164,10 +2164,16 @@ type BackendAPIConfig struct {
 	CryptJobLockTTL int `koanf:"crypt_job_lock_ttl"`
 	// CryptJobLockWait: seconds a crypt job waits for a running one; above
 	// CryptJobLockTTL. Unset 80.
-	CryptJobLockWait int      `koanf:"crypt_job_lock_wait"`
-	Listen           string   `koanf:"listen"`              // "127.0.0.1:9105" default
-	Token            string   `koanf:"token" secret:"true"` // Bearer token; supports ${ENV_VAR} via koanf
-	AllowedNets      []string `koanf:"allowed_nets"`        // CIDRs allowed to call the API
+	CryptJobLockWait int `koanf:"crypt_job_lock_wait"`
+	// UserLockTTL: seconds of lease of the lock on one user's account a user
+	// command holds. Unset 30.
+	UserLockTTL int `koanf:"user_lock_ttl"`
+	// UserLockWait: seconds a user command waits for it; above UserLockTTL.
+	// Unset 35.
+	UserLockWait int      `koanf:"user_lock_wait"`
+	Listen       string   `koanf:"listen"`              // "127.0.0.1:9105" default
+	Token        string   `koanf:"token" secret:"true"` // Bearer token; supports ${ENV_VAR} via koanf
+	AllowedNets  []string `koanf:"allowed_nets"`        // CIDRs allowed to call the API
 	// AuthDisabled is the only way to run the API without a token.
 	AuthDisabled bool `koanf:"auth_disabled"`
 

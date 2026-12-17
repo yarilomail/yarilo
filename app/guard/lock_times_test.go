@@ -47,6 +47,8 @@ components:
     index_rebuild_lock_wait: 62
     crypt_job_lock_ttl: 63
     crypt_job_lock_wait: 81
+    user_lock_ttl: 37
+    user_lock_wait: 39
   dict:
     file_lock_wait: 33
 protocol:
@@ -69,6 +71,7 @@ fts:
 		MdboxRebuildTTL: 91 * s, MdboxRebuildWait: 96 * s, VirtualSyncTTL: 32 * s, VirtualSyncWait: 13 * s,
 		ThreadTTL: 16 * s, ThreadWait: 3 * s, ThreadTimeout: 11 * s, ThreadMergeWait: 101 * ms, ThreadBackfillTimeout: 1801 * s,
 		ThreadLateWait: 1001 * ms, ThreadLateMax: 65,
+		UserTTL: 37 * s, UserWait: 39 * s,
 		IndexRebuildTTL: 92 * s, IndexRebuildWait: 62 * s, CryptJobTTL: 63 * s, CryptJobWait: 81 * s,
 		DictFileWait: 33 * s, JMAPTTL: 17 * s, JMAPWait: 14 * s, SieveScriptsTTL: 6 * s,
 		FTSIndexTTL: 301 * s, FTSIndexWait: 34 * s,

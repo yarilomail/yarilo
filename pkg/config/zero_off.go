@@ -132,6 +132,8 @@ func requiredKeys(cfg *Config) []intKey {
 		{"fts.fts_index_lock_wait", &cfg.FTS.IndexLockWait},
 		{"backend_api.crypt_job_lock_ttl", &cfg.BackendAPI.CryptJobLockTTL},
 		{"backend_api.crypt_job_lock_wait", &cfg.BackendAPI.CryptJobLockWait},
+		{"backend_api.user_lock_ttl", &cfg.BackendAPI.UserLockTTL},
+		{"backend_api.user_lock_wait", &cfg.BackendAPI.UserLockWait},
 		{"storage.mdbox_rebuild_lock_ttl", &cfg.Storage.MdboxRebuildLockTTL},
 		{"storage.mdbox_rebuild_lock_wait", &cfg.Storage.MdboxRebuildLockWait},
 		{"storage.virtual_sync_lock_ttl", &cfg.Storage.VirtualSyncLockTTL},

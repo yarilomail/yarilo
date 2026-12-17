@@ -14,6 +14,8 @@ func dispatchUser(args []string) error {
 	switch args[0] {
 	case "info":
 		return userInfo(args[1:])
+	case "create":
+		return userCreate(args[1:])
 	case "usage":
 		return userUsage(args[1:])
 	case "iterate", "list":
@@ -23,7 +25,7 @@ func dispatchUser(args []string) error {
 		if looksLikeUser(args[0]) {
 			return userInfo(args)
 		}
-		return fmt.Errorf("unknown user command %q - available: info, usage, iterate", args[0])
+		return fmt.Errorf("unknown user command %q - available: info, create, usage, iterate", args[0])
 	}
 }
 
@@ -45,6 +47,9 @@ Commands:
                      and (when yarilo-auth is wired into
                      backend_api.auth_master_addr) the userdb block
                      plus userdb_status ("ok" / "not_found" / "error").
+  create   <user>  - the mailbox structure of a user the userdb knows:
+                     the storage tree and the INBOX index entry. Fails
+                     when INBOX is already there.
   usage    <user>  - per-folder message + byte totals across every namespace.
   iterate  (alias: list) - every username yarilo-auth's userdb backend can
                      enumerate. Requires backend_api.auth_master_addr
@@ -57,6 +62,17 @@ func userInfo(args []string) error {
 	}
 	data, err := backendAPIPost("/api/backend/user/info", map[string]any{"user": args[0]})
 	return printOutput(data, err, humanUserInfo)
+}
+
+func userCreate(args []string) error {
+	if len(args) != 1 {
+		return fmt.Errorf("usage: yarctl backend user create <user>")
+	}
+	data, err := backendAPIPost("/api/backend/user/create", map[string]any{"user": args[0]})
+	return printOutput(data, err, func([]byte) error {
+		fmt.Printf("created the mailbox structure of %s\n", args[0])
+		return nil
+	})
 }
 
 func humanUserInfo(data []byte) error {
