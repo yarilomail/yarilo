@@ -1,4 +1,4 @@
-{{- with (.Values.components.welcome | default dict).messages }}
+{{- with (include "yarilo.welcomeMessages" . | fromJson) }}
 # Welcome messages for a new mailbox, <domain>.eml each and default.eml for
 # every other domain, mounted read-only at /etc/yarilo/welcome.
 apiVersion: v1

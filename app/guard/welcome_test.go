@@ -111,3 +111,23 @@ func TestWelcomeChartRefuses(t *testing.T) {
 		})
 	}
 }
+
+// A text set to null is taken away, as null takes away any value in helm: the
+// ConfigMap leaves it out, and with every text gone the welcome is off.
+func TestANullWelcomeTextIsTakenAway(t *testing.T) {
+	t.Parallel()
+	out, err := renderWith(t, "components:\n  welcome:\n    messages:\n      default: |\n        Subject: Welcome\n\n        Hello %u.\n      example.org: null\n")
+	if err != nil {
+		t.Fatalf("helm template: %v\n%s", err, out)
+	}
+	if keys, _, _ := scriptsShape(t, out, "welcome"); !slices.Equal(keys, []string{"default.eml"}) {
+		t.Errorf("ConfigMap keys %v, want default.eml alone", keys)
+	}
+	out, err = renderWith(t, "components:\n  welcome:\n    messages:\n      default: null\n")
+	if err != nil {
+		t.Fatalf("helm template with every text null: %v\n%s", err, out)
+	}
+	if strings.Contains(string(out), "welcome-messages") || loadRendered(t, out).Welcome.MessageFile != "" {
+		t.Error("every text null still renders a welcome")
+	}
+}

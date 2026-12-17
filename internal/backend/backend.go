@@ -151,9 +151,13 @@ func New(cfg *config.Config) (*Server, error) {
 	}
 	// user_key: none keeps user keys in it (MAILCRYPT §14.4).
 	mailboxbuild.SetMetadataDict(cfg, metadataDict)
-	welcomer, err := welcome.New(cfg.Welcome, metadataDict, locker)
-	if err != nil {
-		return nil, fmt.Errorf("backend: %w", err)
+	// The welcome is built only where a login or a delivery opens a mailbox:
+	// a ManageSieve process has no welcome text mounted, and none to send.
+	var welcomer *welcome.Welcome
+	if svcs := cfg.Services; svcs.IMAP.Active() || svcs.POP3.Active() || svcs.LMTP.Active() {
+		if welcomer, err = welcome.New(cfg.Welcome, metadataDict, locker); err != nil {
+			return nil, fmt.Errorf("backend: %w", err)
+		}
 	}
 	// Owner-discovery registry (#1168); empty name resolves to nil = disabled.
 	sharedDict, err := buildDict(cfg, cfg.ACL.SharedDict)

@@ -777,9 +777,22 @@ Welcome message files (components.welcome): a ConfigMap from messages, or an
 operator volume, mounted at /etc/yarilo/welcome in the imap, pop3, lmtp and
 jmap containers. Pass the ROOT; the mount also takes the container's role.
 */}}
+{{- /* yarilo.welcomeMessages: components.welcome.messages as JSON without
+the null entries: a values file laid over another takes a text away with null,
+which helm leaves in the map rather than removing it. */ -}}
+{{- define "yarilo.welcomeMessages" -}}
+{{- $out := dict }}
+{{- range $name, $content := ((.Values.components.welcome | default dict).messages | default dict) }}
+{{- if not (kindIs "invalid" $content) }}
+{{- $_ := set $out $name $content }}
+{{- end }}
+{{- end }}
+{{- toJson $out -}}
+{{- end -}}
+
 {{- define "yarilo.welcomeOn" -}}
 {{- $w := (.Values.components.welcome | default dict) }}
-{{- if or $w.messages $w.existingVolume }}true{{ end -}}
+{{- if or (include "yarilo.welcomeMessages" . | fromJson) $w.existingVolume }}true{{ end -}}
 {{- end -}}
 
 {{- define "yarilo.welcomeMount" -}}
@@ -793,13 +806,14 @@ jmap containers. Pass the ROOT; the mount also takes the container's role.
 
 {{- define "yarilo.welcomeVolume" -}}
 {{- $w := (.Values.components.welcome | default dict) }}
-{{- if and $w.messages $w.existingVolume }}
+{{- $m := include "yarilo.welcomeMessages" . | fromJson }}
+{{- if and $m $w.existingVolume }}
 {{- fail "components.welcome: set messages or existingVolume, not both" }}
 {{- end }}
-{{- if and $w.messages (not (hasKey $w.messages "default")) }}
+{{- if and $m (not (hasKey $m "default")) }}
 {{- fail "components.welcome.messages: a \"default\" entry is required; it is sent to every domain that has no text of its own" }}
 {{- end }}
-{{- if $w.messages }}
+{{- if $m }}
 - name: welcome-messages
   configMap:
     name: {{ include "yarilo.fullname" . }}-welcome
