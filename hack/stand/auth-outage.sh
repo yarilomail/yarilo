@@ -172,9 +172,17 @@ spec:
     args:
     - |
       apk add -q --no-cache curl > /dev/null || exit 1
+      # /tmp/login <account>: one IMAP login. The credentials reach curl as a
+      # config on its stdin, never as an argument: a process's arguments are
+      # visible to ps on its node.
+      cat > /tmp/login <<'EOS'
+      #!/bin/sh
+      pw=\$(printf '%s' "\$SANDBOX_PASSWORD" | sed 's/[\\\\"]/\\\\&/g')
+      printf 'user = "%s:%s"\\n' "\$1" "\$pw" | curl -K - -sv --max-time 15 "imap://\$HOST:143/" -X NOOP
+      EOS
+      chmod 700 /tmp/login
       one() {
-        cred="\$1:\$SANDBOX_PASSWORD"
-        out=\$(curl -sv --max-time 15 "imap://\$HOST:143/" --user "\$cred" -X NOOP 2>&1)
+        out=\$(/tmp/login "\$1" 2>&1)
         rc=\$?
         if [ "\$rc" = 0 ]; then echo OK
         elif printf '%s\n' "\$out" | grep -q 'NO \[UNAVAILABLE\]'; then echo TEMP
@@ -237,8 +245,7 @@ for s in warm cold; do
   kube exec "auth-outage-$s" -- touch /tmp/stop > /dev/null 2>&1
 done
 sleep 20
-through=$(kube exec auth-outage-cold -- env ACCOUNT="$THROUGH_DB" sh -c \
-  'cred="$ACCOUNT:$SANDBOX_PASSWORD"; curl -s --max-time 15 "imap://$HOST:143/" --user "$cred" -X NOOP > /dev/null 2>&1 && echo OK || echo FAIL')
+through=$(kube exec auth-outage-cold -- sh -c '/tmp/login "$0" > /dev/null 2>&1 && echo OK || echo FAIL' "$THROUGH_DB")
 p "one login through the database ($THROUGH_DB, never logged in by a run): $through"
 for s in warm cold; do
   kube logs "auth-outage-$s" > "$W/prober-$s.txt" 2>&1
