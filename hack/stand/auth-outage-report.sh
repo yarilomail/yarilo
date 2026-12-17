@@ -6,7 +6,7 @@
 #     next are the database's answers, error is none) and their CPU;
 #   - each passdb answer from an expired entry 240 s or more after the cut,
 #     with its user, from the auth pods' debug lines;
-#   - one prober login's time per set and phase;
+#   - one prober login's time per set, phase and result;
 #   - the lines the run is judged by: warm logins from the cache from the
 #     cut to the end of the window, cold logins a temporary failure all
 #     through the cut and none longer than 20 s, every login back
@@ -108,16 +108,17 @@ echo
 echo "== one prober login's time, ms (phases: warm before the cut; cut; back after the policy came out)"
 awk -v cut="$T_CUT" -v back="$T_BACK" 'NF >= 5 {
     ph = ($1 < cut) ? "warm" : ($1 < back) ? "cut" : "back"
-    k = $3 " " ph; n[k]++; sum[k] += $5; if ($5 > max[k]) max[k] = $5; v[k, n[k]] = $5
+    r = ($4 ~ /^ERR/) ? "ERR" : $4
+    k = $3 " " ph " " r; n[k]++; sum[k] += $5; if ($5 > max[k]) max[k] = $5; v[k, n[k]] = $5
   }
   END {
-    printf "%-5s %-5s %6s %8s %8s %8s\n", "set", "phase", "n", "mean", "p90", "max"
-    split("warm cold", sets, " "); split("warm cut back", phs, " ")
-    for (i = 1; i <= 2; i++) for (j = 1; j <= 3; j++) {
-      k = sets[i] " " phs[j]; if (!n[k]) continue
+    printf "%-5s %-5s %-7s %6s %8s %8s %8s\n", "set", "phase", "result", "n", "mean", "p90", "max"
+    split("warm cold", sets, " "); split("warm cut back", phs, " "); split("OK TEMP REFUSED ERR", rs, " ")
+    for (i = 1; i <= 2; i++) for (j = 1; j <= 3; j++) for (q = 1; q <= 4; q++) {
+      k = sets[i] " " phs[j] " " rs[q]; if (!n[k]) continue
       m = n[k]; for (x = 1; x <= m; x++) a[x] = v[k, x]
       for (x = 2; x <= m; x++) { y = a[x]; z = x - 1; while (z > 0 && a[z] > y) { a[z + 1] = a[z]; z-- } a[z + 1] = y }
-      printf "%-5s %-5s %6d %8d %8d %8d\n", sets[i], phs[j], m, sum[k] / m, a[int(0.9 * (m - 1)) + 1], max[k]
+      printf "%-5s %-5s %-7s %6d %8d %8d %8d\n", sets[i], phs[j], rs[q], m, sum[k] / m, a[int(0.9 * (m - 1)) + 1], max[k]
     }
   }' "$W/logins.txt"
 
