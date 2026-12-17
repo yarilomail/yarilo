@@ -64,7 +64,7 @@ func TestZeroTurnsTheSettingOff(t *testing.T) {
 // value probe names for a key bounded below 7), and an explicit 0 or a
 // negative value is refused by name.
 func TestARequiredKeyHasNoOff(t *testing.T) {
-	probe := map[string]int{"auth.cache.backend_lookup_timeout": 4,
+	probe := map[string]int{"auth.cache.backend_lookup_timeout": 4, "welcome.welcome_lock_wait": 40,
 		"auth_client.auth_client_reconnect_backoff_max_ms": 7000, "auth_client.auth_client_startup_backoff_max_ms": 7000}
 	keys := requiredKeys(&Config{})
 	if len(keys) < 50 {

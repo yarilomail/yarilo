@@ -18,6 +18,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/internal/welcome"
+
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt/keyfile"
 
@@ -116,6 +118,8 @@ type Options struct {
 	// successful write emits an EVENT on the mailbox key so IDLE sessions
 	// on other pods wake up immediately. Nil keeps timer-based IDLE.
 	Locker locks.Locker
+	// Welcome puts the welcome message into a new mailbox; nil is off.
+	Welcome *welcome.Welcome
 
 	// SpecialUseDefaults maps folder names to \Sent/\Drafts/etc. for LIST
 	// when the per-user special_use file does not override.
@@ -509,6 +513,7 @@ func (s *Server) newSession(c *imapserver.Conn) (imapserver.Session, *imapserver
 			return nil, nil, err
 		}
 		sess.unlockUserKey(pc.TakePassword())
+		sess.welcome()
 		if pc.Muxed() {
 			sess.mux = pc
 			c.OnTaggedResponse(sess.taggedResponseWritten)
@@ -840,6 +845,7 @@ func (s *session) Login(username, password string) error {
 	if !protocol.Impersonated(res.Fields) {
 		s.unlockUserKey([]byte(password))
 	}
+	s.welcome()
 	return nil
 }
 
@@ -1058,6 +1064,7 @@ func (s *session) authenticatePlainSASL(authzid, authid, password string) error 
 	if !protocol.Impersonated(res.Fields) && (authzid == "" || authzid == authid) {
 		s.unlockUserKey([]byte(password))
 	}
+	s.welcome()
 	return nil
 }
 
@@ -4738,6 +4745,14 @@ func applyStoreFlags(current []string, store *imaplib.StoreFlags) []string {
 		return result
 	}
 	return current
+}
+
+// welcome puts the welcome message into a new mailbox, after the user's key is
+// open: a key under the user's password seals it.
+func (s *session) welcome() {
+	if s.mbox != nil && s.userInfo != nil {
+		s.srv.opts.Welcome.Ensure(context.Background(), s.mailopsConfig(), s.mbox, s.userInfo)
+	}
 }
 
 // unlockUserKey opens the user's key with the login password from the

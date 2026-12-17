@@ -324,7 +324,7 @@ func TestACopyWritesTheDriverTheUserdbNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	closeDict, err := setupCrypt(cfg, locker)
+	_, closeDict, err := setupCrypt(cfg, locker)
 	if err != nil {
 		t.Fatal(err)
 	}

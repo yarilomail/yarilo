@@ -76,7 +76,7 @@ func TestTheMigratorOpensTheMetadataDictAsTheBackendDoes(t *testing.T) {
 			mailboxbuild.SetMetadataDict(&config.Config{}, nil)
 
 			// The migrator.
-			closeDict, err := setupCrypt(cfg, nil)
+			_, closeDict, err := setupCrypt(cfg, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -113,7 +113,7 @@ func TestACopyUnderFolderKeysMakesEachFoldersKey(t *testing.T) {
 	sc.MailCrypt.ServerPrivateKeys = write("spriv", server.String())
 	sc.MailTempDir = filepath.Join(dir, "tmp")
 	cfg.Storage = sc
-	closeDict, err := setupCrypt(cfg, lockstest.Server(t)())
+	_, closeDict, err := setupCrypt(cfg, lockstest.Server(t)())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,7 @@ func TestReferenceKeysLandInTheFolderTheirGUIDNames(t *testing.T) {
 	sc.MaildirRoot = filepath.Join(dir, "mail")
 	cfg.Storage = sc
 	locker := lockstest.Server(t)()
-	closeDict, err := setupCrypt(cfg, locker)
+	_, closeDict, err := setupCrypt(cfg, locker)
 	if err != nil {
 		t.Fatal(err)
 	}

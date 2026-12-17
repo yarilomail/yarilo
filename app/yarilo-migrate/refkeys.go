@@ -28,21 +28,21 @@ const defaultAttributeDict = "file:%h/dovecot-attributes"
 // setupCrypt gives the crypt layer what the backend gives it: the METADATA
 // dict, where user_key: none keeps user keys, judged by the same
 // Config.UserKeyDictUnfit, and the lock service key files are rewritten
-// under (MAILCRYPT §14.13, reviewer 2026-12-09). The returned func closes
-// the dict.
-func setupCrypt(cfg *config.Config, locker locks.Locker) (func(), error) {
+// under (MAILCRYPT §14.13, reviewer 2026-12-09). It returns the dict, nil
+// when none is configured, and a func that closes it.
+func setupCrypt(cfg *config.Config, locker locks.Locker) (dict.Dict, func(), error) {
 	mailboxbuild.SetKeyLocker(locker)
 	dc, ok := cfg.Dicts["metadata"]
 	if !ok || dc.Driver == "" {
 		mailboxbuild.SetMetadataDict(cfg, nil)
-		return func() {}, nil
+		return nil, func() {}, nil
 	}
 	d, err := openMetadataDict(cfg, dc)
 	if err != nil {
-		return nil, fmt.Errorf("dicts.metadata: %w", err)
+		return nil, nil, fmt.Errorf("dicts.metadata: %w", err)
 	}
 	mailboxbuild.SetMetadataDict(cfg, d)
-	return func() { _ = d.Close() }, nil
+	return d, func() { _ = d.Close() }, nil
 }
 
 // openMetadataDict opens the dict as a session process does: the file driver
@@ -106,7 +106,7 @@ func runReferenceKeys(o refKeysOpts) error {
 	if locker == nil {
 		return fmt.Errorf("--reference-keys writes key files under the owner's lock: --config must name a yarilo-locks client")
 	}
-	closeDict, err := setupCrypt(cfg, locker)
+	_, closeDict, err := setupCrypt(cfg, locker)
 	if err != nil {
 		return err
 	}

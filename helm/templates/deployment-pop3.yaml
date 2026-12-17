@@ -81,6 +81,7 @@ spec:
             {{- end }}
             {{- include "yarilo.internalTLSMount" (dict "root" $ "itls" .Values.components.pop3.internalTLS "role" "pop3") | nindent 12 }}
             {{- include "yarilo.mailCryptMount" $ | nindent 12 }}
+            {{- include "yarilo.welcomeMount" (dict "root" $ "role" "pop3") | nindent 12 }}
             {{- with .Values.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -97,6 +98,7 @@ spec:
         {{- end }}
         {{- include "yarilo.internalTLSVolume" (dict "root" $ "itls" .Values.components.pop3.internalTLS "role" "pop3") | nindent 8 }}
         {{- include "yarilo.mailCryptVolume" $ | nindent 8 }}
+        {{- include "yarilo.welcomeVolume" $ | nindent 8 }}
         {{- with .Values.extraVolumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}

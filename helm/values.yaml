@@ -2227,6 +2227,32 @@ components:
         cpu: 500m
         memory: 256Mi
 
+  ## Welcome message for a new mailbox: one <domain> entry per hosted domain
+  ## that has its own text, plus a required "default" for every other domain.
+  ## Rendered into the ConfigMap <release>-welcome as <domain>.eml files and
+  ## mounted read-only at /etc/yarilo/welcome in the imap, pop3, lmtp and jmap
+  ## containers; welcome.welcome_message_file points there. With no messages
+  ## and no existingVolume there is no welcome. %u, %n and %d in a text are
+  ## replaced by the user, the local part and the domain. Needs dicts.metadata,
+  ## which keeps whom the server welcomed.
+  welcome:
+    messages: {}
+    #  default: |
+    #    From: postmaster@example.com
+    #    Subject: Welcome to your new mailbox
+    #
+    #    Hello %u.
+    ## Instead of messages: the name of a volume added through extraVolumes
+    ## that holds the same <domain>.eml files, for texts above what a ConfigMap
+    ## holds. Mounted at the same path. One of the two, not both.
+    existingVolume: ""
+    ## The welcome is sent once per user even when two sessions open together:
+    ## the first takes a lock, the other waits for it. lock_ttl is how long the
+    ## lock lives, lock_wait how long the other session waits, both in seconds;
+    ## lock_wait must stay above lock_ttl.
+    lock_ttl: 30
+    lock_wait: 35
+
   ## JMAP login pod - TLS terminator + director LOOKUP + per-request HTTP proxy
   ## to the yarilo-jmap backend container. Internet-facing, like the other
   ## *Login pods; not part of the co-located backend StatefulSet.

@@ -57,7 +57,7 @@ func newLayoutRig(t *testing.T, driver string) *layoutRig {
 	sc.MaildirRoot = filepath.Join(dir, "vhosts")
 	cfg.Storage = sc
 	locker := lockstest.Server(t)()
-	closeDict, err := setupCrypt(cfg, locker)
+	_, closeDict, err := setupCrypt(cfg, locker)
 	if err != nil {
 		t.Fatal(err)
 	}
