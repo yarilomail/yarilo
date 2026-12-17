@@ -504,3 +504,24 @@ func TestTheMessageIDComesFromTheUser(t *testing.T) {
 		t.Errorf("an id from the body: %q", id)
 	}
 }
+
+// A text knows only the user: %u, %n, %d and %% are filled, any other %
+// stays as written, and a link escaped as %%d0%bf keeps its bytes.
+func TestOnlyTheUserIsFilledIn(t *testing.T) {
+	r := newRig(t, "ivan@own.test")
+	r.write("own.test.eml", "Subject: Hi %n\n\n%u at %d, host %h, id %i, 100%% done,\n"+
+		"https://own.test/%%d0%bf and raw %d0, end %\n")
+	got := string(r.welcome().message("ivan@own.test", time.Now()))
+	for _, want := range []string{
+		"Subject: Hi ivan\r\n",
+		"ivan@own.test at own.test, host %h, id %i, 100% done,\r\n",
+		"https://own.test/%d0%bf and raw own.test0, end %\r\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in\n%s", want, got)
+		}
+	}
+	if got := string(fill([]byte("%u|%n|%d"), "bare")); got != "bare|bare|" {
+		t.Errorf("a user without a domain: %q, want bare|bare|", got)
+	}
+}

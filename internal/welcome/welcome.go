@@ -25,7 +25,6 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailops"
 	"github.com/yarilomail/yarilo/v2/pkg/config"
 	"github.com/yarilomail/yarilo/v2/pkg/dict"
-	"github.com/yarilomail/yarilo/v2/pkg/dict/varexpand"
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
@@ -283,7 +282,39 @@ func (w *Welcome) message(user string, now time.Time) []byte {
 			w.fail("domain_file", user, err)
 		}
 	}
-	return build([]byte(varexpand.Expand(string(raw), varexpand.Vars{Username: user})), messageID(user), now)
+	return build(fill(raw, user), messageID(user), now)
+}
+
+// fill puts the user in for %u, the local part for %n and the domain for %d,
+// and one % for %%. Any other % stays as written: a text knows only the user,
+// and a link escaped as %d0%bf would lose its bytes to a wider set.
+func fill(raw []byte, user string) []byte {
+	local, domain := user, ""
+	if i := strings.LastIndexByte(user, '@'); i >= 0 {
+		local, domain = user[:i], user[i+1:]
+	}
+	out := make([]byte, 0, len(raw))
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != '%' || i+1 == len(raw) {
+			out = append(out, raw[i])
+			continue
+		}
+		switch raw[i+1] {
+		case 'u':
+			out = append(out, user...)
+		case 'n':
+			out = append(out, local...)
+		case 'd':
+			out = append(out, domain...)
+		case '%':
+			out = append(out, '%')
+		default:
+			out = append(out, raw[i])
+			continue
+		}
+		i++
+	}
+	return out
 }
 
 // parse checks that raw is a message with a header block and a body.

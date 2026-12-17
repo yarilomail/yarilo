@@ -974,7 +974,13 @@ func (s *session) scramServer(mech string) (sasl.Server, error) {
 	// once, rather than waiting out its deadline there (#1733).
 	s.cancelRelay()
 	srv := authrelay.NewRelayServer(relay, mech, "imap", remoteIP(s.imapConn.NetConn()), loginproto.LocalIP(s.imapConn.NetConn()), s.sessionID(), cb)
-	srv.OnSuccess = func(res *authrelay.AuthResult) error { return s.completeLogin(res.Response()) }
+	srv.OnSuccess = func(res *authrelay.AuthResult) error {
+		if err := s.completeLogin(res.Response()); err != nil {
+			return err
+		}
+		s.welcome()
+		return nil
+	}
 	s.liveRelay = srv
 	return srv, nil
 }
@@ -1019,6 +1025,7 @@ func (s *session) authenticateOAuthBearer(opts sasl.OAuthBearerOptions) *sasl.OA
 			Schemes: "bearer",
 		}
 	}
+	s.welcome()
 	return nil
 }
 
@@ -1039,6 +1046,7 @@ func (s *session) authenticateXOAuth2(opts sasl.XOAuth2Options) *sasl.OAuthBeare
 			Schemes: "bearer",
 		}
 	}
+	s.welcome()
 	return nil
 }
 

@@ -2233,8 +2233,10 @@ components:
   ## mounted read-only at /etc/yarilo/welcome in the imap, pop3, lmtp and jmap
   ## containers; welcome.welcome_message_file points there. With no messages
   ## and no existingVolume there is no welcome. %u, %n and %d in a text are
-  ## replaced by the user, the local part and the domain. Needs dicts.metadata,
-  ## which keeps whom the server welcomed.
+  ## replaced by the user, the local part and the domain; any other % stays as
+  ## written. A literal % before u, n, d or % is written %%, so a link escaped
+  ## as %d0%bf is written %%d0%bf. Needs dicts.metadata, which keeps whom the
+  ## server welcomed.
   welcome:
     messages: {}
     #  default: |
