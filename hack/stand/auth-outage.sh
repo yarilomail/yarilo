@@ -17,7 +17,11 @@
 #      the database port, so the pool's open connections stop too. If neither
 #      the outage counter nor the skip counter moves within 30 s, the policy
 #      is deleted and the run stops. Every 30 s the auth pods' outage answers
-#      by result, their skipped lookups and their CPU.
+#      by result, their skipped lookups, their passdb calls by driver and
+#      result (ok, fail and next are the database's answers, error is none)
+#      and their CPU. yarilo-auth logs at debug for the run; before the stand
+#      goes back, the lines of logins answered from an expired entry are kept,
+#      time, kind, user, mechanism or service only.
 #   5. Return: the policy deleted, one login of an account no run used (it
 #      can only go through the database), the stand on its own values. A
 #      return step that fails stops the run with the stand as it is.
@@ -34,7 +38,7 @@
 set -u
 TAG="${1:?image tag}"
 W="${2:?output directory}"
-for c in kubectl helm git awk sed timeout; do
+for c in kubectl helm git awk sed timeout python3; do
   command -v "$c" > /dev/null || { echo "auth-outage: $c is not on PATH ($PATH)" >&2; exit 1; }
 done
 NS="${YARILO_NS:-yarilo-sb}"
@@ -182,7 +186,7 @@ sample() {
     t=$(date +%s)
     for pod in $AUTH_PODS; do
       kubectl --request-timeout=20s get --raw "/api/v1/namespaces/$NS/pods/$pod:8080/proxy/metrics" 2>/dev/null |
-        awk -v t="$t" -v pod="$pod" '/^yarilo_auth_cache_outage_answers_total\{|^yarilo_auth_backend_unreachable_skips_total\{|^process_cpu_seconds_total / { print t, pod, $1, $2 }' >> "$W/samples.txt"
+        awk -v t="$t" -v pod="$pod" '/^yarilo_auth_cache_outage_answers_total\{|^yarilo_auth_backend_unreachable_skips_total\{|^yarilo_auth_passdb_seconds_count\{|^process_cpu_seconds_total / { print t, pod, $1, $2 }' >> "$W/samples.txt"
     done
     sleep "$EVERY"
   done
@@ -326,6 +330,28 @@ for t in d00001 d00002 d00003; do
   kube logs "job/auth-outage-imaptest-$t" > "$W/imaptest-$t.log" 2>&1
 done
 echo "$T0 $T_CUT $T_BACK" > "$W/marks.txt"
+# The expired-entry answers, from the auth pods' own logs before they are
+# replaced: time, kind, user, and the mechanism or the service; no other field
+# of the line is kept.
+for pod in $AUTH_PODS; do
+  kube logs "$pod" 2>/dev/null | python3 -c '
+import datetime, json, re, sys
+def epoch(t):
+    t = re.sub(r"(\.\d{6})\d+", r"\1", t).replace("Z", "+00:00")
+    return "%.3f" % datetime.datetime.fromisoformat(t).timestamp()
+for line in sys.stdin:
+    try:
+        r = json.loads(line)
+        m = r.get("msg", "")
+        if "login answered from an expired cache entry" in m:
+            print(epoch(r["time"]), "passdb", r.get("user", ""), "mech=" + str(r.get("mech", "")))
+        elif "answering from an expired cache entry" in m:
+            print(epoch(r["time"]), "userdb", r.get("user", ""), "service=" + str(r.get("service", "")))
+    except (ValueError, KeyError):
+        continue
+' > "$W/expired-answers-$pod.txt" || p "the expired-entry lines of $pod could not be read"
+done
+p "expired-entry answer lines kept: $(cat "$W"/expired-answers-*.txt | wc -l)"
 echo "60 180" > "$W/window.txt"
 [ "$through" = OK ] || stop "no login through the database after the policy came out"
 
