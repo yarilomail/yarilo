@@ -1,0 +1,9 @@
+## The auth outage run (hack/stand/auth-outage.sh): short cache lifetimes so a
+## six-minute cut shows all three phases, an entry answering, an entry past
+## its window, the database back. Never an arm: every login it measures is
+## meant to fail part of the time.
+components:
+  auth:
+    cache:
+      ttl_seconds: 60
+      auth_cache_outage_ttl: 180
