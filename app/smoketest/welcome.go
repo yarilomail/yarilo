@@ -54,8 +54,13 @@ func welcomeSeen(sel, fetch []string) error {
 		if _, v, ok := strings.Cut(l, "UID "); ok && strings.HasPrefix(l, "* ") {
 			uid, _, _ = strings.Cut(v, " ")
 		}
-		if v, ok := strings.CutPrefix(strings.ToLower(strings.TrimSpace(l)), "message-id:"); ok {
-			id = strings.TrimSpace(v)
+		// The header comes as a literal, which cmd joins into the FETCH line.
+		if i := strings.Index(strings.ToLower(l), "message-id:"); i >= 0 {
+			v := strings.TrimSpace(l[i+len("message-id:"):])
+			if j := strings.IndexByte(v, '>'); j >= 0 {
+				v = v[:j+1]
+			}
+			id = strings.ToLower(v)
 		}
 	}
 	if uid != "1" || !strings.HasPrefix(id, "<welcome.") {
