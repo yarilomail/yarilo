@@ -196,3 +196,10 @@ var outageAnswers = promauto.NewCounterVec(prometheus.CounterOpts{
 	Name:      "cache_outage_answers_total",
 	Help:      "Logins with an unreachable passdb or userdb, by what the expired cache entry did (ok, refused_mismatch, refused_negative, refused_too_old, refused_token_expired, no_entry).",
 }, []string{"kind", "mechanism", "result"})
+
+var unreachableSkips = promauto.NewCounterVec(prometheus.CounterOpts{
+	Namespace: "yarilo",
+	Subsystem: "auth",
+	Name:      "backend_unreachable_skips_total",
+	Help:      "Passdb and userdb lookups not sent because the backend did not answer a moment ago; they went to the outage path at once.",
+}, []string{"kind"})
