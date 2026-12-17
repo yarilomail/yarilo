@@ -7,7 +7,9 @@
 #      the database reachable before the policy, not with it, Redis and DNS
 #      reachable with it.
 #   2. The stand goes on the image with the auth-outage overlay: entries live
-#      60 s and answer an outage 180 s more.
+#      60 s and answer an outage 180 s more. The auth cache is flushed after
+#      the deploy: an entry keeps the lifetimes it was stored with, and the
+#      cache in Redis outlives the deploy.
 #   3. Load: imaptest on the three storage types' accounts, for the whole run.
 #      Two probers log in account by account and print each result: the warm
 #      set from the start, the cold set (never logged in before) from the cut.
@@ -23,7 +25,8 @@
 #      goes back, the lines of logins answered from an expired entry are kept,
 #      time, kind, user, mechanism or service only.
 #   5. Return: the policy deleted, one login of an account no run used (it
-#      can only go through the database), the stand on its own values. A
+#      can only go through the database), the stand on its own values, the
+#      auth cache flushed again so no entry of the run's lifetimes is left. A
 #      return step that fails stops the run with the stand as it is.
 #
 # Each prober line is "<epoch> <account> <set> <result> <ms>", the result OK, TEMP
@@ -71,6 +74,12 @@ kube() { kubectl -n "$NS" --request-timeout=60s "$@"; }
 p() { echo "$(date -u +%H:%M:%S) $*" | tee -a "$W/progress.txt"; }
 stop() { p "STOP: $*; the stand is left as it is"; exit 1; }
 . "$HERE/deploy.sh"
+
+# flush_auth_cache drops every auth cache entry, through a backend's API
+# container; the output goes to $1.
+flush_auth_cache() {
+  kube exec yarilo-backend-0 -c yarilo-backend-api -- yarctl auth cache flush > "$1" 2>&1
+}
 
 # policy <name> <label-key> <label-value>: egress from the selected pods to
 # anything but the database port in the database's namespace.
@@ -171,6 +180,8 @@ cm=$(kube get configmap -o go-template='{{range .items}}{{range $k, $v := .data}
 grep -qE '^ +auth_cache_ttl: 60$' <<< "$cm" && grep -qE '^ +auth_cache_outage_ttl: 180$' <<< "$cm" ||
   stop "the rendered config does not carry auth_cache_ttl 60 and auth_cache_outage_ttl 180"
 unset cm
+flush_auth_cache "$W/flush.txt" || stop "the auth cache flush after the deploy failed: $(tail -1 "$W/flush.txt")"
+p "auth cache flushed: $(tail -1 "$W/flush.txt")"
 AUTH_PODS=$(kube get pods -l app.kubernetes.io/component=auth \
   -o go-template='{{range .items}}{{if not .metadata.deletionTimestamp}}{{.metadata.name}} {{end}}{{end}}')
 [ -n "$AUTH_PODS" ] || stop "no auth pod"
@@ -362,6 +373,8 @@ cm=$(kube get configmap -o go-template='{{range .items}}{{range $k, $v := .data}
 grep -qE '^ +auth_cache_ttl: 1800$' <<< "$cm" && grep -qE '^ +auth_cache_outage_ttl: 1800$' <<< "$cm" ||
   stop "the stand's own values are not back in the rendered config"
 unset cm
+flush_auth_cache "$W/flush-back.txt" || stop "the auth cache flush after the deploy back failed: $(tail -1 "$W/flush-back.txt")"
+p "auth cache flushed: $(tail -1 "$W/flush-back.txt")"
 kube get networkpolicy -o wide > "$W/networkpolicies-after.txt" 2>&1
 p "stand on its own values; network policies as before: $(cmp -s "$W/networkpolicies-before.txt" "$W/networkpolicies-after.txt" && echo yes || echo NO)"
 
