@@ -88,6 +88,9 @@ func (c *Cache) insertUserdb(key, username string, ui *UserInfo) {
 		ttl = c.negTTL
 	}
 	if ttl <= 0 {
+		// Nothing is kept, and a record kept before must not outlive what
+		// the userdb says now: an outage would answer from it.
+		c.removeUserdb(key)
 		return
 	}
 	e := &CacheEntry{userdb: true, username: username, expires: time.Now().Add(ttl)}
@@ -146,21 +149,65 @@ func lookupUserdbCachedWith(cache *Cache, u Userdb, username string, v sqlvars.V
 	}
 	ui, err := LookupUserdb(u, username, v)
 	if err != nil {
-		if !IsUnreachable(err) {
-			return nil, err
-		}
-		old, hit := cache.lookupUserdbEntry(key, true)
-		if !hit {
-			outageAnswers.WithLabelValues("userdb", "", outageNoEntry).Inc()
-			return nil, err
-		}
-		outageAnswers.WithLabelValues("userdb", "", outageOK).Inc()
-		noteOutageAnswer("userdb", err)
-		slog.Debug("auth: userdb unreachable; answering from an expired cache entry",
-			"user", username, "service", v.Service, "err", err)
-		return old, nil
+		return userdbOutageAnswer(cache, key, username, v, err)
 	}
 	noteBackendAnswers("userdb")
 	cache.insertUserdb(key, username, ui)
 	return ui, nil
+}
+
+// lookupUserdbRule is the userdb check of a login whose userdb query reads
+// the request: the userdb is asked every time, so a rule changed in it acts
+// at the next login, and what it says is stored under the key the cached
+// path uses. An unreachable userdb is answered from an expired found record
+// inside the outage window, as the cached path is.
+func lookupUserdbRule(cache *Cache, u Userdb, username string, v sqlvars.Vars) (*UserInfo, error) {
+	key := userdbCacheKey(u, username, v)
+	ui, err := LookupUserdb(u, username, v)
+	if err != nil {
+		return userdbOutageAnswer(cache, key, username, v, err)
+	}
+	noteBackendAnswers("userdb")
+	cache.insertUserdb(key, username, ui)
+	return ui, nil
+}
+
+// userdbOutageAnswer answers a userdb lookup that failed: an unreachable
+// userdb from an expired found record inside the outage window, anything else
+// with the error.
+func userdbOutageAnswer(cache *Cache, key, username string, v sqlvars.Vars, err error) (*UserInfo, error) {
+	if !IsUnreachable(err) {
+		return nil, err
+	}
+	old, hit := cache.lookupUserdbEntry(key, true)
+	if !hit || old == nil {
+		outageAnswers.WithLabelValues("userdb", "", outageNoEntry).Inc()
+		return nil, err
+	}
+	outageAnswers.WithLabelValues("userdb", "", outageOK).Inc()
+	noteOutageAnswer("userdb", err)
+	slog.Debug("auth: userdb unreachable; answering from an expired cache entry",
+		"user", username, "service", v.Service, "err", err)
+	return old, nil
+}
+
+// removeUserdb drops the userdb record under key, if there is one.
+func (c *Cache) removeUserdb(key string) {
+	if c == nil {
+		return
+	}
+	if c.rds != nil {
+		ctx, cancel := opCtx()
+		defer cancel()
+		c.rds.rdb.Del(ctx, c.rds.recordKey(key)) //nolint:errcheck // best effort: the record expires on its own
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el, ok := c.entries[key]; ok {
+		if e := el.Value.(*CacheEntry); e.userdb { //nolint:errcheck // map+LRU only ever hold *CacheEntry
+			c.removeElement(el)
+			c.observeSize()
+		}
+	}
 }

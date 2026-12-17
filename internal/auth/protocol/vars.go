@@ -39,11 +39,20 @@ type CredentialsLookupFor interface {
 }
 
 // LookupUserdb asks u for username, through LookupFor when u can use v.
+//
+// Each backend is asked through its reach gate: one that did not answer a
+// moment ago is skipped, and the lookup fails as unreachable at once. A chain
+// has no gate of its own; its entries do.
 func LookupUserdb(u Userdb, username string, v sqlvars.Vars) (*UserInfo, error) {
-	if f, ok := u.(UserdbFor); ok {
-		return f.LookupFor(username, v)
+	if c, ok := u.(UserdbChain); ok {
+		return c.LookupFor(username, v)
 	}
-	return u.Lookup(username)
+	return gated("userdb", u, func() (*UserInfo, error) {
+		if f, ok := u.(UserdbFor); ok {
+			return f.LookupFor(username, v)
+		}
+		return u.Lookup(username)
+	})
 }
 
 // UserdbUsesRequest reports whether u's answer can depend on the request.
@@ -87,7 +96,7 @@ func (s *Server) refuseByUserdb(conn net.Conn, id, sessionID, user string, v sql
 	if s.userdb == nil || !UserdbUsesRequest(s.userdb) {
 		return ""
 	}
-	ui, err := LookupUserdb(s.userdb, user, v)
+	ui, err := lookupUserdbRule(s.cache, s.userdb, user, v)
 	if err != nil {
 		if s.internalFailureDelay > 0 {
 			time.Sleep(s.internalFailureDelay)

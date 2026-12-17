@@ -283,6 +283,7 @@ func (c *Cache) redisInsertUserdb(key, username string, ui *UserInfo) {
 		life = c.negTTL
 	}
 	if life <= 0 {
+		c.removeUserdb(key)
 		return
 	}
 	e := &redisEntry{FreshUntil: time.Now().Add(life).UnixMilli()}

@@ -201,6 +201,7 @@ func TestOutageNeverAnswersPastTheTokenExpiry(t *testing.T) {
 // Info level not written.
 func TestOutageLogsTwoInfoLines(t *testing.T) {
 	passdbOutage.Store(false)
+	holdFor(t, 50*time.Millisecond)
 	buf, restore := captureSlog(t)
 	defer restore()
 	db := &downPassdb{}
@@ -218,6 +219,8 @@ func TestOutageLogsTwoInfoLines(t *testing.T) {
 		}
 	}
 	db.down(nil)
+	// The next lookup past the hold is the probe, and the passdb answers it.
+	time.Sleep(60 * time.Millisecond)
 	if r := outageAuth(t, conn, sc, 5, "PLAIN", outagePlain("alice", "secret")); !strings.HasPrefix(r, "OK\t5") {
 		t.Fatalf("login after the outage: %q", r)
 	}
@@ -350,4 +353,12 @@ func TestOutageRefusalsTakeTheSameTime(t *testing.T) {
 			t.Errorf("%s took %v, want the internal failure delay %v", name, d, delay)
 		}
 	}
+}
+
+// holdFor sets unreachableHold for one test.
+func holdFor(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := unreachableHold
+	unreachableHold = d
+	t.Cleanup(func() { unreachableHold = old })
 }

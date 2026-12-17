@@ -679,7 +679,15 @@ func (c Chain) Authenticate(req *Request) (Result, error) {
 	for i, db := range c {
 		snap := req.Fields.Snapshot()
 		start := time.Now()
-		result, err := db.Authenticate(req)
+		var result Result
+		var err error
+		if g := gateFor(db); g.admit() {
+			result, err = db.Authenticate(req)
+			g.settle("passdb", err)
+		} else {
+			unreachableSkips.WithLabelValues("passdb").Inc()
+			result, err = ResultTempFail, errHeldUnreachable
+		}
 		observePassdb(driverLabel(db), resultLabel(result, err), start)
 		switch result {
 		case ResultNext:
