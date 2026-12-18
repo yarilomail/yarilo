@@ -108,6 +108,7 @@ SMOKE="/home/$CLIENT/yarilo-smoketest.accept"
 
 # Rows the host cannot run, by name: no admin API, no director, no OAuth2
 # provider, no ACL, no WebSocket ticket, no extra passdbs or quota account.
+# The welcome row needs the admin API; the "welcome" part below covers it.
 HOST_SKIPS='smtp MX PROXY protocol
 smtp MX XCLIENT cap
 oauth2 imap AUTHENTICATE OAUTHBEARER (SASL-IR) + SELECT INBOX
@@ -125,7 +126,8 @@ director admin API status (authenticated)
 consistency imap<->admin API quota numbers
 jmap connection limit refused with 429 and Retry-After
 jmap WebSocket opened with a ticket alone pushes a StateChange
-jmap forged client address header from an untrusted peer is ignored'
+jmap forged client address header from an untrusted peer is ignored
+imap welcome message from admin user/create and user/welcome, once'
 # Skipped only while FTS is off.
 NOFTS_SKIPS='consistency imap SEARCH <-> jmap Email/query over one term
 jmap Email/query over full-text search'
