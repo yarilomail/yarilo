@@ -84,6 +84,9 @@ func SubmissionsKey(user string) string { return "jmapsubmissions:" + user }
 // own key: the creation takes folder locks of its own under it.
 func UserCreateKey(user string) string { return "ucreate:" + user }
 
+// WelcomeKey guards one user's welcome: its entry and the message it adds.
+func WelcomeKey(user string) string { return "welcome:" + user }
+
 // IdentitiesKey guards one user's stored JMAP identities.
 func IdentitiesKey(user string) string { return "jmapidentities:" + user }
 

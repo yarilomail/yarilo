@@ -26,6 +26,7 @@ import (
 
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailops"
 	"github.com/yarilomail/yarilo/v2/internal/userstate/threads"
+	"github.com/yarilomail/yarilo/v2/internal/welcome"
 	"github.com/yarilomail/yarilo/v2/pkg/quota"
 
 	"github.com/yarilomail/yarilo/v2/internal/backend"
@@ -218,9 +219,9 @@ func main() {
 		slog.Error("backend-api refuses to start", "err", err)
 		os.Exit(1)
 	}
-	saveCfg, closeSave, err := saveConfig(cfg, ftsClient)
+	saveCfg, welcomeTexts, closeSave, err := writeWiring(cfg, ftsClient)
 	if err != nil {
-		slog.Error("backend-api: quota services", "err", err)
+		slog.Error("backend-api: quota services or welcome text", "err", err)
 		os.Exit(1)
 	}
 	defer closeSave()
@@ -255,6 +256,7 @@ func main() {
 		FTSChain:  ftsChain,
 		Crypt:     mailboxbuild.CryptLayer(cfg.Storage),
 		Save:      saveCfg,
+		Welcome:   welcomeTexts,
 	})
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -368,6 +370,17 @@ func ownerLookup(authcl *authclient.Client, resolver *mailbox.Resolver) func(con
 		userdbinfo.Apply(ui, pui, owner)
 		return ui, nil
 	}
+}
+
+// writeWiring is saveConfig's wiring and the welcome texts, whose default is
+// checked here at start; every call reads the files.
+func writeWiring(cfg *config.Config, ftsClient ftsproto.Client) (mailops.Config, *welcome.Texts, func(), error) {
+	texts, err := welcome.New(cfg.Welcome.MessageFile)
+	if err != nil {
+		return mailops.Config{}, nil, func() {}, err
+	}
+	save, closeSave, err := saveConfig(cfg, ftsClient)
+	return save, texts, closeSave, err
 }
 
 // saveConfig is message/save's wiring, as a delivery has it: the quota

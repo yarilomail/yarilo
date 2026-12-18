@@ -279,7 +279,10 @@ set -- $(stat -f '%Su %Sg %Lp' "$CONF")
 conf_owner=$1 conf_group=$2 conf_mode=$3
 set -- $(stat -f '%Su %Sg %Lp' "$RCCONF")
 rc_owner=$1 rc_group=$2 rc_mode=$3
+# The welcome part's texts, removed on every way out with the config.
+WELCOME_DIR="${ACCEPT_WELCOME_DIR:-/usr/local/etc/yarilo/welcome-accept}"
 restore() {
+  rm -rf "$WELCOME_DIR"
   install -m "$conf_mode" -o "$conf_owner" -g "$conf_group" "$OUT/yarilo.yaml.start" "$CONF"
   install -m "$rc_mode" -o "$rc_owner" -g "$rc_group" "$OUT/rc.conf.start" "$RCCONF"
   service yarilo restart > /dev/null 2>&1 || true
@@ -750,6 +753,46 @@ smoke_part nofts "$(printf '%s\n%s\n' "$HOST_SKIPS" "$NOFTS_SKIPS")"
 imap_start > "$OUT/imap-start.nofts-end"
 cmp -s "$OUT/imap-start.nofts" "$OUT/imap-start.nofts-end" && verdict "no restart during the no-FTS part" ok "yarilo-imap $(cut -c1-24 "$OUT/imap-start.nofts")" ||
   verdict "no restart during the no-FTS part" fail "yarilo-imap started $(cat "$OUT/imap-start.nofts-end")"
+
+echo "== welcome"
+# The backend API joins for this part alone, on 127.0.0.1 with a token of the
+# run, and the welcome reads one default text. The user must be in the
+# userdb; its home and welcome entry are removed before and after.
+WU="${ACCEPT_WELCOME_USER:-welcome-new@d00001.test}"
+WHOME="/var/mail/vhosts/${WU#*@}/${WU%@*}"
+WTOK=$(openssl rand -hex 24)
+welcome_clean() {
+  rm -rf "$WHOME"
+  YARILO_BACKEND_API_TOKEN="$WTOK" "$YARCTL" --backend-url http://127.0.0.1:9105 backend dict unset --user "$WU" --home "$WHOME" metadata priv/vendor/yarilo/pvt/welcome > /dev/null 2>&1 || true
+}
+if grep -qE '^(backend_api|welcome):' "$OUT/yarilo.yaml.start" || ! grep -qE '^  master_components: *\[' "$OUT/yarilo.yaml.start"; then
+  verdict "welcome: create, welcome, the message, a second refused" fail "the host config has its own backend_api or welcome section, or master_components is not a flow list; the part does not edit those"
+else
+  mkdir -p "$WELCOME_DIR"
+  printf 'From: Postmaster <postmaster@%%d>\nSubject: Welcome to your new mailbox\n\nHello %%u, this mailbox is ready.\n' > "$WELCOME_DIR/default.eml"
+  chmod 755 "$WELCOME_DIR"
+  chmod 644 "$WELCOME_DIR/default.eml"
+  sed 's/^\(  master_components: *\[\)/\1backend-api, /' "$OUT/yarilo.yaml.start" > "$CONF"
+  printf '\nbackend_api:\n  listen: "127.0.0.1:9105"\n  token: "%s"\n  allowed_nets: ["127.0.0.1/32"]\nwelcome:\n  welcome_message_file: "%s/%%d.eml"\n' "$WTOK" "$WELCOME_DIR" >> "$CONF"
+  service yarilo restart > /dev/null 2>&1 || true
+  sleep 6
+  welcome_clean
+  y() { YARILO_ADMIN_TYPE=backend YARILO_BACKEND_API_TOKEN="$WTOK" "$YARCTL" --backend-url http://127.0.0.1:9105 backend "$@"; }
+  rc_create=0; y user create "$WU" > "$OUT/logs/welcome-create.log" 2>&1 || rc_create=$?
+  rc_welcome=0; y user welcome "$WU" > "$OUT/logs/welcome-call.log" 2>&1 || rc_welcome=$?
+  uid=$(sed -n 's/.*UID \([0-9]*\) in INBOX.*/\1/p' "$OUT/logs/welcome-call.log")
+  printf 'a LOGIN %s %s\r\nb SELECT INBOX\r\nc UID FETCH 1:* (UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])\r\nz LOGOUT\r\n' "$WU" "$PASS" | imaps > "$OUT/logs/welcome-imap.log"
+  exists=$(sed -n 's/^\* \([0-9]*\) EXISTS.*/\1/p' "$OUT/logs/welcome-imap.log" | tail -1)
+  mid=$(grep -ic 'message-id: *<welcome\.' "$OUT/logs/welcome-imap.log" || true)
+  rc_again=0; y user welcome "$WU" > "$OUT/logs/welcome-again.log" 2>&1 || rc_again=$?
+  if [ "$rc_create" = 0 ] && [ "$rc_welcome" = 0 ] && [ -n "$uid" ] && [ "$exists" = 1 ] && [ "$mid" = 1 ] &&
+    [ "$rc_again" != 0 ] && grep -q 'already welcomed' "$OUT/logs/welcome-again.log"; then
+    verdict "welcome: create, welcome, the message, a second refused" ok "$WU: UID $uid, 1 message with the welcome's Message-ID, second call: already welcomed"
+  else
+    verdict "welcome: create, welcome, the message, a second refused" fail "create rc=$rc_create, welcome rc=$rc_welcome uid='$uid', EXISTS '$exists', welcome Message-ID $mid, again rc=$rc_again: $(tr '\n' ' ' < "$OUT/logs/welcome-again.log" | cut -c1-200) (logs/welcome-*.log)"
+  fi
+  welcome_clean
+fi
 
 echo "== restore"
 trap - EXIT

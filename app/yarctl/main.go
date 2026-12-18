@@ -208,6 +208,8 @@ func dispatchBackend(args []string) error {
 		return dispatchDict(args[1:])
 	case "mailbox":
 		return dispatchMailbox(args[1:])
+	case "welcome":
+		return dispatchWelcome(args[1:])
 	case "folder":
 		return dispatchFolder(args[1:])
 	case "user":
@@ -312,7 +314,8 @@ Services:
   subscriptions - IMAP SUBSCRIBE state
   specialuse    - special-use annotations
   metadata      - IMAP METADATA (RFC 5464)
-  mailbox       - message retrieval (mailbox message get mime|raw)
+  mailbox       - message retrieval and save (mailbox message get|save)
+  welcome       - the welcome texts (welcome template list|get)
   who           - active session listing
   sessions      - session management (kick)
   crypt         - mail encryption at rest: status, re-encryption, keys

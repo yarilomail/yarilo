@@ -2282,6 +2282,31 @@ components:
         cpu: 500m
         memory: 256Mi
 
+  ## Welcome message: what `yarctl backend user welcome <user>` (the backend
+  ## API's user/welcome) adds to a new INBOX, once per user. One entry per
+  ## domain with its own text, plus a required "default" for every other
+  ## domain; keys carry no extension, the chart adds .eml. A null entry is
+  ## dropped. Rendered into the ConfigMap <release>-welcome and mounted
+  ## read-only at /etc/yarilo/welcome in the backend API container alone;
+  ## welcome.welcome_message_file points there. Each call reads the file, so a
+  ## changed text counts from the next call once the kubelet has synced the
+  ## ConfigMap into the pod; no restart. %u, %n and %d in a text are the user,
+  ## the local part and the domain; any other % stays as written, and a
+  ## literal % before u, n, d or % is written %%. With no messages and no
+  ## existingVolume the call answers 412. Needs dicts.metadata, which keeps
+  ## whom the server welcomed.
+  welcome:
+    messages: {}
+    #  default: |
+    #    From: postmaster@example.com
+    #    Subject: Welcome to your new mailbox
+    #
+    #    Hello %u.
+    ## Instead of messages: the name of a volume added through extraVolumes
+    ## that holds the same <name>.eml files, for texts above what a ConfigMap
+    ## holds. Mounted at the same path. One of the two, not both.
+    existingVolume: ""
+
   ## JMAP login pod - TLS terminator + director LOOKUP + per-request HTTP proxy
   ## to the yarilo-jmap backend container. Internet-facing, like the other
   ## *Login pods; not part of the co-located backend StatefulSet.

@@ -16,6 +16,8 @@ func dispatchUser(args []string) error {
 		return userInfo(args[1:])
 	case "create":
 		return userCreate(args[1:])
+	case "welcome":
+		return userWelcome(args[1:])
 	case "usage":
 		return userUsage(args[1:])
 	case "iterate", "list":
@@ -25,7 +27,7 @@ func dispatchUser(args []string) error {
 		if looksLikeUser(args[0]) {
 			return userInfo(args)
 		}
-		return fmt.Errorf("unknown user command %q - available: info, create, usage, iterate", args[0])
+		return fmt.Errorf("unknown user command %q - available: info, create, welcome, usage, iterate", args[0])
 	}
 }
 
@@ -50,6 +52,9 @@ Commands:
   create   <user>  - the mailbox structure of a user the userdb knows:
                      the storage tree and the INBOX index entry. Fails
                      when INBOX is already there.
+  welcome  <user>  - the welcome message into INBOX, once per user.
+                     Needs the structure; the text comes from
+                     welcome.welcome_message_file.
   usage    <user>  - per-folder message + byte totals across every namespace.
   iterate  (alias: list) - every username yarilo-auth's userdb backend can
                      enumerate. Requires backend_api.auth_master_addr

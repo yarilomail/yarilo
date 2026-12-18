@@ -423,6 +423,15 @@ networkPolicy:
           job-name: smoketest
 
 components:
+  ## The welcome text the smoketest's welcome row sends: one for every domain
+  ## of the stand.
+  welcome:
+    messages:
+      default: |
+        From: Postmaster <postmaster@%d>
+        Subject: Welcome to your new mailbox
+
+        Hello %u, this mailbox is ready.
   director:
     enabled: true
     internalTLS:

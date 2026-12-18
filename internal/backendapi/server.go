@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailops"
+	"github.com/yarilomail/yarilo/v2/internal/welcome"
 
 	ftsquery "github.com/yarilomail/yarilo/v2/internal/fts/query"
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
@@ -136,6 +137,8 @@ type Options struct {
 	// engine, policy, size bound, warner and clone, the FTS hook and the
 	// thread recorder. Protocol, Locker and MetadataDict are set per request.
 	Save mailops.Config
+	// Welcome is the texts user/welcome sends; nil when the welcome is off.
+	Welcome *welcome.Texts
 }
 
 // mailboxForDriver returns the MailboxBackend for driver, using opts.Mailbox
@@ -182,6 +185,7 @@ func New(opts Options) *Server {
 	s.registerUserRoutes()
 	s.registerIndexRoutes()
 	s.registerMessageRoutes()
+	s.registerWelcomeRoutes()
 	s.registerMdboxRoutes()
 	s.registerSubscriptionRoutes()
 	s.registerSpecialUseRoutes()
