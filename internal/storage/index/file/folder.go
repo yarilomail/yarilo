@@ -1626,6 +1626,9 @@ func (u *userIndex) AllocateAndAppendCarried(folderID uint64, m *mailbox.Message
 		if next == 0 {
 			next = 1
 		}
+		if m.WantUID >= next && m.WantUID <= mailbox.MaxUID {
+			next = m.WantUID
+		}
 		if next > mailbox.MaxUID {
 			return fmt.Errorf("fileindex/append: next uid %d: %w", next, mailbox.ErrUIDSpaceFull)
 		}

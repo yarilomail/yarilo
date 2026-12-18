@@ -24,6 +24,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/internal/storage/mailops"
+	"github.com/yarilomail/yarilo/v2/internal/userstate/threads"
+	"github.com/yarilomail/yarilo/v2/pkg/quota"
+
 	"github.com/yarilomail/yarilo/v2/internal/backend"
 	"github.com/yarilomail/yarilo/v2/internal/backendapi"
 	"github.com/yarilomail/yarilo/v2/internal/fts/language"
@@ -214,6 +218,12 @@ func main() {
 		slog.Error("backend-api refuses to start", "err", err)
 		os.Exit(1)
 	}
+	saveCfg, closeSave, err := saveConfig(cfg, ftsClient)
+	if err != nil {
+		slog.Error("backend-api: quota services", "err", err)
+		os.Exit(1)
+	}
+	defer closeSave()
 	srv := backendapi.New(backendapi.Options{
 		Addr:               listen,
 		TLSConfig:          tlsCfg,
@@ -244,6 +254,7 @@ func main() {
 		FTSClient: ftsClient,
 		FTSChain:  ftsChain,
 		Crypt:     mailboxbuild.CryptLayer(cfg.Storage),
+		Save:      saveCfg,
 	})
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -357,4 +368,32 @@ func ownerLookup(authcl *authclient.Client, resolver *mailbox.Resolver) func(con
 		userdbinfo.Apply(ui, pui, owner)
 		return ui, nil
 	}
+}
+
+// saveConfig is message/save's wiring, as a delivery has it: the quota
+// services and the thread recorder the backend builds, and the FTS hook. The
+// returned func flushes the quota clone.
+func saveConfig(cfg *config.Config, ftsClient ftsproto.Client) (mailops.Config, func(), error) {
+	warner, clone, err := backend.QuotaServices(cfg)
+	if err != nil {
+		return mailops.Config{}, func() {}, err
+	}
+	var recorder *threads.Recorder
+	if cfg.Threading.Enabled {
+		recorder = threads.NewRecorder(threads.NewCache(cfg.Threading.CacheIdle(),
+			threads.WithTailSize(cfg.Threading.ThreadingTailSize), threads.WithMaxThread(cfg.Threading.ThreadingMaxThread)))
+	}
+	return mailops.Config{
+		FTS:          ftsClient,
+		FTSAutoindex: cfg.FTS.Autoindex,
+		FTSMaxRecent: cfg.FTS.AutoindexMaxRecentMsgs,
+		Quota: mailops.QuotaConfig{
+			Engine:   cfg.Quota.Enabled,
+			Policy:   cfg.Quota.QuotaPolicy(),
+			MailSize: quota.ParseSize(cfg.Quota.MailSize),
+			Warner:   warner,
+			Clone:    clone,
+		},
+		Threads: recorder,
+	}, clone.Close, nil
 }

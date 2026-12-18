@@ -1,7 +1,9 @@
 package backendapi
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 
@@ -45,45 +47,12 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 		apiError(w, "open personal namespace: "+errText(err, errNoMailHome), http.StatusInternalServerError)
 		return
 	}
-	exists := func() (bool, bool) {
-		ok, err := bundle.box.FolderExists("INBOX")
-		if err != nil {
-			apiError(w, "INBOX exists check: "+err.Error(), http.StatusInternalServerError)
-			return false, false
-		}
-		if ok {
-			apiError(w, "the mailbox structure already exists", http.StatusConflict)
-		}
-		return ok, true
-	}
-	if there, ok := exists(); there || !ok {
+	switch code, err := s.createStructure(r.Context(), uc, bundle, req.User); {
+	case err != nil:
+		apiError(w, err.Error(), code)
 		return
-	}
-	if s.opts.Locker != nil {
-		lt := locktimes.Get()
-		h, err := locks.Take(locks.WithSite(r.Context(), "admin-user-create"), s.opts.Locker,
-			locks.UserCreateKey(req.User), uc.lockOwner(), lt.UserTTL, lt.UserWait)
-		if err != nil {
-			apiError(w, "acquire user lock: "+err.Error(), http.StatusServiceUnavailable)
-			return
-		}
-		defer h.Release() //nolint:errcheck
-		userCreateHeld()
-		if there, ok := exists(); there || !ok {
-			return
-		}
-	}
-	// The lock must still be ours before the tree shows (#2835).
-	if err := locks.Check(); err != nil {
-		apiError(w, "user lock lost: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if err := bundle.materialise(); err != nil {
-		apiError(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if _, err := bundle.mbox.Folder("INBOX", 0); err != nil {
-		apiError(w, "INBOX index: "+err.Error(), http.StatusInternalServerError)
+	case code == http.StatusConflict:
+		apiError(w, "the mailbox structure already exists", code)
 		return
 	}
 	slog.Info("backendapi/user: mailbox structure created", "user", req.User)
@@ -92,6 +61,56 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 
 // userCreateHeld is a test's seam once the user's create lock is held.
 var userCreateHeld = func() {}
+
+// createStructure makes the mailbox structure of uc's user: 200 when it made
+// it, 409 when INBOX was already there, else the status of the error. A
+// structure already there is answered without a lock; otherwise the user's
+// create lock is taken and the check repeated under it.
+func (s *Server) createStructure(ctx context.Context, uc *userContext, bundle *nsBundle, user string) (int, error) {
+	there := func() (bool, error) {
+		ok, err := bundle.box.FolderExists("INBOX")
+		if err != nil {
+			return false, fmt.Errorf("INBOX exists check: %w", err)
+		}
+		return ok, nil
+	}
+	if ok, err := there(); err != nil || ok {
+		return conflictOr(ok), err
+	}
+	if s.opts.Locker != nil {
+		lt := locktimes.Get()
+		h, err := locks.Take(locks.WithSite(ctx, "admin-user-create"), s.opts.Locker,
+			locks.UserCreateKey(user), uc.lockOwner(), lt.UserTTL, lt.UserWait)
+		if err != nil {
+			return http.StatusServiceUnavailable, fmt.Errorf("acquire user lock: %w", err)
+		}
+		defer h.Release() //nolint:errcheck
+		userCreateHeld()
+		if ok, err := there(); err != nil || ok {
+			return conflictOr(ok), err
+		}
+	}
+	// The lock must still be ours before the tree shows (#2835).
+	if err := locks.Check(); err != nil {
+		return http.StatusInternalServerError, fmt.Errorf("user lock lost: %w", err)
+	}
+	if err := bundle.materialise(); err != nil {
+		return http.StatusInternalServerError, err
+	}
+	if _, err := bundle.mbox.Folder("INBOX", 0); err != nil {
+		return http.StatusInternalServerError, fmt.Errorf("INBOX index: %w", err)
+	}
+	return http.StatusOK, nil
+}
+
+// conflictOr is 409 for a structure already there, else 500 for the error
+// that came with it.
+func conflictOr(there bool) int {
+	if there {
+		return http.StatusConflict
+	}
+	return http.StatusInternalServerError
+}
 
 // errText is err's text, or fallback's when err is nil.
 func errText(err, fallback error) string {

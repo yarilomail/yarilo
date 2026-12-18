@@ -25,6 +25,9 @@ type SaveRequest struct {
 	QuotaFolder string
 	// GUID keeps a copy's identity (RFC 8474 §5.1); zero mints a new one.
 	GUID [16]byte
+	// UID is the uid asked for: taken when not below the folder's next one,
+	// else the next one is given. Zero asks for none.
+	UID uint32
 	// QuotaChecked is a save whose batch the caller checked with CheckBatch.
 	QuotaChecked bool
 	// Sealed is Body already sealed for the destination folder by
@@ -121,7 +124,7 @@ func (o *Ops) Save(box mailbox.Box, folder string, f *mailbox.Folder, req SaveRe
 	tIndex := time.Now()
 	m := &mailbox.MessageMeta{
 		Flags: req.Flags, Keywords: req.Keywords, Size: uint32(req.Size), VSize: vsize,
-		InternalDate: received, GUID: guid,
+		InternalDate: received, GUID: guid, WantUID: req.UID,
 	}
 	var named string
 	if rn, ok := box.(savedNamer); ok {
