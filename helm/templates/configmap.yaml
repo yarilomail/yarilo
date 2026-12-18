@@ -1329,6 +1329,12 @@ data:
       tick_ms: {{ .Values.components.director.tick_ms | int64 }}
       user_kill_tick_min_ms: {{ .Values.components.director.user_kill_tick_min_ms | int64 }}
       peer_probe_timeout_ms: {{ .Values.components.director.peer_probe_timeout_ms | int64 }}
+      peer_dial_attempts: {{ .Values.components.director.peer_dial_attempts | int64 }}
+      peer_probe_attempts: {{ .Values.components.director.peer_probe_attempts | int64 }}
+      backend_sync_mismatch_ticks: {{ .Values.components.director.backend_sync_mismatch_ticks | int64 }}
+      ring_seen_window: {{ .Values.components.director.ring_seen_window | int64 }}
+      domain_assign_attempts: {{ .Values.components.director.domain_assign_attempts | int64 }}
+      backend_default_vhosts: {{ .Values.components.director.backend_default_vhosts | int64 }}
       ring_secret: {{ .Values.components.director.ring_secret | quote }}
       ring_tls_server_name: {{ .Values.components.director.internalTLS.ringTlsServerName | default (printf "%s-director-ring" (include "yarilo.fullname" .)) | quote }}
       min_members: {{ .Values.components.director.min_members }}

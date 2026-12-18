@@ -22,6 +22,9 @@ func testOpts(o Options) Options {
 	if o.WardenConns == 0 {
 		o.WardenConns = 4
 	}
+	if o.DirectorDialTimeout == 0 {
+		o.DirectorDialTimeout = time.Duration(config.Defaults().DirectorService.PeerDialTimeout) * time.Second
+	}
 	if o.SieveMaxInvalidCmds == 0 {
 		o.SieveMaxInvalidCmds = 3
 	}

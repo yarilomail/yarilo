@@ -33,7 +33,7 @@ func applyHandshakeHost(srv *Server, line string) {
 	}
 	var lastDown, lastUp int64
 	var seq uint64
-	vhosts := ring.DefaultVhosts
+	vhosts := srv.opts.Limits.BackendDefaultVhosts
 	for _, f := range fields[4:] {
 		if len(f) < 2 {
 			continue
@@ -116,7 +116,7 @@ func applyRingChangeFields(srv *Server, payload []string) {
 			port, pErr := strconv.Atoi(payload[4])
 			vhosts, vErr := strconv.Atoi(payload[5])
 			if vErr != nil {
-				vhosts = ring.DefaultVhosts
+				vhosts = srv.opts.Limits.BackendDefaultVhosts
 			}
 			if pErr == nil {
 				srv.ring.AddBackend(&ring.Backend{

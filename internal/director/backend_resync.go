@@ -14,7 +14,7 @@ import (
 
 // Backend-set auto-resync (#846 PR-2): each anti-entropy tick a director sends
 // its backend-set hash to its ring neighbors (BACKEND-HASH). A neighbor whose
-// hash differs for backendSyncMinMismatchTicks CONSECUTIVE ticks (debouncing a
+// hash differs for Limits.BackendSyncMismatchTicks CONSECUTIVE ticks (debouncing a
 // normal propagation window where up flips during flush/drain) pulls a full
 // snapshot (BACKEND-SYNC-REQ → BACKEND-HAND-START … BACKEND-HOST …
 // BACKEND-HAND-END) and merges it under the lease rules.
@@ -33,13 +33,6 @@ import (
 // Absence from a snapshot is NEVER authoritative: a missed-DOWN self-heals via
 // the lease TTL, so this resync targets only the missed-UP that otherwise never
 // heals (a backend self-registers to just one director).
-
-const (
-	// backendSyncMinMismatchTicks debounces resync against normal propagation:
-	// a mismatch must persist this many consecutive anti-entropy ticks before a
-	// snapshot is pulled.
-	backendSyncMinMismatchTicks = 2
-)
 
 // backendTombstone records a removed backend and the lease seq it had at
 // removal, so a snapshot record must prove a strictly-newer registration to
@@ -99,7 +92,9 @@ func (m *Membership) onBackendHash(conn net.Conn, peerHash string) {
 	// The cooldown rate-limits snapshot pulls per connection so a flapping
 	// backend cannot drive a resync storm.
 	cooled := time.Since(m.backendSyncAt[conn]) >= m.srv.opts.Times.BackendSyncCooldown
-	request := miss >= backendSyncMinMismatchTicks && cooled
+	// The tick count debounces resync against normal propagation: a mismatch
+	// must persist that many consecutive anti-entropy ticks before a pull.
+	request := miss >= m.srv.opts.Limits.BackendSyncMismatchTicks && cooled
 	if request {
 		m.backendSyncAt[conn] = time.Now()
 		m.backendHashMiss[conn] = 0

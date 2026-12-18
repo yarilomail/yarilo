@@ -150,7 +150,7 @@ func TestFlushProgramTimeoutResolution(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			s := NewWithOptions(Options{FlushProgramTimeout: tc.set, Times: testTimes()})
+			s := NewWithOptions(testOptions(Options{FlushProgramTimeout: tc.set}))
 			if got := s.flushProgramTimeout(); got != tc.want {
 				t.Errorf("timeout = %s, want %s", got, tc.want)
 			}

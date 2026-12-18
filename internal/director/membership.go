@@ -211,8 +211,8 @@ func NewMembership(srv *Server, self Member, secret []byte, tlsCfg *tls.Config, 
 		joinAllowedNets: joinAllowedNets,
 		lastSeq:         make(map[string]uint64),
 		originRun:       make(map[string]string, 4),
-		seen:            newSeenSeqs(),
-		order:           newOrderGuard(),
+		seen:            newSeenSeqs(srv.opts.Limits.RingSeenWindow),
+		order:           newOrderGuard(srv.opts.Limits.RingSeenWindow),
 		removed:         make(map[Member]time.Time),
 		ringConns:       make(map[net.Conn]ringConnMeta),
 		backendHashMiss: make(map[net.Conn]int),
@@ -1301,7 +1301,7 @@ func (m *Membership) reconcile() {
 // change mid-dial) retries immediately against the corrected address
 // instead of going through the dead-declaration path.
 func (m *Membership) dialRight(ctx context.Context, target Member) {
-	const maxAttempts = 3
+	maxAttempts := m.srv.opts.Limits.PeerDialAttempts
 	// current tracks who we're ACTUALLY trying to reach right now - starts
 	// as target, but a CONNECT redirect can point us elsewhere (#754).
 	// Every decision keyed on "who failed" (the still-alive short-circuit,
@@ -1681,10 +1681,11 @@ func (m *Membership) handleRingLine(fields []string, arrivalConn net.Conn) {
 	}
 }
 
-// A mixed ring produces one unknown event per user action, and a line per
-// event would bury the rest of the ring's log in a rollout -- exactly when it
-// is needed most. The counter is unthrottled, so the true rate stays visible.
-
+// noteUnknownRingEvent logs an unknown ring event at most once per kind per
+// Times.RepeatErrorLogEvery. A mixed ring produces one unknown event per user
+// action, and a line per event would bury the rest of the ring's log in a
+// rollout -- exactly when it is needed most. The counter is unthrottled, so the
+// true rate stays visible.
 func (m *Membership) noteUnknownRingEvent(kind string) {
 	// Bounded by construction: the label is only ever recorded for a kind that
 	// passed the sanity check below, so a peer sending garbage cannot grow the
@@ -2183,7 +2184,7 @@ func (m *Membership) onLeftConnLost(ctx context.Context, dialer Member) {
 		return // not our left (anymore) - a benign re-target or an old conn
 	}
 
-	const maxAttempts = 3
+	maxAttempts := m.srv.opts.Limits.PeerProbeAttempts
 	timeout := m.probeTimeout
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		if ctx.Err() != nil {

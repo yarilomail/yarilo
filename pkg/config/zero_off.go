@@ -210,6 +210,12 @@ func requiredKeys(cfg *Config) []intKey {
 		{"director_service.tick_ms", &d.TickMs},
 		{"director_service.user_kill_tick_min_ms", &d.UserKillTickMinMs},
 		{"director_service.peer_probe_timeout_ms", &d.PeerProbeTimeoutMs},
+		{"director_service.peer_dial_attempts", &d.PeerDialAttempts},
+		{"director_service.peer_probe_attempts", &d.PeerProbeAttempts},
+		{"director_service.backend_sync_mismatch_ticks", &d.BackendSyncMismatchTicks},
+		{"director_service.ring_seen_window", &d.RingSeenWindow},
+		{"director_service.domain_assign_attempts", &d.DomainAssignAttempts},
+		{"director_service.backend_default_vhosts", &d.BackendDefaultVhosts},
 		{"general.repeat_error_log_every", &cfg.General.RepeatErrorLogEvery},
 		{"dict_service.dict_max_conns", &cfg.DictService.DictMaxConns},
 		{"locks_client.locks_client_wait_pool_size", &cfg.LocksClient.WaitPoolSize},
@@ -282,6 +288,9 @@ func checkNumbers(cfg *Config) error {
 	}
 	if d := cfg.DirectorService; d.PeerReconnectBackoffMin > d.PeerReconnectBackoffMax {
 		return fmt.Errorf("config: director_service.peer_reconnect_backoff_min: %d is above peer_reconnect_backoff_max %d", d.PeerReconnectBackoffMin, d.PeerReconnectBackoffMax)
+	}
+	if v := cfg.DirectorService.BackendDefaultVhosts; v > 100 {
+		return fmt.Errorf("config: director_service.backend_default_vhosts: %d is above the ring's most, 100", v)
 	}
 	if d := cfg.DirectorService; d.PeerQuitWriteDeadline > d.PeerWriteDeadline {
 		return fmt.Errorf("config: director_service.peer_quit_write_deadline: %d is above peer_write_deadline %d", d.PeerQuitWriteDeadline, d.PeerWriteDeadline)

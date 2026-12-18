@@ -126,6 +126,7 @@ func main() {
 	}
 	srv := director.NewWithOptions(director.Options{
 		Times:                   director.ConfigTimes(cfg),
+		Limits:                  director.ConfigLimits(cfg),
 		UserExpire:              time.Duration(cfg.DirectorService.UserExpire) * time.Second,
 		PingInterval:            time.Duration(cfg.DirectorService.PingInterval) * time.Second,
 		PingTimeout:             time.Duration(cfg.DirectorService.PingTimeout) * time.Second,

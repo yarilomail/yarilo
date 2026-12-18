@@ -66,3 +66,38 @@ func (t Times) check() error {
 	}
 	return nil
 }
+
+// Limits are the director's own counts and limits. Each comes from the config
+// and must be positive; the director has no value of its own for any of them.
+type Limits struct {
+	PeerDialAttempts         int // dials of the right neighbour before it is skipped as dead
+	PeerProbeAttempts        int // probes of a neighbour whose connection dropped
+	BackendSyncMismatchTicks int // anti-entropy ticks a backend-set mismatch must last before a pull
+	RingSeenWindow           int // ring events remembered per generation to drop duplicates
+	DomainAssignAttempts     int // picks under the domain policy when a move races the claim
+	BackendDefaultVhosts     int // ring weight of a backend that names none
+}
+
+// ConfigLimits reads the director's counts and limits from a loaded config.
+func ConfigLimits(cfg *config.Config) Limits {
+	d := cfg.DirectorService
+	return Limits{
+		PeerDialAttempts:         d.PeerDialAttempts,
+		PeerProbeAttempts:        d.PeerProbeAttempts,
+		BackendSyncMismatchTicks: d.BackendSyncMismatchTicks,
+		RingSeenWindow:           d.RingSeenWindow,
+		DomainAssignAttempts:     d.DomainAssignAttempts,
+		BackendDefaultVhosts:     d.BackendDefaultVhosts,
+	}
+}
+
+// check names the first limit that is not positive.
+func (l Limits) check() error {
+	v := reflect.ValueOf(l)
+	for i := range v.NumField() {
+		if n := v.Field(i).Int(); n <= 0 {
+			return fmt.Errorf("director: Limits.%s is %d; it must come from the config", v.Type().Field(i).Name, n)
+		}
+	}
+	return nil
+}

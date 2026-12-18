@@ -10,9 +10,10 @@ import (
 	"github.com/yarilomail/yarilo/v2/pkg/config"
 )
 
-// The chart's director time keys render to the times a process has with no
-// config, and each value set in the chart reaches the director's Times.
-func TestTheChartDirectorTimeKeysReachTheProcess(t *testing.T) {
+// The chart's director time and count keys render to what a process has with
+// no config, and each value set in the chart reaches the director's Times and
+// Limits.
+func TestTheChartDirectorKeysReachTheProcess(t *testing.T) {
 	t.Parallel()
 	out, err := renderWith(t, "{}\n")
 	if err != nil {
@@ -20,6 +21,9 @@ func TestTheChartDirectorTimeKeysReachTheProcess(t *testing.T) {
 	}
 	if got, want := director.ConfigTimes(loadRendered(t, out)), director.ConfigTimes(config.Defaults()); got != want {
 		t.Errorf("chart defaults render to %+v\nwant the config's defaults %+v", got, want)
+	}
+	if got, want := director.ConfigLimits(loadRendered(t, out)), director.ConfigLimits(config.Defaults()); got != want {
+		t.Errorf("chart limit defaults render to %+v\nwant the config's defaults %+v", got, want)
 	}
 
 	// Every key gets a value of its own, off its default, so a key wired to
@@ -53,6 +57,9 @@ func TestTheChartDirectorTimeKeysReachTheProcess(t *testing.T) {
 		fmt.Fprintf(&b, "    %s: %d\n", k.key, k.v)
 	}
 	b.WriteString("    leave_flush_ms: 502\n")
+	for _, k := range limitKeys {
+		fmt.Fprintf(&b, "    %s: %d\n", k.key, k.v)
+	}
 	if out, err = renderWith(t, b.String()); err != nil {
 		t.Fatalf("helm template: %v\n%s", err, out)
 	}
@@ -69,7 +76,27 @@ func TestTheChartDirectorTimeKeysReachTheProcess(t *testing.T) {
 	if got := director.ConfigTimes(cfg); got != want {
 		t.Errorf("chart values render to %+v\nwant %+v", got, want)
 	}
+	wantLimits := director.Limits{
+		PeerDialAttempts: limitKeys[0].v, PeerProbeAttempts: limitKeys[1].v, BackendSyncMismatchTicks: limitKeys[2].v,
+		RingSeenWindow: limitKeys[3].v, DomainAssignAttempts: limitKeys[4].v, BackendDefaultVhosts: limitKeys[5].v,
+	}
+	if got := director.ConfigLimits(cfg); got != wantLimits {
+		t.Errorf("chart limits render to %+v\nwant %+v", got, wantLimits)
+	}
 	if got := cfg.DirectorService.LeaveFlushMs; got != 502 {
 		t.Errorf("leave_flush_ms renders to %d, want 502", got)
 	}
+}
+
+// limitKeys are the director's count keys, each set off its default.
+var limitKeys = []struct {
+	key string
+	v   int
+}{
+	{"peer_dial_attempts", 5},
+	{"peer_probe_attempts", 6},
+	{"backend_sync_mismatch_ticks", 7},
+	{"ring_seen_window", 4097},
+	{"domain_assign_attempts", 8},
+	{"backend_default_vhosts", 99},
 }

@@ -2005,6 +2005,14 @@ type DirectorServiceConfig struct {
 	TickMs                   int `koanf:"tick_ms"`                      // least period of the session refresh and backend expiry passes, and the pause between ring retries
 	UserKillTickMinMs        int `koanf:"user_kill_tick_min_ms"`        // least period of the user-kill sweep
 	PeerProbeTimeoutMs       int `koanf:"peer_probe_timeout_ms"`        // one probe of a neighbour whose connection dropped, dial and handshake
+
+	// Counts and limits of the director's own work; each must be positive.
+	PeerDialAttempts         int `koanf:"peer_dial_attempts"`          // dials of the right neighbour before it is skipped as dead
+	PeerProbeAttempts        int `koanf:"peer_probe_attempts"`         // probes of a neighbour whose connection dropped before it is declared dead
+	BackendSyncMismatchTicks int `koanf:"backend_sync_mismatch_ticks"` // anti-entropy ticks a backend-set mismatch must last before a snapshot is pulled
+	RingSeenWindow           int `koanf:"ring_seen_window"`            // ring events remembered per generation to drop duplicates
+	DomainAssignAttempts     int `koanf:"domain_assign_attempts"`      // picks under the domain policy when a move races the claim
+	BackendDefaultVhosts     int `koanf:"backend_default_vhosts"`      // ring weight of a backend that names none; 1 to 100
 }
 
 // IMAPLoginServiceConfig configures the yarilo-imap-login proxy.
@@ -3488,6 +3496,12 @@ func Defaults() *Config {
 	c.DirectorService.TickMs = 1000
 	c.DirectorService.UserKillTickMinMs = 100
 	c.DirectorService.PeerProbeTimeoutMs = 2000
+	c.DirectorService.PeerDialAttempts = 3
+	c.DirectorService.PeerProbeAttempts = 3
+	c.DirectorService.BackendSyncMismatchTicks = 2
+	c.DirectorService.RingSeenWindow = 4096
+	c.DirectorService.DomainAssignAttempts = 3
+	c.DirectorService.BackendDefaultVhosts = 100
 	c.Master = MasterConfig{
 		Components:     []string{"locks", "auth", "warden", "dict", "imap", "pop3", "lmtp", "submission", "managesieve", "imap-login", "pop3-login", "lmtp-login", "submission-login", "managesieve-login"},
 		LibexecDir:     "/usr/local/libexec/yarilo",
