@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/yarilomail/yarilo/v2/internal/msgcache"
 	"github.com/yarilomail/yarilo/v2/internal/storage/idxrebuild"
@@ -130,15 +131,58 @@ func (b *Box) DeleteEmpty(f *mailbox.Folder, name string) error {
 
 // Rename moves the folder and then its index state and identity; once the
 // store has moved it, an index left behind is logged, not returned.
+// Rename renames a folder and every folder under it (RFC 3501 6.3.5): a store
+// that nests a child inside its parent's directory moves it with the parent,
+// a flat one (maildir's folders, the file index of any store) renames each
+// child by itself (#2929).
 func (b *Box) Rename(oldName, newName string) error {
+	children := b.childrenOf(oldName)
 	if err := b.store.Rename(oldName, newName); err != nil {
 		return err
 	}
+	for _, c := range children {
+		nc := newName + strings.TrimPrefix(c, oldName)
+		if ok, err := b.store.FolderExists(c); err == nil && ok {
+			if err := b.store.Rename(c, nc); err != nil {
+				slog.Warn("mailbox: a child folder not moved with its parent", "user", b.store.Username(),
+					"from", c, "to", nc, "err", err)
+			}
+		}
+	}
+	b.renameIndex(oldName, newName)
+	for _, c := range children {
+		b.renameIndex(c, newName+strings.TrimPrefix(c, oldName))
+	}
+	return nil
+}
+
+func (b *Box) renameIndex(oldName, newName string) {
 	if err := b.index.RenameFolder(oldName, newName); err != nil {
 		slog.Warn("mailbox: folder index not moved with the folder", "user", b.store.Username(),
 			"from", oldName, "to", newName, "err", err)
 	}
-	return nil
+}
+
+// childrenOf is every folder under name, before a rename moves any of them.
+func (b *Box) childrenOf(name string) []string {
+	hs, ok := mailbox.Driver(b.store).(mailbox.HierarchySeparated)
+	if !ok || hs.HierarchySeparator() == "" {
+		return nil
+	}
+	entries, err := b.store.ListFolders()
+	if err != nil {
+		slog.Warn("mailbox: folders not listed before a rename; children stay", "user", b.store.Username(),
+			"folder", name, "err", err)
+		return nil
+	}
+	prefix := name + hs.HierarchySeparator()
+	var out []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name, prefix) {
+			out = append(out, e.Name)
+		}
+	}
+	return out
 }
 
 func (b *Box) Metadata(folderID uint64) (mailbox.FolderMetadata, error) {

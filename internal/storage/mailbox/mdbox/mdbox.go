@@ -460,7 +460,8 @@ func (u *userMailbox) deleteOnDiskHeld(folder string) error {
 	if err := locks.Check(); err != nil {
 		return err
 	}
-	if err := os.RemoveAll(dir); err != nil {
+	// A child folder's directory sits inside this one: it stays (#2929).
+	if err := mailbox.RemoveDboxFolder(u.foldersRoot(), dir, func(n string) bool { return n == dboxMailsDir }); err != nil {
 		return fmt.Errorf("mdbox/delete: %w", err)
 	}
 	return nil
@@ -1707,3 +1708,7 @@ func aclPlaceOf(ui *mailbox.UserInfo, driver string) mailcrypt.ACLPlace {
 	}
 	return mailcrypt.ACLPlace{Home: ui.Home, MailPath: ui.MailPath, Driver: driver, Separator: ui.Separator, EscapeChar: ui.StorageEscapeChar}
 }
+
+// HierarchySeparator is the separator of the folder names this store is given
+// (mailbox.HierarchySeparated): RENAME finds a folder's children by it.
+func (u *userMailbox) HierarchySeparator() string { return u.separator }

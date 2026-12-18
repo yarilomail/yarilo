@@ -3796,3 +3796,7 @@ func (u *userMailbox) FileChangeTime(folder, filename string) (time.Time, error)
 	}
 	return mailbox.FileChangeTime(p)
 }
+
+// HierarchySeparator is the separator of the folder names this store is given
+// (mailbox.HierarchySeparated): RENAME finds a folder's children by it.
+func (u *userMailbox) HierarchySeparator() string { return u.separator }
