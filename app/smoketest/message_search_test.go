@@ -21,7 +21,7 @@ func TestSearchSeen(t *testing.T) {
 	line := func(folder, uid, h string) string {
 		return `{"mailbox":"` + folder + `","uid":` + uid + `,"hdr":"` + h + `","body.1":"` + part + `","binary.2":"` + bin + `"}` + "\n"
 	}
-	fetch := []string{"* 1 FETCH (UID 4 BODY[1] {10}search row BINARY[2] {4}\x00\x01\x02\x03)"}
+	fetch := []string{"* 1 FETCH (UID 4 BODY[1] {10}search row BINARY[2] ~{4}\x00\x01\x02\x03)"}
 	for _, tc := range []struct {
 		name, body, want string
 	}{
@@ -93,7 +93,7 @@ func fakeSearchIMAP(t *testing.T) *[]string {
 					case "UID SEARCH":
 						fmt.Fprintf(conn, "* SEARCH 4\r\n%s OK done\r\n", tag) //nolint:errcheck
 					case "UID FETCH":
-						fmt.Fprintf(conn, "* 1 FETCH (UID 4 BODY[1] {10}\r\nsearch row BINARY[2] {4}\r\n\x00\x01\x02\x03)\r\n%s OK done\r\n", tag) //nolint:errcheck
+						fmt.Fprintf(conn, "* 1 FETCH (UID 4 BODY[1] {10}\r\nsearch row BINARY[2] ~{4}\r\n\x00\x01\x02\x03)\r\n%s OK done\r\n", tag) //nolint:errcheck
 					default:
 						fmt.Fprintf(conn, "%s OK done\r\n", tag) //nolint:errcheck
 					}
