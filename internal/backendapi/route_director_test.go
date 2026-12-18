@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	"github.com/yarilomail/yarilo/v2/internal/director"
 )
 
@@ -13,10 +15,11 @@ import (
 // without its port: the backend-api port is this deployment's, not the
 // session's. No director address is no router at all.
 func TestDirectorRouterAsksTheDirector(t *testing.T) {
-	if NewDirectorRouter("", "", nil) != nil {
+	if NewDirectorRouter("", "", nil, 5*time.Second) != nil {
 		t.Fatal("a router without a director address")
 	}
 	d := director.NewWithOptions(director.Options{
+		Times:      director.ConfigTimes(config.Defaults()),
 		UserExpire: time.Minute, PingInterval: 30 * time.Second, PingTimeout: 10 * time.Second,
 		WriteTimeout: 10 * time.Second, AntiEntropyInterval: 3 * time.Second, SeedPollInterval: 2 * time.Second,
 		SeedPollIdleInterval: 2 * time.Second, BackendExpire: 30 * time.Second, UnreachableReporters: 2,
@@ -33,7 +36,7 @@ func TestDirectorRouterAsksTheDirector(t *testing.T) {
 	t.Cleanup(cancel)
 	go d.Serve(ctx, ln) //nolint:errcheck
 
-	r := NewDirectorRouter(ln.Addr().String(), "", nil)
+	r := NewDirectorRouter(ln.Addr().String(), "", nil, 5*time.Second)
 	for _, user := range []string{"alice@example.com", "bob@example.com"} {
 		got, err := r.Lookup(user)
 		if err != nil || got != "10.0.0.9" {
@@ -43,7 +46,7 @@ func TestDirectorRouterAsksTheDirector(t *testing.T) {
 
 	_ = ln.Close()
 	cancel()
-	if _, err := NewDirectorRouter("127.0.0.1:1", "", nil).Lookup("alice@example.com"); err == nil {
+	if _, err := NewDirectorRouter("127.0.0.1:1", "", nil, 5*time.Second).Lookup("alice@example.com"); err == nil {
 		t.Error("an unreachable director answered a lookup")
 	}
 }

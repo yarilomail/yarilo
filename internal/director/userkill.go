@@ -214,10 +214,7 @@ func (s *Server) userSessionCount(hash uint32) int {
 // director resumes LOOKUP together.
 func (s *Server) StartKillSweep(ctx context.Context) {
 	grace := s.opts.userKillConfirmGrace()
-	tick := grace / 2
-	if tick < 100*time.Millisecond {
-		tick = 100 * time.Millisecond
-	}
+	tick := max(grace/2, s.opts.Times.UserKillTickMin)
 	go func() {
 		t := time.NewTicker(tick)
 		defer t.Stop()

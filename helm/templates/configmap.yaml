@@ -45,6 +45,7 @@ data:
       limits:
         mail_max_userip_connections: {{ .Values.general.limits.max_user_ip_connections }}
       startup_dial_retries: {{ .Values.general.startup_dial_retries }}
+      repeat_error_log_every: {{ .Values.general.repeat_error_log_every | int64 }}
 
     ## A pod is reached over its own network, so every listener takes every
     ## interface; outside k8s an empty address leaves it to the process's role.
@@ -1311,6 +1312,23 @@ data:
       max_parallel_moves: {{ .Values.components.director.max_parallel_moves }}
       flush_program: {{ .Values.components.director.flush_program | default "" | quote }}
       flush_program_timeout: {{ .Values.components.director.flush_program_timeout | int64 }}
+      backend_sync_cooldown: {{ .Values.components.director.backend_sync_cooldown | int64 }}
+      backend_tomb_ttl: {{ .Values.components.director.backend_tomb_ttl | int64 }}
+      flush_wait_delay: {{ .Values.components.director.flush_wait_delay | int64 }}
+      kick_batch_pause_ms: {{ .Values.components.director.kick_batch_pause_ms | int64 }}
+      peer_reconnect_backoff_min: {{ .Values.components.director.peer_reconnect_backoff_min | int64 }}
+      peer_reconnect_backoff_max: {{ .Values.components.director.peer_reconnect_backoff_max | int64 }}
+      peer_reconnect_first_wait_ms: {{ .Values.components.director.peer_reconnect_first_wait_ms | int64 }}
+      leave_flush_ms: {{ .Values.components.director.leave_flush_ms | int64 }}
+      peer_dial_timeout: {{ .Values.components.director.peer_dial_timeout | int64 }}
+      dial_back_timeout: {{ .Values.components.director.dial_back_timeout | int64 }}
+      peer_fetch_timeout: {{ .Values.components.director.peer_fetch_timeout | int64 }}
+      peer_read_deadline: {{ .Values.components.director.peer_read_deadline | int64 }}
+      peer_write_deadline: {{ .Values.components.director.peer_write_deadline | int64 }}
+      peer_quit_write_deadline: {{ .Values.components.director.peer_quit_write_deadline | int64 }}
+      tick_ms: {{ .Values.components.director.tick_ms | int64 }}
+      user_kill_tick_min_ms: {{ .Values.components.director.user_kill_tick_min_ms | int64 }}
+      peer_probe_timeout_ms: {{ .Values.components.director.peer_probe_timeout_ms | int64 }}
       ring_secret: {{ .Values.components.director.ring_secret | quote }}
       ring_tls_server_name: {{ .Values.components.director.internalTLS.ringTlsServerName | default (printf "%s-director-ring" (include "yarilo.fullname" .)) | quote }}
       min_members: {{ .Values.components.director.min_members }}

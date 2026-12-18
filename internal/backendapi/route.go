@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"time"
 
 	"github.com/yarilomail/yarilo/v2/internal/cluster/proto"
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
@@ -29,27 +30,28 @@ type UserRouter interface {
 // directorRouter asks the director over its lookup protocol, as the login
 // proxies do, in this backend's routing pool.
 type directorRouter struct {
-	addr string
-	tag  string
-	tls  *tls.Config
+	addr        string
+	tag         string
+	tls         *tls.Config
+	dialTimeout time.Duration
 }
 
 // NewDirectorRouter routes by the director at addr; nil when addr is empty,
 // which is a deployment without one, where every call runs where it lands.
-func NewDirectorRouter(addr, tag string, tlsCfg *tls.Config) UserRouter {
+func NewDirectorRouter(addr, tag string, tlsCfg *tls.Config, dialTimeout time.Duration) UserRouter {
 	if addr == "" {
 		return nil
 	}
-	return &directorRouter{addr: addr, tag: tag, tls: tlsCfg}
+	return &directorRouter{addr: addr, tag: tag, tls: tlsCfg, dialTimeout: dialTimeout}
 }
 
 func (d *directorRouter) Lookup(user string) (string, error) {
 	var c *proto.Conn
 	var err error
 	if d.tls != nil {
-		c, err = proto.DialTLS(d.addr, "", 0, d.tls)
+		c, err = proto.DialTLS(d.addr, "", 0, d.tls, d.dialTimeout)
 	} else {
-		c, err = proto.Dial(d.addr, "", 0)
+		c, err = proto.Dial(d.addr, "", 0, d.dialTimeout)
 	}
 	if err != nil {
 		return "", fmt.Errorf("backendapi/route: director dial: %w", err)

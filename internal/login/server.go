@@ -82,6 +82,8 @@ type Options struct {
 	// DirectorTLS is the mTLS config for connecting to yarilo-director.
 	// Nil means plain TCP.
 	DirectorTLS *tls.Config
+	// DirectorDialTimeout bounds the dial to yarilo-director.
+	DirectorDialTimeout time.Duration
 	// BackendAddr routes every session to one fixed address, bypassing the
 	// director; DirectorAddr and Tag are then unused.
 	BackendAddr string
@@ -1050,9 +1052,9 @@ func (s *Server) directorLookupDial(id, username, tag string) (string, error) {
 	var c *proto.Conn
 	var err error
 	if s.opts.DirectorTLS != nil {
-		c, err = proto.DialTLS(s.opts.DirectorAddr, s.opts.LocalIP, 0, s.opts.DirectorTLS)
+		c, err = proto.DialTLS(s.opts.DirectorAddr, s.opts.LocalIP, 0, s.opts.DirectorTLS, s.opts.DirectorDialTimeout)
 	} else {
-		c, err = proto.Dial(s.opts.DirectorAddr, s.opts.LocalIP, 0)
+		c, err = proto.Dial(s.opts.DirectorAddr, s.opts.LocalIP, 0, s.opts.DirectorDialTimeout)
 	}
 	if err != nil {
 		return "", fmt.Errorf("director dial: %w", err)
@@ -1281,9 +1283,9 @@ func (s *Server) reportUnreachable(backendAddr string) {
 	}
 	var c *proto.Conn
 	if s.opts.DirectorTLS != nil {
-		c, err = proto.DialTLS(s.opts.DirectorAddr, s.opts.LocalIP, 0, s.opts.DirectorTLS)
+		c, err = proto.DialTLS(s.opts.DirectorAddr, s.opts.LocalIP, 0, s.opts.DirectorTLS, s.opts.DirectorDialTimeout)
 	} else {
-		c, err = proto.Dial(s.opts.DirectorAddr, s.opts.LocalIP, 0)
+		c, err = proto.Dial(s.opts.DirectorAddr, s.opts.LocalIP, 0, s.opts.DirectorDialTimeout)
 	}
 	if err != nil {
 		return
@@ -1321,9 +1323,9 @@ func (s *Server) runWatch(ctx context.Context) {
 	var c *proto.Conn
 	var err error
 	if s.opts.DirectorTLS != nil {
-		c, err = proto.DialTLS(s.opts.DirectorAddr, s.opts.LocalIP, 0, s.opts.DirectorTLS)
+		c, err = proto.DialTLS(s.opts.DirectorAddr, s.opts.LocalIP, 0, s.opts.DirectorTLS, s.opts.DirectorDialTimeout)
 	} else {
-		c, err = proto.Dial(s.opts.DirectorAddr, s.opts.LocalIP, 0)
+		c, err = proto.Dial(s.opts.DirectorAddr, s.opts.LocalIP, 0, s.opts.DirectorDialTimeout)
 	}
 	if err != nil {
 		slog.Warn("login: director watch dial failed", "err", err)

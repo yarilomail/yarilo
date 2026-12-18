@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	"github.com/yarilomail/yarilo/v2/internal/director"
 	"github.com/yarilomail/yarilo/v2/internal/telemetry"
 )
@@ -13,7 +15,7 @@ import (
 // pass - the ring mutex is acquirable. (That Len actually blocks under a real
 // write-hold is covered white-box in internal/cluster/ring.)
 func TestDirectorLivenessCheckHappy(t *testing.T) {
-	srv := director.NewWithOptions(director.Options{})
+	srv := director.NewWithOptions(director.Options{Times: director.ConfigTimes(config.Defaults())})
 	if err := directorLivenessCheck(srv, nil)(context.Background()); err != nil {
 		t.Fatalf("a healthy director should pass: %v", err)
 	}
@@ -32,7 +34,7 @@ func TestDirectorLivenessCheckNilServer(t *testing.T) {
 // TestDirectorLivenessCheckGateWedged: a wedged gate fails on the deadline even
 // though the ring is fine - the injected-deadlock path.
 func TestDirectorLivenessCheckGateWedged(t *testing.T) {
-	srv := director.NewWithOptions(director.Options{})
+	srv := director.NewWithOptions(director.Options{Times: director.ConfigTimes(config.Defaults())})
 	gate := telemetry.NewGate()
 	gate.Wedge()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)

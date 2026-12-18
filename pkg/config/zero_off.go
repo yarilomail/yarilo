@@ -193,6 +193,24 @@ func requiredKeys(cfg *Config) []intKey {
 		{"director_service.director_domain_expire", &d.DomainExpire},
 		{"director_service.director_domain_rebalance_interval", &d.DomainRebalanceInterval},
 		{"director_service.flush_program_timeout", &d.FlushProgramTimeoutSeconds},
+		{"director_service.backend_sync_cooldown", &d.BackendSyncCooldown},
+		{"director_service.backend_tomb_ttl", &d.BackendTombTTL},
+		{"director_service.flush_wait_delay", &d.FlushWaitDelay},
+		{"director_service.kick_batch_pause_ms", &d.KickBatchPauseMs},
+		{"director_service.peer_reconnect_backoff_min", &d.PeerReconnectBackoffMin},
+		{"director_service.peer_reconnect_backoff_max", &d.PeerReconnectBackoffMax},
+		{"director_service.peer_reconnect_first_wait_ms", &d.PeerReconnectFirstWaitMs},
+		{"director_service.leave_flush_ms", &d.LeaveFlushMs},
+		{"director_service.peer_dial_timeout", &d.PeerDialTimeout},
+		{"director_service.dial_back_timeout", &d.DialBackTimeout},
+		{"director_service.peer_fetch_timeout", &d.PeerFetchTimeout},
+		{"director_service.peer_read_deadline", &d.PeerReadDeadline},
+		{"director_service.peer_write_deadline", &d.PeerWriteDeadline},
+		{"director_service.peer_quit_write_deadline", &d.PeerQuitWriteDeadline},
+		{"director_service.tick_ms", &d.TickMs},
+		{"director_service.user_kill_tick_min_ms", &d.UserKillTickMinMs},
+		{"director_service.peer_probe_timeout_ms", &d.PeerProbeTimeoutMs},
+		{"general.repeat_error_log_every", &cfg.General.RepeatErrorLogEvery},
 		{"dict_service.dict_max_conns", &cfg.DictService.DictMaxConns},
 		{"locks_client.locks_client_wait_pool_size", &cfg.LocksClient.WaitPoolSize},
 		{"locks_client.locks_client_wait_deadline_margin", &cfg.LocksClient.WaitDeadlineMargin},
@@ -261,6 +279,12 @@ func checkNumbers(cfg *Config) error {
 		if b.min > b.max {
 			return fmt.Errorf("config: auth_client.auth_client_%s_backoff_min_ms: %d is above auth_client_%s_backoff_max_ms %d", b.name, b.min, b.name, b.max)
 		}
+	}
+	if d := cfg.DirectorService; d.PeerReconnectBackoffMin > d.PeerReconnectBackoffMax {
+		return fmt.Errorf("config: director_service.peer_reconnect_backoff_min: %d is above peer_reconnect_backoff_max %d", d.PeerReconnectBackoffMin, d.PeerReconnectBackoffMax)
+	}
+	if d := cfg.DirectorService; d.PeerQuitWriteDeadline > d.PeerWriteDeadline {
+		return fmt.Errorf("config: director_service.peer_quit_write_deadline: %d is above peer_write_deadline %d", d.PeerQuitWriteDeadline, d.PeerWriteDeadline)
 	}
 	if w := cfg.Telemetry.LivenessWatchdog; w.TimeoutSeconds >= w.IntervalSeconds {
 		return fmt.Errorf("config: telemetry.liveness_watchdog: timeout %d must stay below interval %d", w.TimeoutSeconds, w.IntervalSeconds)

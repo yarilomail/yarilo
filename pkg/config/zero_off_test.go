@@ -70,7 +70,9 @@ func TestARequiredKeyHasNoOff(t *testing.T) {
 		"storage.mail_lock_wait": 31, "backend_api.index_rebuild_lock_wait": 31,
 		// Waits that must exceed their own lease's default.
 		"backend_api.crypt_job_lock_wait": 61, "storage.mdbox_rebuild_lock_wait": 91,
-		"backend_api.user_lock_wait": 31}
+		"backend_api.user_lock_wait": 31,
+		// May not be above director_service.peer_write_deadline's default 5.
+		"director_service.peer_quit_write_deadline": 4}
 	keys := requiredKeys(&Config{})
 	if len(keys) < 50 {
 		t.Fatalf("only %d keys: the table lost rows", len(keys))
@@ -240,6 +242,33 @@ func TestAuthClientBackoffMinimumStaysAtOrBelowItsMaximum(t *testing.T) {
 			case !c.ok && (err == nil || !strings.Contains(err.Error(), name)):
 				t.Errorf("%s %d/%d was not refused naming %s: %v", pair, c.min, c.max, name, err)
 			}
+		}
+	}
+}
+
+// The director's ring pairs: the reconnect backoff's minimum may equal its
+// maximum but not pass it, and the QUIT's write deadline may equal the
+// ordinary write deadline but not pass it. Each refusal names the key that
+// is over.
+func TestDirectorRingPairsStayInOrder(t *testing.T) {
+	for _, c := range []struct {
+		small, big string
+		a, b       int
+		ok         bool
+	}{
+		{"peer_reconnect_backoff_min", "peer_reconnect_backoff_max", 9, 9, true},
+		{"peer_reconnect_backoff_min", "peer_reconnect_backoff_max", 9, 8, false},
+		{"peer_quit_write_deadline", "peer_write_deadline", 3, 3, true},
+		{"peer_quit_write_deadline", "peer_write_deadline", 4, 3, false},
+	} {
+		yaml := fmt.Sprintf("director_service:\n  %s: %d\n  %s: %d\n", c.small, c.a, c.big, c.b)
+		_, err := loadYAML(t, yaml)
+		name := "director_service." + c.small
+		switch {
+		case c.ok && err != nil:
+			t.Errorf("%s %d, %s %d: %v", c.small, c.a, c.big, c.b, err)
+		case !c.ok && (err == nil || !strings.Contains(err.Error(), name)):
+			t.Errorf("%s %d over %s %d was not refused naming %s: %v", c.small, c.a, c.big, c.b, name, err)
 		}
 	}
 }

@@ -39,12 +39,6 @@ const (
 	// a mismatch must persist this many consecutive anti-entropy ticks before a
 	// snapshot is pulled.
 	backendSyncMinMismatchTicks = 2
-	// backendSyncCooldown rate-limits snapshot pulls per connection so a
-	// flapping backend cannot drive a resync storm.
-	backendSyncCooldown = 10 * time.Second
-	// backendTombTTL bounds how long a removed backend blocks resurrection by a
-	// stale snapshot, on top of backend_expire (tombTTL).
-	backendTombTTL = 5 * time.Minute
 )
 
 // backendTombstone records a removed backend and the lease seq it had at
@@ -102,7 +96,9 @@ func (m *Membership) onBackendHash(conn net.Conn, peerHash string) {
 	}
 	m.backendHashMiss[conn]++
 	miss := m.backendHashMiss[conn]
-	cooled := time.Since(m.backendSyncAt[conn]) >= backendSyncCooldown
+	// The cooldown rate-limits snapshot pulls per connection so a flapping
+	// backend cannot drive a resync storm.
+	cooled := time.Since(m.backendSyncAt[conn]) >= m.srv.opts.Times.BackendSyncCooldown
 	request := miss >= backendSyncMinMismatchTicks && cooled
 	if request {
 		m.backendSyncAt[conn] = time.Now()
@@ -111,7 +107,7 @@ func (m *Membership) onBackendHash(conn net.Conn, peerHash string) {
 	m.rightMu.Unlock()
 
 	if request {
-		writeRingLine(conn, "BACKEND-SYNC-REQ")
+		m.writeRingLine(conn, "BACKEND-SYNC-REQ")
 		slog.Debug("director: backend-set hash mismatch, pulling snapshot", "peer_hash", peerHash, "own_hash", own)
 	}
 }
@@ -124,12 +120,12 @@ func (m *Membership) sendBackendSnapshot(conn net.Conn) {
 		return
 	}
 	backends := m.srv.ring.Backends()
-	writeRingLine(conn, "BACKEND-HAND-START")
+	m.writeRingLine(conn, "BACKEND-HAND-START")
 	for _, b := range backends {
-		writeRingLine(conn, fmt.Sprintf("BACKEND-HOST\t%s\t%d\t%s\t%d\t%t\t%d",
+		m.writeRingLine(conn, fmt.Sprintf("BACKEND-HOST\t%s\t%d\t%s\t%d\t%t\t%d",
 			b.IP, b.Port, b.Tag, b.Vhosts, b.Up, m.srv.backendLeaseSeq(b.IP)))
 	}
-	writeRingLine(conn, "BACKEND-HAND-END")
+	m.writeRingLine(conn, "BACKEND-HAND-END")
 }
 
 // recvBackendSnapshot reads a BACKEND-HAND block (already past START) and merges
@@ -251,7 +247,9 @@ func (s *Server) backendTombActive(ip string, recSeq uint64) bool {
 
 // tombTTL outlives a ghost: a director holding a removed backend keeps it at
 // most backend_expire past its last heartbeat (#2255).
-func (s *Server) tombTTL() time.Duration { return backendTombTTL + s.opts.backendExpire() }
+func (s *Server) tombTTL() time.Duration {
+	return s.opts.Times.BackendTombTTL + s.opts.backendExpire()
+}
 
 // backendRemoved reports a fresh tombstone whatever the seq: no placement may
 // name a backend that left.
@@ -261,8 +259,8 @@ func (s *Server) backendRemoved(ip string) bool {
 
 // writeRingLine writes one line to a ring connection under a bounded deadline,
 // matching broadcastRing's best-effort write discipline.
-func writeRingLine(conn net.Conn, line string) {
-	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+func (m *Membership) writeRingLine(conn net.Conn, line string) {
+	_ = conn.SetWriteDeadline(time.Now().Add(m.srv.opts.Times.PeerWriteDeadline))
 	_, _ = fmt.Fprintf(conn, "%s\n", line)
 	_ = conn.SetWriteDeadline(time.Time{})
 }

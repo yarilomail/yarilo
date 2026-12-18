@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	"github.com/yarilomail/yarilo/v2/internal/cluster/proto"
 	"github.com/yarilomail/yarilo/v2/internal/director"
 )
@@ -15,7 +17,7 @@ import (
 // and its lookups are answered from that view, not the departed one (#2152).
 func TestLookupAfterDirectorDrain(t *testing.T) {
 	serve := func(ln net.Listener, backend string) (*director.Server, context.CancelFunc) {
-		srv := director.NewWithOptions(director.Options{PingInterval: 24 * time.Hour, PingTimeout: 10 * time.Second,
+		srv := director.NewWithOptions(director.Options{Times: director.ConfigTimes(config.Defaults()), PingInterval: 24 * time.Hour, PingTimeout: 10 * time.Second,
 			UserExpire: 15 * time.Minute, DomainExpire: 15 * time.Minute, DomainRebalanceInterval: time.Minute, UserKillTimeout: 15 * time.Second})
 		srv.AddBackend(backend, 993, "", 100)
 		ctx, cancel := context.WithCancel(context.Background())
@@ -92,7 +94,7 @@ func TestLookupOnAClosedWatchFallsBackAtOnce(t *testing.T) {
 			}
 		}
 	}()
-	c, err := proto.Dial(ln.Addr().String(), "127.0.0.1", 0)
+	c, err := proto.Dial(ln.Addr().String(), "127.0.0.1", 0, 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
