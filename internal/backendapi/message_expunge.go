@@ -76,7 +76,7 @@ func (s *Server) handleMessageExpunge(w http.ResponseWriter, r *http.Request) {
 	noWriteDeadline(w)
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.WriteHeader(http.StatusOK)
-	ex := &expungeStream{s: s, uc: uc, bundle: bundle, q: q, req: req, ops: s.writeOps(bundle), entries: entries,
+	ex := &expungeStream{s: s, uc: uc, bundle: bundle, q: q, req: req, ops: s.writeOps(bundle),
 		enc: json.NewEncoder(w), flush: http.NewResponseController(w).Flush}
 	for _, name := range searchOrder(mailbox.SelectableNames(entries)) {
 		if r.Context().Err() != nil {
@@ -97,11 +97,9 @@ type expungeStream struct {
 	q      *search.Query
 	req    messageExpungeRequest
 	ops    *mailops.Ops
-	// entries are the namespace's folders, for the children -d keeps.
-	entries []mailbox.FolderEntry
-	enc     *json.Encoder
-	flush   func() error
-	total   int
+	enc    *json.Encoder
+	flush  func() error
+	total  int
 }
 
 func (ex *expungeStream) line(v any) {
@@ -197,16 +195,9 @@ func (ex *expungeStream) folder(r *http.Request, name string) {
 
 // deleteIfEmpty deletes a folder the expunge left with no message, through the
 // path folder/delete takes, and drops its subscription. A folder something
-// arrived in since, or one with a folder under it, is kept, and is no error:
-// a delete takes a child with it on some stores (#2929).
+// arrived in since is kept, and is no error. One with a folder under it stays
+// as a name that cannot be selected, its children whole (#2929).
 func (ex *expungeStream) deleteIfEmpty(f *mailbox.Folder, name string) (bool, error) {
-	if sep := namespaceSeparator(ex.bundle); sep != 0 {
-		for _, e := range ex.entries {
-			if strings.HasPrefix(e.Name, name+string(sep)) {
-				return false, nil
-			}
-		}
-	}
 	left, err := ex.bundle.mbox.Messages(f.ID, mailbox.SeqSet{{From: 1, To: 0}})
 	if err != nil {
 		return false, err

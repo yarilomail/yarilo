@@ -202,11 +202,8 @@ func TestMessageExpungeDeletesTheFoldersItEmpties(t *testing.T) {
 		}
 		deleted[l.Mailbox] = l.Deleted
 	}
-	if deleted["INBOX"] || deleted["Archive"] || !deleted["Archive/Old"] {
-		t.Errorf("deleted %v, want Archive/Old only: INBOX never, Archive keeps its child (#2929)", deleted)
-	}
-	if s := subjects(t, f, "Archive"); s != "" {
-		t.Errorf("Archive holds %q, want its match expunged", s)
+	if deleted["INBOX"] || !deleted["Archive"] || !deleted["Archive/Old"] {
+		t.Errorf("deleted %v, want Archive and Archive/Old, never INBOX", deleted)
 	}
 	_, data := doJSON(t, f.ts, http.MethodPost, "/api/backend/folder/list", "", map[string]any{"user": newUser})
 	if strings.Contains(string(data), "Archive/Old") {
@@ -222,8 +219,8 @@ func TestMessageExpungeDeletesTheFoldersItEmpties(t *testing.T) {
 	if _, ok := left["Archive/Old"]; ok {
 		t.Errorf("Archive/Old is still subscribed: %v", left)
 	}
-	if _, ok := left["Archive"]; !ok {
-		t.Errorf("Archive, kept for its child, lost its subscription: %v", left)
+	if _, ok := left["Archive"]; ok {
+		t.Errorf("Archive is still subscribed: %v", left)
 	}
 }
 
