@@ -54,7 +54,7 @@ func EnvelopeFromHeader(h HeaderLookup) string {
 func joinHeader(h HeaderLookup, name string) string {
 	values := h.RawValues(name)
 	for i, v := range values {
-		values[i] = strings.TrimSpace(unfold(v))
+		values[i] = strings.TrimSpace(Unfold(v))
 	}
 	switch len(values) {
 	case 0:
@@ -65,9 +65,9 @@ func joinHeader(h HeaderLookup, name string) string {
 	return strings.Join(values, ", ")
 }
 
-// unfold turns a folded header value into one line; a run of whitespace is one
+// Unfold turns a folded header value into one line; a run of whitespace is one
 // space, which is what every writer below assumes.
-func unfold(v string) string {
+func Unfold(v string) string {
 	var b strings.Builder
 	lastSpace := false
 	for i := 0; i < len(v); i++ {

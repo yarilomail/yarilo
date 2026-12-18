@@ -4,16 +4,13 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/md5"
 	"crypto/tls"
 	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
-	"net/textproto"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -739,45 +736,11 @@ func (s *session) loadMailbox() error {
 	return nil
 }
 
-// computeUIDLs pre-builds the UIDL string for every message.
-// Priority: ReuseXUIDL header > saved index entry > format-computed value.
+// computeUIDLs pre-builds the UIDL string for every message, by the rules a
+// tool reads them with too (InboxUIDLs).
 func (s *session) computeUIDLs(saved map[uint32]string) {
-	s.uidls = make([]string, len(s.msgs))
-	rename := s.srv.opts.UIDLDuplicates == "rename"
-	seen := make(map[string]int)
-	for i, m := range s.msgs {
-		u := s.formatUIDL(m)
-		if s.srv.opts.ReuseXUIDL {
-			if xu := s.readXUIDL(m); xu != "" {
-				u = xu
-			}
-		} else if v, ok := saved[m.UID]; ok && v != "" {
-			u = v
-		}
-		if rename {
-			base := u
-			n := seen[base]
-			seen[base]++
-			if n > 0 {
-				u = fmt.Sprintf("%s-%d", base, n+1)
-			}
-		}
-		s.uidls[i] = u
-	}
-}
-
-// readXUIDL reads the X-UIDL header from the raw message file.
-func (s *session) readXUIDL(m *mailbox.MessageMeta) string {
-	rc, err := s.fetchINBOX(m)
-	if err != nil {
-		return ""
-	}
-	defer rc.Close()
-	hdr, err := textproto.NewReader(bufio.NewReader(rc)).ReadMIMEHeader()
-	if err != nil && len(hdr) == 0 {
-		return ""
-	}
-	return hdr.Get("X-Uidl")
+	s.uidls = makeUIDLs(s.srv.opts.uidlSettings(), s.folder.UIDValidity, s.msgs, saved,
+		uidlReader{open: s.fetchINBOX, name: s.storedName})
 }
 
 // storedName is what the driver calls this message on disk. %f and %m are the
@@ -792,60 +755,11 @@ func (s *session) storedName(m *mailbox.MessageMeta) string {
 
 // formatUIDL formats a UIDL string from opts.UIDLFormat.
 func (s *session) formatUIDL(m *mailbox.MessageMeta) string {
-	format := s.srv.opts.UIDLFormat
-	if format == "" {
-		format = "%u.%v"
+	var v uint32
+	if s.folder != nil {
+		v = s.folder.UIDValidity
 	}
-	var b strings.Builder
-	i := 0
-	for i < len(format) {
-		if format[i] != '%' || i+1 >= len(format) {
-			b.WriteByte(format[i])
-			i++
-			continue
-		}
-		i++ // skip '%'
-		mod := ""
-		for i < len(format) && !isUIDLVar(format[i]) {
-			mod += string(format[i])
-			i++
-		}
-		if i >= len(format) {
-			b.WriteString("%" + mod)
-			break
-		}
-		v := format[i]
-		i++
-		switch v {
-		case 'u':
-			b.WriteString(applyNumFmt(mod, uint64(m.UID)))
-		case 'v':
-			b.WriteString(applyNumFmt(mod, uint64(s.folder.UIDValidity)))
-		case 'f':
-			b.WriteString(s.storedName(m))
-		case 'g':
-			b.WriteString(hex.EncodeToString(m.GUID[:]))
-		case 'm':
-			h := md5.Sum([]byte(s.storedName(m)))
-			b.WriteString(hex.EncodeToString(h[:]))
-		default:
-			b.WriteByte('%')
-			b.WriteString(mod)
-			b.WriteByte(v)
-		}
-	}
-	return b.String()
-}
-
-func isUIDLVar(c byte) bool {
-	return c == 'u' || c == 'v' || c == 'f' || c == 'g' || c == 'm'
-}
-
-func applyNumFmt(mod string, val uint64) string {
-	if mod == "" || mod == "d" {
-		return strconv.FormatUint(val, 10)
-	}
-	return fmt.Sprintf("%"+mod, val)
+	return formatUIDL(s.srv.opts.UIDLFormat, v, m, s.storedName)
 }
 
 func appendFlag(flags []string, flag string) []string {

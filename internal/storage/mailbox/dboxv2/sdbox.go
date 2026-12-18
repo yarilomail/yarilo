@@ -1372,3 +1372,10 @@ func aclPlaceOf(ui *mailbox.UserInfo, driver string) mailcrypt.ACLPlace {
 	}
 	return mailcrypt.ACLPlace{Home: ui.Home, MailPath: ui.MailPath, Driver: driver, Separator: ui.Separator, EscapeChar: ui.StorageEscapeChar}
 }
+
+var _ mailbox.FileChangeTimer = (*userMailbox)(nil)
+
+// FileChangeTime is the change time of the message's file.
+func (u *userMailbox) FileChangeTime(folder, filename string) (time.Time, error) {
+	return mailbox.FileChangeTime(filepath.Join(u.folderPath(folder), filename))
+}

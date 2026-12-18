@@ -332,6 +332,9 @@ func register() []check {
 	want("imap", *flagWelcomeUser != "" && *flagBackendAPI != "", welcomeCheck, "needs -welcome-user and -backend-api", func() error {
 		return checkWelcome(*flagWelcomeUser, *flagWelcomePass)
 	})
+	want("imap", *flagIMAPUser != "" && *flagBackendAPI != "", messageSearchCheck, "needs -imap-user and -backend-api", func() error {
+		return checkMessageSearch(*flagIMAPUser, *flagIMAPPass)
+	})
 	want("imap", *flagQuotaUser != "", "imap QUOTA (GETQUOTA)", "needs -quota-user", func() error {
 		return checkQuota(*flagQuotaUser, *flagQuotaPass)
 	})

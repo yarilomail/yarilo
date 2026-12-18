@@ -1750,7 +1750,7 @@ func (fs *folderState) appendLockedWith(m *mailbox.MessageMeta, extra map[string
 		flags |= mailindex.FlagBackend
 	}
 	// The extensions first, then the record in the layout they leave.
-	if m.MapUID != 0 {
+	if m.MapUID != 0 || m.SaveDate != 0 {
 		fs.ensureMdboxExtLocked()
 	}
 	if err := fs.ensureVsizeExtLocked(); err != nil {
@@ -1765,7 +1765,9 @@ func (fs *folderState) appendLockedWith(m *mailbox.MessageMeta, extra map[string
 	rec.set(extNameInternalDate, encodeIdateRec(m.InternalDate))
 	rec.set(extNameVsize, encodeVsizeRec(m.RFC822Size()))
 	rec.set(extNameGUID, encodeGUIDRec(m.GUID))
-	if m.MapUID != 0 {
+	// mdbox's storage key and every store's save date (zero map_uid
+	// elsewhere), so SAVED* read when the message was saved, not received.
+	if m.MapUID != 0 || m.SaveDate != 0 {
 		rec.set(extNameMdbox, encodeMdboxRec(m.MapUID, m.SaveDate))
 	}
 	if m.VirtualBacking != 0 {
@@ -2363,9 +2365,10 @@ func (u *userIndex) resetFolderLocked(fs *folderState, records []*mailbox.Messag
 			rec.set(extNameKeywords, encodeKeywordsRec(kwBits))
 			rec.set(extNameVsize, encodeVsizeRec(m.RFC822Size()))
 			rec.set(extNameGUID, encodeGUIDRec(m.GUID))
-			if m.MapUID != 0 {
+			if m.MapUID != 0 || m.SaveDate != 0 {
 				// The storage key travels with the record, or a rebuilt folder
-				// would hold messages that name no storage (#1700).
+				// would hold messages that name no storage (#1700); the save
+				// date with it.
 				rec.set(extNameMdbox, encodeMdboxRec(m.MapUID, m.SaveDate))
 			}
 			if m.VirtualBacking != 0 {
