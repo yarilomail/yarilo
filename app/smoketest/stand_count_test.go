@@ -132,3 +132,49 @@ func standJobArgs(t *testing.T) ([]string, []string) {
 	}
 	return args, env
 }
+
+// accept-freebsd.sh judges a smoketest run by its named skips: every row the
+// host's arguments leave unregistered must be in HOST_SKIPS, or the run turns
+// red with nothing failed, as the welcome row did on its first host run
+// (docs-internal#491).
+func TestTheHostSkipsCoverTheHostArguments(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "..", "hack", "stand", "accept-freebsd.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := regexp.MustCompile(`(?ms)^HOST_SKIPS='(.*?)'$`).FindSubmatch(src)
+	call := regexp.MustCompile(`(?s)as_client "env SSL_CERT_FILE=\$CA \$SMOKE \\\n(.*?)" > "\$log"`).FindSubmatch(src)
+	if names == nil || call == nil {
+		t.Fatal("accept-freebsd.sh lost HOST_SKIPS or the smoketest call in smoke_run")
+	}
+	host := map[string]bool{}
+	for _, n := range strings.Split(string(names[1]), "\n") {
+		host[n] = true
+	}
+	vars := strings.NewReplacer("$user", "u1@d00001.test", "$peer", "u51@d00002.test", "'$PASS'", "x", "$PASS", "x")
+	var args []string
+	for _, f := range strings.Fields(strings.ReplaceAll(string(call[1]), "\\\n", " ")) {
+		args = append(args, vars.Replace(f))
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRegisterWithStandArgs$")
+	cmd.Env = append(os.Environ(), "SMOKE_STAND_ARGS="+strings.Join(args, "\x1f"))
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("register in a child: %v\n%s", err, out)
+	}
+	line := regexp.MustCompile(`(?m)^REGISTERED (.*)$`).FindSubmatch(out)
+	if line == nil {
+		t.Fatalf("the child printed no result:\n%s", out)
+	}
+	var got struct {
+		Skipped []string `json:"skipped"`
+	}
+	if err := json.Unmarshal(line[1], &got); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range got.Skipped {
+		if !host[s] {
+			t.Errorf("the host's arguments skip %q, which HOST_SKIPS does not name", s)
+		}
+	}
+}
