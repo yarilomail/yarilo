@@ -180,7 +180,7 @@ func TestDirectorKickEndsTheStream(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			t.Cleanup(cancel)
-			s.WatchKicks(ctx, Kicks{DirectorAddr: fakeDirector(t, push)})
+			s.WatchKicks(ctx, Kicks{DirectorAddr: fakeDirector(t, push), DirectorDialTimeout: 5 * time.Second})
 			if !ended(ids, 2*time.Second) {
 				t.Error("the stream outlived the director's kick")
 			}
@@ -194,7 +194,7 @@ func TestDirectorKickOfAnotherUserKeepsTheStream(t *testing.T) {
 	ids := openStream(t, base)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	s.WatchKicks(ctx, Kicks{DirectorAddr: fakeDirector(t, "USER-KICKED\tu2\treason=move")})
+	s.WatchKicks(ctx, Kicks{DirectorAddr: fakeDirector(t, "USER-KICKED\tu2\treason=move"), DirectorDialTimeout: 5 * time.Second})
 	if ended(ids, 500*time.Millisecond) {
 		t.Error("u2's kick ended u1's stream")
 	}

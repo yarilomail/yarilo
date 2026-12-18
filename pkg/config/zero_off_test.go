@@ -273,6 +273,17 @@ func TestDirectorRingPairsStayInOrder(t *testing.T) {
 	}
 }
 
+// A backend's default ring weight is a ring weight: 100 loads, 101 is refused
+// by name.
+func TestTheDefaultBackendWeightStaysInTheRingsRange(t *testing.T) {
+	if _, err := loadYAML(t, "director_service:\n  backend_default_vhosts: 100\n"); err != nil {
+		t.Errorf("100: %v", err)
+	}
+	if _, err := loadYAML(t, "director_service:\n  backend_default_vhosts: 101\n"); err == nil || !strings.Contains(err.Error(), "director_service.backend_default_vhosts") {
+		t.Errorf("101 was not refused naming the key: %v", err)
+	}
+}
+
 // auth_client_pool_probe_after must stay below a pool idle timeout that is
 // on; with eviction off (0) any positive value loads.
 func TestPoolProbeAfterStaysBelowTheIdleTimeout(t *testing.T) {

@@ -40,7 +40,7 @@ func TestApplyRingChangeVhosts_UnknownBackend(t *testing.T) {
 
 // The HOST line carries vhosts; an old-form line without it takes the default.
 func TestHostLineVhostsRoundTrip(t *testing.T) {
-	s := NewWithOptions(testOptions(Options{AntiEntropyInterval: -1}))
+	s := NewWithOptions(testOptions(Options{AntiEntropyInterval: -1, Limits: Limits{BackendDefaultVhosts: 37}}))
 	line := hostLine(ring.Backend{IP: "10.0.0.2", Port: 10143, Tag: "a", Vhosts: 55, LastUp: 9}, 0)
 	applyHandshakeHost(s, line)
 	if b := s.ring.GetBackend("10.0.0.2"); b == nil || b.Vhosts != 55 {
@@ -49,7 +49,7 @@ func TestHostLineVhostsRoundTrip(t *testing.T) {
 
 	// Pre-#706 form without the trailing V field must still parse.
 	applyHandshakeHost(s, "HOST\t10.0.0.3\t10143\ta\tD0\tU9\thost3")
-	if b := s.ring.GetBackend("10.0.0.3"); b == nil || b.Vhosts != ring.DefaultVhosts {
+	if b := s.ring.GetBackend("10.0.0.3"); b == nil || b.Vhosts != 37 {
 		t.Fatalf("old-form HOST line must parse with the default weight, got %+v", b)
 	}
 }

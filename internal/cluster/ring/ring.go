@@ -11,9 +11,6 @@ import (
 	"sync"
 )
 
-// DefaultVhosts is the weight of a backend whose record carries none.
-const DefaultVhosts = 100
-
 // Backend represents a backend node in the ring.
 type Backend struct {
 	IP       string

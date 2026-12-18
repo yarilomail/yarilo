@@ -40,11 +40,15 @@ func testOptions(o Options) Options {
 	fill(&o.FlushProgramTimeout, 10*time.Second)
 	fill(&o.UserKillTimeout, 15*time.Second)
 	fill(&o.UserKillConfirmGrace, time.Second)
-	// Each time bound a test leaves unset is the config's default.
-	got, def := reflect.ValueOf(&o.Times).Elem(), reflect.ValueOf(testTimes())
-	for i := range got.NumField() {
-		if got.Field(i).Int() == 0 {
-			got.Field(i).Set(def.Field(i))
+	// Each time bound and limit a test leaves unset is the config's default.
+	for _, p := range []struct{ got, def reflect.Value }{
+		{reflect.ValueOf(&o.Times).Elem(), reflect.ValueOf(testTimes())},
+		{reflect.ValueOf(&o.Limits).Elem(), reflect.ValueOf(ConfigLimits(config.Defaults()))},
+	} {
+		for i := range p.got.NumField() {
+			if p.got.Field(i).Int() == 0 {
+				p.got.Field(i).Set(p.def.Field(i))
+			}
 		}
 	}
 	return o

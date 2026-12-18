@@ -19,5 +19,8 @@ func testOpts(o Options) Options {
 	if o.HAProxyTimeout == 0 {
 		o.HAProxyTimeout = 3 * time.Second
 	}
+	if o.DirectorDialTimeout == 0 {
+		o.DirectorDialTimeout = time.Duration(config.Defaults().DirectorService.PeerDialTimeout) * time.Second
+	}
 	return o
 }

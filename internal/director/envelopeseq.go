@@ -14,15 +14,14 @@ import "sync"
 // applied, remembered per origin and bounded in total.
 //
 // Two bounds, and they are different things. The staleness threshold is PER
-// ORIGIN: an event more than seenWindow behind that origin's highest is treated
-// as seen. The memory is bounded ACROSS origins: seenWindow entries in the live
+// ORIGIN: an event more than window behind that origin's highest is treated
+// as seen. The memory is bounded ACROSS origins: window entries in the live
 // generation, after which the older generation is dropped whole. Both are
 // stated limits rather than accidents -- a member that far behind has a larger
-// problem than one missing envelope.
-const seenWindow = 4096
-
+// problem than one missing envelope. The window is Limits.RingSeenWindow.
 type seenSeqs struct {
-	mu sync.Mutex
+	mu     sync.Mutex
+	window uint64
 	// per origin: the highest sequence applied, and the ones applied below it.
 	// Two generations rather than one map with eviction: the swap bounds memory
 	// without walking the map on every insert.
@@ -32,11 +31,12 @@ type seenSeqs struct {
 	n    int
 }
 
-func newSeenSeqs() *seenSeqs {
+func newSeenSeqs(window int) *seenSeqs {
 	return &seenSeqs{
-		high: map[string]uint64{},
-		cur:  map[string]map[uint64]bool{},
-		prev: map[string]map[uint64]bool{},
+		window: uint64(window),
+		high:   map[string]uint64{},
+		cur:    map[string]map[uint64]bool{},
+		prev:   map[string]map[uint64]bool{},
 	}
 }
 
@@ -48,7 +48,7 @@ func (s *seenSeqs) admit(origin string, seq uint64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if high, ok := s.high[origin]; ok && seq+seenWindow <= high {
+	if high, ok := s.high[origin]; ok && seq+s.window <= high {
 		return false // older than the window: assumed seen
 	}
 	if s.cur[origin][seq] || s.prev[origin][seq] {
@@ -62,7 +62,7 @@ func (s *seenSeqs) admit(origin string, seq uint64) bool {
 	if seq > s.high[origin] {
 		s.high[origin] = seq
 	}
-	if s.n > seenWindow {
+	if uint64(s.n) > s.window {
 		// Generation swap: the previous set is forgotten whole, so the memory
 		// is bounded without a per-insert eviction scan. What is forgotten is
 		// older than a full window, which the check above already treats as
@@ -85,13 +85,14 @@ func (s *seenSeqs) admit(origin string, seq uint64) bool {
 // to one login pod's director, a kill to the member that started it), so one
 // counter per object is enough.
 type orderGuard struct {
-	mu   sync.Mutex
-	last map[string]uint64
-	prev map[string]uint64
+	mu     sync.Mutex
+	window int
+	last   map[string]uint64
+	prev   map[string]uint64
 }
 
-func newOrderGuard() *orderGuard {
-	return &orderGuard{last: map[string]uint64{}, prev: map[string]uint64{}}
+func newOrderGuard(window int) *orderGuard {
+	return &orderGuard{window: window, last: map[string]uint64{}, prev: map[string]uint64{}}
 }
 
 // admit reports whether seq is newer than the last event applied for key.
@@ -105,7 +106,7 @@ func (g *orderGuard) admit(key string, seq uint64) bool {
 		return false
 	}
 	g.last[key] = seq
-	if len(g.last) > seenWindow {
+	if len(g.last) > g.window {
 		g.prev, g.last = g.last, map[string]uint64{}
 	}
 	return true

@@ -719,6 +719,21 @@ components:
     ## One probe of a ring neighbour whose connection dropped, dial and handshake.
     peer_probe_timeout_ms: 2000
 
+    ## Counts and limits of the director's own work. Each must be positive.
+    ## Dials of the right neighbour before it is skipped as dead.
+    peer_dial_attempts: 3
+    ## Probes of a neighbour whose connection dropped before it is declared dead.
+    peer_probe_attempts: 3
+    ## Anti-entropy ticks a backend-set mismatch must last before a snapshot
+    ## is pulled.
+    backend_sync_mismatch_ticks: 2
+    ## Ring events remembered per generation to drop duplicates.
+    ring_seen_window: 4096
+    ## Picks under assignment_policy: domain when a move races the claim.
+    domain_assign_attempts: 3
+    ## Ring weight of a backend that names none, 1 to 100.
+    backend_default_vhosts: 100
+
     ## Static backend list loaded at startup.
     ## Each entry must match a backend service in the backend namespace.
     ## tag: optional pool tag to group backends (empty = default pool).

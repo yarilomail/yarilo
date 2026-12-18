@@ -111,8 +111,10 @@ type Options struct {
 	PingTimeout  time.Duration // time to wait for PONG before closing
 	// Times are the director's own time bounds, all from the config.
 	Times Times
+	// Limits are the director's own counts and limits, all from the config.
+	Limits Limits
 	// WriteTimeout bounds a single push/response write so a stuck client
-	// can't stall the broadcast fan-out. 0 = 10s; negative = no deadline.
+	// can't stall the broadcast fan-out. 0 or negative: no deadline.
 	WriteTimeout time.Duration
 	// PeerTLS, LocalIP, LocalPort identify and secure this node's ring
 	// connections - see StartMembership.
@@ -416,6 +418,9 @@ type backendLease struct {
 // NewWithOptions creates a director server with custom options.
 func NewWithOptions(opts Options) *Server {
 	if err := opts.Times.check(); err != nil {
+		panic(err)
+	}
+	if err := opts.Limits.check(); err != nil {
 		panic(err)
 	}
 	hf, hfExplicit := opts.effectiveHashFormat()
@@ -1037,7 +1042,7 @@ func (s *Server) handleBackendUp(c *client, fields []string) {
 	if len(fields) >= 4 {
 		tag = fields[3]
 	}
-	vhosts := ring.DefaultVhosts
+	vhosts := s.opts.Limits.BackendDefaultVhosts
 	if len(fields) >= 5 {
 		if v, err := strconv.Atoi(fields[4]); err == nil {
 			vhosts = v

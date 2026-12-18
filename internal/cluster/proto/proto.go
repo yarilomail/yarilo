@@ -37,6 +37,9 @@ type Conn struct {
 // Dial connects to a director over plain TCP and performs the client
 // handshake; timeout bounds the dial.
 func Dial(addr, localIP string, localPort int, timeout time.Duration) (*Conn, error) {
+	if err := checkDialTimeout(timeout); err != nil {
+		return nil, err
+	}
 	nc, err := (&net.Dialer{Timeout: timeout}).DialContext(context.Background(), "tcp", addr)
 	if err != nil {
 		return nil, err
@@ -47,11 +50,25 @@ func Dial(addr, localIP string, localPort int, timeout time.Duration) (*Conn, er
 // DialTLS connects to a director over mTLS and performs the client
 // handshake; timeout bounds the dial.
 func DialTLS(addr, localIP string, localPort int, tlsCfg *tls.Config, timeout time.Duration) (*Conn, error) {
+	if err := checkDialTimeout(timeout); err != nil {
+		return nil, err
+	}
 	nc, err := (&tls.Dialer{NetDialer: &net.Dialer{Timeout: timeout}, Config: tlsCfg}).DialContext(context.Background(), "tcp", addr)
 	if err != nil {
 		return nil, err
 	}
 	return newConn(nc, localIP, localPort)
+}
+
+// ErrNoDialTimeout is a dial to the director with no bound: every process
+// that dials it has director_service.peer_dial_timeout from its config.
+var ErrNoDialTimeout = errors.New("cluster/proto: no director dial timeout; director_service.peer_dial_timeout is not set")
+
+func checkDialTimeout(timeout time.Duration) error {
+	if timeout <= 0 {
+		return ErrNoDialTimeout
+	}
+	return nil
 }
 
 func newConn(nc net.Conn, localIP string, localPort int) (*Conn, error) {
