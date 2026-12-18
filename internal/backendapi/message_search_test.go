@@ -419,6 +419,21 @@ func TestMessageSearchTheSaveDateIsTheSave(t *testing.T) {
 			if err != nil || len(msgs) != 1 {
 				t.Fatalf("INBOX uid 1: %v %v", msgs, err)
 			}
+			// The source was saved long ago: a move that carried its date
+			// along would leave the message matching SAVEDBEFORE 1d.
+			old := uint32(time.Date(2024, 3, 2, 0, 0, 0, 0, time.UTC).Unix())
+			m := msgs[0]
+			if _, err := idx.(mailbox.TailRepairer).RepairRecordTails(src.ID, map[uint32]mailbox.RecordTail{
+				m.UID: {MapUID: m.MapUID, SaveDate: old, VSize: m.VSize, GUID: m.GUID},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if msgs, err = box.Messages(src.ID, mailbox.SeqSet{{From: 1, To: 1}}); err != nil || len(msgs) != 1 || msgs[0].SaveDate != old {
+				t.Fatalf("setup: the source's save date is not the old one: %v %v", msgs, err)
+			}
+			if _, lines := f.search(t, "MAILBOX INBOX SAVEDBEFORE 1d", "mailbox", "uid"); folderUIDs(lines) != "INBOX:1" {
+				t.Fatalf("setup: the source does not read as saved long ago: %v", lines)
+			}
 			ops := mailops.New(mailops.Config{}, box, f.info)
 			if _, err := ops.MoveIn(mailops.MoveRequest{Src: box, Dst: box, SrcFolder: src, DstFolder: dst, SrcName: "INBOX", DstName: "Trash", Msgs: msgs}); err != nil {
 				t.Fatalf("move into Trash: %v", err)
@@ -438,8 +453,12 @@ func TestMessageSearchTheSaveDateIsTheSave(t *testing.T) {
 				}
 			}
 			_, lines := f.search(t, "MAILBOX Trash", "date.saved", "date.received")
-			if len(lines) != 1 || lines[0]["date.received"] != "2024-03-01 09:30:00" || lines[0]["date.saved"] == lines[0]["date.received"] {
+			if len(lines) != 1 || lines[0]["date.received"] != "2024-03-01 09:30:00" {
 				t.Fatalf("the moved message: %v", lines)
+			}
+			saved, err := time.Parse(searchDateLayout, fmt.Sprint(lines[0]["date.saved"]))
+			if err != nil || time.Since(saved) > 5*time.Minute || time.Since(saved) < -time.Minute {
+				t.Fatalf("the moved message's date.saved is %v, want the move, not the source's %v", lines[0]["date.saved"], time.Unix(int64(old), 0).UTC())
 			}
 		})
 	}
