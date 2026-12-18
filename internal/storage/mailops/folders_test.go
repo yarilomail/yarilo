@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -130,5 +131,69 @@ func TestFolderACLFollowsTheFolder(t *testing.T) {
 	}
 	if got := indexed(); len(got) != 0 {
 		t.Errorf("after delete the index names %v", got)
+	}
+}
+
+// A rename takes every child through the parent's step: renamed in the
+// store and the index, its entry in the namespace's ACL index moved, and
+// announced. A child that cannot be renamed fails the command, the folders
+// before it renamed (#2929).
+func TestRenameTakesEachChildThroughTheParentsStep(t *testing.T) {
+	o, box, rec, info := folderOps(t, 0)
+	store := acl.New(info.Home, info.MailPath, info.Driver, "/", "", info.Username, "test", acl.Policy{}, nil)
+	for _, n := range []string{"A", "A/B", "A/B/C"} {
+		if err := o.CreateFolder(box, n, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bob := mailbox.Identifier{Type: mailbox.IDUser, Name: "bob"}
+	if err := store.Set("A/B", mailbox.ACL{{Identifier: bob, Rights: "lr"}}); err != nil {
+		t.Fatal(err)
+	}
+	rec.mu.Lock()
+	rec.events = nil
+	rec.mu.Unlock()
+	if err := o.RenameFolder(box, store, "A", "Z", "A", "Z"); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	for name, want := range map[string]bool{"Z": true, "Z/B": true, "Z/B/C": true, "A/B": false, "A/B/C": false} {
+		if ok, err := box.FolderExists(name); err != nil || ok != want {
+			t.Errorf("%s exists=%v (%v), want %v", name, ok, err, want)
+		}
+	}
+	entries, err := store.ListSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var indexed []string
+	for _, e := range entries {
+		indexed = append(indexed, e.Mailbox)
+	}
+	if !slices.Contains(indexed, "Z/B") || slices.Contains(indexed, "A/B") {
+		t.Errorf("the ACL index names %v after the rename, want Z/B and no A/B", indexed)
+	}
+	list := locks.MailboxListKey("u@example.com")
+	rec.mu.Lock()
+	for _, w := range []string{"A" + RenameSeparator + "Z", "A/B" + RenameSeparator + "Z/B", "A/B/C" + RenameSeparator + "Z/B/C"} {
+		if !slices.Contains(rec.events, list+" "+string(locks.EventMailboxRename)+" "+w) {
+			t.Errorf("no rename announced for %q among %q", w, rec.events)
+		}
+	}
+	rec.mu.Unlock()
+
+	restore := renameHook
+	renameHook = func(rel string) error {
+		if rel == "Z/B" {
+			return errors.New("injected")
+		}
+		return nil
+	}
+	t.Cleanup(func() { renameHook = restore })
+	err = o.RenameFolder(box, store, "Z", "Y", "Z", "Y")
+	if err == nil || !strings.Contains(err.Error(), "Z/B") {
+		t.Fatalf("a child that could not be renamed: %v, want the command to fail naming it", err)
+	}
+	if ok, _ := box.FolderExists("Y"); !ok {
+		t.Error("the parent renamed before the failing child is not under its new name")
 	}
 }

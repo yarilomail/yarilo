@@ -130,8 +130,11 @@ func (b *Box) DeleteEmpty(f *mailbox.Folder, name string) error {
 
 // Rename moves the folder and then its index state and identity; once the
 // store has moved it, an index left behind is logged, not returned.
+// Rename renames one folder in the store and the index. A child its parent's
+// rename already moved in a store that nests it is where it goes on disk; its
+// index still is not, and goes now (#2929).
 func (b *Box) Rename(oldName, newName string) error {
-	if err := b.store.Rename(oldName, newName); err != nil {
+	if err := b.store.Rename(oldName, newName); err != nil && !b.movedWithParent(oldName, newName) {
 		return err
 	}
 	if err := b.index.RenameFolder(oldName, newName); err != nil {
@@ -139,6 +142,26 @@ func (b *Box) Rename(oldName, newName string) error {
 			"from", oldName, "to", newName, "err", err)
 	}
 	return nil
+}
+
+// movedWithParent reports a folder the store holds under newName and no
+// longer under oldName.
+func (b *Box) movedWithParent(oldName, newName string) bool {
+	gone, err := b.store.FolderExists(oldName)
+	if err != nil || gone {
+		return false
+	}
+	there, err := b.store.FolderExists(newName)
+	return err == nil && there
+}
+
+// HierarchySeparator is the store's (mailbox.HierarchySeparated); empty for a
+// store that does not say.
+func (b *Box) HierarchySeparator() string {
+	if hs, ok := mailbox.Driver(b.store).(mailbox.HierarchySeparated); ok {
+		return hs.HierarchySeparator()
+	}
+	return ""
 }
 
 func (b *Box) Metadata(folderID uint64) (mailbox.FolderMetadata, error) {
