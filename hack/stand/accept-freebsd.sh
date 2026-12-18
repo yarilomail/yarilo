@@ -756,42 +756,79 @@ cmp -s "$OUT/imap-start.nofts" "$OUT/imap-start.nofts-end" && verdict "no restar
 
 echo "== welcome"
 # The backend API joins for this part alone, on 127.0.0.1 with a token of the
-# run, and the welcome reads one default text. The user must be in the
-# userdb; its home and welcome entry are removed before and after.
+# run and the live config's auth master, and the welcome reads one default
+# text. The user must be in the userdb. Its home comes from user info and is
+# removed, with the welcome entry, before and after, only once it is checked.
 WU="${ACCEPT_WELCOME_USER:-welcome-new@d00001.test}"
-WHOME="/var/mail/vhosts/${WU#*@}/${WU%@*}"
 WTOK=$(openssl rand -hex 24)
-welcome_clean() {
-  rm -rf "$WHOME"
-  YARILO_BACKEND_API_TOKEN="$WTOK" "$YARCTL" --backend-url http://127.0.0.1:9105 backend dict unset --user "$WU" --home "$WHOME" metadata priv/vendor/yarilo/pvt/welcome > /dev/null 2>&1 || true
+conf_value() { "$YARCTL" config -c "$OUT/yarilo.yaml.start" -h "$1" 2> /dev/null | grep -v '^#' | head -1 || true; }
+y() { YARILO_ADMIN_TYPE=backend YARILO_BACKEND_API_TOKEN="$WTOK" "$YARCTL" --backend-url http://127.0.0.1:9105 "$@"; }
+# welcome_home prints the home user info answers for $1, or says on stderr
+# why it is not one to remove: $1 is not name@domain, or the home is empty,
+# relative, holds a . or .. step, or is not under the mail root $2.
+welcome_home() {
+  local u="$1" root="${2%/}" h
+  case "$u" in
+    *[[:space:]/\\]* | @* | *@ | *@*@* | "") echo "user '$u' is not name@domain" >&2; return 1 ;;
+    *@*) ;;
+    *) echo "user '$u' is not name@domain" >&2; return 1 ;;
+  esac
+  case "$root" in
+    /?*) ;;
+    *) echo "mail root '$2' is not an absolute directory" >&2; return 1 ;;
+  esac
+  h=$(y -O json backend user info "$u" 2> /dev/null | awk -F'"' '$2 == "home" { print $4; exit }' || true)
+  case "$h" in
+    "") echo "no home for $u in user info" >&2; return 1 ;;
+    /*) ;;
+    *) echo "home '$h' of $u is not absolute" >&2; return 1 ;;
+  esac
+  case "/$h/" in
+    */../* | */./*) echo "home '$h' of $u has a . or .. step" >&2; return 1 ;;
+  esac
+  case "$h" in
+    "$root"/?*) printf '%s\n' "$h" ;;
+    *) echo "home '$h' of $u is not under the mail root $root" >&2; return 1 ;;
+  esac
 }
-if grep -qE '^(backend_api|welcome):' "$OUT/yarilo.yaml.start" || ! grep -qE '^  master_components: *\[' "$OUT/yarilo.yaml.start"; then
-  verdict "welcome: create, welcome, the message, a second refused" fail "the host config has its own backend_api or welcome section, or master_components is not a flow list; the part does not edit those"
+# welcome_clean removes the checked home $1 and its welcome entry.
+welcome_clean() {
+  rm -rf "$1"
+  y backend dict unset --user "$WU" --home "$1" metadata priv/vendor/yarilo/pvt/welcome > /dev/null 2>&1 || true
+}
+WMASTER=$(conf_value auth_service.master_addr)
+WROOT=$(conf_value storage.maildir_root)
+if grep -qE '^(backend_api|welcome):' "$OUT/yarilo.yaml.start" || ! grep -qE '^  master_components: *\[' "$OUT/yarilo.yaml.start" || [ -z "$WMASTER" ]; then
+  verdict "welcome: create, welcome, the message, a second refused" fail "the host config has its own backend_api or welcome section, master_components is not a flow list, or auth_service.master_addr is empty ('$WMASTER'); the part does not edit those"
 else
   mkdir -p "$WELCOME_DIR"
   printf 'From: Postmaster <postmaster@%%d>\nSubject: Welcome to your new mailbox\n\nHello %%u, this mailbox is ready.\n' > "$WELCOME_DIR/default.eml"
   chmod 755 "$WELCOME_DIR"
   chmod 644 "$WELCOME_DIR/default.eml"
   sed 's/^\(  master_components: *\[\)/\1backend-api, /' "$OUT/yarilo.yaml.start" > "$CONF"
-  printf '\nbackend_api:\n  listen: "127.0.0.1:9105"\n  token: "%s"\n  allowed_nets: ["127.0.0.1/32"]\nwelcome:\n  welcome_message_file: "%s/%%d.eml"\n' "$WTOK" "$WELCOME_DIR" >> "$CONF"
+  printf '\nbackend_api:\n  listen: "127.0.0.1:9105"\n  token: "%s"\n  allowed_nets: ["127.0.0.1/32"]\n  auth_master_addr: "%s"\nwelcome:\n  welcome_message_file: "%s/%%d.eml"\n' "$WTOK" "$WMASTER" "$WELCOME_DIR" >> "$CONF"
   service yarilo restart > /dev/null 2>&1 || true
-  sleep 6
-  welcome_clean
-  y() { YARILO_ADMIN_TYPE=backend YARILO_BACKEND_API_TOKEN="$WTOK" "$YARCTL" --backend-url http://127.0.0.1:9105 backend "$@"; }
-  rc_create=0; y user create "$WU" > "$OUT/logs/welcome-create.log" 2>&1 || rc_create=$?
-  rc_welcome=0; y user welcome "$WU" > "$OUT/logs/welcome-call.log" 2>&1 || rc_welcome=$?
-  uid=$(sed -n 's/.*UID \([0-9]*\) in INBOX.*/\1/p' "$OUT/logs/welcome-call.log")
-  printf 'a LOGIN %s %s\r\nb SELECT INBOX\r\nc UID FETCH 1:* (UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])\r\nz LOGOUT\r\n' "$WU" "$PASS" | imaps > "$OUT/logs/welcome-imap.log"
-  exists=$(sed -n 's/^\* \([0-9]*\) EXISTS.*/\1/p' "$OUT/logs/welcome-imap.log" | tail -1)
-  mid=$(grep -ic 'message-id: *<welcome\.' "$OUT/logs/welcome-imap.log" || true)
-  rc_again=0; y user welcome "$WU" > "$OUT/logs/welcome-again.log" 2>&1 || rc_again=$?
-  if [ "$rc_create" = 0 ] && [ "$rc_welcome" = 0 ] && [ -n "$uid" ] && [ "$exists" = 1 ] && [ "$mid" = 1 ] &&
-    [ "$rc_again" != 0 ] && grep -q 'already welcomed' "$OUT/logs/welcome-again.log"; then
-    verdict "welcome: create, welcome, the message, a second refused" ok "$WU: UID $uid, 1 message with the welcome's Message-ID, second call: already welcomed"
+  if ! up_within 30 backend-api imap; then
+    verdict "welcome: create, welcome, the message, a second refused" fail "backend-api or imap not running 30 s after the restart: $(service yarilo status backend-api 2>&1 | tr '\n' ' ')"
+  elif ! WHOME=$(welcome_home "$WU" "$WROOT" 2> "$OUT/logs/welcome-home.err"); then
+    verdict "welcome: create, welcome, the message, a second refused" fail "nothing removed: $(tr '\n' ' ' < "$OUT/logs/welcome-home.err")"
   else
-    verdict "welcome: create, welcome, the message, a second refused" fail "create rc=$rc_create, welcome rc=$rc_welcome uid='$uid', EXISTS '$exists', welcome Message-ID $mid, again rc=$rc_again: $(tr '\n' ' ' < "$OUT/logs/welcome-again.log" | cut -c1-200) (logs/welcome-*.log)"
+    welcome_clean "$WHOME"
+    rc_create=0; y backend user create "$WU" > "$OUT/logs/welcome-create.log" 2>&1 || rc_create=$?
+    rc_welcome=0; y backend user welcome "$WU" > "$OUT/logs/welcome-call.log" 2>&1 || rc_welcome=$?
+    uid=$(sed -n 's/.*UID \([0-9]*\) in INBOX.*/\1/p' "$OUT/logs/welcome-call.log")
+    printf 'a LOGIN %s %s\r\nb SELECT INBOX\r\nc UID FETCH 1:* (UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])\r\nz LOGOUT\r\n' "$WU" "$PASS" | imaps > "$OUT/logs/welcome-imap.log"
+    exists=$(sed -n 's/^\* \([0-9]*\) EXISTS.*/\1/p' "$OUT/logs/welcome-imap.log" | tail -1)
+    mid=$(grep -ic 'message-id: *<welcome\.' "$OUT/logs/welcome-imap.log" || true)
+    rc_again=0; y backend user welcome "$WU" > "$OUT/logs/welcome-again.log" 2>&1 || rc_again=$?
+    if [ "$rc_create" = 0 ] && [ "$rc_welcome" = 0 ] && [ -n "$uid" ] && [ "$exists" = 1 ] && [ "$mid" = 1 ] &&
+      [ "$rc_again" != 0 ] && grep -q 'already welcomed' "$OUT/logs/welcome-again.log"; then
+      verdict "welcome: create, welcome, the message, a second refused" ok "$WU in $WHOME: UID $uid, 1 message with the welcome's Message-ID, second call: already welcomed"
+    else
+      verdict "welcome: create, welcome, the message, a second refused" fail "create rc=$rc_create, welcome rc=$rc_welcome uid='$uid', EXISTS '$exists', welcome Message-ID $mid, again rc=$rc_again: $(tr '\n' ' ' < "$OUT/logs/welcome-again.log" | cut -c1-200) (logs/welcome-*.log)"
+    fi
+    welcome_clean "$WHOME"
   fi
-  welcome_clean
 fi
 
 echo "== restore"
