@@ -296,8 +296,27 @@ jobs:
           # Go marks an entry when it uses one, so the gate's variants stay warm.
           cache=$(go env GOCACHE 2>/dev/null || echo "$HOME/.cache/go-build")
           if [ -d "$cache" ]; then
+            echo "go build cache before: $(du -sh "$cache" | cut -f1)"
             find "$cache" -ignore_readdir_race -type f -mmin +2880 -delete
+            # Two days of race, coverage and BSD builds came to 38 GB and
+            # filled the disk (2026-12-18): past the cap the oldest entries go
+            # first, so what the gate used last is what stays.
+            cap_kb=$((15 * 1024 * 1024))
+            size_kb=$(du -sk "$cache" | cut -f1)
+            if [ "$size_kb" -gt "$cap_kb" ]; then
+              find "$cache" -ignore_readdir_race -type f -printf '%T@ %s %p\n' |
+                sort -n |
+                awk -v over=$(((size_kb - cap_kb) * 1024)) '
+                  freed < over { print $3; freed += $2 }' |
+                xargs -r -d '\n' rm -f
+            fi
+            echo "go build cache after: $(du -sh "$cache" | cut -f1)"
           fi
+          # A go command that was killed leaves its work directory in /tmp;
+          # one still building is younger than six hours.
+          left=$(find /tmp -maxdepth 1 -name 'go-build*' -user "$(id -u)" -mmin +360 | wc -l)
+          find /tmp -maxdepth 1 -name 'go-build*' -user "$(id -u)" -mmin +360 -exec rm -rf {} +
+          echo "go work directories removed from /tmp: $left"
           docker system df
           echo "yarilo images left:"
           docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}} {{.CreatedSince}}' |
