@@ -1475,6 +1475,9 @@ type LocksClientConfig struct {
 	// WaitPoolSize: connections for waiting acquires, sized for concurrent waiters.
 	// Must be positive.
 	WaitPoolSize int `koanf:"locks_client_wait_pool_size"`
+	// WaitDeadlineMargin, seconds: how long past its wait limit a waiting
+	// lock request keeps its connection open for the answer. Must be positive.
+	WaitDeadlineMargin int `koanf:"locks_client_wait_deadline_margin"`
 }
 
 // StartupWait is how long a process waits at startup for auth to answer; 0
@@ -3462,6 +3465,7 @@ func Defaults() *Config {
 	c.DictService.DictMaxConns = 8
 	c.DictService.SocketMode = "0660"
 	c.LocksClient.WaitPoolSize = 64
+	c.LocksClient.WaitDeadlineMargin = 5
 	c.WardenService.Conns = 4
 	c.WardenService.EventQueueSize = 4096
 	c.Quota.StoragePercentage = 100

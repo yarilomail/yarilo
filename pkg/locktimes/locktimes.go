@@ -52,6 +52,9 @@ type Times struct {
 	// UserTTL and UserWait: the admin API's lock on one user's account, held
 	// while it creates the account's structure.
 	UserTTL, UserWait time.Duration
+	// WaitDeadlineMargin: how long past its wait limit a waiting lock request
+	// keeps its connection open for the answer.
+	WaitDeadlineMargin time.Duration
 }
 
 // Defaults are the keys' defaults, the values the locks had as constants.
@@ -78,6 +81,7 @@ func Defaults() Times {
 		ThreadLateMax:         64,
 		UserTTL:               30 * time.Second,
 		UserWait:              35 * time.Second,
+		WaitDeadlineMargin:    5 * time.Second,
 	}
 }
 

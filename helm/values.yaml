@@ -1444,6 +1444,9 @@ components:
       ## Connections kept for waiting acquires (LOCK-WAIT). Sized for concurrent
       ## waiters: each holds its connection for the length of its wait. Must be positive.
       wait_pool_size: 64
+      ## Seconds a waiting lock request keeps its connection open past its wait
+      ## limit, for the answer the service sends at the limit. Must be positive.
+      wait_deadline_margin: 5
 
     ## startupProbe waits for Redis (remote mode) to accept a TCP connection before
     ## this pod takes traffic, replacing the wait-redis init container (#903). Safe
