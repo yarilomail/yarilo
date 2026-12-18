@@ -22,12 +22,19 @@ func dispatchMailbox(args []string) error {
 		return fmt.Errorf("unknown mailbox command %q - available: message", args[0])
 	}
 	rest := args[1:]
-	if len(rest) >= 1 && rest[0] == "save" {
-		return messageSave(rest[1:])
+	if len(rest) >= 1 {
+		switch rest[0] {
+		case "save":
+			return messageSave(rest[1:])
+		case "search":
+			return messageSearch(rest[1:])
+		case "fetch":
+			return messageFetch(rest[1:])
+		}
 	}
 	if len(rest) < 2 || rest[0] != "get" {
 		printMailboxUsage()
-		return fmt.Errorf("usage: yarctl backend mailbox message get <mime|raw> ... | save <user> <file|->")
+		return fmt.Errorf("usage: yarctl backend mailbox message get <mime|raw> ... | save <user> <file|-> | search <user> <query...> | fetch <user> <fields> <query...>")
 	}
 	rest = rest[1:]
 	switch rest[0] {
@@ -52,7 +59,18 @@ yarctl backend mailbox message save <user> [--folder F] [--received T]
 
   Stores the message in the file, or read from standard input, as a
   delivery stores it: quota, index, FTS and threads see it. INBOX is
-  made when missing; another missing folder fails. No Sieve runs.`)
+  made when missing; another missing folder fails. No Sieve runs.
+
+yarctl backend mailbox message search <user> <query...>
+yarctl backend mailbox message fetch <user> <fields> <query...>
+
+  Every message of the user's folders the query matches: search prints
+  "mailbox-guid uid" per match, fetch the named fields ("uid flags hdr",
+  one argument). The query is IMAP SEARCH plus MAILBOX, MAILBOX-GUID, GUID,
+  SAVEDBEFORE/SAVEDON/SAVEDSINCE, SAVEDATESUPPORTED and OLDESTONLY; dates
+  also as 2026-12-01, a unix time or 30d, sizes as 10k or 5M. An OR
+  anywhere in a list makes the list an OR. Errors go to stderr and exit
+  non-zero; the matches before and after them still print.`)
 }
 
 func messageSave(args []string) error {

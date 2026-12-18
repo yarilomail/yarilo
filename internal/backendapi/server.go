@@ -36,7 +36,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/internal/pop3"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailops"
+	"github.com/yarilomail/yarilo/v2/internal/storage/search"
 	"github.com/yarilomail/yarilo/v2/internal/welcome"
 
 	ftsquery "github.com/yarilomail/yarilo/v2/internal/fts/query"
@@ -128,6 +130,11 @@ type Options struct {
 	FTSClient ftsproto.Client
 	// FTSChain expands a lookup's text the way IMAP SEARCH does; nil refuses it.
 	FTSChain ftsquery.Expander
+	// Search is the evaluator's FTS wiring, as IMAP SEARCH has it, for
+	// message/search; zero scans every folder.
+	Search search.Options
+	// POP3UIDL are the POP3 settings, for the pop3.uidl field.
+	POP3UIDL pop3.UIDLSettings
 
 	// Crypt is the storage's encryption layer, the one the stores are built
 	// with; the crypt endpoints classify and report keys through it.

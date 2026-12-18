@@ -127,7 +127,8 @@ consistency imap<->admin API quota numbers
 jmap connection limit refused with 429 and Retry-After
 jmap WebSocket opened with a ticket alone pushes a StateChange
 jmap forged client address header from an untrusted peer is ignored
-imap welcome message from admin user/create and user/welcome, once'
+imap welcome message from admin user/create and user/welcome, once
+imap message/search through the backend API finds an appended message, with its fields'
 # Skipped only while FTS is off.
 NOFTS_SKIPS='consistency imap SEARCH <-> jmap Email/query over one term
 jmap Email/query over full-text search'

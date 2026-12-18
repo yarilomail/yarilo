@@ -24,6 +24,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/internal/pop3"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailops"
 	"github.com/yarilomail/yarilo/v2/internal/userstate/threads"
 	"github.com/yarilomail/yarilo/v2/internal/welcome"
@@ -255,9 +256,14 @@ func main() {
 		},
 		FTSClient: ftsClient,
 		FTSChain:  ftsChain,
-		Crypt:     mailboxbuild.CryptLayer(cfg.Storage),
-		Save:      saveCfg,
-		Welcome:   welcomeTexts,
+		Search:    backend.SearchOptions(cfg, ftsClient, ftsChain),
+		POP3UIDL: pop3.UIDLSettings{
+			Format: cfg.Protocol.POP3.UIDLFormat, ReuseXUIDL: cfg.Protocol.POP3.ReuseXUIDL,
+			Duplicates: cfg.Protocol.POP3.UIDLDuplicates, Save: cfg.Protocol.POP3.SaveUIDL,
+		},
+		Crypt:   mailboxbuild.CryptLayer(cfg.Storage),
+		Save:    saveCfg,
+		Welcome: welcomeTexts,
 	})
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

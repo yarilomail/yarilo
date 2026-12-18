@@ -101,7 +101,12 @@ func welcomeBackend(user string) (string, error) {
 
 // adminPost sends {"user": user} to path on the backend API at base.
 func adminPost(base, path, user string) (int, []byte, error) {
-	b, _ := json.Marshal(map[string]string{"user": user})
+	return adminPostJSON(base, path, map[string]string{"user": user})
+}
+
+// adminPostJSON sends body as JSON to path on the backend API at base.
+func adminPostJSON(base, path string, payload any) (int, []byte, error) {
+	b, _ := json.Marshal(payload)
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, base+path, bytes.NewReader(b))
 	if err != nil {
 		return 0, nil, err

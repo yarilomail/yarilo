@@ -21,6 +21,7 @@ import (
 func (s *Server) registerMessageRoutes() {
 	s.mux.Handle("POST /api/backend/message/get", s.middleware(s.handleMessageGet))
 	s.mux.Handle("POST /api/backend/message/save", s.middleware(s.handleMessageSave))
+	s.mux.Handle("POST /api/backend/message/search", s.middleware(s.handleMessageSearch))
 }
 
 // messageGetRequest names one message and how much of it to return.
