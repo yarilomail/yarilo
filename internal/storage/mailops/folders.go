@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -66,9 +68,32 @@ func (o *Ops) DeleteFolder(box mailbox.Box, acl FolderACL, rel, name string) err
 	return nil
 }
 
-// RenameFolder renames oldRel to newRel in box, moves its ACL file when acl
-// is set, and announces the full names.
+// RenameFolder renames oldRel to newRel in box, and every folder under it
+// with it (RFC 3501 6.3.5): each takes the same step, the store and the
+// index, its ACL file when acl is set, and the announcement of its full
+// names. A child that cannot be renamed fails the command; the folders
+// before it are already renamed (#2929).
 func (o *Ops) RenameFolder(box mailbox.Box, acl FolderACL, oldRel, newRel, oldName, newName string) error {
+	children := childFolders(box, oldRel)
+	defer o.FlushCounts()
+	defer o.markRenamed(box)
+	if err := o.renameOne(box, acl, oldRel, newRel, oldName, newName); err != nil {
+		return err
+	}
+	for _, c := range children {
+		rest := strings.TrimPrefix(c, oldRel)
+		if err := o.renameOne(box, acl, c, newRel+rest, oldName+rest, newName+rest); err != nil {
+			return fmt.Errorf("rename %s with its parent: %w", oldName+rest, err)
+		}
+	}
+	return nil
+}
+
+// renameOne is one folder's rename.
+func (o *Ops) renameOne(box mailbox.Box, acl FolderACL, oldRel, newRel, oldName, newName string) error {
+	if err := renameHook(oldRel); err != nil {
+		return err
+	}
 	if err := box.Rename(oldRel, newRel); err != nil {
 		return err
 	}
@@ -78,9 +103,33 @@ func (o *Ops) RenameFolder(box mailbox.Box, acl FolderACL, oldRel, newRel, oldNa
 		}
 	}
 	o.EmitListIn(box, locks.EventMailboxRename, oldName+RenameSeparator+newName)
-	o.markRenamed(box)
-	o.FlushCounts()
 	return nil
+}
+
+// renameHook is a test seam: an error it gives fails that folder's rename.
+var renameHook = func(string) error { return nil }
+
+// childFolders is every folder under rel, parents before their children, read
+// before the rename moves any of them.
+func childFolders(box mailbox.Box, rel string) []string {
+	hs, ok := box.(mailbox.HierarchySeparated)
+	if !ok || hs.HierarchySeparator() == "" {
+		return nil
+	}
+	entries, err := box.ListFolders()
+	if err != nil {
+		slog.Warn("mailops: folders not listed before a rename; its children stay", "folder", rel, "err", err)
+		return nil
+	}
+	prefix := rel + hs.HierarchySeparator()
+	var out []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name, prefix) {
+			out = append(out, e.Name)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return len(out[i]) < len(out[j]) || len(out[i]) == len(out[j]) && out[i] < out[j] })
+	return out
 }
 
 // Subscribed announces a subscription change the caller has written.

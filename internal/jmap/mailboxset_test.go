@@ -103,3 +103,25 @@ func parentOf(t *testing.T, s *Server, id string) string {
 	p, _ := list[0].(map[string]any)["parentId"].(string)
 	return p
 }
+
+// A mailbox renamed with a child under it takes the child along: the child
+// keeps its id and its parent, and the message in it stays in it (#2929).
+func TestMailboxSetRenamesAParentWithItsChild(t *testing.T) {
+	s := storedServer(t)
+	ids := mailboxIDs(t, s)
+	id := inboxEmails(t, s)[0]
+	emailSetCall(t, s, fmt.Sprintf(`{"accountId":%q,"update":{%q:{"mailboxIds/%s":true}}}`, testAccount, id, ids["Reports"]))
+
+	out := mailboxSetCall(t, s, fmt.Sprintf(`{"accountId":%q,"update":{%q:{"name":"Job"}}}`, testAccount, ids["Work"]))
+	if u, _ := out["updated"].(map[string]any); u == nil || len(u) != 1 {
+		t.Fatalf("rename of a parent: %v", out)
+	}
+	after := mailboxIDs(t, s)
+	if after["Job"] != ids["Work"] || after["Reports"] != ids["Reports"] || parentOf(t, s, ids["Reports"]) != ids["Work"] {
+		t.Errorf("after the rename: %v (was %v), Reports' parent %s", after, ids, parentOf(t, s, ids["Reports"]))
+	}
+	_, q := callAs(t, s, testUser, "Email/query", fmt.Sprintf(`{"accountId":%q,"filter":{"inMailbox":%q}}`, testAccount, ids["Reports"]))
+	if got := fmt.Sprint(q["ids"]); got != fmt.Sprint([]any{id}) {
+		t.Errorf("Reports holds %v after its parent's rename, want %s", q["ids"], id)
+	}
+}
