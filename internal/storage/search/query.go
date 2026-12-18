@@ -270,7 +270,7 @@ func (p *parser) key() (*node, error) {
 		return &node{kind: nNot, kids: []*node{k}}, nil
 	case "OLDESTONLY":
 		p.q.OldestOnly = true
-		return &node{kind: nAll}, nil
+		return &node{kind: nAll, str: "OLDESTONLY"}, nil
 	case "SAVEDATESUPPORTED":
 		return &node{kind: nSaveDateSupported}, nil
 	case "MAILBOX":

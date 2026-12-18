@@ -30,11 +30,13 @@ func dispatchMailbox(args []string) error {
 			return messageSearch(rest[1:])
 		case "fetch":
 			return messageFetch(rest[1:])
+		case "expunge":
+			return messageExpunge(rest[1:])
 		}
 	}
 	if len(rest) < 2 || rest[0] != "get" {
 		printMailboxUsage()
-		return fmt.Errorf("usage: yarctl backend mailbox message get <mime|raw> ... | save <user> <file|-> | search <user> <query...> | fetch <user> <fields> <query...>")
+		return fmt.Errorf("usage: yarctl backend mailbox message get <mime|raw> ... | save <user> <file|-> | search <user> <query...> | fetch <user> <fields> <query...> | expunge <user> [-d] <query...>")
 	}
 	rest = rest[1:]
 	switch rest[0] {
@@ -70,7 +72,15 @@ yarctl backend mailbox message fetch <user> <fields> <query...>
   SAVEDBEFORE/SAVEDON/SAVEDSINCE, SAVEDATESUPPORTED and OLDESTONLY; dates
   also as 2026-12-01, a unix time or 30d, sizes as 10k or 5M. An OR
   anywhere in a list makes the list an OR. Errors go to stderr and exit
-  non-zero; the matches before and after them still print.`)
+  non-zero; the matches before and after them still print.
+
+yarctl backend mailbox message expunge <user> [-d] <query...>
+
+  Expunges every message the query matches, whatever its flags, a folder
+  at a time, and prints each folder as it is done. Every branch of the
+  query must name a folder (MAILBOX or MAILBOX-GUID) and something besides
+  the folder: ALL takes a folder's every message. -d also deletes and
+  unsubscribes a folder left empty; INBOX is never deleted.`)
 }
 
 func messageSave(args []string) error {

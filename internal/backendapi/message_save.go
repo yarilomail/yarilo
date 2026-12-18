@@ -104,9 +104,7 @@ func (s *Server) handleMessageSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cfg := s.opts.Save
-	cfg.Protocol, cfg.Locker, cfg.MetadataDict = "backend-api", s.opts.Locker, s.opts.MetadataDict
-	ops := mailops.New(cfg, bundle.mbox, bundle.info)
+	ops := s.writeOps(bundle)
 	req.Body, req.Size = r.Body, r.ContentLength
 	saved, err := ops.Save(bundle.mbox, folder, nil, req)
 	var refused *mailops.RefusedError

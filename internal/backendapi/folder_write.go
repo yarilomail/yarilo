@@ -333,9 +333,10 @@ func (s *Server) handleFolderExpunge(w http.ResponseWriter, r *http.Request) {
 		}
 		doomed = append(doomed, m)
 	}
-	// The protocols' expunge: under the folder hold, and in the store's order
-	// of body and record (#2663).
-	removed, failed, err := bundle.mbox.ExpungeMarked(folder, req.Folder, doomed)
+	// The protocols' expunge: under the folder hold, in the store's order of
+	// body and record (#2663), then quota, FTS, threads and the change notice
+	// as a client's expunge moves them.
+	removed, failed, err := s.writeOps(bundle).ExpungeMarked(bundle.mbox, folder, req.Folder, doomed)
 	if err != nil {
 		apiError(w, "expunge: "+err.Error(), http.StatusInternalServerError)
 		return
@@ -347,7 +348,6 @@ func (s *Server) handleFolderExpunge(w http.ResponseWriter, r *http.Request) {
 	expunged := make([]uint32, 0, len(removed))
 	for _, m := range removed {
 		expunged = append(expunged, m.UID)
-		s.emitFolderEvent(bundle, req.Folder, locks.EventExpunged, m.UID)
 	}
 
 	apiJSON(w, map[string]any{
