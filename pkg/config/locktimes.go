@@ -71,6 +71,7 @@ func (c *Config) LockTimes() locktimes.Times {
 		ThreadBackfillTimeout: sec(c.Threading.ThreadingBackfillTimeout),
 		ThreadLateWait:        ms(c.Threading.ThreadingLateLockWaitMs),
 		ThreadLateMax:         c.Threading.ThreadingLateMax,
+		WaitDeadlineMargin:    sec(c.LocksClient.WaitDeadlineMargin),
 	}
 }
 

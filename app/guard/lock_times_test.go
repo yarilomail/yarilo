@@ -51,6 +51,9 @@ components:
     user_lock_wait: 39
   dict:
     file_lock_wait: 33
+  locks:
+    client:
+      wait_deadline_margin: 6
 protocol:
   jmap:
     jmap_lock_ttl: 17
@@ -75,6 +78,7 @@ fts:
 		IndexRebuildTTL: 92 * s, IndexRebuildWait: 62 * s, CryptJobTTL: 63 * s, CryptJobWait: 81 * s,
 		DictFileWait: 33 * s, JMAPTTL: 17 * s, JMAPWait: 14 * s, SieveScriptsTTL: 6 * s,
 		FTSIndexTTL: 301 * s, FTSIndexWait: 34 * s,
+		WaitDeadlineMargin: 6 * s,
 	}
 	if got := loadRendered(t, out).LockTimes(); got != want {
 		t.Errorf("chart values render to %+v\nwant %+v", got, want)

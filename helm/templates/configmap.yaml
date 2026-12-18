@@ -1216,6 +1216,7 @@ data:
     locks_client:
       locks_client_startup_wait: {{ .Values.components.locks.client.startup_wait | int64 }}
       locks_client_wait_pool_size: {{ .Values.components.locks.client.wait_pool_size | int64 }}
+      locks_client_wait_deadline_margin: {{ .Values.components.locks.client.wait_deadline_margin | int64 }}
       {{- if .Values.components.locks.enabled }}
       mode: remote
       endpoints:
