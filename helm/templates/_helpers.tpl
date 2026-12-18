@@ -420,6 +420,7 @@ Args: dict "root" $ "itls" <internalTLS config>.
 {{- include "yarilo.mailCryptMount" $root }}
 {{- end }}
 {{- include "yarilo.sieveGlobalMount" (dict "root" $root "role" .role) }}
+{{- include "yarilo.welcomeMount" (dict "root" $root "role" .role) }}
 {{- include "yarilo.imapsieveMount" (dict "root" $root "role" .role) }}
 {{- /* extraVolumes are rendered on the StatefulSet, so the matching mounts
        belong on every backend container. Without them a volume an operator
@@ -771,6 +772,41 @@ The relay password from its Secret, for every container that relays mail.
 Global Sieve scripts (include :global, #2283): mounted where Sieve runs, the
 lmtp and imap containers. Pass the ROOT and the container's role.
 */}}
+{{/*
+Welcome texts (components.welcome): a ConfigMap from messages, or an operator
+volume, mounted at /etc/yarilo/welcome in the backend API container alone, the
+one process user/welcome runs in. Pass the ROOT; the mount also takes the
+container's role.
+*/}}
+{{- define "yarilo.welcomeOn" -}}
+{{- $w := (.Values.components.welcome | default dict) }}
+{{- if or $w.messages $w.existingVolume }}true{{ end -}}
+{{- end -}}
+
+{{- define "yarilo.welcomeMount" -}}
+{{- if and (include "yarilo.welcomeOn" .root) (eq .role "backend-api") }}
+{{- $w := (.root.Values.components.welcome | default dict) }}
+- name: {{ $w.existingVolume | default "welcome-messages" }}
+  mountPath: /etc/yarilo/welcome
+  readOnly: true
+{{- end }}
+{{- end -}}
+
+{{- define "yarilo.welcomeVolume" -}}
+{{- $w := (.Values.components.welcome | default dict) }}
+{{- if and $w.messages $w.existingVolume }}
+{{- fail "components.welcome: set messages or existingVolume, not both" }}
+{{- end }}
+{{- if and $w.messages (not (get $w.messages "default")) }}
+{{- fail "components.welcome.messages: a \"default\" entry is required; it is sent to every domain that has no text of its own" }}
+{{- end }}
+{{- if $w.messages }}
+- name: welcome-messages
+  configMap:
+    name: {{ include "yarilo.fullname" . }}-welcome
+{{- end }}
+{{- end -}}
+
 {{- define "yarilo.sieveGlobalOn" -}}
 {{- if and .Values.sieve.sieve_global_scripts .Values.sieve.sieve_global }}true{{ end -}}
 {{- end -}}

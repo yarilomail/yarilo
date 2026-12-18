@@ -15,7 +15,7 @@ func TestInternalEntriesAreClosedToTheAPI(t *testing.T) {
 	var d dict.Dict
 	ts, _ := storageTestServer(t, func(o *Options) { d = o.MetadataDict })
 	const user = "alice@example.com"
-	internal := []string{"priv/vendor/yarilo/pvt/internal", "priv/vendor/yarilo/pvt/crypt/user-key"}
+	internal := []string{"priv/vendor/yarilo/pvt/internal", "priv/vendor/yarilo/pvt/welcome", "priv/vendor/yarilo/pvt/crypt/user-key"}
 	op := &dict.OpSettings{Username: user}
 	tx, err := d.Begin(context.Background(), op)
 	if err != nil {
@@ -31,7 +31,7 @@ func TestInternalEntriesAreClosedToTheAPI(t *testing.T) {
 	}
 	const keptB64 = "a2VwdA==" // base64("kept")
 
-	names := []string{"/private/vendor/yarilo/pvt/internal", "/private/vendor/yarilo/pvt/crypt/user-key",
+	names := []string{"/private/vendor/yarilo/pvt/internal", "/private/vendor/yarilo/pvt/welcome", "/private/vendor/yarilo/pvt/crypt/user-key",
 		"/private/../../vendor/yarilo/pvt/internal", "vendor/yarilo/pvt/internal"}
 	for _, folder := range []string{"", "INBOX"} {
 		for _, scope := range []string{"private", "shared"} {

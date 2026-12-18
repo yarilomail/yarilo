@@ -81,6 +81,7 @@ type Config struct {
 	SASLLogin               SASLLoginConfig               `koanf:"sasl_login"`
 	Login                   LoginConfig                   `koanf:"login"`
 	Sieve                   SieveConfig                   `koanf:"sieve"`
+	Welcome                 WelcomeConfig                 `koanf:"welcome"`
 	ManageSieveLoginService ManageSieveLoginServiceConfig `koanf:"managesieve_login_service"`
 	Telemetry               TelemetryConfig               `koanf:"telemetry"`
 	Log                     LogConfig                     `koanf:"log"`
@@ -1444,6 +1445,14 @@ type AuthClientConfig struct {
 	// for each slot still in use.
 	PoolProbeAfterSecs int `koanf:"auth_client_pool_probe_after"`
 	PoolCloseWaitMs    int `koanf:"auth_client_pool_close_wait_ms"`
+}
+
+// WelcomeConfig is the welcome message user/welcome adds to an INBOX.
+type WelcomeConfig struct {
+	// MessageFile is the text, RFC 5322 with %u, %n and %d; %d in the path
+	// picks a domain's file, "default" standing for a domain with none. Read by
+	// the backend API at each call. Empty turns the welcome off.
+	MessageFile string `koanf:"welcome_message_file"`
 }
 
 // PoolIdleTimeout reports the eviction period; 0 never evicts.
@@ -3594,6 +3603,9 @@ func (cfg *Config) validate() error {
 		return err
 	}
 	if err := checkNumbers(cfg); err != nil {
+		return err
+	}
+	if err := validateWelcome(cfg); err != nil {
 		return err
 	}
 	if err := validateSQLQueryVars(cfg.Auth); err != nil {

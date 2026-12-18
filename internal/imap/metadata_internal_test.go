@@ -18,7 +18,7 @@ import (
 
 // internalEntries are entries yarilo keeps for itself in the METADATA dict: the
 // crypt user key and any other under vendor/yarilo/pvt.
-var internalEntries = []string{"priv/vendor/yarilo/pvt/internal", "priv/vendor/yarilo/pvt/crypt/user-key"}
+var internalEntries = []string{"priv/vendor/yarilo/pvt/internal", "priv/vendor/yarilo/pvt/welcome", "priv/vendor/yarilo/pvt/crypt/user-key"}
 
 // No GETMETADATA shows, and no SETMETADATA changes or removes, an entry yarilo
 // keeps for itself.
@@ -81,7 +81,7 @@ func TestInternalEntriesAreClosedToIMAP(t *testing.T) {
 				}
 			}
 		}
-		for _, name := range []string{"/private/vendor/yarilo/pvt/internal", "/private/vendor/yarilo/pvt/crypt/user-key"} {
+		for _, name := range []string{"/private/vendor/yarilo/pvt/internal", "/private/vendor/yarilo/pvt/welcome", "/private/vendor/yarilo/pvt/crypt/user-key"} {
 			got, err := c.GetMetadata(box, []string{name}, nil).Wait()
 			if err == nil && got.Entries[name] != nil {
 				t.Errorf("GETMETADATA %q %s reads %q", box, name, *got.Entries[name])
