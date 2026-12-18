@@ -79,14 +79,20 @@ func searchRow(c *imapClient, user, id, msg string) error {
 }
 
 // fetchSection is the literal a FETCH line carries after item ("BODY[1]"):
-// cmd joins the literal into the line it came in.
+// cmd joins the literal into the line it came in. BINARY's is a literal8,
+// "~{n}" (RFC 3516 4.3); BODY's a plain "{n}".
 func fetchSection(fetch []string, item string) (string, bool) {
 	for _, l := range fetch {
-		i := strings.Index(l, item+" {")
+		open := " {"
+		i := strings.Index(l, item+open)
+		if i < 0 {
+			open = " ~{"
+			i = strings.Index(l, item+open)
+		}
 		if i < 0 {
 			continue
 		}
-		rest := l[i+len(item)+2:]
+		rest := l[i+len(item)+len(open):]
 		j := strings.IndexByte(rest, '}')
 		if j < 0 {
 			return "", false
