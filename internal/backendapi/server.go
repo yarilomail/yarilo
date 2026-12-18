@@ -36,6 +36,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/internal/storage/mailops"
+
 	ftsquery "github.com/yarilomail/yarilo/v2/internal/fts/query"
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/pkg/authclient"
@@ -129,6 +131,11 @@ type Options struct {
 	// Crypt is the storage's encryption layer, the one the stores are built
 	// with; the crypt endpoints classify and report keys through it.
 	Crypt *mailcrypt.Layer
+
+	// Save is the wiring of message/save, as a delivery has it: the quota
+	// engine, policy, size bound, warner and clone, the FTS hook and the
+	// thread recorder. Protocol, Locker and MetadataDict are set per request.
+	Save mailops.Config
 }
 
 // mailboxForDriver returns the MailboxBackend for driver, using opts.Mailbox

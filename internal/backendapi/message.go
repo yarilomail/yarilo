@@ -20,6 +20,7 @@ import (
 // every call says so in the log.
 func (s *Server) registerMessageRoutes() {
 	s.mux.Handle("POST /api/backend/message/get", s.middleware(s.handleMessageGet))
+	s.mux.Handle("POST /api/backend/message/save", s.middleware(s.handleMessageSave))
 }
 
 // messageGetRequest names one message and how much of it to return.

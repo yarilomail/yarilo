@@ -663,6 +663,10 @@ type MessageMeta struct {
 	// the correct tier without a wasted primary-tier syscall. Only meaningful for
 	// mdbox; other drivers ignore it.
 	AltTier bool
+	// WantUID asks the append for a uid: taken when it is not below the
+	// folder's next one, as an import keeps its source's. Never stored. Last,
+	// so it sits in the tail padding and a walk's records do not grow.
+	WantUID uint32
 }
 
 // Folder holds index-level folder metadata.
