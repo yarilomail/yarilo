@@ -152,3 +152,26 @@ func unquote(s string) string {
 	}
 	return b.String()
 }
+
+// HeaderAddress is one address of a header as the envelope reads it: the
+// display name as written (an encoded word left as it is) and mailbox@host.
+type HeaderAddress struct {
+	Name, Address string
+}
+
+// HeaderAddresses splits a raw header value the envelope's way, leaving out
+// the markers around a group's members.
+func HeaderAddresses(value string) []HeaderAddress {
+	var out []HeaderAddress
+	for _, a := range parseAddressList(strings.TrimSpace(Unfold(value))) {
+		if a.group {
+			continue
+		}
+		addr := a.mailbox
+		if a.host != "" {
+			addr += "@" + a.host
+		}
+		out = append(out, HeaderAddress{Name: a.name, Address: addr})
+	}
+	return out
+}

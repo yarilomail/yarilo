@@ -16,9 +16,12 @@ import (
 
 func TestSearchSeen(t *testing.T) {
 	hdr := base64.StdEncoding.EncodeToString([]byte("Subject: smoke search\r\nMessage-ID: <s.1@smoke.test>\r\n\r\n"))
+	part := base64.StdEncoding.EncodeToString([]byte("search row"))
+	bin := base64.StdEncoding.EncodeToString([]byte{0, 1, 2, 3})
 	line := func(folder, uid, h string) string {
-		return `{"mailbox":"` + folder + `","uid":` + uid + `,"hdr":"` + h + `"}` + "\n"
+		return `{"mailbox":"` + folder + `","uid":` + uid + `,"hdr":"` + h + `","body.1":"` + part + `","binary.2":"` + bin + `"}` + "\n"
 	}
+	fetch := []string{"* 1 FETCH (UID 4 BODY[1] {10}search row BINARY[2] {4}\x00\x01\x02\x03)"}
 	for _, tc := range []struct {
 		name, body, want string
 	}{
@@ -29,9 +32,10 @@ func TestSearchSeen(t *testing.T) {
 		{"another uid", line(searchFolder, "5", hdr), "want UID 4"},
 		{"another folder", line("INBOX", "4", hdr), "want UID 4"},
 		{"another header", line(searchFolder, "4", base64.StdEncoding.EncodeToString([]byte("Subject: x\r\n\r\n"))), "want UID 4"},
+		{"another part", strings.Replace(line(searchFolder, "4", hdr), part, bin, 1), "IMAP FETCH BODY[1]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := searchSeen([]byte(tc.body), "4", "<s.1@smoke.test>")
+			err := searchSeen([]byte(tc.body), "4", "<s.1@smoke.test>", fetch)
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Errorf("err %v, want %q", err, tc.want)
 			}
@@ -88,6 +92,8 @@ func fakeSearchIMAP(t *testing.T) *[]string {
 						fmt.Fprintf(conn, "* 1 EXISTS\r\n%s OK done\r\n", tag) //nolint:errcheck
 					case "UID SEARCH":
 						fmt.Fprintf(conn, "* SEARCH 4\r\n%s OK done\r\n", tag) //nolint:errcheck
+					case "UID FETCH":
+						fmt.Fprintf(conn, "* 1 FETCH (UID 4 BODY[1] {10}\r\nsearch row BINARY[2] {4}\r\n\x00\x01\x02\x03)\r\n%s OK done\r\n", tag) //nolint:errcheck
 					default:
 						fmt.Fprintf(conn, "%s OK done\r\n", tag) //nolint:errcheck
 					}
@@ -113,7 +119,9 @@ func TestCheckMessageSearch(t *testing.T) {
 	answer := func(q, folder string) string {
 		id := q[strings.Index(q, `"`)+1 : strings.LastIndex(q, `"`)]
 		hdr := base64.StdEncoding.EncodeToString([]byte("Message-ID: " + id + "\r\n\r\n"))
-		return `{"mailbox":"` + folder + `","uid":4,"hdr":"` + hdr + `"}` + "\n"
+		part := base64.StdEncoding.EncodeToString([]byte("search row"))
+		bin := base64.StdEncoding.EncodeToString([]byte{0, 1, 2, 3})
+		return `{"mailbox":"` + folder + `","uid":4,"hdr":"` + hdr + `","body.1":"` + part + `","binary.2":"` + bin + `"}` + "\n"
 	}
 	folder := searchFolder
 	var asked map[string]any
@@ -137,7 +145,7 @@ func TestCheckMessageSearch(t *testing.T) {
 	if q := fmt.Sprint(asked["query"]); !strings.HasPrefix(q, "MAILBOX "+searchFolder+" HEADER Message-ID \"<search.") || asked["user"] != "u@x" {
 		t.Errorf("the row asked %v", asked)
 	}
-	if got := strings.Join(*verbs, ","); got != "LOGIN,CREATE,APPEND,SELECT,UID SEARCH,CLOSE,DELETE" {
+	if got := strings.Join(*verbs, ","); got != "LOGIN,CREATE,APPEND,SELECT,UID SEARCH,UID FETCH,CLOSE,DELETE" {
 		t.Errorf("IMAP verbs %s", got)
 	}
 

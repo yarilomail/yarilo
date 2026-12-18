@@ -1,4 +1,4 @@
-package imap
+package imaptext
 
 import (
 	"bytes"
@@ -12,13 +12,13 @@ import (
 )
 
 var (
-	errUnknownCTE  = errors.New("unknown Content-Transfer-Encoding")
-	errInvalidMIME = errors.New("invalid data in MIME part")
+	ErrUnknownCTE  = errors.New("unknown Content-Transfer-Encoding")
+	ErrInvalidMIME = errors.New("invalid data in MIME part")
 )
 
-// binarySection is BINARY[<part>] (RFC 3516): each leaf decoded by its own
+// BinarySection is BINARY[<part>] (RFC 3516): each leaf decoded by its own
 // encoding and relabelled binary; the whole message keeps its header.
-func binarySection(raw []byte, part []int) ([]byte, error) {
+func BinarySection(raw []byte, part []int) ([]byte, error) {
 	if len(part) == 0 {
 		return binaryEntity(raw, true)
 	}
@@ -48,7 +48,7 @@ func binaryEntity(entity []byte, withHeader bool) ([]byte, error) {
 	mediaType, params, _ := mime.ParseMediaType(headerValue(header, "Content-Type"))
 	switch {
 	case cte != "" && cte != "7bit" && cte != "8bit" && cte != "binary" && !converted:
-		return nil, errUnknownCTE
+		return nil, ErrUnknownCTE
 	case strings.HasPrefix(mediaType, "multipart/") && params["boundary"] != "" && !converted:
 		if err := binaryMultipart(&out, body, params["boundary"]); err != nil {
 			return nil, err
@@ -156,7 +156,7 @@ func decodeCTE(cte string, body []byte) ([]byte, error) {
 		// RFC 2045 6.8 allows line breaks anywhere in the encoded data.
 		decoded, err := base64.StdEncoding.DecodeString(string(stripWhitespace(body)))
 		if err != nil {
-			return nil, errInvalidMIME
+			return nil, ErrInvalidMIME
 		}
 		return decoded, nil
 	case "quoted-printable":
@@ -193,7 +193,7 @@ func decodeQP(b []byte) ([]byte, error) {
 			}
 			n := lineEnd(j)
 			if n == 0 {
-				return nil, errInvalidMIME
+				return nil, ErrInvalidMIME
 			}
 			i = j + n // soft line break
 		case isWS(c):
@@ -210,7 +210,7 @@ func decodeQP(b []byte) ([]byte, error) {
 		case c == '\r' || c == '\n':
 			n := lineEnd(i)
 			if n == 0 {
-				return nil, errInvalidMIME
+				return nil, ErrInvalidMIME
 			}
 			out = append(out, '\r', '\n')
 			i += n
@@ -298,9 +298,9 @@ func stripWhitespace(b []byte) []byte {
 	return out
 }
 
-// binaryPartial is <origin.count> over the decoded bytes (RFC 3516 4.2), cut as
+// BinaryPartial is <origin.count> over the decoded bytes (RFC 3516 4.2), cut as
 // BODY[]<> cuts: an origin past the end is empty, a count past it truncates.
-func binaryPartial(b []byte, p *imaplib.SectionPartial) []byte {
+func BinaryPartial(b []byte, p *imaplib.SectionPartial) []byte {
 	if p == nil {
 		return b
 	}

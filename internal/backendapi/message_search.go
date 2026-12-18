@@ -26,6 +26,7 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/msgcache"
 	"github.com/yarilomail/yarilo/v2/internal/pop3"
 	"github.com/yarilomail/yarilo/v2/internal/preview"
+	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxbase"
 	"github.com/yarilomail/yarilo/v2/internal/storage/search"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
@@ -68,6 +69,12 @@ const searchDateLayout = "2006-01-02 15:04:05"
 
 func checkSearchFields(fields []string) error {
 	for _, f := range fields {
+		if prefixedField(f) {
+			if err := checkPrefixedField(f); err != nil {
+				return err
+			}
+			continue
+		}
 		if why, ok := refusedFields[f]; ok {
 			return fmt.Errorf("field %q is not offered: %s", f, why)
 		}
@@ -216,7 +223,8 @@ func (st *searchStream) folder(r *http.Request, name string) {
 			return
 		}
 		raw := lazyRaw(st.bundle.mbox, name, m)
-		ok, err := fm.Match(search.Message{Seq: uint32(i + 1), Meta: m, Raw: raw.get})
+		saved := func() (time.Time, error) { return mailboxbase.SavedAt(st.bundle.mbox, name, m) }
+		ok, err := fm.Match(search.Message{Seq: uint32(i + 1), Meta: m, Raw: raw.get, Saved: saved})
 		if errors.Is(err, mailcrypt.ErrUserKeyLocked) {
 			mailcrypt.CountLocked("backend_api")
 			st.fail(name, 0, errors.New("the user's key is locked: password mode"))
@@ -281,7 +289,7 @@ func (st *searchStream) answer(f *mailbox.Folder, name string, seq uint32, m *ma
 	out := make(map[string]any, len(st.fields))
 	var raw []byte
 	for _, field := range st.fields {
-		if contentFields[field] && raw == nil {
+		if (contentFields[field] || prefixedField(field)) && raw == nil {
 			var err error
 			if raw, err = rr.get(); err != nil {
 				return nil, err
@@ -336,7 +344,10 @@ func (st *searchStream) field(field string, f *mailbox.Folder, name string, seq 
 	case "date.received.unixtime":
 		return m.InternalDate.Unix(), nil
 	case "date.saved", "date.saved.unixtime":
-		t, _ := search.SavedAt(m)
+		t, err := mailboxbase.SavedAt(st.bundle.mbox, name, m)
+		if err != nil {
+			return nil, err
+		}
 		if field == "date.saved" {
 			return t.UTC().Format(searchDateLayout), nil
 		}
@@ -367,6 +378,9 @@ func (st *searchStream) field(field string, f *mailbox.Folder, name string, seq 
 		return text, nil
 	case "pop3.uidl":
 		return st.pop3UIDL(name, m)
+	}
+	if prefixedField(field) {
+		return prefixedValue(field, raw)
 	}
 	return nil, fmt.Errorf("unknown field %q", field)
 }

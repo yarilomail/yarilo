@@ -11,6 +11,8 @@ import (
 
 	imaplib "github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapserver"
+
+	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/mboxenc"
 )
 
 // Query is an operator's query over a user's folders: the IMAP SEARCH keys,
@@ -38,6 +40,7 @@ const (
 	nDate
 	nSize
 	nSaveDateSupported
+	nRealUID
 )
 
 type dateField int
@@ -70,6 +73,8 @@ type node struct {
 	// A size: larger than, or smaller than, n octets.
 	larger bool
 	n      int64
+	// X-REAL-UID: the uids in the folder a virtual record stands for.
+	uids imaplib.UIDSet
 }
 
 type token struct {
@@ -222,6 +227,14 @@ var (
 	imapStringArg = map[string]bool{"BCC": true, "CC": true, "FROM": true, "SUBJECT": true, "TO": true, "BODY": true, "TEXT": true}
 )
 
+// unofferedKeys are the reference's keys IMAP SEARCH here does not read
+// either, so a query cannot mean by them what a session would.
+var unofferedKeys = map[string]string{
+	"FUZZY":    "IMAP SEARCH here announces no SEARCH=FUZZY (RFC 6203) and matches every key exactly",
+	"MIMEPART": "IMAP SEARCH here has no search by MIME part, the reference's own extension",
+	"INTHREAD": "IMAP SEARCH here has no INTHREAD; threads are read by THREAD and the thread id",
+}
+
 var dateKeys = map[string]struct {
 	field dateField
 	op    dateOp
@@ -269,7 +282,18 @@ func (p *parser) key() (*node, error) {
 			return nil, fmt.Errorf("search: the folder name %q is not valid UTF-8", v.s)
 		}
 		return &node{kind: nMailbox, str: v.s}, nil
-	case "MAILBOX-GUID", "GUID":
+	case "X-MAILBOX":
+		// The IMAP form: a pattern always, its name in modified UTF-7.
+		v, err := p.arg(up)
+		if err != nil {
+			return nil, err
+		}
+		name, err := mboxenc.FromModUTF7(v.s)
+		if err != nil {
+			return nil, fmt.Errorf("search: X-MAILBOX %q is not modified UTF-7", v.s)
+		}
+		return &node{kind: nMailbox, str: name}, nil
+	case "MAILBOX-GUID", "GUID", "X-GUID":
 		v, err := p.arg(up)
 		if err != nil {
 			return nil, err
@@ -279,6 +303,32 @@ func (p *parser) key() (*node, error) {
 			kind = nMailboxGUID
 		}
 		return &node{kind: kind, str: strings.ToLower(v.s)}, nil
+	case "OLDER", "YOUNGER":
+		// RFC 5032: seconds back from now against the received date, OLDER
+		// taking the instant itself too.
+		v, err := p.arg(up)
+		if err != nil {
+			return nil, err
+		}
+		n, err := strconv.ParseUint(v.s, 10, 32)
+		if err != nil || n == 0 {
+			return nil, fmt.Errorf("search: %s %q is not a positive number of seconds", up, v.s)
+		}
+		at := p.now.Add(-time.Duration(n) * time.Second)
+		if up == "OLDER" {
+			return &node{kind: nDate, field: dateReceived, op: opBefore, at: at.Add(time.Second)}, nil
+		}
+		return &node{kind: nDate, field: dateReceived, op: opSince, at: at}, nil
+	case "X-REAL-UID":
+		v, err := p.arg(up)
+		if err != nil {
+			return nil, err
+		}
+		c, err := imapserver.ParseSearchCriteria("UID " + v.s)
+		if err != nil || len(c.UID) != 1 {
+			return nil, fmt.Errorf("search: X-REAL-UID %q is not a UID set", v.s)
+		}
+		return &node{kind: nRealUID, uids: c.UID[0]}, nil
 	case "LARGER", "SMALLER":
 		v, err := p.arg(up)
 		if err != nil {
@@ -318,6 +368,8 @@ func (p *parser) key() (*node, error) {
 		return imapLeaf(up + " " + imapQuote(first.s) + " " + attr.s + " " + val.s)
 	case "$":
 		return nil, errors.New("search: $ names a saved search result, and this command keeps none")
+	case "FUZZY", "MIMEPART", "INTHREAD":
+		return nil, fmt.Errorf("search: %s is not offered: %s", up, unofferedKeys[up])
 	}
 	if d, ok := dateKeys[up]; ok {
 		v, err := p.arg(up)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"time"
 
+	imaplib "github.com/emersion/go-imap/v2"
 	gomessage "github.com/emersion/go-message"
 	"github.com/emersion/go-message/mail"
 
@@ -111,11 +112,13 @@ func (o Options) Matcher(q *Query, user string, f *mailbox.Folder, msgs []*mailb
 }
 
 // Message is one message as the matcher reads it: its sequence number in the
-// folder, its record, and its bytes, read only when a key needs them.
+// folder, its record, its bytes, and when it was saved, the last two read only
+// when a key needs them.
 type Message struct {
-	Seq  uint32
-	Meta *mailbox.MessageMeta
-	Raw  func() ([]byte, error)
+	Seq   uint32
+	Meta  *mailbox.MessageMeta
+	Raw   func() ([]byte, error)
+	Saved func() (time.Time, error)
 }
 
 // Match decides one message. An error is a message the matcher needed to read
@@ -156,6 +159,14 @@ func (fm *FolderMatcher) match(n *node, m Message) (bool, error) {
 		return n.str == fm.guid, nil
 	case nGUID:
 		return n.str == mailbox.FormatObjectID(m.Meta.GUID), nil
+	case nRealUID:
+		// A virtual folder's record names the message it stands for; every
+		// other record is its own.
+		uid := m.Meta.UID
+		if m.Meta.VirtualBacking != 0 {
+			uid = m.Meta.VirtualRealUID
+		}
+		return n.uids.Contains(imaplib.UID(uid)), nil
 	case nSize:
 		size := int64(m.Meta.RFC822Size())
 		if n.larger {
@@ -163,8 +174,10 @@ func (fm *FolderMatcher) match(n *node, m Message) (bool, error) {
 		}
 		return size < n.n, nil
 	case nSaveDateSupported:
-		_, kept := SavedAt(m.Meta)
-		return kept, nil
+		// Every store answers a save date: its record's, or its file's
+		// change time.
+		_, err := m.Saved()
+		return err == nil, err
 	case nDate:
 		return fm.matchDate(n, m)
 	case nIMAP:
@@ -206,7 +219,10 @@ func (fm *FolderMatcher) matchDate(n *node, m Message) (bool, error) {
 	case dateReceived:
 		t = m.Meta.InternalDate
 	case dateSaved:
-		t, _ = SavedAt(m.Meta)
+		var err error
+		if t, err = m.Saved(); err != nil {
+			return false, err
+		}
 	case dateSent:
 		raw, err := m.Raw()
 		if err != nil {
@@ -233,15 +249,6 @@ func compareDate(t time.Time, n *node) bool {
 		return !t.Before(at)
 	}
 	return !t.Before(at) && t.Before(at.Add(24*time.Hour))
-}
-
-// SavedAt is the date a message was saved: the one its record keeps (mdbox
-// keeps it in the map key), else its received date, and whether it was kept.
-func SavedAt(m *mailbox.MessageMeta) (time.Time, bool) {
-	if m.SaveDate != 0 {
-		return time.Unix(int64(m.SaveDate), 0).UTC(), true
-	}
-	return m.InternalDate, false
 }
 
 // SentDate is the message's Date header, read as IMAP SEARCH reads it.

@@ -11,9 +11,18 @@ import (
 	"strings"
 )
 
-// The fields whose value is the message's bytes, sent as base64 and printed
-// as they are.
-var searchByteFields = map[string]bool{"hdr": true, "body": true, "text": true}
+// searchByteField reports a field whose value is the message's bytes, sent as
+// base64 and printed as they are: hdr, body, text, body.<section> and
+// binary.<section>.
+func searchByteField(f string) bool {
+	switch f {
+	case "hdr", "body", "text":
+		return true
+	case "body.snippet", "body.preview":
+		return false
+	}
+	return strings.HasPrefix(f, "body.") || strings.HasPrefix(f, "binary.")
+}
 
 func messageSearch(args []string) error {
 	fs := flag.NewFlagSet("mailbox message search", flag.ContinueOnError)
@@ -99,7 +108,7 @@ func printSearchStream(stdout, stderr io.Writer, r io.Reader, fields []string) e
 		first = false
 		for _, f := range fields {
 			v := plainValue(line[f])
-			if searchByteFields[f] {
+			if searchByteField(f) {
 				b, derr := base64.StdEncoding.DecodeString(v)
 				if derr != nil {
 					return fmt.Errorf("field %s: %w", f, derr)

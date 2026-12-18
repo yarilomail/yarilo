@@ -9,6 +9,7 @@ import (
 
 	"github.com/emersion/go-imap/v2/imapserver"
 
+	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/mboxenc"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
@@ -28,7 +29,8 @@ func queryFolder() (*mailbox.Folder, []*mailbox.MessageMeta, map[uint32]string) 
 	metas := []*mailbox.MessageMeta{
 		{UID: 1, Flags: []string{`\Seen`}, InternalDate: day(3), ModSeq: 10, GUID: [16]byte{1}},
 		{UID: 2, Flags: []string{`\Seen`, `\Flagged`}, Keywords: []string{"$Work"}, InternalDate: day(5), ModSeq: 20, GUID: [16]byte{2}},
-		{UID: 4, Flags: []string{`\Answered`}, InternalDate: day(7), ModSeq: 30, GUID: [16]byte{4}, SaveDate: uint32(day(8).Unix())},
+		{UID: 4, Flags: []string{`\Answered`}, InternalDate: day(7), ModSeq: 30, GUID: [16]byte{4}, SaveDate: uint32(day(8).Unix()),
+			VirtualBacking: 3, VirtualRealUID: 40},
 		{UID: 7, Flags: []string{`\Deleted`, `\Draft`}, InternalDate: day(9), ModSeq: 40, GUID: [16]byte{7}},
 		{UID: 9, InternalDate: day(11), ModSeq: 50, GUID: [16]byte{9}},
 	}
@@ -40,13 +42,28 @@ func queryFolder() (*mailbox.Folder, []*mailbox.MessageMeta, map[uint32]string) 
 	return f, metas, byUID
 }
 
+// fileTime stands for the change time of a file whose record keeps no save
+// date: two days after it was received.
+func fileTime(m *mailbox.MessageMeta) time.Time { return m.InternalDate.Add(48 * time.Hour) }
+
+// savedOf is the save date as a store answers it: the record's, else the
+// file's change time.
+func savedOf(m *mailbox.MessageMeta) func() (time.Time, error) {
+	return func() (time.Time, error) {
+		if m.SaveDate != 0 {
+			return time.Unix(int64(m.SaveDate), 0).UTC(), nil
+		}
+		return fileTime(m), nil
+	}
+}
+
 // evalQuery is the uids the query keeps in the folder.
 func evalQuery(t *testing.T, o Options, q *Query, f *mailbox.Folder, msgs []*mailbox.MessageMeta, text map[uint32]string) []uint32 {
 	t.Helper()
 	fm := o.Matcher(q, "u@example.com", f, msgs, '/')
 	var out []uint32
 	for i, m := range msgs {
-		ok, err := fm.Match(Message{Seq: uint32(i + 1), Meta: m, Raw: func() ([]byte, error) { return []byte(text[m.UID]), nil }})
+		ok, err := fm.Match(Message{Seq: uint32(i + 1), Meta: m, Raw: func() ([]byte, error) { return []byte(text[m.UID]), nil }, Saved: savedOf(m)})
 		if err != nil {
 			t.Fatalf("uid %d: %v", m.UID, err)
 		}
@@ -132,17 +149,31 @@ func TestTheQueryKeysOfItsOwn(t *testing.T) {
 		{"SMALLER 1K", "[1 2 7 9]"},
 		{"LARGER 1kB", "[4]"},
 		{"SMALLER 2M", "[1 2 4 7 9]"},
-		// mdbox keeps a save date in the record; the others fall back to the
-		// received date, and SAVEDATESUPPORTED tells them apart.
-		{"SAVEDATESUPPORTED", "[4]"},
-		{"NOT SAVEDATESUPPORTED", "[1 2 7 9]"},
+		// The save date is the record's (uid 4), else the file's change time,
+		// two days after receipt here: every message has one.
+		{"SAVEDATESUPPORTED", "[1 2 4 7 9]"},
+		{"NOT SAVEDATESUPPORTED", "[]"},
 		{"SAVEDON 2024-06-08", "[4]"},
 		{"X-SAVEDON 2024-06-08", "[4]"},
-		{"SAVEDBEFORE 2024-06-05", "[1]"},
-		{"X-SAVEDBEFORE 2024-06-05", "[1]"},
+		{"SAVEDBEFORE 2024-06-06", "[1]"},
+		{"X-SAVEDBEFORE 2024-06-06", "[1]"},
 		{"SAVEDSINCE 2024-06-08", "[4 7 9]"},
 		{"X-SAVEDSINCE 2024-06-08", "[4 7 9]"},
 		{"SAVEDON 8-Jun-2024", "[4]"},
+		{"SAVEDON 5-Jun-2024", "[1]"},
+		// OLDER and YOUNGER: seconds back from now against the received date.
+		{fmt.Sprintf("OLDER %d", int(queryNow.Sub(time.Date(2024, 6, 6, 0, 0, 0, 0, time.UTC)).Seconds())), "[1 2]"},
+		{fmt.Sprintf("YOUNGER %d", int(queryNow.Sub(time.Date(2024, 6, 6, 0, 0, 0, 0, time.UTC)).Seconds())), "[4 7 9]"},
+		{fmt.Sprintf("OLDER %d", int(queryNow.Sub(time.Date(2024, 6, 7, 10, 0, 0, 0, time.UTC)).Seconds())), "[1 2 4]"},
+		{fmt.Sprintf("YOUNGER %d", int(queryNow.Sub(time.Date(2024, 6, 7, 10, 0, 0, 0, time.UTC)).Seconds())), "[4 7 9]"},
+		{"YOUNGER 86400", "[]"},
+		{"X-GUID 04000000000000000000000000000000", "[4]"},
+		{"X-MAILBOX Archive/*", "[1 2 4 7 9]"},
+		{"X-MAILBOX INBOX", "[]"},
+		// X-REAL-UID: the uid a virtual record stands for, else its own.
+		{"X-REAL-UID 40", "[4]"},
+		{"X-REAL-UID 4", "[]"},
+		{"X-REAL-UID 1:2", "[1 2]"},
 		{"OLDESTONLY BEFORE 2024-06-06", "[1 2]"},
 		{"OLDESTONLY SEEN", "[1 2]"},
 		{"OLDESTONLY UNSEEN", "[]"},
@@ -180,6 +211,13 @@ func TestAQueryThatDoesNotReadIsRefused(t *testing.T) {
 		{"$", "saved search result"},
 		{"UID abc", "UID abc"},
 		{"MAILBOX \xff", "UTF-8"},
+		{"OLDER 0", "positive number of seconds"},
+		{"YOUNGER soon", "positive number of seconds"},
+		{"X-REAL-UID x", "not a UID set"},
+		{"X-MAILBOX &Jjo", "modified UTF-7"},
+		{"FUZZY SUBJECT x", "SEARCH=FUZZY"},
+		{"MIMEPART (TYPE text)", "MIME part"},
+		{"INTHREAD REFS SUBJECT x", "INTHREAD"},
 	} {
 		_, err := ParseQuery(tc.q, queryNow)
 		if err == nil || !strings.Contains(err.Error(), tc.says) {
@@ -207,6 +245,8 @@ func TestTheFolderKeysChooseFoldersFirst(t *testing.T) {
 		{"MAILBOX-GUID ab010000000000000000000000000000", "Sent", true, true},
 		{"MAILBOX-GUID 00000000000000000000000000000000", "Sent", true, false},
 		{"SEEN", "Sent", true, true},
+		{"X-MAILBOX " + mboxenc.ToModUTF7("Архів") + " SEEN", "Архів", true, true},
+		{"X-MAILBOX " + mboxenc.ToModUTF7("Архів") + " SEEN", "Archive", false, false},
 	} {
 		q := mustQuery(t, tc.q)
 		if got := q.MayMatchIn(tc.name, nil, '/'); got != tc.unopened {
@@ -234,7 +274,7 @@ func TestATextKeyUsesTheIndexWhereItAnswers(t *testing.T) {
 	reads := 0
 	fm := Options{Client: idx, Chain: chain(t), Enabled: true}.Matcher(q, "u", f, msgs, '/')
 	for i, m := range msgs {
-		if _, err := fm.Match(Message{Seq: uint32(i + 1), Meta: m, Raw: func() ([]byte, error) {
+		if _, err := fm.Match(Message{Seq: uint32(i + 1), Meta: m, Saved: savedOf(m), Raw: func() ([]byte, error) {
 			reads++
 			return []byte(text[m.UID]), nil
 		}}); err != nil {
@@ -253,6 +293,13 @@ func TestAnUnreadableMessageIsAnError(t *testing.T) {
 	_, err := fm.Match(Message{Seq: 1, Meta: msgs[0], Raw: func() ([]byte, error) { return nil, io.ErrUnexpectedEOF }})
 	if err == nil {
 		t.Fatal("an unreadable message matched or did not, with no error")
+	}
+	// A save date that cannot be read is an error too, for both keys.
+	for _, q := range []string{"SAVEDBEFORE 30d", "SAVEDATESUPPORTED"} {
+		fm = Options{}.Matcher(mustQuery(t, q), "u", f, msgs, '/')
+		if _, err := fm.Match(Message{Seq: 1, Meta: msgs[0], Saved: func() (time.Time, error) { return time.Time{}, io.ErrUnexpectedEOF }}); err == nil {
+			t.Errorf("%s over a file that cannot be read: no error", q)
+		}
 	}
 	// A key that needs no bytes does not read them.
 	fm = Options{}.Matcher(mustQuery(t, "SEEN SENTBEFORE 3-Jun-2030"), "u", f, msgs, '/')

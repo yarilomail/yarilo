@@ -2,6 +2,7 @@ package mailboxbase
 
 import (
 	"log/slog"
+	"time"
 
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
@@ -143,13 +144,17 @@ func stampReceived(box mailbox.UserMailbox, folder, name string, m *mailbox.Mess
 }
 
 // stampStorageKey carries a driver's own key into the record: mdbox's map_uid,
-// which is what the name is read back from.
+// which is what the name is read back from, with its save date. Every other
+// store gets the save date alone: a message copied or moved into a folder was
+// saved there now, whenever it was received.
 func stampStorageKey(box mailbox.UserMailbox, folder, name string, m *mailbox.MessageMeta) {
-	keyer, ok := mailbox.Driver(box).(mailbox.StorageKeyer)
-	if !ok || name == "" {
-		return
+	if keyer, ok := mailbox.Driver(box).(mailbox.StorageKeyer); ok && name != "" {
+		if mapUID, saveDate, have := keyer.StorageKey(folder, name); have {
+			m.MapUID, m.SaveDate = mapUID, saveDate
+			return
+		}
 	}
-	if mapUID, saveDate, have := keyer.StorageKey(folder, name); have {
-		m.MapUID, m.SaveDate = mapUID, saveDate
+	if m.SaveDate == 0 {
+		m.SaveDate = uint32(time.Now().Unix())
 	}
 }

@@ -3565,12 +3565,12 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 				mark("binary[]", rerr)
 				break
 			}
-			decoded, derr := binarySection(body, section.Part)
+			decoded, derr := imaptext.BinarySection(body, section.Part)
 			if derr != nil {
 				binaryErr = derr
 				continue
 			}
-			decoded = binaryPartial(decoded, section.Partial)
+			decoded = imaptext.BinaryPartial(decoded, section.Partial)
 			s.statsFetchBody++
 			s.statsFetchBodyB += int64(len(decoded))
 			bw := mw.WriteBinarySection(section, int64(len(decoded)))
@@ -3593,7 +3593,7 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 				mark("binary.size[]", rerr)
 				break
 			}
-			decoded, derr := binarySection(body, section.Part)
+			decoded, derr := imaptext.BinarySection(body, section.Part)
 			if derr != nil {
 				binaryErr = derr
 				continue
@@ -3626,10 +3626,10 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 			Text: fmt.Sprintf("Message UID %d could not be read: %v", readUID, readErr)}
 	}
 	switch {
-	case errors.Is(binaryErr, errUnknownCTE):
+	case errors.Is(binaryErr, imaptext.ErrUnknownCTE):
 		return &imaplib.Error{Type: imaplib.StatusResponseTypeNo, Code: imaplib.ResponseCodeUnknownCTE,
 			Text: "Unknown Content-Transfer-Encoding"}
-	case errors.Is(binaryErr, errInvalidMIME):
+	case errors.Is(binaryErr, imaptext.ErrInvalidMIME):
 		return &imaplib.Error{Type: imaplib.StatusResponseTypeNo, Code: imaplib.ResponseCodeParse,
 			Text: "Invalid data in MIME part"}
 	}
