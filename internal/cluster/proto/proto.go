@@ -34,18 +34,20 @@ type Conn struct {
 	rd   *bufio.Reader
 }
 
-// Dial connects to a director over plain TCP and performs the client handshake.
-func Dial(addr, localIP string, localPort int) (*Conn, error) {
-	nc, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(context.Background(), "tcp", addr)
+// Dial connects to a director over plain TCP and performs the client
+// handshake; timeout bounds the dial.
+func Dial(addr, localIP string, localPort int, timeout time.Duration) (*Conn, error) {
+	nc, err := (&net.Dialer{Timeout: timeout}).DialContext(context.Background(), "tcp", addr)
 	if err != nil {
 		return nil, err
 	}
 	return newConn(nc, localIP, localPort)
 }
 
-// DialTLS connects to a director over mTLS and performs the client handshake.
-func DialTLS(addr, localIP string, localPort int, tlsCfg *tls.Config) (*Conn, error) {
-	nc, err := (&tls.Dialer{NetDialer: &net.Dialer{Timeout: 10 * time.Second}, Config: tlsCfg}).DialContext(context.Background(), "tcp", addr)
+// DialTLS connects to a director over mTLS and performs the client
+// handshake; timeout bounds the dial.
+func DialTLS(addr, localIP string, localPort int, tlsCfg *tls.Config, timeout time.Duration) (*Conn, error) {
+	nc, err := (&tls.Dialer{NetDialer: &net.Dialer{Timeout: timeout}, Config: tlsCfg}).DialContext(context.Background(), "tcp", addr)
 	if err != nil {
 		return nil, err
 	}

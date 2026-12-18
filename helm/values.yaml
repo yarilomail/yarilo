@@ -681,6 +681,44 @@ components:
     ## Raise it for a hook that legitimately takes longer than ten seconds.
     flush_program_timeout: 10
 
+    ## Time bounds of the director's own work, in seconds unless the key ends
+    ## in _ms. Each must be positive.
+    ## Least time between two backend snapshot pulls on one ring connection.
+    backend_sync_cooldown: 10
+    ## How long a removed backend blocks a stale snapshot, on top of backend_expire.
+    backend_tomb_ttl: 300
+    ## How long a killed flush_program may still hold its output pipes.
+    flush_wait_delay: 2
+    ## Pause between two max_parallel_kicks batches.
+    kick_batch_pause_ms: 100
+    ## First wait before the seeds are polled again after a failed join; the
+    ## wait doubles up to the max, which may not be below the min.
+    peer_reconnect_backoff_min: 2
+    peer_reconnect_backoff_max: 30
+    ## Wait after a seed answered with this director itself.
+    peer_reconnect_first_wait_ms: 500
+    ## Time given to the leave announcement before the drain on shutdown.
+    leave_flush_ms: 500
+    ## Dial to a ring peer, and to the director from a login process.
+    peer_dial_timeout: 10
+    ## The whole dial-back exchange that checks a joining peer.
+    dial_back_timeout: 3
+    ## Admin API read of a peer's ring status.
+    peer_fetch_timeout: 3
+    ## Reading a joining peer's answer to the challenge.
+    peer_read_deadline: 10
+    ## One line or PING written to a ring peer, and the QUIT written before a
+    ## deliberate close, which may not be above it.
+    peer_write_deadline: 5
+    peer_quit_write_deadline: 2
+    ## Least period of the session refresh and backend expiry passes, and the
+    ## pause between ring retries.
+    tick_ms: 1000
+    ## Least period of the user-kill sweep.
+    user_kill_tick_min_ms: 100
+    ## One probe of a ring neighbour whose connection dropped, dial and handshake.
+    peer_probe_timeout_ms: 2000
+
     ## Static backend list loaded at startup.
     ## Each entry must match a backend service in the backend namespace.
     ## tag: optional pool tag to group backends (empty = default pool).
@@ -2803,6 +2841,8 @@ general:
   ## Prevents permanent loss of functionality on rolling restarts when a
   ## dependency pod is not yet ready. Default 3.
   startup_dial_retries: 3
+  ## Least seconds between two log lines for the same repeated error.
+  repeat_error_log_every: 60
 
   limits:
     ## Maximum simultaneous IMAP/POP3 connections from a single IP address.

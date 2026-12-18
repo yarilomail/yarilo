@@ -52,6 +52,8 @@ type Options struct {
 	DirectorAddr string
 	// DirectorTLS is the mTLS config for connecting to yarilo-director.
 	DirectorTLS *tls.Config
+	// DirectorDialTimeout bounds the dial to yarilo-director.
+	DirectorDialTimeout time.Duration
 	// DirectorTag restricts LOOKUP to backends with this tag. "" = the untagged
 	// pool, not "any tag" - there is no full-ring mode.
 	DirectorTag string
@@ -623,9 +625,9 @@ func (s *session) directorLookupOnce(username, tag string) (proto.LookupResult, 
 		var err error
 		start := time.Now()
 		if s.opts.DirectorTLS != nil {
-			s.dirConn, err = proto.DialTLS(s.opts.DirectorAddr, s.opts.LocalIP, 0, s.opts.DirectorTLS)
+			s.dirConn, err = proto.DialTLS(s.opts.DirectorAddr, s.opts.LocalIP, 0, s.opts.DirectorTLS, s.opts.DirectorDialTimeout)
 		} else {
-			s.dirConn, err = proto.Dial(s.opts.DirectorAddr, s.opts.LocalIP, 0)
+			s.dirConn, err = proto.Dial(s.opts.DirectorAddr, s.opts.LocalIP, 0, s.opts.DirectorDialTimeout)
 		}
 		observeRcptPhase(phaseDirectorDial, start)
 		if err != nil {

@@ -117,9 +117,8 @@ type Membership struct {
 	// comment for the expiry semantics.
 	tombstoneTTL time.Duration
 	// probeTimeout bounds one death-verification probe's whole exchange
-	// (dial + handshake) when a neighbor connection is lost (#768); 0 =
-	// default (2s). Unexported knob - tests shorten it; production stays
-	// on the default.
+	// (dial + handshake) when a neighbor connection is lost (#768). It is
+	// Times.PeerProbeTimeout; tests shorten it here.
 	probeTimeout time.Duration
 
 	mu      sync.RWMutex
@@ -360,7 +359,7 @@ func (m *Membership) joinLoop(ctx context.Context, seeds []string) {
 	if idleInterval < pollInterval {
 		idleInterval = pollInterval
 	}
-	backoff := 2 * time.Second
+	backoff := m.srv.opts.Times.PeerReconnectBackoffMin
 	joined := false
 	for {
 		selfDial := false
@@ -399,7 +398,7 @@ func (m *Membership) joinLoop(ctx context.Context, seeds []string) {
 		var wait time.Duration
 		switch {
 		case ok:
-			backoff = 2 * time.Second
+			backoff = m.srv.opts.Times.PeerReconnectBackoffMin
 			wait = pollInterval
 			if m.minMembers > 1 && len(m.Members()) >= m.minMembers {
 				wait = idleInterval
@@ -407,12 +406,10 @@ func (m *Membership) joinLoop(ctx context.Context, seeds []string) {
 		case selfDial:
 			// The seed answered (with ourselves) - it is reachable and
 			// serving; kube-proxy just needs another roll of the dice.
-			wait = 500 * time.Millisecond
+			wait = m.srv.opts.Times.PeerReconnectFirstWait
 		default:
 			wait = backoff
-			if backoff < 30*time.Second {
-				backoff *= 2
-			}
+			backoff = min(backoff*2, m.srv.opts.Times.PeerReconnectBackoffMax)
 		}
 		select {
 		case <-ctx.Done():
@@ -529,7 +526,7 @@ func atoiOr(s string, def int) int {
 // closed after DIRECTOR-LIST regardless of outcome; the actual ring data
 // connection is a separate dial to the computed right neighbor.
 func (m *Membership) joinVia(ctx context.Context, addr string) error {
-	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	dialer := &net.Dialer{Timeout: m.srv.opts.Times.PeerDialTimeout}
 	var conn net.Conn
 	var err error
 	if m.tlsCfg != nil {
@@ -641,12 +638,6 @@ func (m *Membership) joinVia(ctx context.Context, addr string) error {
 	return nil
 }
 
-// dialBackTimeout bounds the whole dial-back exchange (#773). A single attempt,
-// no retry: a genuine director on a flat pod network answers well within this;
-// anything slower is treated as "did not prove it controls the address". Kept
-// short so a spoofed/unreachable ME cannot stall a join handler.
-const dialBackTimeout = 3 * time.Second
-
 // verifyDialBack independently dials the address the joiner CLAIMED (its ME
 // ip:port) and confirms a live director answers there (#773) - proof the joiner
 // really controls that address rather than feeding a forged ME. It is a plain
@@ -659,10 +650,14 @@ const dialBackTimeout = 3 * time.Second
 // Must only be called after a valid HMAC proof - see the invariant note in
 // handleJoin.
 func (m *Membership) verifyDialBack(joiner Member) error {
-	ctx, cancel := context.WithTimeout(m.ctx, dialBackTimeout)
+	// The dial-back timeout bounds the whole exchange (#773). A single
+	// attempt, no retry: a genuine director on a flat pod network answers well
+	// within it; anything slower has not proved it controls the address. Kept
+	// short so a spoofed or unreachable ME cannot stall a join handler.
+	ctx, cancel := context.WithTimeout(m.ctx, m.srv.opts.Times.DialBackTimeout)
 	defer cancel()
 
-	dialer := &net.Dialer{Timeout: dialBackTimeout}
+	dialer := &net.Dialer{Timeout: m.srv.opts.Times.DialBackTimeout}
 	var conn net.Conn
 	var err error
 	if m.tlsCfg != nil {
@@ -1037,7 +1032,7 @@ func (m *Membership) handleJoin(conn net.Conn, fields []string) {
 		return
 	}
 
-	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_ = conn.SetReadDeadline(time.Now().Add(m.srv.opts.Times.PeerReadDeadline))
 	rd := bufio.NewReaderSize(conn, 1024)
 	line, err := readBoundedLine(rd)
 	if err != nil {
@@ -1279,7 +1274,7 @@ func (m *Membership) reconcile() {
 		// neighbor, i.e. we are ITS left - without this line our close
 		// looks identical to a silent death and forces it through the
 		// verification-probe path for what is just a re-target.
-		_ = m.dialConn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		_ = m.dialConn.SetWriteDeadline(time.Now().Add(m.srv.opts.Times.PeerQuitWriteDeadline))
 		_, _ = fmt.Fprintf(m.dialConn, "QUIT\tretargeting right neighbor\n")
 		_ = m.dialConn.Close()
 		m.dialConn = nil
@@ -1354,7 +1349,7 @@ func (m *Membership) dialRight(ctx context.Context, target Member) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(time.Second):
+		case <-time.After(m.srv.opts.Times.Tick):
 		}
 	}
 	if ctx.Err() != nil {
@@ -1379,7 +1374,7 @@ func (m *Membership) dialRight(ctx context.Context, target Member) {
 // ctx cancellation, and a non-nil error for any dial/handshake/read failure
 // (caller treats that as one failed attempt, per dialRight's retry policy).
 func (m *Membership) connectRight(ctx context.Context, addr string) (redirect string, err error) {
-	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	dialer := &net.Dialer{Timeout: m.srv.opts.Times.PeerDialTimeout}
 	var conn net.Conn
 	if m.tlsCfg != nil {
 		conn, err = (&tls.Dialer{NetDialer: dialer, Config: m.tlsCfg}).DialContext(ctx, "tcp", addr)
@@ -1648,7 +1643,7 @@ func (m *Membership) Leave() {
 	}
 	m.rightMu.Unlock()
 	for _, c := range conns {
-		_ = c.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		_ = c.SetWriteDeadline(time.Now().Add(m.srv.opts.Times.PeerQuitWriteDeadline))
 		_, _ = fmt.Fprintf(c, "QUIT\tshutting down\n")
 		_ = c.SetWriteDeadline(time.Time{})
 	}
@@ -1686,11 +1681,9 @@ func (m *Membership) handleRingLine(fields []string, arrivalConn net.Conn) {
 	}
 }
 
-// unknownRingEventLogEvery bounds the log line to once per kind per interval.
 // A mixed ring produces one unknown event per user action, and a line per
 // event would bury the rest of the ring's log in a rollout -- exactly when it
 // is needed most. The counter is unthrottled, so the true rate stays visible.
-const unknownRingEventLogEvery = time.Minute
 
 func (m *Membership) noteUnknownRingEvent(kind string) {
 	// Bounded by construction: the label is only ever recorded for a kind that
@@ -1706,7 +1699,8 @@ func (m *Membership) noteUnknownRingEvent(kind string) {
 	m.unknownMu.Lock()
 	last, seen := m.unknownSeen[kind]
 	now := time.Now()
-	if !seen || now.Sub(last) >= unknownRingEventLogEvery {
+	// One line per kind per interval.
+	if !seen || now.Sub(last) >= m.srv.opts.Times.RepeatErrorLogEvery {
 		if m.unknownSeen == nil {
 			m.unknownSeen = make(map[string]time.Time, 4)
 		}
@@ -2117,7 +2111,7 @@ func (m *Membership) broadcastRing(arrivalConn net.Conn, line string) {
 	m.rightMu.Unlock()
 
 	for _, c := range conns {
-		_ = c.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		_ = c.SetWriteDeadline(time.Now().Add(m.srv.opts.Times.PeerWriteDeadline))
 		_, _ = fmt.Fprintf(c, "%s\n", line)
 		_ = c.SetWriteDeadline(time.Time{})
 	}
@@ -2147,7 +2141,7 @@ func (m *Membership) ringPinger(ctx context.Context, conn net.Conn) {
 			return
 		case <-ticker.C:
 		}
-		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		_ = conn.SetWriteDeadline(time.Now().Add(m.srv.opts.Times.PeerWriteDeadline))
 		if _, err := fmt.Fprintf(conn, "PING\n"); err != nil {
 			return // connection gone - its read loop handles the fallout
 		}
@@ -2191,9 +2185,6 @@ func (m *Membership) onLeftConnLost(ctx context.Context, dialer Member) {
 
 	const maxAttempts = 3
 	timeout := m.probeTimeout
-	if timeout <= 0 {
-		timeout = 2 * time.Second
-	}
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		if ctx.Err() != nil {
 			return
@@ -2220,7 +2211,7 @@ func (m *Membership) onLeftConnLost(ctx context.Context, dialer Member) {
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(time.Second):
+			case <-time.After(m.srv.opts.Times.Tick):
 			}
 		}
 	}

@@ -473,6 +473,9 @@ type GeneralConfig struct {
 	// StartupDialRetries is the maximum number of dial attempts when connecting
 	// to external dependencies (warden, Redis) at startup. Default 3.
 	StartupDialRetries int `koanf:"startup_dial_retries"`
+	// RepeatErrorLogEvery is the least time, in seconds, between two log lines
+	// for the same repeated error. Must be positive.
+	RepeatErrorLogEvery int `koanf:"repeat_error_log_every"`
 }
 
 // SSLConfig is general.ssl: the server certificate and the TLS settings every listener
@@ -1982,6 +1985,26 @@ type DirectorServiceConfig struct {
 	FlushProgram string `koanf:"flush_program"`
 	// FlushProgramTimeoutSeconds bounds one flush_program run (#1352). Must be positive.
 	FlushProgramTimeoutSeconds int `koanf:"flush_program_timeout"`
+
+	// Time bounds of the director's own work. Seconds unless the key ends in
+	// _ms; each must be positive.
+	BackendSyncCooldown      int `koanf:"backend_sync_cooldown"`        // least time between two backend snapshot pulls on one ring connection
+	BackendTombTTL           int `koanf:"backend_tomb_ttl"`             // how long a removed backend blocks a stale snapshot, on top of backend_expire
+	FlushWaitDelay           int `koanf:"flush_wait_delay"`             // how long a killed flush_program may still hold its output pipes
+	KickBatchPauseMs         int `koanf:"kick_batch_pause_ms"`          // pause between two max_parallel_kicks batches
+	PeerReconnectBackoffMin  int `koanf:"peer_reconnect_backoff_min"`   // first wait before polling the seeds again after a failed join
+	PeerReconnectBackoffMax  int `koanf:"peer_reconnect_backoff_max"`   // the wait doubles up to this; not below peer_reconnect_backoff_min
+	PeerReconnectFirstWaitMs int `koanf:"peer_reconnect_first_wait_ms"` // wait after a seed answered with this director itself
+	LeaveFlushMs             int `koanf:"leave_flush_ms"`               // time given to the leave announcement before the drain on shutdown
+	PeerDialTimeout          int `koanf:"peer_dial_timeout"`            // dial to a ring peer, and to the director from a login process
+	DialBackTimeout          int `koanf:"dial_back_timeout"`            // the whole dial-back exchange that checks a joining peer
+	PeerFetchTimeout         int `koanf:"peer_fetch_timeout"`           // admin API read of a peer's ring status
+	PeerReadDeadline         int `koanf:"peer_read_deadline"`           // reading a joining peer's answer to the challenge
+	PeerWriteDeadline        int `koanf:"peer_write_deadline"`          // one line or PING written to a ring peer
+	PeerQuitWriteDeadline    int `koanf:"peer_quit_write_deadline"`     // the QUIT written before a deliberate close; not above peer_write_deadline
+	TickMs                   int `koanf:"tick_ms"`                      // least period of the session refresh and backend expiry passes, and the pause between ring retries
+	UserKillTickMinMs        int `koanf:"user_kill_tick_min_ms"`        // least period of the user-kill sweep
+	PeerProbeTimeoutMs       int `koanf:"peer_probe_timeout_ms"`        // one probe of a neighbour whose connection dropped, dial and handshake
 }
 
 // IMAPLoginServiceConfig configures the yarilo-imap-login proxy.
@@ -3416,6 +3439,7 @@ func Defaults() *Config {
 	c.BackendRegister.Vhosts = 100
 	c.General.HAProxy.Timeout = 3
 	c.General.StartupDialRetries = 3
+	c.General.RepeatErrorLogEvery = 60
 	c.SASLLogin.HAProxyTimeout = 3
 	c.ManageSieveLoginService.HAProxyTimeout = 3
 	c.Protocol.JMAP.MaxConcurrentRequests = 10
@@ -3447,6 +3471,23 @@ func Defaults() *Config {
 	c.DirectorService.DomainExpire = 900
 	c.DirectorService.DomainRebalanceInterval = 60
 	c.DirectorService.FlushProgramTimeoutSeconds = 10
+	c.DirectorService.BackendSyncCooldown = 10
+	c.DirectorService.BackendTombTTL = 300
+	c.DirectorService.FlushWaitDelay = 2
+	c.DirectorService.KickBatchPauseMs = 100
+	c.DirectorService.PeerReconnectBackoffMin = 2
+	c.DirectorService.PeerReconnectBackoffMax = 30
+	c.DirectorService.PeerReconnectFirstWaitMs = 500
+	c.DirectorService.LeaveFlushMs = 500
+	c.DirectorService.PeerDialTimeout = 10
+	c.DirectorService.DialBackTimeout = 3
+	c.DirectorService.PeerFetchTimeout = 3
+	c.DirectorService.PeerReadDeadline = 10
+	c.DirectorService.PeerWriteDeadline = 5
+	c.DirectorService.PeerQuitWriteDeadline = 2
+	c.DirectorService.TickMs = 1000
+	c.DirectorService.UserKillTickMinMs = 100
+	c.DirectorService.PeerProbeTimeoutMs = 2000
 	c.Master = MasterConfig{
 		Components:     []string{"locks", "auth", "warden", "dict", "imap", "pop3", "lmtp", "submission", "managesieve", "imap-login", "pop3-login", "lmtp-login", "submission-login", "managesieve-login"},
 		LibexecDir:     "/usr/local/libexec/yarilo",

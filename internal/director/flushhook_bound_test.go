@@ -81,7 +81,7 @@ func TestFlushHook_BoundHoldsOverTheTree(t *testing.T) {
 			script, pidFile := writeHook(t, dir, hold)
 
 			start := time.Now()
-			out, timedOut, escaped, err := execFlushProgram(script, bound, "FLUSH", "u@example.com", "1", "10.0.0.1", "10.0.0.2")
+			out, timedOut, escaped, err := execFlushProgram(script, bound, testTimes().FlushWaitDelay, "FLUSH", "u@example.com", "1", "10.0.0.1", "10.0.0.2")
 			elapsed := time.Since(start)
 
 			if err == nil || !timedOut {
@@ -89,7 +89,7 @@ func TestFlushHook_BoundHoldsOverTheTree(t *testing.T) {
 			}
 			// The bound plus the wait-delay backstop is the whole budget; the
 			// hook's own duration must not enter into it.
-			if max := bound + flushWaitDelay + time.Second; elapsed > max {
+			if max := bound + testTimes().FlushWaitDelay + time.Second; elapsed > max {
 				t.Errorf("run took %v, over the %v budget - the wait scaled with the hook, not the bound", elapsed, max)
 			}
 			if stillRunning(t, pidFile) {
@@ -108,11 +108,11 @@ func TestFlushHook_BoundHoldsOverTheTree(t *testing.T) {
 // how long the run took - measuring the latter marks every slow hook as an
 // escape and the report stops meaning anything.
 func TestFlushHook_LongBoundIsNotMistakenForAnEscape(t *testing.T) {
-	bound := flushWaitDelay + time.Second
+	bound := testTimes().FlushWaitDelay + time.Second
 	dir := t.TempDir()
 	script, pidFile := writeHook(t, dir, 20)
 
-	_, timedOut, escaped, err := execFlushProgram(script, bound, "FLUSH", "u@example.com", "1", "10.0.0.1", "10.0.0.2")
+	_, timedOut, escaped, err := execFlushProgram(script, bound, testTimes().FlushWaitDelay, "FLUSH", "u@example.com", "1", "10.0.0.1", "10.0.0.2")
 	if err == nil || !timedOut {
 		t.Fatalf("err=%v timedOut=%v, want the bound to fire", err, timedOut)
 	}
@@ -132,7 +132,7 @@ func TestFlushHook_FastHookIsNotTimedOut(t *testing.T) {
 	if err := os.WriteFile(script, []byte("#!/bin/sh\necho flushed \"$2\"\n"), 0o755); err != nil {
 		t.Fatalf("write hook: %v", err)
 	}
-	out, timedOut, escaped, err := execFlushProgram(script, 5*time.Second, "FLUSH", "u@example.com", "1", "10.0.0.1", "10.0.0.2")
+	out, timedOut, escaped, err := execFlushProgram(script, 5*time.Second, testTimes().FlushWaitDelay, "FLUSH", "u@example.com", "1", "10.0.0.1", "10.0.0.2")
 	if err != nil || timedOut || escaped {
 		t.Fatalf("quick hook: err=%v timedOut=%v escaped=%v", err, timedOut, escaped)
 	}
@@ -211,7 +211,7 @@ func runEscapingHook(t *testing.T) {
 	})
 
 	start := time.Now()
-	_, timedOut, escaped, err := execFlushProgram(script, bound, "-test.run=TestHelperEscapingHook")
+	_, timedOut, escaped, err := execFlushProgram(script, bound, testTimes().FlushWaitDelay, "-test.run=TestHelperEscapingHook")
 	elapsed := time.Since(start)
 
 	if err == nil || !timedOut {

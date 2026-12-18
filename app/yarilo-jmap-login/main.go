@@ -141,6 +141,8 @@ func router(cfg *config.Config) jmaplogin.Router {
 		Tag:     cfg.JMAPLoginService.DirectorTag,
 		LocalIP: os.Getenv("POD_IP"),
 		Port:    backendPort(cfg),
+
+		DialTimeout: time.Duration(cfg.DirectorService.PeerDialTimeout) * time.Second,
 	}
 }
 
@@ -151,6 +153,7 @@ func kicks(cfg *config.Config, intTLS *tls.Config) jmaplogin.Kicks {
 	if cfg.JMAPLoginService.BackendAddr == "" {
 		k.DirectorAddr = cfg.JMAPLoginService.DirectorAddr
 		k.DirectorTLS = intTLS
+		k.DirectorDialTimeout = time.Duration(cfg.DirectorService.PeerDialTimeout) * time.Second
 	}
 	return k
 }

@@ -212,7 +212,8 @@ func main() {
 		}
 	}
 	_, peerPort, _ := net.SplitHostPort(listen)
-	router := backendapi.NewDirectorRouter(cfg.BackendRegister.DirectorAddr, cfg.BackendRegister.Tag, peerTLS)
+	router := backendapi.NewDirectorRouter(cfg.BackendRegister.DirectorAddr, cfg.BackendRegister.Tag, peerTLS,
+		time.Duration(cfg.DirectorService.PeerDialTimeout)*time.Second)
 
 	apiToken, apiNets, err := cfg.BackendAPI.Gate()
 	if err != nil {

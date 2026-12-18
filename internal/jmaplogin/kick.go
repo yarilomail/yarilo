@@ -27,7 +27,9 @@ type Kicks struct {
 	WardenTLS    *tls.Config
 	DirectorAddr string
 	DirectorTLS  *tls.Config
-	LocalIP      string
+	// DirectorDialTimeout bounds the dial to the director.
+	DirectorDialTimeout time.Duration
+	LocalIP             string
 }
 
 // kickUser closes every connection accounted as user: a push stream is one of
@@ -110,9 +112,9 @@ func (s *Server) directorKicks(ctx context.Context, k Kicks) {
 		var c *proto.Conn
 		var err error
 		if k.DirectorTLS != nil {
-			c, err = proto.DialTLS(k.DirectorAddr, k.LocalIP, 0, k.DirectorTLS)
+			c, err = proto.DialTLS(k.DirectorAddr, k.LocalIP, 0, k.DirectorTLS, k.DirectorDialTimeout)
 		} else {
-			c, err = proto.Dial(k.DirectorAddr, k.LocalIP, 0)
+			c, err = proto.Dial(k.DirectorAddr, k.LocalIP, 0, k.DirectorDialTimeout)
 		}
 		if err == nil {
 			stop := context.AfterFunc(ctx, func() { _ = c.Close() })

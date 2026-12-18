@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/yarilomail/yarilo/v2/internal/cluster/ring"
@@ -215,7 +216,7 @@ func TestFetchPeerRing_SendsTokenAndDecodes(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	s := &Server{apiToken: "sekret"}
+	s := &Server{apiToken: "sekret", opts: testOptions(Options{})}
 	addr := ts.URL[len("http://"):] // httptest gives http://127.0.0.1:port
 	st, err := s.fetchPeerRing(addr)
 	if err != nil {
@@ -237,9 +238,13 @@ func TestFetchPeerRing_Non200IsError(t *testing.T) {
 		w.WriteHeader(http.StatusForbidden)
 	}))
 	defer ts.Close()
-	s := &Server{apiToken: "x"}
-	if _, err := s.fetchPeerRing(ts.URL[len("http://"):]); err == nil {
+	s := &Server{apiToken: "x", opts: testOptions(Options{})}
+	_, err := s.fetchPeerRing(ts.URL[len("http://"):])
+	if err == nil {
 		t.Fatal("a non-200 peer response must be an error, not a silent empty view")
+	}
+	if !strings.Contains(err.Error(), "403") {
+		t.Fatalf("error %q does not name the peer's status", err)
 	}
 }
 

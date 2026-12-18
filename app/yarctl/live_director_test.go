@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	"github.com/yarilomail/yarilo/v2/internal/director"
 )
 
@@ -14,6 +16,7 @@ import (
 func startLiveDirector(t *testing.T) {
 	t.Helper()
 	s := director.NewWithOptions(director.Options{
+		Times:      director.ConfigTimes(config.Defaults()),
 		UserExpire: 900 * time.Second, PingInterval: 30 * time.Second, PingTimeout: 10 * time.Second,
 		WriteTimeout: 10 * time.Second, AntiEntropyInterval: 3 * time.Second, SeedPollInterval: 2 * time.Second,
 		SeedPollIdleInterval: 2 * time.Second, BackendExpire: 30 * time.Second, UnreachableReporters: 2,

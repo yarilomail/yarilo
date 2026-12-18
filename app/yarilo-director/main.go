@@ -125,6 +125,7 @@ func main() {
 			"username_hash", raw)
 	}
 	srv := director.NewWithOptions(director.Options{
+		Times:                   director.ConfigTimes(cfg),
 		UserExpire:              time.Duration(cfg.DirectorService.UserExpire) * time.Second,
 		PingInterval:            time.Duration(cfg.DirectorService.PingInterval) * time.Second,
 		PingTimeout:             time.Duration(cfg.DirectorService.PingTimeout) * time.Second,
@@ -235,7 +236,7 @@ func main() {
 		// announce DIRECTOR-REMOVE + QUIT while connections are open so peers
 		// evict us instantly, then give it a moment to flush
 		srv.GracefulLeave()
-		time.Sleep(500 * time.Millisecond)
+		time.Sleep(time.Duration(cfg.DirectorService.LeaveFlushMs) * time.Millisecond)
 		// out of the ring, so nothing it would answer is current any more
 		srv.Drain()
 		cancel()

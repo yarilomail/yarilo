@@ -118,6 +118,7 @@ func main() {
 		Protocol:              login.ProtocolManageSieve,
 		DirectorAddr:          cfg.ManageSieveLoginService.DirectorAddr,
 		DirectorTLS:           intTLS,
+		DirectorDialTimeout:   time.Duration(cfg.DirectorService.PeerDialTimeout) * time.Second,
 		BackendAddr:           cfg.ManageSieveLoginService.BackendAddr,
 		BackendPort:           cfg.ManageSieveLoginService.BackendPort,
 		Tag:                   cfg.ManageSieveLoginService.DirectorTag,

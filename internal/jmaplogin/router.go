@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"time"
 
 	"github.com/yarilomail/yarilo/v2/internal/cluster/proto"
 )
@@ -28,6 +29,8 @@ type DirectorRouter struct {
 	TLS     *tls.Config
 	Tag     string
 	LocalIP string
+	// DialTimeout bounds the dial to the director.
+	DialTimeout time.Duration
 	// Port overrides the port the ring reports, since the backend's JMAP
 	// container listens on its own number rather than the ring's.
 	Port int
@@ -39,9 +42,9 @@ func (d DirectorRouter) Backend(username, sessionID string) (string, error) {
 		err error
 	)
 	if d.TLS != nil {
-		c, err = proto.DialTLS(d.Addr, d.LocalIP, 0, d.TLS)
+		c, err = proto.DialTLS(d.Addr, d.LocalIP, 0, d.TLS, d.DialTimeout)
 	} else {
-		c, err = proto.Dial(d.Addr, d.LocalIP, 0)
+		c, err = proto.Dial(d.Addr, d.LocalIP, 0, d.DialTimeout)
 	}
 	if err != nil {
 		return "", fmt.Errorf("jmap-login: director dial: %w", err)
