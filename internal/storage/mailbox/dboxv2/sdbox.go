@@ -220,6 +220,9 @@ func (u *userMailbox) Init() error {
 	return nil
 }
 
+// uidValidityBeforeLink is a test's seam between the temp write and the link.
+var uidValidityBeforeLink = func(string) {}
+
 // ensureUIDValidity creates control/yarilo-uidvalidity with the current unix
 // timestamp on first run. A legacy uidvalidity file (legacyUIDValidity) is
 // renamed in place rather than reseeded -- the stamp must never decrease
@@ -238,25 +241,39 @@ func (u *userMailbox) ensureUIDValidity() error {
 			return err
 		}
 		if rerr := os.Rename(legacy, path); rerr != nil {
+			// A second first Init renamed it a moment before.
+			if _, serr := os.Stat(path); errors.Is(rerr, os.ErrNotExist) && serr == nil {
+				return nil
+			}
 			return fmt.Errorf("sdbox/uidvalidity: legacy rename: %w", rerr)
 		}
 		return nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("sdbox/uidvalidity: legacy stat: %w", err)
 	}
-	tmp := path + ".tmp"
-	body := fmt.Sprintf(uidvalidityFormat, uint32(time.Now().Unix()))
-	if err := os.WriteFile(tmp, []byte(body), 0o600); err != nil {
+	// Each writer its own temp file, and a link that never replaces: two first
+	// Inits at once keep the first value, which one of them may have handed out.
+	f, err := os.CreateTemp(u.controlPath(), uidvalidityFile+".tmp-*")
+	if err != nil {
 		return fmt.Errorf("sdbox/uidvalidity: write tmp: %w", err)
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp) //nolint:errcheck
+	body := fmt.Sprintf(uidvalidityFormat, uint32(time.Now().Unix()))
+	_, werr := f.WriteString(body)
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		return fmt.Errorf("sdbox/uidvalidity: write tmp: %w", werr)
 	}
 	// The lock must still be ours before the write shows (#2835).
 	if err := locks.Check(); err != nil {
-		_ = os.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("sdbox/uidvalidity: rename: %w", err)
+	uidValidityBeforeLink(tmp)
+	if err := os.Link(tmp, path); err != nil && !errors.Is(err, os.ErrExist) {
+		return fmt.Errorf("sdbox/uidvalidity: link: %w", err)
 	}
 	return nil
 }

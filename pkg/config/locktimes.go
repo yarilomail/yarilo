@@ -28,6 +28,7 @@ func setLockTimeDefaults(c *Config) {
 	c.BackendAPI.IndexRebuildLockTTL, c.BackendAPI.IndexRebuildLockWait = sec(d.IndexRebuildTTL), sec(d.IndexRebuildWait)
 	c.FTS.IndexLockTTL, c.FTS.IndexLockWait = sec(d.FTSIndexTTL), sec(d.FTSIndexWait)
 	c.BackendAPI.CryptJobLockTTL, c.BackendAPI.CryptJobLockWait = sec(d.CryptJobTTL), sec(d.CryptJobWait)
+	c.BackendAPI.UserLockTTL, c.BackendAPI.UserLockWait = sec(d.UserTTL), sec(d.UserWait)
 	c.Storage.MdboxRebuildLockTTL, c.Storage.MdboxRebuildLockWait = sec(d.MdboxRebuildTTL), sec(d.MdboxRebuildWait)
 	c.Storage.VirtualSyncLockTTL, c.Storage.VirtualSyncLockWait = sec(d.VirtualSyncTTL), sec(d.VirtualSyncWait)
 	c.DictService.DictFileLockWait = sec(d.DictFileWait)
@@ -60,6 +61,8 @@ func (c *Config) LockTimes() locktimes.Times {
 		FTSIndexWait:          sec(c.FTS.IndexLockWait),
 		CryptJobTTL:           sec(c.BackendAPI.CryptJobLockTTL),
 		CryptJobWait:          sec(c.BackendAPI.CryptJobLockWait),
+		UserTTL:               sec(c.BackendAPI.UserLockTTL),
+		UserWait:              sec(c.BackendAPI.UserLockWait),
 		MdboxRebuildTTL:       sec(c.Storage.MdboxRebuildLockTTL),
 		MdboxRebuildWait:      sec(c.Storage.MdboxRebuildLockWait),
 		VirtualSyncTTL:        sec(c.Storage.VirtualSyncLockTTL),
@@ -88,6 +91,9 @@ func checkLockTimes(c *Config) error {
 	case time.Duration(th.ThreadingLateLockWaitMs)*time.Millisecond >= time.Duration(th.ThreadingLockWait)*time.Second:
 		return fmt.Errorf("config: threading.threading_late_lock_wait_ms %d must stay below threading.threading_lock_wait %d s, so a read never waits longer than a write",
 			th.ThreadingLateLockWaitMs, th.ThreadingLockWait)
+	case c.BackendAPI.UserLockWait <= c.BackendAPI.UserLockTTL:
+		return fmt.Errorf("config: backend_api.user_lock_wait %d must exceed backend_api.user_lock_ttl %d, so a waiter outlasts a command that died",
+			c.BackendAPI.UserLockWait, c.BackendAPI.UserLockTTL)
 	case c.BackendAPI.CryptJobLockWait <= c.BackendAPI.CryptJobLockTTL:
 		return fmt.Errorf("config: backend_api.crypt_job_lock_wait %d must exceed backend_api.crypt_job_lock_ttl %d, so a waiter outlasts a job that died",
 			c.BackendAPI.CryptJobLockWait, c.BackendAPI.CryptJobLockTTL)

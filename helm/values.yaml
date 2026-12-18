@@ -1335,6 +1335,10 @@ components:
     ## one, above the lease.
     crypt_job_lock_ttl: 60
     crypt_job_lock_wait: 80
+    ## Seconds of lease of the lock a user command (user/create) holds on one
+    ## account, and how long a second one waits for it, above the lease.
+    user_lock_ttl: 30
+    user_lock_wait: 35
 
     internalTLS:
       secretName: ""

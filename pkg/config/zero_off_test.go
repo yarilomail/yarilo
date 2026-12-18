@@ -69,7 +69,8 @@ func TestARequiredKeyHasNoOff(t *testing.T) {
 		// Waits that must exceed storage.mail_lock_ttl's default 30.
 		"storage.mail_lock_wait": 31, "backend_api.index_rebuild_lock_wait": 31,
 		// Waits that must exceed their own lease's default.
-		"backend_api.crypt_job_lock_wait": 61, "storage.mdbox_rebuild_lock_wait": 91}
+		"backend_api.crypt_job_lock_wait": 61, "storage.mdbox_rebuild_lock_wait": 91,
+		"backend_api.user_lock_wait": 31}
 	keys := requiredKeys(&Config{})
 	if len(keys) < 50 {
 		t.Fatalf("only %d keys: the table lost rows", len(keys))

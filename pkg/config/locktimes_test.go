@@ -76,6 +76,8 @@ func TestALockPairOutOfOrderIsRefused(t *testing.T) {
 			[]string{"threading_merge_lock_wait_ms", "threading_lock_wait"}},
 		{"late read wait not below thread wait", "threading:\n  threading_lock_wait: 2\n  threading_late_lock_wait_ms: 2000\n",
 			[]string{"threading_late_lock_wait_ms", "threading_lock_wait"}},
+		{"user lock wait not above ttl", "backend_api:\n  user_lock_ttl: 30\n  user_lock_wait: 30\n",
+			[]string{"user_lock_wait", "user_lock_ttl"}},
 		{"crypt job wait not above ttl", "backend_api:\n  crypt_job_lock_ttl: 60\n  crypt_job_lock_wait: 60\n",
 			[]string{"crypt_job_lock_wait", "crypt_job_lock_ttl"}},
 		{"mdbox rebuild wait not above ttl", "storage:\n  mdbox_rebuild_lock_ttl: 90\n  mdbox_rebuild_lock_wait: 90\n",

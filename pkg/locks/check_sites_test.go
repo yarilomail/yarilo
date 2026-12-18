@@ -47,6 +47,7 @@ var checkedSteps = []checkedStep{
 	{"internal/storage/mailbox/dboxv2/sdbox.go", "userMailbox.RestoreMoved", "os.Rename"},
 	{"internal/storage/mailbox/dboxv2/sdbox.go", "userMailbox.createOnDisk", "os.MkdirAll"},
 	{"internal/storage/mailbox/dboxv2/sdbox.go", "userMailbox.deleteOnDiskHeld", "os.RemoveAll"},
+	{"internal/storage/mailbox/dboxv2/sdbox.go", "userMailbox.ensureUIDValidity", "os.Link"},
 	{"internal/storage/mailbox/dboxv2/sdbox.go", "userMailbox.ensureUIDValidity", "os.Rename"},
 	{"internal/storage/mailbox/dboxv2/sdbox.go", "userMailbox.removeLocked", "os.Remove"},
 	{"internal/storage/mailbox/dboxv2/sdbox.go", "userMailbox.renameOnDisk", "os.Rename"},
