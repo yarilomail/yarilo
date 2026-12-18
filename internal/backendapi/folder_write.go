@@ -262,8 +262,8 @@ func (s *Server) handleFolderRename(w http.ResponseWriter, r *http.Request) {
 			"user", req.User, "from", req.OldFolder, "to", req.NewFolder, "err", err)
 	}
 
-	s.emitFolderEvent(bundle, req.OldFolder, locks.EventExpunged, 0)
-	s.emitFolderEvent(bundle, req.NewFolder, locks.EventDelivered, 0)
+	s.emitFolderEvent(bundle, req.OldFolder, locks.EventExpunged)
+	s.emitFolderEvent(bundle, req.NewFolder, locks.EventDelivered)
 	apiJSON(w, map[string]string{"status": "ok"})
 }
 
@@ -388,15 +388,14 @@ func (s *Server) renameFolderACL(bundle *nsBundle, oldFolder, newFolder string) 
 // emitFolderEvent pushes an advisory wake-up to IDLE sessions on other pods.
 // Fire-and-forget: errors are logged at Debug only, since the authoritative
 // state already lives on disk and the next poll picks it up.
-func (s *Server) emitFolderEvent(bundle *nsBundle, folder string, eventType locks.EventType, uid uint32) {
+func (s *Server) emitFolderEvent(bundle *nsBundle, folder string, eventType locks.EventType) {
 	if s.opts.Locker == nil || bundle == nil || bundle.info == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), folderEventTimeout)
 	defer cancel()
-	payload := uintPayload(uid)
 	key := locks.MailboxKey(bundle.info.LockUser(), folder)
-	if err := s.opts.Locker.Emit(ctx, key, eventType, payload); err != nil {
+	if err := s.opts.Locker.Emit(ctx, key, eventType, ""); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			slog.Debug("backendapi/folder: event emit timed out",
 				"folder", folder, "type", string(eventType))
@@ -405,19 +404,4 @@ func (s *Server) emitFolderEvent(bundle *nsBundle, folder string, eventType lock
 		slog.Debug("backendapi/folder: event emit failed",
 			"folder", folder, "type", string(eventType), "err", err)
 	}
-}
-
-func uintPayload(u uint32) string {
-	if u == 0 {
-		return ""
-	}
-	const digits = "0123456789"
-	var buf [10]byte
-	i := len(buf)
-	for u > 0 {
-		i--
-		buf[i] = digits[u%10]
-		u /= 10
-	}
-	return string(buf[i:])
 }

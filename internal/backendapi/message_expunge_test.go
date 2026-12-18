@@ -2,10 +2,12 @@ package backendapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
@@ -16,6 +18,8 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/dboxv2"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxbase"
 	"github.com/yarilomail/yarilo/v2/internal/userstate/subs"
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/locks/lockstest"
 	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
 	"github.com/yarilomail/yarilo/v2/pkg/locktimes/locktimestest"
@@ -370,5 +374,107 @@ func TestFolderExpungeTellsTheIndex(t *testing.T) {
 			t.Fatalf("the index was told of %d expunges, want 1", n)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// emitsRecorder records the events emitted through it.
+type emitsRecorder struct {
+	locks.Locker
+	mu  sync.Mutex
+	got []string
+}
+
+func (e *emitsRecorder) Emit(ctx context.Context, resource string, t locks.EventType, payload string) error {
+	e.mu.Lock()
+	e.got = append(e.got, resource+" "+string(t)+" "+payload)
+	e.mu.Unlock()
+	return e.Locker.Emit(ctx, resource, t, payload)
+}
+
+// folder/rename wakes IDLE sessions on both names: the old one as emptied,
+// the new one as filled.
+func TestFolderRenameEmitsOnBothNames(t *testing.T) {
+	rec := &emitsRecorder{Locker: lockstest.Server(t)()}
+	f := newSaveFixture(t, "maildir")
+	f.ts.Close()
+	resolver := &mailbox.Resolver{Root: strings.TrimSuffix(f.info.Home, "/example.com/new"), HomeTemplate: "%d/%n"}
+	s := New(Options{
+		Mailbox: mailbox.Validating(f.mb, mailbox.DefaultNameRules()), Index: file.New(), Resolver: resolver,
+		AuthClient: spawnAuthMaster(t, f.udb), Locker: rec,
+		Namespaces: []config.NamespaceConfig{{Type: "personal", Prefix: "", Separator: "/", List: "yes", Inbox: true}},
+	})
+	f.ts = httptest.NewServer(s.Handler())
+	t.Cleanup(f.ts.Close)
+	if code, body := doJSON(t, f.ts, http.MethodPost, "/api/backend/folder/create", "", map[string]any{"user": newUser, "folder": "Old"}); code != http.StatusOK {
+		t.Fatalf("create: %d %s", code, body)
+	}
+	rec.mu.Lock()
+	rec.got = nil
+	rec.mu.Unlock()
+	if code, body := doJSON(t, f.ts, http.MethodPost, "/api/backend/folder/rename", "", map[string]any{"user": newUser, "old_folder": "Old", "new_folder": "New"}); code != http.StatusOK {
+		t.Fatalf("rename: %d %s", code, body)
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	want := map[string]bool{
+		locks.MailboxKey(newUser, "Old") + " " + string(locks.EventExpunged) + " ":  false,
+		locks.MailboxKey(newUser, "New") + " " + string(locks.EventDelivered) + " ": false,
+	}
+	for _, g := range rec.got {
+		if _, ok := want[g]; ok {
+			want[g] = true
+		}
+	}
+	for w, seen := range want {
+		if !seen {
+			t.Errorf("no %q among the emitted events %q", w, rec.got)
+		}
+	}
+}
+
+// OLDESTONLY stops a folder at its first message that does not match; a
+// folder with no match answers no line; -d keeps a folder that still holds a
+// message; a save date is read where the query asks for one.
+func TestMessageExpungeWalksAsTheQuerySays(t *testing.T) {
+	f := expungeFixture(t, "maildir")
+	for _, raw := range []string{"From: b@example.com\r\nSubject: purge\r\n\r\np\r\n", "From: a@example.com\r\nSubject: keep\r\n\r\nk\r\n", "From: b@example.com\r\nSubject: purge\r\n\r\np\r\n"} {
+		if code, a := f.save(t, url.Values{"folder": {"Archive"}}, raw); code != http.StatusOK {
+			t.Fatalf("save: %d %+v", code, a)
+		}
+	}
+	// Archive: purge, purge, keep, purge. The walk stops at keep.
+	code, lines, raw := f.expunge(t, "MAILBOX Archive SUBJECT purge OLDESTONLY", true)
+	if code != http.StatusOK || len(lines) != 1 || lines[0].Expunged != 2 || lines[0].Deleted {
+		t.Fatalf("OLDESTONLY: %d %s, want two expunged and Archive kept", code, raw)
+	}
+	if s := subjects(t, f, "Archive"); s != "keep,purge" {
+		t.Errorf("Archive holds %q after OLDESTONLY", s)
+	}
+	if code, lines, raw := f.expunge(t, "MAILBOX * SUBJECT nothing-matches", false); code != http.StatusOK || len(lines) != 0 {
+		t.Errorf("no match: %d %s, want no line", code, raw)
+	}
+	code, lines, raw = f.expunge(t, "MAILBOX Archive SAVEDSINCE 1d SUBJECT purge", false)
+	if code != http.StatusOK || len(lines) != 1 || lines[0].Expunged != 1 {
+		t.Errorf("by save date: %d %s, want the one left", code, raw)
+	}
+}
+
+// A userdb that does not answer is 503, before anything is read.
+func TestMessageExpungeUserdbDown(t *testing.T) {
+	f := newSaveFixture(t, "maildir")
+	f.ts.Close()
+	cl := spawnAuthMaster(t, f.udb)
+	if err := cl.Close(); err != nil {
+		t.Fatal(err)
+	}
+	resolver := &mailbox.Resolver{Root: strings.TrimSuffix(f.info.Home, "/example.com/new"), HomeTemplate: "%d/%n"}
+	s := New(Options{
+		Mailbox: mailbox.Validating(f.mb, mailbox.DefaultNameRules()), Index: file.New(), Resolver: resolver, AuthClient: cl,
+		Namespaces: []config.NamespaceConfig{{Type: "personal", Prefix: "", Separator: "/", List: "yes", Inbox: true}},
+	})
+	f.ts = httptest.NewServer(s.Handler())
+	t.Cleanup(f.ts.Close)
+	if code, _, raw := f.expunge(t, "MAILBOX INBOX ALL", false); code != http.StatusServiceUnavailable {
+		t.Errorf("userdb down: %d %s, want 503", code, raw)
 	}
 }
