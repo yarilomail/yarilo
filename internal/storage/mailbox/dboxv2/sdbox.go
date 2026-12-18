@@ -330,7 +330,8 @@ func (u *userMailbox) deleteOnDiskHeld(folder string) error {
 	if err := locks.Check(); err != nil {
 		return err
 	}
-	if err := os.RemoveAll(dir); err != nil {
+	// A child folder's directory sits inside this one: it stays (#2929).
+	if err := mailbox.RemoveDboxFolder(u.foldersRoot(), dir, func(n string) bool { return n == dboxMailsDir }); err != nil {
 		return fmt.Errorf("sdbox/delete: %w", err)
 	}
 	return nil
@@ -1379,3 +1380,7 @@ var _ mailbox.FileChangeTimer = (*userMailbox)(nil)
 func (u *userMailbox) FileChangeTime(folder, filename string) (time.Time, error) {
 	return mailbox.FileChangeTime(filepath.Join(u.folderPath(folder), filename))
 }
+
+// HierarchySeparator is the separator of the folder names this store is given
+// (mailbox.HierarchySeparated): RENAME finds a folder's children by it.
+func (u *userMailbox) HierarchySeparator() string { return u.separator }

@@ -1056,22 +1056,26 @@ func (u *userIndex) RenameFolder(oldName, newName string) error {
 	return u.withTwoFolderLocks(oldName, newName, func() error {
 		oldDir := u.folderTreeDir(u.indexDir(oldName))
 		newDir := u.folderTreeDir(u.indexDir(newName))
-		if _, err := os.Stat(oldDir); errors.Is(err, os.ErrNotExist) {
-			return nil
+		// A child whose index lives inside its parent's directory moved with
+		// the parent's rename: its directory is already there, and the rest
+		// of the step still is the child's (#2929).
+		if _, err := os.Stat(oldDir); err == nil {
+			if err := os.MkdirAll(filepath.Dir(newDir), 0o700); err != nil {
+				return fmt.Errorf("fileindex/rename: mkdir parent: %w", err)
+			}
+			if err := os.Rename(oldDir, newDir); err != nil {
+				return fmt.Errorf("fileindex/rename %s → %s: %w", oldDir, newDir, err)
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("fileindex/rename: %w", err)
 		}
-		if err := os.MkdirAll(filepath.Dir(newDir), 0o700); err != nil {
-			return fmt.Errorf("fileindex/rename: mkdir parent: %w", err)
-		}
-		if err := os.Rename(oldDir, newDir); err != nil {
-			return fmt.Errorf("fileindex/rename %s → %s: %w", oldDir, newDir, err)
-		}
-		// Invalidate any cached folderState pointing at the old path.
+		// A session that holds the old name open is told it is gone, as for a
+		// delete, instead of finding no state at all (#2929).
 		u.mu.Lock()
 		for id, fs := range u.open {
 			if fs.folder == oldName {
-				fs.closeFDs()
+				u.markGoneLocked(id, fs)
 				fs.unpinImage()
-				delete(u.open, id)
 			}
 		}
 		if u.byDir != nil {
