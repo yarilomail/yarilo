@@ -264,6 +264,7 @@ func main() {
 		masterOpts := []protocol.MasterServerOption{
 			protocol.WithMasterUsernameFormat(cfg.Auth.UsernameFormat),
 			protocol.WithMasterCache(authCache),
+			protocol.WithMasterPassdbs(dbs),
 			protocol.WithMasterTokenStore(tokenStore),
 		}
 		if cfg.Storage.MailPath != "" {

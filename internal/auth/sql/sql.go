@@ -466,3 +466,30 @@ func schemaFor(driver string) (string, bool) {
 // DriverName satisfies protocol.DriverName so passdb metrics carry the SQL
 // dialect ("mysql" | "postgres" | "sqlite") rather than a generic label.
 func (p *Passdb) DriverName() string { return p.driver }
+
+// LookupPassdb satisfies protocol.PassdbLookup: password_query for the user,
+// answered as its password scheme and the extra columns a login forwards. A
+// disabled row is answered with enabled=n, so a test shows why logins fail.
+func (p *Passdb) LookupPassdb(username string, v sqlvars.Vars) (*protocol.PassdbAnswer, error) {
+	if !p.filter.Accepts(username) {
+		return nil, nil
+	}
+	query, args := substituteVars(p.driver, p.passwordQuery, username, v)
+	row, err := scanRowByName(p.db, p.lookupTimeout, query, args...)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	a := &protocol.PassdbAnswer{Fields: map[string]string{}}
+	if stored := row["password"]; stored != "" {
+		a.Scheme, _ = scheme.SplitWithDefault(stored, p.defaultScheme)
+	}
+	for k, val := range row {
+		if k != "password" && val != "" {
+			a.Fields[k] = val
+		}
+	}
+	return a, nil
+}

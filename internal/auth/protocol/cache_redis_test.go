@@ -384,3 +384,11 @@ func TestRedisOpTimeoutFollowsTheSetting(t *testing.T) {
 		}
 	}
 }
+
+// The redis driver keeps no counters of its own: status says where to read.
+func TestRedisCacheStatusSaysWhereToRead(t *testing.T) {
+	c, _, _ := redisCacheOn(t, miniredis.RunT(t), "k")
+	if _, err := c.Status(false); err == nil || !strings.Contains(err.Error(), "yarilo_auth_cache_lookups_total") {
+		t.Fatalf("Status = %v", err)
+	}
+}

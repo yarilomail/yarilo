@@ -119,6 +119,10 @@ type Options struct {
 	// (Close on shutdown); the Server only reads through it.
 	AuthClient *authclient.Client
 
+	// LoginAuth is the auth service's client listener, for a password test
+	// that runs the way a login does. Nil makes the test routes answer 503.
+	LoginAuth LoginAuth
+
 	// MailboxByDriver, when set, constructs a MailboxBackend for a named driver
 	// (e.g. "mdbox", "sdbox"). Used when a per-user mail_location specifies a
 	// different driver than the global opts.Mailbox. Backends are cached; the
@@ -203,6 +207,7 @@ func New(opts Options) *Server {
 	s.registerWhoRoutes()
 	s.registerSessionRoutes()
 	s.registerAuthCacheRoutes()
+	s.registerAuthTestRoutes()
 	s.registerFTSRoutes()
 	s.registerCryptRoutes()
 	s.registerCryptKeyRoutes()

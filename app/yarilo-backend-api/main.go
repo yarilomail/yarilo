@@ -30,6 +30,7 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/welcome"
 	"github.com/yarilomail/yarilo/v2/pkg/quota"
 
+	loginauth "github.com/yarilomail/yarilo/v2/internal/auth/client"
 	"github.com/yarilomail/yarilo/v2/internal/backend"
 	"github.com/yarilomail/yarilo/v2/internal/backendapi"
 	"github.com/yarilomail/yarilo/v2/internal/fts/language"
@@ -172,6 +173,27 @@ func main() {
 		slog.Info("backend-api: authclient connected", "addr", cfg.BackendAPI.AuthMasterAddr)
 	}
 
+	// The auth service's client listener, for the password tests: they run
+	// the way a login does. Dialled with the master listener, as one auth
+	// service: without it those routes answer 503.
+	var loginAuth *loginauth.Client
+	if addr := cfg.AuthService.ClientAddr(); addr != "" && cfg.BackendAPI.AuthMasterAddr != "" {
+		var loginTLS *tls.Config
+		if cfg.InternalTLS.Enabled {
+			loginTLS, err = mtls.ClientConfig(cfg.InternalTLS.Cert, cfg.InternalTLS.Key, cfg.InternalTLS.CA, cfg.InternalTLS.ServerName, cfg.InternalTLS.SessionCacheSize, cfg.InternalTLS.SessionCacheTTL)
+			if err != nil {
+				slog.Error("backend-api: auth client-listener mtls config failed", "err", err)
+				os.Exit(1)
+			}
+		}
+		loginAuth, err = loginauth.DialWaiting(context.Background(), addr, loginTLS, cfg.AuthService.StartupWait(), loginauth.OptionsFrom(cfg.AuthClient))
+		if err != nil {
+			slog.Error("backend-api: auth client-listener dial", "addr", addr, "err", err)
+			os.Exit(1)
+		}
+		defer func() { _ = loginAuth.Close() }()
+	}
+
 	var ftsClient ftsproto.Client
 	var ftsChain *language.MultiChain
 	if cfg.FTS.Enabled && cfg.FTS.Mode == "remote" && cfg.FTS.Addr != "" {
@@ -251,6 +273,7 @@ func main() {
 		PeerTLS:            peerTLS,
 		PeerPort:           peerPort,
 		AuthClient:         authcl,
+		LoginAuth:          optionalLoginAuth(loginAuth),
 		MailboxByDriver: func(driver string) mailbox.MailboxBackend {
 			return mailboxbuild.ByDriver(driver, cfg.Storage, locker)
 		},
@@ -417,4 +440,13 @@ func saveConfig(cfg *config.Config, ftsClient ftsproto.Client) (mailops.Config, 
 		},
 		Threads: recorder,
 	}, clone.Close, nil
+}
+
+// optionalLoginAuth keeps a nil client a nil interface, so the test routes
+// see no listener rather than a nil pointer.
+func optionalLoginAuth(c *loginauth.Client) backendapi.LoginAuth {
+	if c == nil {
+		return nil
+	}
+	return c
 }

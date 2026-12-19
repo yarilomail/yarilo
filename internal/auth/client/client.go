@@ -68,6 +68,10 @@ type AuthResult struct {
 	// Userdb is the service's answer in full: a session resolves storage and
 	// ACL identity from it, so nothing it sent may be dropped here (#1890).
 	Userdb *protocol.AuthResponse
+
+	// Fields are the OK line's fields as sent, key and value, without the
+	// session token: what an admin test shows of the answer.
+	Fields [][2]string
 }
 
 // Options tunes a Client; every field is required, from the auth_client
@@ -843,6 +847,9 @@ func parseAuthResponse(line string) (*AuthResult, error) {
 	case "OK":
 		res := &AuthResult{Userdb: &protocol.AuthResponse{Result: protocol.AuthOK}}
 		for _, f := range fields[2:] {
+			if k, v, _ := strings.Cut(f, "="); k != "token" && k != "resp" {
+				res.Fields = append(res.Fields, [2]string{k, protocol.TabUnescape(v)})
+			}
 			switch {
 			case f == "nologin":
 				res.Nologin = true

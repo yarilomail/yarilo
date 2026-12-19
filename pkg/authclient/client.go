@@ -49,10 +49,24 @@ func SettingsFrom(c config.AuthClientConfig) Settings {
 	}
 }
 
-// ErrNotImplemented is returned by [Client.PassdbLookup] while the master
-// PASS handler still replies `FAIL reason=PASS not implemented`. Callers can
-// errors.Is against it to gate fall-through behaviour.
-var ErrNotImplemented = errors.New("authclient: PASS not implemented (Phase AUTH-2)")
+// PassdbField is one field of a passdb answer. Hidden is a field that carries
+// a secret: the server names it and sends no value.
+type PassdbField struct {
+	Key, Value string
+	Hidden     bool
+}
+
+// PassdbAnswer is the passdb's answer for a user, read without a credential.
+// Password is the stored password's scheme, `{SHA512-CRYPT}`, never the hash.
+type PassdbAnswer struct {
+	User     string
+	Password string
+	Fields   []PassdbField
+}
+
+// ErrPassdbLookupUnsupported is the answer when no passdb in the chain can look
+// a user up without a credential: a token passdb only verifies.
+var ErrPassdbLookupUnsupported = errors.New("authclient: passdb lookup not supported by this passdb")
 
 // ErrClosed signals that a Client was Closed or its connection terminated.
 // Subsequent calls return it so callers can re-Dial rather than hang.
@@ -270,28 +284,116 @@ func (c *Client) Ping(ctx context.Context) error {
 	return err
 }
 
-// PassdbLookup runs a PASS lookup. The master PASS handler still replies
-// `FAIL reason=PASS not implemented`, so this method always returns
-// [ErrNotImplemented]; the typed call surface is stable for when it lands.
-func (c *Client) PassdbLookup(ctx context.Context, username string) (*protocol.UserInfo, error) {
+// PassdbLookup runs a PASS lookup: what the passdb chain holds for the user,
+// as a login from service, remoteIP and localIP would get it, without verifying
+// a credential. A nil answer is a user no passdb knows.
+func (c *Client) PassdbLookup(ctx context.Context, username, service, remoteIP, localIP string) (*PassdbAnswer, error) {
 	if c.closed.Load() {
 		return nil, ErrClosed
 	}
 	id := c.allocID()
-	line, err := c.exchange(ctx, fmt.Sprintf("PASS\t%s\t%s\n", id, username))
+	cmd := "PASS\t" + id + "\t" + username
+	for k, v := range map[string]string{"service": service, "rip": remoteIP, "lip": localIP} {
+		if v != "" {
+			cmd += "\t" + k + "=" + v
+		}
+	}
+	line, err := c.exchange(ctx, cmd+"\n")
 	if err != nil {
 		return nil, err
 	}
-	// Distinguish the `FAIL reason=PASS not implemented` reply from a real
-	// backend error so callers can errors.Is(err, ErrNotImplemented).
-	if reason, ok := extractFailReason(line, id); ok {
-		if strings.HasPrefix(reason, "PASS not implemented") {
-			return nil, ErrNotImplemented
+	parts := strings.Split(line, "\t")
+	if len(parts) < 2 || parts[1] != id {
+		return nil, fmt.Errorf("authclient: PASS response for unexpected id: %q", line)
+	}
+	switch parts[0] {
+	case "PASS":
+		if len(parts) < 3 {
+			return nil, fmt.Errorf("authclient: malformed PASS response: %q", line)
+		}
+		a := &PassdbAnswer{User: protocol.UnescapeValue(parts[2])}
+		for _, tok := range parts[3:] {
+			k, v, _ := strings.Cut(tok, "=")
+			k = protocol.UnescapeValue(k)
+			if k == "password" {
+				a.Password = protocol.UnescapeValue(v)
+				continue
+			}
+			a.Fields = append(a.Fields, PassdbField{Key: k, Value: protocol.UnescapeValue(v), Hidden: v == ""})
+		}
+		return a, nil
+	case "NOTFOUND":
+		return nil, nil
+	case "FAIL":
+		reason := failReason(parts)
+		if strings.Contains(reason, "not supported by this passdb") {
+			return nil, ErrPassdbLookupUnsupported
 		}
 		return nil, fmt.Errorf("authclient: PASS %s: %s", username, reason)
+	default:
+		return nil, fmt.Errorf("authclient: unexpected PASS frame: %q", line)
 	}
-	// A PASS hit parses like USER.
-	return c.parseUserResponse(line, id, username)
+}
+
+// CacheStatus is the auth cache's counters and fill, as CACHE-STATUS gives them.
+type CacheStatus struct {
+	Hits, Misses           uint64
+	PosEntries, NegEntries int64
+	PosSize, NegSize       int64
+	UsedSize, MaxSize      int64
+}
+
+// CacheStatus reads the auth cache's counters; reset zeroes the hit and miss
+// counters after reading them and leaves the entries.
+func (c *Client) CacheStatus(ctx context.Context, reset bool) (*CacheStatus, error) {
+	if c.closed.Load() {
+		return nil, ErrClosed
+	}
+	id := c.allocID()
+	cmd := "CACHE-STATUS\t" + id
+	if reset {
+		cmd += "\treset"
+	}
+	resp, err := c.exchange(ctx, cmd+"\n")
+	if err != nil {
+		return nil, err
+	}
+	parts := strings.Split(resp, "\t")
+	if len(parts) < 2 || parts[1] != id {
+		return nil, fmt.Errorf("authclient: CACHE-STATUS response for unexpected id: %q", resp)
+	}
+	switch parts[0] {
+	case "OK":
+		st := &CacheStatus{}
+		dst := map[string]any{
+			"hits": &st.Hits, "misses": &st.Misses,
+			"pos_entries": &st.PosEntries, "neg_entries": &st.NegEntries,
+			"pos_size": &st.PosSize, "neg_size": &st.NegSize,
+			"used_size": &st.UsedSize, "max_size": &st.MaxSize,
+		}
+		for _, tok := range parts[2:] {
+			k, v, _ := strings.Cut(tok, "=")
+			switch p := dst[k].(type) {
+			case *uint64:
+				n, perr := strconv.ParseUint(v, 10, 64)
+				if perr != nil {
+					return nil, fmt.Errorf("authclient: CACHE-STATUS %s: %w", k, perr)
+				}
+				*p = n
+			case *int64:
+				n, perr := strconv.ParseInt(v, 10, 64)
+				if perr != nil {
+					return nil, fmt.Errorf("authclient: CACHE-STATUS %s: %w", k, perr)
+				}
+				*p = n
+			}
+		}
+		return st, nil
+	case "FAIL":
+		return nil, fmt.Errorf("authclient: CACHE-STATUS: %s", failReason(parts))
+	default:
+		return nil, fmt.Errorf("authclient: unexpected CACHE-STATUS frame: %q", resp)
+	}
 }
 
 // IterateUsers runs a LIST and collects streamed usernames until the DONE
@@ -543,16 +645,6 @@ func (c *Client) parseUserResponse(line, id, username string) (*protocol.UserInf
 	default:
 		return nil, fmt.Errorf("authclient: unexpected USER frame: %q", line)
 	}
-}
-
-// extractFailReason returns (reason, true) when line is a FAIL with the
-// expected id, letting callers tell "FAIL for me" from another frame.
-func extractFailReason(line, id string) (string, bool) {
-	parts := strings.Split(line, "\t")
-	if len(parts) < 2 || parts[0] != "FAIL" || parts[1] != id {
-		return "", false
-	}
-	return failReason(parts), true
 }
 
 // failReason returns the `reason=` token after the FAIL header, falling back

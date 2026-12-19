@@ -16,6 +16,7 @@ import (
 
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 	"github.com/yarilomail/yarilo/v2/internal/auth/scheme"
+	"github.com/yarilomail/yarilo/v2/pkg/sqlvars"
 )
 
 // userdbFieldPrefix marks an extra field as userdb-only (not forwarded on the
@@ -214,3 +215,26 @@ func (db *DB) LookupCredentials(username string) (bool, error) {
 
 // DriverName satisfies protocol.DriverName for passdb metrics.
 func (db *DB) DriverName() string { return "passwd-file" }
+
+// LookupPassdb satisfies protocol.PassdbLookup: the user's password scheme and
+// the passdb-side extra fields a login gets, without verifying a password.
+func (db *DB) LookupPassdb(username string, _ sqlvars.Vars) (*protocol.PassdbAnswer, error) {
+	u, ok := db.lookup(username)
+	if !ok {
+		return nil, nil
+	}
+	a := &protocol.PassdbAnswer{Fields: map[string]string{}}
+	if u.password != "" {
+		a.Scheme, _ = scheme.SplitWithDefault(u.password, db.defaultScheme)
+	}
+	if u.home != "" {
+		a.Fields["home"] = u.home
+	}
+	for k, v := range u.extra {
+		if v == "" || strings.HasPrefix(k, userdbFieldPrefix) {
+			continue
+		}
+		a.Fields[k] = v
+	}
+	return a, nil
+}
