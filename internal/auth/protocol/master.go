@@ -36,6 +36,7 @@ const (
 // socket and it evolves on its own cadence.
 type MasterServer struct {
 	userdb           Userdb
+	passdbs          []Passdb
 	cache            *Cache
 	tokenStore       TokenStore
 	connUID          atomic.Uint64
@@ -57,6 +58,12 @@ type MasterServerOption func(*MasterServer)
 // CACHE-FLUSH, so a delivery and a login reach the same canonical user.
 func WithMasterUsernameFormat(template string) MasterServerOption {
 	return func(s *MasterServer) { s.usernameFormat = template }
+}
+
+// WithMasterPassdbs gives PASS the passdb chain logins use, so it answers what
+// a login would get.
+func WithMasterPassdbs(dbs []Passdb) MasterServerOption {
+	return func(s *MasterServer) { s.passdbs = dbs }
 }
 
 // WithMasterCache attaches the auth cache that CACHE-FLUSH operates on. Pass the
@@ -226,16 +233,18 @@ func (s *MasterServer) handleConn(conn net.Conn) {
 			noteMasterRequest("SESSION")
 			s.handleSession(conn, fields, peer)
 		case "PASS":
-			// Declared in the wire surface; not yet implemented.
 			noteMasterRequest("PASS")
-			id := parseID(fields)
-			fmt.Fprintf(conn, "FAIL\t%s\treason=PASS not implemented (Phase AUTH-2)\n", id)
+			start := time.Now()
+			observeMasterRequest("PASS", s.handlePass(conn, fields), start)
 		case "LIST":
 			noteMasterRequest("LIST")
 			s.handleList(conn, fields)
 		case "CACHE-FLUSH":
 			noteMasterRequest("CACHE-FLUSH")
 			s.handleCacheFlush(conn, fields)
+		case "CACHE-STATUS":
+			noteMasterRequest("CACHE-STATUS")
+			s.handleCacheStatus(conn, fields)
 		default:
 			// Counted under one constant label, never under the verb the
 			// client sent: a label taken from the wire lets any caller grow

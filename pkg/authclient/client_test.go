@@ -48,9 +48,9 @@ func (n *nonIteratorUserdb) Lookup(username string) (*protocol.UserInfo, error) 
 // spawnMaster brings up a yarilo-auth master server on a random
 // local port and returns its address. The server runs until the
 // test finishes via t.Cleanup.
-func spawnMaster(t *testing.T, userdb protocol.Userdb) string {
+func spawnMaster(t *testing.T, userdb protocol.Userdb, opts ...protocol.MasterServerOption) string {
 	t.Helper()
-	srv := protocol.NewMasterServer(userdb)
+	srv := protocol.NewMasterServer(userdb, opts...)
 	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
@@ -190,11 +190,11 @@ func TestClient_UserdbInternalFieldsNeverArriveOverWire(t *testing.T) {
 	}
 }
 
-func TestClient_PassdbReturnsErrNotImplemented(t *testing.T) {
+func TestClient_PassdbLookupUnsupported(t *testing.T) {
 	c := dial(t, spawnMaster(t, &stubIteratorUserdb{}))
-	_, err := c.PassdbLookup(context.Background(), "alice")
-	if !errors.Is(err, authclient.ErrNotImplemented) {
-		t.Errorf("got %v, want ErrNotImplemented", err)
+	_, err := c.PassdbLookup(context.Background(), "alice", "", "", "")
+	if !errors.Is(err, authclient.ErrPassdbLookupUnsupported) {
+		t.Errorf("got %v, want ErrPassdbLookupUnsupported", err)
 	}
 }
 

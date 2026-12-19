@@ -263,6 +263,9 @@ func ParseFieldPair(token string) (key, value string) {
 	return token[:eq], unescapeValue(token[eq+1:])
 }
 
+// UnescapeValue reverses the escaping of a field value on the wire.
+func UnescapeValue(v string) string { return unescapeValue(v) }
+
 // unescapeValue reverses escapeValue. Stops at the first invalid
 // escape and returns what was parsed so far - defensive, in case
 // the peer ships malformed bytes.

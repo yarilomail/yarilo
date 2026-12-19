@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -126,6 +127,10 @@ func main() {
 		if !errors.Is(err, errConfigRefused) { // the reason is printed already
 			fmt.Fprintln(os.Stderr, "error:", err)
 		}
+		var ee *exitError
+		if errors.As(err, &ee) {
+			os.Exit(ee.code)
+		}
 		os.Exit(1)
 	}
 }
@@ -155,8 +160,9 @@ func dispatch(args []string) error {
 			case adminType:
 				args = args[1:]
 			case "auth":
-				// The backend's own API serves the auth cache commands.
-				if adminType == "backend" && len(args) > 1 && args[1] == "cache" {
+				// The backend's own API serves the auth cache commands and the
+				// password tests.
+				if adminType == "backend" && len(args) > 1 && slices.Contains([]string{"cache", "test", "login", "lookup"}, args[1]) {
 					return dispatchAuth(args[1:])
 				}
 				return fmt.Errorf("this container serves the %s plane (YARILO_ADMIN_TYPE=%s), so %q addresses a different one - drop it or run yarctl elsewhere",

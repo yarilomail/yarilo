@@ -384,3 +384,25 @@ func TestRedisOpTimeoutFollowsTheSetting(t *testing.T) {
 		}
 	}
 }
+
+// The redis driver's entries are shared: status gives this pod's own hits
+// and misses, marks the entries as shared, and a reset zeroes the counters.
+func TestRedisCacheStatusCountsThisPodOnly(t *testing.T) {
+	m := miniredis.RunT(t)
+	a, _, _ := redisCacheOn(t, m, "k")
+	b, _, _ := redisCacheOn(t, m, "k")
+	a.Insert("imap\talice", "alice", "pw", ResultOK, nil)
+	a.Lookup("imap\talice", "pw")
+	a.Lookup("imap\tbob", "pw")
+	b.Lookup("imap\talice", "pw")
+	st, err := a.Status(true)
+	if err != nil || !st.EntriesShared || st.Hits != 1 || st.Misses != 1 || st.PosEntries != 0 || st.MaxSize != 0 {
+		t.Fatalf("a: %+v %v", st, err)
+	}
+	if st, _ := a.Status(false); st.Hits != 0 || st.Misses != 0 {
+		t.Errorf("a after reset: %+v", st)
+	}
+	if st, _ := b.Status(false); st.Hits != 1 || st.Misses != 0 {
+		t.Errorf("b counts its own: %+v", st)
+	}
+}

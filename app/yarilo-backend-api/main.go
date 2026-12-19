@@ -30,6 +30,7 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/welcome"
 	"github.com/yarilomail/yarilo/v2/pkg/quota"
 
+	loginauth "github.com/yarilomail/yarilo/v2/internal/auth/client"
 	"github.com/yarilomail/yarilo/v2/internal/backend"
 	"github.com/yarilomail/yarilo/v2/internal/backendapi"
 	"github.com/yarilomail/yarilo/v2/internal/fts/language"
@@ -172,6 +173,27 @@ func main() {
 		slog.Info("backend-api: authclient connected", "addr", cfg.BackendAPI.AuthMasterAddr)
 	}
 
+	// The auth service's client listener, for the password tests: they run
+	// the way a login does. Dialled on first use, so an auth pod of an older
+	// release, which refuses backend-api there, does not hold backend-api down
+	// during a rollout. Without the master listener those routes answer 503.
+	var loginAuth backendapi.LoginAuth
+	if addr := cfg.AuthService.ClientAddr(); addr != "" && cfg.BackendAPI.AuthMasterAddr != "" {
+		var loginTLS *tls.Config
+		if cfg.InternalTLS.Enabled {
+			loginTLS, err = mtls.ClientConfig(cfg.InternalTLS.Cert, cfg.InternalTLS.Key, cfg.InternalTLS.CA, cfg.InternalTLS.ServerName, cfg.InternalTLS.SessionCacheSize, cfg.InternalTLS.SessionCacheTTL)
+			if err != nil {
+				slog.Error("backend-api: auth client-listener mtls config failed", "err", err)
+				os.Exit(1)
+			}
+		}
+		lazy := backendapi.NewLazyLoginAuth(func() (*loginauth.Client, error) {
+			return loginauth.Dial(addr, loginTLS, loginauth.OptionsFrom(cfg.AuthClient))
+		})
+		defer func() { _ = lazy.Close() }()
+		loginAuth = lazy
+	}
+
 	var ftsClient ftsproto.Client
 	var ftsChain *language.MultiChain
 	if cfg.FTS.Enabled && cfg.FTS.Mode == "remote" && cfg.FTS.Addr != "" {
@@ -251,6 +273,7 @@ func main() {
 		PeerTLS:            peerTLS,
 		PeerPort:           peerPort,
 		AuthClient:         authcl,
+		LoginAuth:          loginAuth,
 		MailboxByDriver: func(driver string) mailbox.MailboxBackend {
 			return mailboxbuild.ByDriver(driver, cfg.Storage, locker)
 		},

@@ -347,6 +347,9 @@ func register() []check {
 	want("imap", *flagIMAPUser != "" && *flagBackendAPI != "", messageDeduplicateCheck, "needs -imap-user and -backend-api", func() error {
 		return checkMessageDeduplicate(*flagIMAPUser, *flagIMAPPass)
 	})
+	want("imap", *flagIMAPUser != "" && *flagBackendAPI != "", authTestCheck, "needs -imap-user and -backend-api", func() error {
+		return checkAuthTest(*flagIMAPUser, *flagIMAPPass)
+	})
 	want("imap", *flagQuotaUser != "", "imap QUOTA (GETQUOTA)", "needs -quota-user", func() error {
 		return checkQuota(*flagQuotaUser, *flagQuotaPass)
 	})

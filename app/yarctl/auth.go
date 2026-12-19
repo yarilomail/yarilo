@@ -21,10 +21,16 @@ func dispatchAuth(args []string) error {
 	switch args[0] {
 	case "cache":
 		return dispatchAuthCache(args[1:])
+	case "test":
+		return cmdAuthTest("test", args[1:])
+	case "login":
+		return cmdAuthTest("login", args[1:])
+	case "lookup":
+		return cmdAuthLookup(args[1:])
 	case "scram-verifier":
 		return cmdAuthSCRAMVerifier(args[1:])
 	default:
-		return fmt.Errorf("unknown auth command %q - available: cache, scram-verifier", args[0])
+		return fmt.Errorf("unknown auth command %q - available: cache, test, login, lookup, scram-verifier", args[0])
 	}
 }
 
@@ -92,8 +98,10 @@ func dispatchAuthCache(args []string) error {
 	switch args[0] {
 	case "flush":
 		return cmdAuthCacheFlush(args[1:])
+	case "status":
+		return cmdAuthCacheStatus(args[1:])
 	default:
-		return fmt.Errorf("unknown auth cache command %q - available: flush", args[0])
+		return fmt.Errorf("unknown auth cache command %q - available: flush, status", args[0])
 	}
 }
 
@@ -128,12 +136,22 @@ func printAuthUsage() {
 	fmt.Println(`yarctl auth <command>
 
 Commands:
+  test <user> [--mech M] [--master-user U] [-x key=value ...]
+                                 try a password as a login would; the password is read from standard input
+  login <user> [--mech M] [--master-user U] [-x key=value ...]
+                                 the test, then the userdb lookup a session makes after it
+  lookup <user|mask> ... [--field F] [-x key=value ...]
+                                 the passdb's answer without a password: the scheme, never the hash
   cache flush [<user-mask> ...]  evict auth-cache entries matching the mask(s); no mask = full flush
+  cache status [--reset]         the cache's hits, misses and fill; --reset zeroes the counters
   scram-verifier [--mech sha256|sha1] [--iterations N] [--password X]
                                  derive a {SCRAM-SHA-256} (default) or {SCRAM-SHA-1} verifier blob for the SQL password column
 
 
-The cache commands go through yarilo-backend-api, which passes them to
+Exit codes of test, login and lookup: 77 authentication failed, 75 temporary
+failure, 67 unknown user.
+
+The cache, test, login and lookup commands go through yarilo-backend-api, which passes them to
 yarilo-auth: the same URL, token and TLS flags as the backend plane.`)
 }
 
@@ -142,6 +160,7 @@ func printAuthCacheUsage() {
 
 Commands:
   flush [<user-mask> ...]  evict cache entries matching the mask(s); no mask = full flush
+  status [--reset]         hits, misses and fill; --reset zeroes the counters, entries stay
 
 Mask syntax: glob with '*' (any run) and '?' (one char). Examples:
   yarctl auth cache flush                     # full flush

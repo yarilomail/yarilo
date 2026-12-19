@@ -2,8 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
 	"sort"
+	"strings"
 )
 
 func dispatchUser(args []string) error {
@@ -62,11 +64,121 @@ Commands:
 }
 
 func userInfo(args []string) error {
-	if len(args) < 1 {
-		return fmt.Errorf("usage: yarctl backend user info <user>")
+	fs := flag.NewFlagSet("user info", flag.ContinueOnError)
+	field := fs.String("field", "", "print only this field's value, one line per user")
+	if err := parseFlags(fs, args); err != nil {
+		return err
 	}
-	data, err := backendAPIPost("/api/backend/user/info", map[string]any{"user": args[0]})
-	return printOutput(data, err, humanUserInfo)
+	if fs.NArg() < 1 {
+		return fmt.Errorf("usage: yarctl backend user info <user|mask> ... [--field F]")
+	}
+	users, err := expandUserMasks(fs.Args())
+	if err != nil {
+		return err
+	}
+	for i, u := range users {
+		data, err := backendAPIPost("/api/backend/user/info", map[string]any{"user": u})
+		if *field != "" {
+			if err != nil {
+				return fmt.Errorf("%s: %w", u, err)
+			}
+			v, ok := userInfoField(data, *field)
+			if !ok {
+				return fmt.Errorf("%s: no field %q", u, *field)
+			}
+			fmt.Println(v)
+			continue
+		}
+		if i > 0 {
+			fmt.Println()
+		}
+		if err := printOutput(data, err, humanUserInfo); err != nil {
+			return fmt.Errorf("%s: %w", u, err)
+		}
+	}
+	return nil
+}
+
+// expandUserMasks replaces each name with `*` or `?` by the users the userdb
+// lists that match it; a userdb that cannot list is the error.
+func expandUserMasks(names []string) ([]string, error) {
+	var listed []string
+	var out []string
+	for _, n := range names {
+		if !strings.ContainsAny(n, "*?") {
+			out = append(out, n)
+			continue
+		}
+		if listed == nil {
+			data, err := backendAPIPost("/api/backend/user/iterate", map[string]any{})
+			if err != nil {
+				return nil, fmt.Errorf("mask %q: the userdb cannot list its users: %w", n, err)
+			}
+			var r struct {
+				Users []string `json:"users"`
+			}
+			if err := json.Unmarshal(data, &r); err != nil {
+				return nil, err
+			}
+			listed = append([]string{}, r.Users...)
+		}
+		for _, u := range listed {
+			if globMatch(n, u) {
+				out = append(out, u)
+			}
+		}
+	}
+	return out, nil
+}
+
+// globMatch is the user mask: `*` any run, `?` one character.
+func globMatch(pattern, s string) bool {
+	for len(pattern) > 0 {
+		switch pattern[0] {
+		case '*':
+			for i := len(s); i >= 0; i-- {
+				if globMatch(pattern[1:], s[i:]) {
+					return true
+				}
+			}
+			return false
+		case '?':
+			if s == "" {
+				return false
+			}
+			pattern, s = pattern[1:], s[1:]
+		default:
+			if s == "" || s[0] != pattern[0] {
+				return false
+			}
+			pattern, s = pattern[1:], s[1:]
+		}
+	}
+	return s == ""
+}
+
+// userInfoField is one field of a user/info answer: a top-level one, or one
+// of the userdb's.
+func userInfoField(data []byte, name string) (string, bool) {
+	var r map[string]json.RawMessage
+	if json.Unmarshal(data, &r) != nil {
+		return "", false
+	}
+	raw, ok := r[name]
+	if !ok {
+		var ud map[string]json.RawMessage
+		if json.Unmarshal(r["userdb"], &ud) != nil {
+			return "", false
+		}
+		if raw, ok = ud[name]; !ok {
+			return "", false
+		}
+	}
+	var str string
+	if json.Unmarshal(raw, &str) == nil {
+		return str, true
+	}
+	return string(raw), true
 }
 
 func userCreate(args []string) error {

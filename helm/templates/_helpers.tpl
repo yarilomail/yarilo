@@ -562,7 +562,7 @@ it accepts. The guard checks the roles against mtls.Allowed both ways.
 {{- $sessions := list "imap" "pop3" "lmtp" "managesieve" }}
 {{- $rows := list }}
 {{- if $c.auth.enabled }}
-{{- $rows = append $rows (dict "listener" "auth-client" "server" "auth" "ports" (list (include "yarilo.portNum" $c.auth.listen)) "roles" (concat (list "imap-login" "pop3-login" "submission-login" "managesieve-login" "jmap-login" "sasl-login" "submission" "admin") $sessions)) }}
+{{- $rows = append $rows (dict "listener" "auth-client" "server" "auth" "ports" (list (include "yarilo.portNum" $c.auth.listen)) "roles" (concat (list "imap-login" "pop3-login" "submission-login" "managesieve-login" "jmap-login" "sasl-login" "submission" "backend-api" "admin") $sessions)) }}
 {{- if $c.auth.masterListen }}
 {{- $rows = append $rows (dict "listener" "auth-master" "server" "auth" "ports" (list (include "yarilo.portNum" $c.auth.masterListen)) "roles" (concat (list "backend-api" "fts" "jmap" "quota-status" "lmtp-login" "admin") $sessions)) }}
 {{- end }}

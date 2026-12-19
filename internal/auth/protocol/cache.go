@@ -123,7 +123,16 @@ func (c *Cache) Lookup(key, password string) (*CacheEntry, bool) {
 		return nil, false
 	}
 	if c.rds != nil {
-		return c.redisLookup(key, password)
+		e, hit := c.redisLookup(key, password)
+		// This pod's own count: the entries are shared, the lookups are not.
+		c.mu.Lock()
+		if hit {
+			c.hits++
+		} else {
+			c.misses++
+		}
+		c.mu.Unlock()
+		return e, hit
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -449,6 +458,10 @@ func (c *Cache) ClearByUserMask(masks []string) uint32 {
 }
 
 // userMaskMatch implements `*` / `?` glob matching.
+// UserMaskMatch is the cache flush's user mask: `*` and `?` as globs, any
+// other mask the name itself.
+func UserMaskMatch(mask, name string) bool { return userMaskMatch(mask, name) }
+
 func userMaskMatch(mask, name string) bool {
 	if mask == "*" {
 		return true

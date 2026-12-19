@@ -56,7 +56,7 @@ func TestRoleOf(t *testing.T) {
 // The matrix of #2132, spelled out so an edit to the table has to edit this too.
 var wantAllowed = map[mtls.Listener][]mtls.Role{
 	mtls.ListenerAuthClient: {"imap-login", "pop3-login", "submission-login", "managesieve-login", "jmap-login",
-		"sasl-login", "submission", "admin", "imap", "pop3", "lmtp", "managesieve"},
+		"sasl-login", "submission", "backend-api", "admin", "imap", "pop3", "lmtp", "managesieve"},
 	mtls.ListenerAuthMaster: {"backend-api", "fts", "jmap", "quota-status", "lmtp-login", "admin", "imap", "pop3", "lmtp", "managesieve"},
 	mtls.ListenerWarden: {"auth", "imap-login", "pop3-login", "submission-login", "managesieve-login",
 		"lmtp-login", "jmap-login", "backend-api", "imap"},

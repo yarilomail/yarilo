@@ -9,6 +9,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
+	"github.com/yarilomail/yarilo/v2/pkg/sqlvars"
 )
 
 // writeFile writes body to a temp passwd-file and returns its path.
@@ -206,5 +207,28 @@ func TestLookup_KeepsAnUnreadableProxyTimeout(t *testing.T) {
 	}
 	if info.ProxyTimeout != "abc" || info.DirectorTag != "t1" {
 		t.Fatalf("proxy_timeout = %q, director_tag = %q; want abc, t1", info.ProxyTimeout, info.DirectorTag)
+	}
+}
+
+// LookupPassdb answers a user's scheme, under the file's default scheme when
+// the password has none, the home and the passdb-side extra fields.
+func TestLookupPassdbAnswersTheUser(t *testing.T) {
+	path := writeFile(t, "alice:plainpw::::/home/alice::proxy=y userdb_quota_rule=*:storage=1G\nbob:{BLF-CRYPT}$2y$x::::::\n")
+	db, err := New(Config{Path: path, DefaultScheme: "PLAIN"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := db.LookupPassdb("alice", sqlvars.Vars{})
+	if err != nil || a == nil || a.Scheme != "PLAIN" || a.Fields["home"] != "/home/alice" || a.Fields["proxy"] != "y" {
+		t.Fatalf("alice: %+v %v", a, err)
+	}
+	if _, ok := a.Fields["userdb_quota_rule"]; ok {
+		t.Errorf("alice: a userdb field in the passdb answer: %+v", a.Fields)
+	}
+	if a, _ := db.LookupPassdb("bob", sqlvars.Vars{}); a == nil || a.Scheme != "BLF-CRYPT" {
+		t.Errorf("bob: %+v", a)
+	}
+	if a, err := db.LookupPassdb("carol", sqlvars.Vars{}); a != nil || err != nil {
+		t.Errorf("unknown: %+v %v", a, err)
 	}
 }

@@ -91,7 +91,7 @@ var sessions = []Role{RoleIMAP, RolePOP3, RoleLMTP, RoleManageSieve}
 // deployment, so it has no configuration key.
 var allowed = map[Listener][]Role{
 	ListenerAuthClient: append([]Role{RoleIMAPLogin, RolePOP3Login, RoleSubmissionLogin, RoleManageSieveLogin,
-		RoleJMAPLogin, RoleSASLLogin, RoleSubmission, RoleAdmin}, sessions...),
+		RoleJMAPLogin, RoleSASLLogin, RoleSubmission, RoleBackendAPI, RoleAdmin}, sessions...),
 	ListenerAuthMaster: append([]Role{RoleBackendAPI, RoleFTS, RoleJMAP, RoleQuotaStatus, RoleLMTPLogin, RoleAdmin}, sessions...),
 	ListenerWarden: {RoleAuth, RoleIMAPLogin, RolePOP3Login, RoleSubmissionLogin, RoleManageSieveLogin,
 		RoleLMTPLogin, RoleJMAPLogin, RoleBackendAPI, RoleIMAP},

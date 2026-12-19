@@ -290,7 +290,11 @@ func TestTheGreetingWaitsForTheAuthService(t *testing.T) {
 			}
 
 			// The service goes away after the greeting: a temporary refusal.
+			// Serve closes its listener on its own goroutine, so the test
+			// waits until the address refuses: a redial that still reached
+			// it would be answered, not refused.
 			cancel()
+			waitRefused(t, addr)
 			s.closeAuthClient()
 			cli.Write([]byte(tc.login)) //nolint:errcheck
 			got := readLineT(t, r)
@@ -469,4 +473,19 @@ func TestTheWaitBoundCountsMemory(t *testing.T) {
 			t.Errorf("%s: %d, want %d", tc.name, got, tc.want)
 		}
 	}
+}
+
+// waitRefused waits until addr no longer accepts a connection.
+func waitRefused(t *testing.T, addr string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		c, err := (&net.Dialer{Timeout: 100 * time.Millisecond}).Dial("tcp", addr)
+		if err != nil {
+			return
+		}
+		_ = c.Close()
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("%s still accepts connections after its server stopped", addr)
 }

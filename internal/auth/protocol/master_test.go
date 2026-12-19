@@ -61,9 +61,9 @@ func (n *nonIteratorUserdb) Lookup(username string) (*UserInfo, error) {
 // errcheck nolint above lets it die), and leave nothing listening.
 // Subsequent dial() then failed with "connection refused" and the
 // test (TestMaster_PipelinedRequestsSerialiseInOrder) flaked.
-func startMaster(t *testing.T, userdb Userdb) func() (net.Conn, *bufio.Reader) {
+func startMaster(t *testing.T, userdb Userdb, opts ...MasterServerOption) func() (net.Conn, *bufio.Reader) {
 	t.Helper()
-	srv := NewMasterServer(userdb)
+	srv := NewMasterServer(userdb, opts...)
 	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
@@ -238,15 +238,16 @@ func TestMaster_UserMalformedFrame(t *testing.T) {
 	}
 }
 
-func TestMaster_PassReturnsNotImplemented(t *testing.T) {
+// PASS without a passdb that can look up answers why, not a lookup.
+func TestMaster_PassWithoutALookupPassdb(t *testing.T) {
 	dial := startMaster(t, &stubIteratorUserdb{})
 	c, r := dial()
 	readMasterHandshake(t, r)
 
 	send(t, c, "PASS\t5\talice")
 	got := readLine(t, r)
-	if !strings.HasPrefix(got, "FAIL\t5\treason=PASS not implemented") {
-		t.Errorf("response = %q, want PASS not implemented FAIL", got)
+	if got != "FAIL\t5\treason=not supported by this passdb" {
+		t.Errorf("response = %q", got)
 	}
 }
 
