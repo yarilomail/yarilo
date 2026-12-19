@@ -1,11 +1,13 @@
 package backendapi
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net"
 	"net/http"
@@ -22,6 +24,7 @@ import (
 	loginauth "github.com/yarilomail/yarilo/v2/internal/auth/client"
 	"github.com/yarilomail/yarilo/v2/internal/auth/passwdfile"
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
+	"github.com/yarilomail/yarilo/v2/pkg/authclient"
 	"github.com/yarilomail/yarilo/v2/pkg/config"
 )
 
@@ -36,6 +39,7 @@ const (
 type passwordFixture struct {
 	ts    *httptest.Server
 	cache *protocol.Cache
+	login *loginauth.Client
 }
 
 func writePasswd(t *testing.T, name, body string) *passwdfile.DB {
@@ -90,7 +94,7 @@ func newPasswordFixture(t *testing.T) *passwordFixture {
 	s := New(Options{AuthClient: master, LoginAuth: login})
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)
-	return &passwordFixture{ts: ts, cache: cache}
+	return &passwordFixture{ts: ts, cache: cache, login: login}
 }
 
 func (f *passwordFixture) post(t *testing.T, path string, body any) (int, map[string]any, string) {
@@ -331,12 +335,15 @@ func TestAuthCacheStatusAndReset(t *testing.T) {
 	f.post(t, "/api/backend/auth/test", map[string]any{"login": "alice@a.test", "password": testPassword})
 	f.post(t, "/api/backend/auth/test", map[string]any{"login": "dave@b.test", "password": "wrong"})
 	code, out, raw := f.post(t, "/api/backend/auth/cache/status", map[string]any{"reset": true})
+	if host, _ := os.Hostname(); out["pod"] != host || out["entries_shared"] != false {
+		t.Errorf("status names pod %v shared %v, want %q and false", out["pod"], out["entries_shared"], host)
+	}
 	if code != http.StatusOK || out["hits"].(float64) < 1 || out["misses"].(float64) < 1 ||
 		out["pos_entries"].(float64) != 1 || out["neg_entries"].(float64) != 1 || out["max_size"].(float64) != 1<<20 {
 		t.Fatalf("status: %d %s", code, raw)
 	}
 	_, out, raw = f.post(t, "/api/backend/auth/cache/status", nil)
-	if out["hits"].(float64) != 0 || out["misses"].(float64) != 0 || out["pos_entries"].(float64) != 1 || out["hit_ratio_percent"].(float64) != 100 {
+	if out["hits"].(float64) != 0 || out["misses"].(float64) != 0 || out["pos_entries"].(float64) != 1 || out["hit_ratio_percent"].(float64) != 0 {
 		t.Fatalf("after reset: %s, want counters zero and the entries kept", raw)
 	}
 }
@@ -394,5 +401,96 @@ func TestAuthTestRefusesAWrongServerSignature(t *testing.T) {
 	}
 	if _, err := sc.final([]byte("v=" + base64.StdEncoding.EncodeToString(sc.serverSignature))); err != nil {
 		t.Errorf("the right server signature: %v", err)
+	}
+}
+
+// olderMaster is a master listener of a release before PASS and
+// CACHE-STATUS, as backend-api meets it during a rollout.
+func olderMaster(t *testing.T) *authclient.Client {
+	t.Helper()
+	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close() //nolint:errcheck
+				_, _ = conn.Write([]byte("VERSION\tyarilo-auth-master\t1\t0\nSPID\t1\nCUID\t1\nCOOKIE\tx\nDONE\n"))
+				sc := bufio.NewScanner(conn)
+				for sc.Scan() {
+					f := strings.Split(sc.Text(), "\t")
+					switch {
+					case len(f) < 2 || f[0] == "VERSION":
+					case f[0] == "PASS":
+						_, _ = conn.Write([]byte("FAIL\t" + f[1] + "\treason=PASS not implemented (Phase AUTH-2)\n"))
+					default:
+						_, _ = conn.Write([]byte("FAIL\t" + f[1] + "\treason=unknown command \"" + f[0] + "\"\n"))
+					}
+				}
+			}(conn)
+		}
+	}()
+	c, err := authclient.Dial(ln.Addr().String(), nil, authclient.SettingsFrom(config.Defaults().AuthClient))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c
+}
+
+// Against an auth service older than backend-api the lookup and the cache
+// status answer 503, a temporary state of the rollout, and say why.
+func TestAuthRoutesAgainstAnOlderService(t *testing.T) {
+	ts := httptest.NewServer(New(Options{AuthClient: olderMaster(t)}).Handler())
+	t.Cleanup(ts.Close)
+	for path, body := range map[string]any{
+		"/api/backend/auth/lookup":       map[string]any{"logins": []string{"alice"}},
+		"/api/backend/auth/cache/status": map[string]any{},
+	} {
+		code, raw := doJSON(t, ts, http.MethodPost, path, "", body)
+		if code != http.StatusServiceUnavailable || !strings.Contains(string(raw), "older release") {
+			t.Errorf("%s: %d %s, want 503 naming the older release", path, code, raw)
+		}
+	}
+}
+
+// The client listener is dialled on first use and again after a failed dial:
+// backend-api starts without it, the test answers 503 meanwhile, and works
+// once the listener answers.
+func TestAuthTestDialsTheListenerWhenUsed(t *testing.T) {
+	f := newPasswordFixture(t)
+	_ = f
+	var dials int
+	var real *loginauth.Client
+	lazy := NewLazyLoginAuth(func() (*loginauth.Client, error) {
+		dials++
+		if real == nil {
+			return nil, errors.New("connection refused")
+		}
+		return real, nil
+	})
+	ts := httptest.NewServer(New(Options{LoginAuth: lazy}).Handler())
+	t.Cleanup(ts.Close)
+	if dials != 0 {
+		t.Fatalf("dialled %d times before use", dials)
+	}
+	code, raw := doJSON(t, ts, http.MethodPost, "/api/backend/auth/test", "", map[string]any{"login": "alice@a.test", "password": testPassword})
+	if code != http.StatusServiceUnavailable || !strings.Contains(string(raw), "not reachable") {
+		t.Fatalf("listener down: %d %s, want 503", code, raw)
+	}
+	real = f.login
+	code, raw = doJSON(t, ts, http.MethodPost, "/api/backend/auth/test", "", map[string]any{"login": "alice@a.test", "password": testPassword})
+	if code != http.StatusOK || !strings.Contains(string(raw), `"result":"ok"`) || dials != 2 {
+		t.Fatalf("listener up: %d %s after %d dials", code, raw, dials)
+	}
+	doJSON(t, ts, http.MethodPost, "/api/backend/auth/test", "", map[string]any{"login": "alice@a.test", "password": testPassword})
+	if dials != 2 {
+		t.Errorf("dialled again with a live client: %d", dials)
 	}
 }

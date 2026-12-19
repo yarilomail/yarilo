@@ -9,8 +9,12 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/signal"
 	"sort"
 	"strings"
+	"syscall"
+
+	"golang.org/x/term"
 )
 
 // Exit codes of the password tests, as the reference's: a failed login, a
@@ -33,14 +37,68 @@ func (e *exitError) Unwrap() error { return e.err }
 // stdin is where a password is read from; a test replaces it.
 var stdin io.Reader = os.Stdin
 
-// readPassword reads one line from standard input, prompting on standard error.
+// terminal is the echo control readPassword uses on a terminal; a test
+// replaces it.
+type terminal interface {
+	IsTerminal(fd int) bool
+	ReadPassword(fd int) ([]byte, error)
+}
+
+type realTerminal struct{}
+
+func (realTerminal) IsTerminal(fd int) bool              { return term.IsTerminal(fd) }
+func (realTerminal) ReadPassword(fd int) ([]byte, error) { return readNoEcho(fd) }
+
+var tty terminal = realTerminal{}
+
+// readPassword reads one line from standard input, prompting on standard
+// error. On a terminal the echo is off while it reads and back on after,
+// an interrupt included; from a pipe it reads the line as it comes.
 func readPassword(prompt string) (string, error) {
 	fmt.Fprint(os.Stderr, prompt)
+	if f, ok := stdin.(*os.File); ok && tty.IsTerminal(int(f.Fd())) {
+		b, err := tty.ReadPassword(int(f.Fd()))
+		fmt.Fprintln(os.Stderr)
+		if err != nil {
+			return "", fmt.Errorf("read the password: %w", err)
+		}
+		return string(b), nil
+	}
 	line, err := bufio.NewReader(stdin).ReadString('\n')
 	if err != nil && line == "" {
 		return "", errors.New("no password on standard input")
 	}
 	return strings.TrimRight(line, "\r\n"), nil
+}
+
+// readNoEcho reads a line with the echo off. An interrupt while it reads
+// puts the terminal back before yarctl ends with the signal's code.
+func readNoEcho(fd int) ([]byte, error) {
+	state, err := term.GetState(fd)
+	if err != nil {
+		return nil, err
+	}
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	done := make(chan struct{})
+	defer func() {
+		signal.Stop(sig)
+		close(done)
+	}()
+	go func() {
+		select {
+		case s := <-sig:
+			_ = term.Restore(fd, state)
+			fmt.Fprintln(os.Stderr)
+			code := 130
+			if s == syscall.SIGTERM {
+				code = 143
+			}
+			os.Exit(code)
+		case <-done:
+		}
+	}()
+	return term.ReadPassword(fd)
 }
 
 // infoFlags collects -x key=value pairs.
@@ -214,12 +272,24 @@ func cmdAuthCacheStatus(args []string) error {
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
-	var st map[string]int64
+	var st map[string]json.RawMessage
 	if err := postAuth("/api/backend/auth/cache/status", map[string]any{"reset": *reset}, &st); err != nil {
 		return err
 	}
-	for _, k := range []string{"hits", "misses", "hit_ratio_percent", "pos_entries", "neg_entries", "pos_size", "neg_size", "used_size", "max_size"} {
-		fmt.Printf("%s=%d\n", k, st[k])
+	var pod string
+	var shared bool
+	_ = json.Unmarshal(st["pod"], &pod)
+	_ = json.Unmarshal(st["entries_shared"], &shared)
+	fmt.Printf("pod=%s\n", pod)
+	keys := []string{"hits", "misses", "hit_ratio_percent"}
+	if !shared {
+		keys = append(keys, "pos_entries", "neg_entries", "pos_size", "neg_size", "used_size", "max_size")
+	}
+	for _, k := range keys {
+		fmt.Printf("%s=%s\n", k, st[k])
+	}
+	if shared {
+		fmt.Println("entries: shared in redis by every auth pod; this pod counts only its own lookups")
 	}
 	return nil
 }

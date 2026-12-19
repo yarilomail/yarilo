@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/emersion/go-sasl"
@@ -487,7 +488,8 @@ func (p *Passdb) LookupPassdb(username string, v sqlvars.Vars) (*protocol.Passdb
 		a.Scheme, _ = scheme.SplitWithDefault(stored, p.defaultScheme)
 	}
 	for k, val := range row {
-		if k != "password" && val != "" {
+		// userdb_ columns are the userdb's, as on the other two drivers.
+		if k != "password" && val != "" && !strings.HasPrefix(k, "userdb_") {
 			a.Fields[k] = val
 		}
 	}

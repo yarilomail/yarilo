@@ -174,9 +174,10 @@ func main() {
 	}
 
 	// The auth service's client listener, for the password tests: they run
-	// the way a login does. Dialled with the master listener, as one auth
-	// service: without it those routes answer 503.
-	var loginAuth *loginauth.Client
+	// the way a login does. Dialled on first use, so an auth pod of an older
+	// release, which refuses backend-api there, does not hold backend-api down
+	// during a rollout. Without the master listener those routes answer 503.
+	var loginAuth backendapi.LoginAuth
 	if addr := cfg.AuthService.ClientAddr(); addr != "" && cfg.BackendAPI.AuthMasterAddr != "" {
 		var loginTLS *tls.Config
 		if cfg.InternalTLS.Enabled {
@@ -186,12 +187,11 @@ func main() {
 				os.Exit(1)
 			}
 		}
-		loginAuth, err = loginauth.DialWaiting(context.Background(), addr, loginTLS, cfg.AuthService.StartupWait(), loginauth.OptionsFrom(cfg.AuthClient))
-		if err != nil {
-			slog.Error("backend-api: auth client-listener dial", "addr", addr, "err", err)
-			os.Exit(1)
-		}
-		defer func() { _ = loginAuth.Close() }()
+		lazy := backendapi.NewLazyLoginAuth(func() (*loginauth.Client, error) {
+			return loginauth.Dial(addr, loginTLS, loginauth.OptionsFrom(cfg.AuthClient))
+		})
+		defer func() { _ = lazy.Close() }()
+		loginAuth = lazy
 	}
 
 	var ftsClient ftsproto.Client
@@ -273,7 +273,7 @@ func main() {
 		PeerTLS:            peerTLS,
 		PeerPort:           peerPort,
 		AuthClient:         authcl,
-		LoginAuth:          optionalLoginAuth(loginAuth),
+		LoginAuth:          loginAuth,
 		MailboxByDriver: func(driver string) mailbox.MailboxBackend {
 			return mailboxbuild.ByDriver(driver, cfg.Storage, locker)
 		},
@@ -440,13 +440,4 @@ func saveConfig(cfg *config.Config, ftsClient ftsproto.Client) (mailops.Config, 
 		},
 		Threads: recorder,
 	}, clone.Close, nil
-}
-
-// optionalLoginAuth keeps a nil client a nil interface, so the test routes
-// see no listener rather than a nil pointer.
-func optionalLoginAuth(c *loginauth.Client) backendapi.LoginAuth {
-	if c == nil {
-		return nil
-	}
-	return c
 }

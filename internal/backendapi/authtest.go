@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	loginauth "github.com/yarilomail/yarilo/v2/internal/auth/client"
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
@@ -194,10 +195,77 @@ func (s *Server) saslAuthTest(req authTestRequest, info authTestInfo) (*loginaut
 
 // authTestStatus maps a test's error to its status.
 func authTestStatus(err error) int {
-	if errors.Is(err, loginauth.ErrTempFail) {
+	if errors.Is(err, loginauth.ErrTempFail) || errors.Is(err, errLoginUnreachable) {
 		return http.StatusServiceUnavailable
 	}
 	return http.StatusBadGateway
+}
+
+// errLoginUnreachable is a client listener that could not be dialled, or that
+// refused backend-api: during a rollout, an auth pod older than backend-api.
+var errLoginUnreachable = errors.New("the auth service's client listener is not reachable")
+
+// lazyLoginAuth dials the client listener on first use and again after a
+// failed dial, so backend-api starts without it: a pod of an older auth
+// release refuses backend-api there until it is rolled, and the password
+// tests answer 503 until then rather than holding backend-api down.
+type lazyLoginAuth struct {
+	mu   sync.Mutex
+	dial func() (*loginauth.Client, error)
+	c    *loginauth.Client
+}
+
+// NewLazyLoginAuth is a LoginAuth that dials with dial when first used.
+func NewLazyLoginAuth(dial func() (*loginauth.Client, error)) *lazyLoginAuth {
+	return &lazyLoginAuth{dial: dial}
+}
+
+func (l *lazyLoginAuth) client() (*loginauth.Client, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.c != nil {
+		return l.c, nil
+	}
+	c, err := l.dial()
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errLoginUnreachable, err)
+	}
+	l.c = c
+	return c, nil
+}
+
+// Close closes the client if it was dialled.
+func (l *lazyLoginAuth) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.c == nil {
+		return nil
+	}
+	return l.c.Close()
+}
+
+func (l *lazyLoginAuth) AuthenticateAs(authzid, authcid, password, service, remoteIP, localIP, sessionID string, opts ...loginauth.Option) (*loginauth.AuthResult, error) {
+	c, err := l.client()
+	if err != nil {
+		return nil, err
+	}
+	return c.AuthenticateAs(authzid, authcid, password, service, remoteIP, localIP, sessionID, opts...)
+}
+
+func (l *lazyLoginAuth) BeginSASL(mech, service, remoteIP, localIP, sessionID string, cbind, initial []byte, opts ...loginauth.Option) (*loginauth.SASLExchange, *loginauth.SASLStep, error) {
+	c, err := l.client()
+	if err != nil {
+		return nil, nil, err
+	}
+	return c.BeginSASL(mech, service, remoteIP, localIP, sessionID, cbind, initial, opts...)
+}
+
+func (l *lazyLoginAuth) Consume(token string) error {
+	c, err := l.client()
+	if err != nil {
+		return err
+	}
+	return c.Consume(token)
 }
 
 // logAuthTest leaves one line per test: who, through which service, from
@@ -335,6 +403,10 @@ func (s *Server) handleAuthLookup(w http.ResponseWriter, r *http.Request) {
 			apiError(w, err.Error(), http.StatusNotImplemented)
 			return
 		}
+		if errors.Is(err, authclient.ErrOlderService) {
+			apiError(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
 		ans := authLookupAnswer{Login: name}
 		switch {
 		case err != nil:
@@ -393,6 +465,8 @@ type authCacheStatusRequest struct {
 }
 
 type authCacheStatusResponse struct {
+	Pod             string `json:"pod"`
+	EntriesShared   bool   `json:"entries_shared"`
 	Hits            uint64 `json:"hits"`
 	Misses          uint64 `json:"misses"`
 	HitRatioPercent uint64 `json:"hit_ratio_percent"`
@@ -414,11 +488,15 @@ func (s *Server) handleAuthCacheStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st, err := s.opts.AuthClient.CacheStatus(r.Context(), req.Reset)
+	if errors.Is(err, authclient.ErrOlderService) {
+		apiError(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	}
 	if err != nil {
 		apiError(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	out := authCacheStatusResponse{Hits: st.Hits, Misses: st.Misses, HitRatioPercent: 100,
+	out := authCacheStatusResponse{Pod: st.Pod, EntriesShared: st.EntriesShared, Hits: st.Hits, Misses: st.Misses,
 		PosEntries: st.PosEntries, NegEntries: st.NegEntries, PosSize: st.PosSize,
 		NegSize: st.NegSize, UsedSize: st.UsedSize, MaxSize: st.MaxSize}
 	if total := st.Hits + st.Misses; total > 0 {

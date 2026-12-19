@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -92,13 +93,14 @@ func TestMaster_CacheStatus(t *testing.T) {
 
 	send(t, c, "CACHE-STATUS\t4\treset")
 	got := readLine(t, r)
-	for _, want := range []string{"OK\t4\thits=1\tmisses=1\tpos_entries=1\tneg_entries=1\t", "\tmax_size=1048576"} {
+	host, _ := os.Hostname()
+	for _, want := range []string{"OK\t4\tpod=" + host + "\thits=1\tmisses=1\tpos_entries=1\tneg_entries=1\t", "\tmax_size=1048576"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("response %q lacks %q", got, want)
 		}
 	}
 	send(t, c, "CACHE-STATUS\t5")
-	if got := readLine(t, r); !strings.HasPrefix(got, "OK\t5\thits=0\tmisses=0\tpos_entries=1\tneg_entries=1\t") {
+	if got := readLine(t, r); !strings.HasPrefix(got, "OK\t5\tpod="+host+"\thits=0\tmisses=0\tpos_entries=1\tneg_entries=1\t") {
 		t.Errorf("after reset: %q", got)
 	}
 }

@@ -140,7 +140,8 @@ func TestAuthCacheStatusCommand(t *testing.T) {
 	withPasswordInput(t, "pw1\n")
 	mustYarctl(t, "auth", "test", "alice@a.test")
 	out := mustYarctl(t, "auth", "cache", "status", "--reset")
-	if !strings.Contains(out, "misses=1") || !strings.Contains(out, "pos_entries=1") {
+	host, _ := os.Hostname()
+	if !strings.HasPrefix(out, "pod="+host+"\n") || !strings.Contains(out, "misses=1") || !strings.Contains(out, "pos_entries=1") {
 		t.Errorf("status: %q", out)
 	}
 	if out := mustYarctl(t, "auth", "cache", "status"); !strings.Contains(out, "misses=0") || !strings.Contains(out, "pos_entries=1") {
@@ -199,5 +200,46 @@ func TestUserInfoMaskAndField(t *testing.T) {
 	}
 	if _, err := yarctl(t, "backend", "user", "info", "carol@b.test", "--field", "nosuch"); err == nil {
 		t.Error("an unknown field was printed")
+	}
+}
+
+type fakeTTY struct{ read bool }
+
+func (fakeTTY) IsTerminal(int) bool { return true }
+func (f *fakeTTY) ReadPassword(int) ([]byte, error) {
+	f.read = true
+	return []byte("from-tty"), nil
+}
+
+// On a terminal the password is read through the echo-off path, not as a line.
+func TestReadPasswordUsesTheTerminalPath(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close(); _ = w.Close() })
+	_, _ = w.WriteString("from-line\n")
+	oldIn, oldTTY := stdin, tty
+	f := &fakeTTY{}
+	stdin, tty = r, f
+	t.Cleanup(func() { stdin, tty = oldIn, oldTTY })
+	got, err := readPassword("")
+	if err != nil || got != "from-tty" || !f.read {
+		t.Fatalf("got %q %v, read through the terminal %v", got, err, f.read)
+	}
+}
+
+// A redis cache prints the pod's counters and says why there are no entries.
+func TestAuthCacheStatusOnASharedCache(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"pod":"auth-1","entries_shared":true,"hits":3,"misses":1,"hit_ratio_percent":75}`))
+	}))
+	t.Cleanup(ts.Close)
+	old := backendAPIURL
+	backendAPIURL = ts.URL
+	t.Cleanup(func() { backendAPIURL = old })
+	out := mustYarctl(t, "auth", "cache", "status")
+	if !strings.HasPrefix(out, "pod=auth-1\nhits=3\nmisses=1\nhit_ratio_percent=75\nentries: shared") || strings.Contains(out, "pos_entries") {
+		t.Errorf("output %q", out)
 	}
 }

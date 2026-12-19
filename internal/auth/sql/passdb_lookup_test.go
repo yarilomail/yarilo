@@ -20,9 +20,9 @@ func TestLookupPassdbAnswersTheRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, q := range []string{
-		`CREATE TABLE users (username TEXT PRIMARY KEY, password TEXT, enabled INTEGER, proxy TEXT, svc TEXT)`,
-		`INSERT INTO users VALUES ('alice', '$6$salt$hash', 1, 'y', 'imap')`,
-		`INSERT INTO users VALUES ('off', '{PLAIN}pw', 0, '', 'imap')`,
+		`CREATE TABLE users (username TEXT PRIMARY KEY, password TEXT, enabled INTEGER, proxy TEXT, svc TEXT, quota TEXT)`,
+		`INSERT INTO users VALUES ('alice', '$6$salt$hash', 1, 'y', 'imap', '*:storage=1G')`,
+		`INSERT INTO users VALUES ('off', '{PLAIN}pw', 0, '', 'imap', '')`,
 	} {
 		if _, err := db.ExecContext(t.Context(), q); err != nil {
 			t.Fatal(err)
@@ -30,7 +30,7 @@ func TestLookupPassdbAnswersTheRow(t *testing.T) {
 	}
 	db.Close() //nolint:errcheck
 	p, err := authsql.New(authsql.Config{LookupTimeout: 3 * time.Second, Driver: "sqlite", DSN: dsn, SkipSchema: true,
-		PasswordQuery: `SELECT password, enabled, proxy FROM users WHERE username = %u AND svc = %s`})
+		PasswordQuery: `SELECT password, enabled, proxy, quota AS userdb_quota_rule FROM users WHERE username = %u AND svc = %s`})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,6 +42,9 @@ func TestLookupPassdbAnswersTheRow(t *testing.T) {
 	}
 	if a.Scheme != "SHA512-CRYPT" || a.Fields["proxy"] != "y" || a.Fields["enabled"] != "1" || a.Fields["password"] != "" {
 		t.Errorf("alice: %+v", a)
+	}
+	if _, ok := a.Fields["userdb_quota_rule"]; ok {
+		t.Errorf("alice: a userdb_ column in the passdb answer: %+v", a.Fields)
 	}
 	if a, err := p.LookupPassdb("alice", sqlvars.Vars{Service: "pop3"}); a != nil || err != nil {
 		t.Errorf("another service: %+v %v, want the query's own answer, none", a, err)

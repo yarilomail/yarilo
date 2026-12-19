@@ -64,6 +64,11 @@ type PassdbAnswer struct {
 	Fields   []PassdbField
 }
 
+// ErrOlderService is the answer of an auth service from before a verb this
+// client sends: PASS answered "not implemented", CACHE-STATUS unknown. It
+// passes once the auth pods run the release backend-api does.
+var ErrOlderService = errors.New("authclient: the auth service runs an older release that does not answer this request")
+
 // ErrPassdbLookupUnsupported is the answer when no passdb in the chain can look
 // a user up without a credential: a token passdb only verifies.
 var ErrPassdbLookupUnsupported = errors.New("authclient: passdb lookup not supported by this passdb")
@@ -329,6 +334,9 @@ func (c *Client) PassdbLookup(ctx context.Context, username, service, remoteIP, 
 		if strings.Contains(reason, "not supported by this passdb") {
 			return nil, ErrPassdbLookupUnsupported
 		}
+		if strings.HasPrefix(reason, "PASS not implemented") {
+			return nil, fmt.Errorf("%w: PASS", ErrOlderService)
+		}
 		return nil, fmt.Errorf("authclient: PASS %s: %s", username, reason)
 	default:
 		return nil, fmt.Errorf("authclient: unexpected PASS frame: %q", line)
@@ -337,6 +345,12 @@ func (c *Client) PassdbLookup(ctx context.Context, username, service, remoteIP, 
 
 // CacheStatus is the auth cache's counters and fill, as CACHE-STATUS gives them.
 type CacheStatus struct {
+	// Pod is the auth pod that answered: the counters are its own.
+	Pod string
+	// EntriesShared is a redis cache, whose entries no pod counts: the entry
+	// and size fields are empty.
+	EntriesShared bool
+
 	Hits, Misses           uint64
 	PosEntries, NegEntries int64
 	PosSize, NegSize       int64
@@ -373,6 +387,14 @@ func (c *Client) CacheStatus(ctx context.Context, reset bool) (*CacheStatus, err
 		}
 		for _, tok := range parts[2:] {
 			k, v, _ := strings.Cut(tok, "=")
+			switch k {
+			case "pod":
+				st.Pod = protocol.UnescapeValue(v)
+				continue
+			case "entries_shared":
+				st.EntriesShared = protocol.IsTruthy(v)
+				continue
+			}
 			switch p := dst[k].(type) {
 			case *uint64:
 				n, perr := strconv.ParseUint(v, 10, 64)
@@ -390,7 +412,11 @@ func (c *Client) CacheStatus(ctx context.Context, reset bool) (*CacheStatus, err
 		}
 		return st, nil
 	case "FAIL":
-		return nil, fmt.Errorf("authclient: CACHE-STATUS: %s", failReason(parts))
+		reason := failReason(parts)
+		if strings.HasPrefix(reason, "unknown command") {
+			return nil, fmt.Errorf("%w: CACHE-STATUS", ErrOlderService)
+		}
+		return nil, fmt.Errorf("authclient: CACHE-STATUS: %s", reason)
 	default:
 		return nil, fmt.Errorf("authclient: unexpected CACHE-STATUS frame: %q", resp)
 	}
