@@ -63,6 +63,7 @@ func fakeSearchIMAP(t *testing.T) *[]string {
 			go func() {
 				defer conn.Close() //nolint:errcheck
 				r := bufio.NewReader(conn)
+				selected := ""
 				fmt.Fprintf(conn, "* OK fake\r\n") //nolint:errcheck
 				for {
 					line, err := r.ReadString('\n')
@@ -89,10 +90,12 @@ func fakeSearchIMAP(t *testing.T) *[]string {
 						}
 						fmt.Fprintf(conn, "%s OK [APPENDUID 7 4] done\r\n", tag) //nolint:errcheck
 					case "SELECT":
+						selected = strings.Trim(strings.TrimPrefix(rest, "SELECT "), `"`)
 						fmt.Fprintf(conn, "* 1 EXISTS\r\n%s OK done\r\n", tag) //nolint:errcheck
 					case "UID SEARCH":
-						if strings.Contains(rest, "<expunge.") {
-							// The expunge row's message, gone after its expunge.
+						// The expunge row's message, and the copy row's moved
+						// one in its source, gone after the row's request.
+						if strings.Contains(rest, "<expunge.") || (strings.Contains(rest, "<moved.") && selected == copySource) {
 							fmt.Fprintf(conn, "* SEARCH\r\n%s OK done\r\n", tag) //nolint:errcheck
 							break
 						}

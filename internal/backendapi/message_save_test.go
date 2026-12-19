@@ -80,8 +80,16 @@ func newSaveFixtureNS(t *testing.T, f *createFixture, crypt *mailcrypt.Layer, ns
 	f.ts.Close()
 	ftsc := &indexedFTS{}
 	resolver := &mailbox.Resolver{Root: strings.TrimSuffix(f.info.Home, "/example.com/new"), HomeTemplate: "%d/%n", DefaultQuotaRules: rules}
+	// The namespace's special uses, folded as the config loader folds them.
+	specialUse := map[string]string{}
+	for name, mb := range ns.Mailboxes {
+		if mb.SpecialUse != "" {
+			specialUse[name] = mb.SpecialUse
+		}
+	}
 	s := New(Options{
-		Mailbox: mailbox.Validating(f.mb, mailbox.DefaultNameRules()), Index: file.New(), Resolver: resolver,
+		SpecialUseDefaults: specialUse,
+		Mailbox:            mailbox.Validating(f.mb, mailbox.DefaultNameRules()), Index: file.New(), Resolver: resolver,
 		AuthClient: spawnAuthMaster(t, f.udb), Locker: lockstest.Server(t)(), Crypt: crypt,
 		Namespaces: []config.NamespaceConfig{ns},
 		Save: mailops.Config{

@@ -27,6 +27,8 @@ type fakeFTS struct {
 }
 
 type ftsExpungeCall struct {
+	// User is whose index the retraction is for.
+	User   string
 	Folder string
 	UID    uint32
 	// GUID is what the retraction named: the index retracts by the message,
@@ -36,10 +38,10 @@ type ftsExpungeCall struct {
 
 func (f *fakeFTS) Index(string, fts.MailboxRef, uint32, int) error { return nil }
 func (f *fakeFTS) Prepend(string, fts.MailboxRef, uint32) error    { return nil }
-func (f *fakeFTS) Expunge(_ string, m fts.MailboxRef, uid uint32, guid [16]byte) error {
+func (f *fakeFTS) Expunge(user string, m fts.MailboxRef, uid uint32, guid [16]byte) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.expunges = append(f.expunges, ftsExpungeCall{Folder: m.Name, UID: uid, GUID: guid})
+	f.expunges = append(f.expunges, ftsExpungeCall{User: user, Folder: m.Name, UID: uid, GUID: guid})
 	return nil
 }
 func (f *fakeFTS) Lookup(_ string, _ fts.MailboxRef, q fts.Query) (fts.Result, error) {
