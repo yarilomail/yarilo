@@ -156,6 +156,11 @@ func TestAWriteCostsOneWalkToEveryProcess(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// Committed first, as every caller does: the write lands the set the
+			// index holds.
+			if err := b.UpdateFlags(f.ID, msgs[0].UID, mailbox.FlagsUpdate{Mode: mailbox.FlagsAdd, Flags: []string{`\Flagged`}}); err != nil {
+				t.Fatal(err)
+			}
 			res := b.WriteFlags(f, "INBOX", []mailbox.FlagWrite{{UID: msgs[0].UID, Filename: name, Flags: []string{`\Flagged`}}})
 			if len(res) != 1 || res[0].Err != nil {
 				t.Fatalf("flag write: %+v", res)

@@ -359,6 +359,11 @@ func TestWriteFlagsSettlesInStorage(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Committed first, as every caller does: the write lands the set the
+	// index holds.
+	if err := box.UpdateFlags(f.ID, uid, mailbox.FlagsUpdate{Mode: mailbox.FlagsAdd, Flags: []string{`\Seen`}}); err != nil {
+		t.Fatal(err)
+	}
 	results := box.WriteFlags(f, "INBOX", []mailbox.FlagWrite{
 		{UID: uid, Filename: name, Flags: []string{`\Seen`}},
 	})
