@@ -31,8 +31,9 @@ func newRelaySession(t *testing.T, srv *Server) *relaySession {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	addr := freeAddr(t)
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	srvLn := listenLocal(t)
+	addr := srvLn.Addr().String()
+	go srv.Serve(ctx, srvLn) //nolint:errcheck
 	time.Sleep(20 * time.Millisecond)
 	conn, sc := dialAndHandshake(t, addr)
 	t.Cleanup(func() { conn.Close() }) //nolint:errcheck
@@ -304,8 +305,9 @@ func TestTheServiceAdvertisesWhatTheChainCanServe(t *testing.T) {
 			srv := NewServer(row.chain, row.opts...)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			addr := freeAddr(t)
-			go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+			srvLn := listenLocal(t)
+			addr := srvLn.Addr().String()
+			go srv.Serve(ctx, srvLn) //nolint:errcheck
 			time.Sleep(20 * time.Millisecond)
 			conn, err := new(net.Dialer).DialContext(ctx, "tcp", addr)
 			if err != nil {
@@ -381,8 +383,9 @@ func TestTheMechanismListCostsNothingPerLogin(t *testing.T) {
 	srv := NewServer(scramChain(t, "alice", "hunter2"))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	addr := freeAddr(t)
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	srvLn := listenLocal(t)
+	addr := srvLn.Addr().String()
+	go srv.Serve(ctx, srvLn) //nolint:errcheck
 	time.Sleep(20 * time.Millisecond)
 
 	conn, sc := dialAndHandshake(t, addr)

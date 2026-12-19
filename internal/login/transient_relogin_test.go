@@ -205,12 +205,11 @@ func startWardenWithHandle(t *testing.T) (string, *warden.Server) {
 		t.Fatalf("listen: %v", err)
 	}
 	addr := ln.Addr().String()
-	ln.Close()
 
 	srv := warden.NewServer(0)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { _ = srv.ListenAndServe(ctx, addr, nil); close(done) }()
+	go func() { _ = srv.Serve(ctx, ln); close(done) }()
 	waitDial(t, addr)
 	t.Cleanup(func() { cancel(); <-done })
 	return addr, srv

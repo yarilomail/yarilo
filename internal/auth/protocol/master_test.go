@@ -69,10 +69,9 @@ func startMaster(t *testing.T, userdb Userdb) func() (net.Conn, *bufio.Reader) {
 		t.Fatalf("listen: %v", err)
 	}
 	addr := ln.Addr().String()
-	ln.Close()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	go srv.Serve(ctx, ln) //nolint:errcheck
 
 	// Wait briefly for the real listener to come up.
 	deadline := time.Now().Add(time.Second)

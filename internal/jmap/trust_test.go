@@ -182,15 +182,7 @@ func TestTrustMTLSRejectsForeignCertificate(t *testing.T) {
 // serveOn starts the server on an ephemeral port and returns its address.
 func serveOn(t *testing.T, opts Options) string {
 	t.Helper()
-	probe, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("probe listen: %v", err)
-	}
-	addr := probe.Addr().String()
-	if err := probe.Close(); err != nil {
-		t.Fatalf("probe close: %v", err)
-	}
-	opts.Addr = addr
+	bound := bindZero(&opts)
 	s := New(opts)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -204,16 +196,5 @@ func serveOn(t *testing.T, opts Options) string {
 			t.Error("Serve did not return after cancel")
 		}
 	})
-
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		c, err := (&net.Dialer{Timeout: 200 * time.Millisecond}).DialContext(ctx, "tcp", addr)
-		if err == nil {
-			c.Close() //nolint:errcheck
-			return addr
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("server at %s never accepted", addr)
-	return ""
+	return boundAddr(t, bound, done)
 }

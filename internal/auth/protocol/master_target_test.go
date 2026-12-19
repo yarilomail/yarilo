@@ -36,8 +36,9 @@ func masterServer(t *testing.T, enabled bool) (net.Conn, *bufio.Scanner) {
 	srv := NewServer([]Passdb{&credPassdb{"alice", "alicepass"}, &credPassdb{"admin", "masterpass"}}, opts...)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	addr := freeAddr(t)
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	srvLn := listenLocal(t)
+	addr := srvLn.Addr().String()
+	go srv.Serve(ctx, srvLn) //nolint:errcheck
 	time.Sleep(20 * time.Millisecond)
 	conn, sc := dialAndHandshake(t, addr)
 	t.Cleanup(func() { conn.Close() }) //nolint:errcheck

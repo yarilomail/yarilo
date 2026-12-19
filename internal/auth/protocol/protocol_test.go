@@ -232,17 +232,6 @@ func (c *credPassdb) Authenticate(req *Request) (Result, error) {
 	return ResultNext, nil
 }
 
-func freeAddr(t *testing.T) string {
-	t.Helper()
-	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	ln.Close()
-	return addr
-}
-
 // readHandshake drains server handshake lines until "DONE" and returns all
 // lines as a single string. Uses a bufio.Scanner so partial TCP reads are
 // handled correctly.
@@ -268,11 +257,11 @@ func TestListenAndServe_Handshake(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	addr := freeAddr(t)
+	addr := unixAddr(t)
 	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
 	time.Sleep(20 * time.Millisecond)
 
-	conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "tcp", addr)
+	conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", strings.TrimPrefix(addr, "unix:"))
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
@@ -294,11 +283,11 @@ func TestListenAndServe_AuthOK(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	addr := freeAddr(t)
+	addr := unixAddr(t)
 	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
 	time.Sleep(20 * time.Millisecond)
 
-	conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "tcp", addr)
+	conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", strings.TrimPrefix(addr, "unix:"))
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
@@ -327,11 +316,11 @@ func TestListenAndServe_AuthFail(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	addr := freeAddr(t)
+	addr := unixAddr(t)
 	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
 	time.Sleep(20 * time.Millisecond)
 
-	conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "tcp", addr)
+	conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", strings.TrimPrefix(addr, "unix:"))
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
@@ -356,7 +345,7 @@ func TestListenAndServe_GracefulShutdown(t *testing.T) {
 	srv := NewServer(nil)
 	ctx, cancel := context.WithCancel(context.Background())
 
-	addr := freeAddr(t)
+	addr := unixAddr(t)
 	done := make(chan error, 1)
 	go func() { done <- srv.ListenAndServe(ctx, addr, nil) }()
 	time.Sleep(20 * time.Millisecond)

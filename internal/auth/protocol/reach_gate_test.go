@@ -159,8 +159,9 @@ func stallServer(t *testing.T, db *stallDB, cache *Cache) string {
 		WithFailureDelay(0), WithInternalFailureDelay(2*time.Second))
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	addr := freeAddr(t)
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	srvLn := listenLocal(t)
+	addr := srvLn.Addr().String()
+	go srv.Serve(ctx, srvLn) //nolint:errcheck
 	time.Sleep(20 * time.Millisecond)
 	return addr
 }

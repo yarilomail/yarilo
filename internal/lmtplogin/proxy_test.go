@@ -99,11 +99,10 @@ func startTestWarden(t *testing.T) string {
 		t.Fatalf("warden listen: %v", err)
 	}
 	addr := ln.Addr().String()
-	ln.Close()
 	srv := warden.NewServer(0)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	go srv.Serve(ctx, ln) //nolint:errcheck
 	waitForTCP(t, addr)
 	return addr
 }
@@ -120,10 +119,9 @@ func startTestAuth(t *testing.T) string {
 	}
 	addr := ln.Addr().String()
 	testStores.Store(addr, store)
-	ln.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	go srv.Serve(ctx, ln) //nolint:errcheck
 	waitForTCP(t, addr)
 	return addr
 }
@@ -155,10 +153,9 @@ func startTestAuthWithUserdb(t *testing.T, userdb protocol.Userdb) string {
 		t.Fatalf("auth listen: %v", err)
 	}
 	addr := ln.Addr().String()
-	ln.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	go srv.Serve(ctx, ln) //nolint:errcheck
 	waitForTCP(t, addr)
 	return addr
 }

@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,17 +19,18 @@ import (
 // that needs it, which is ordinary in a cluster (#1350).
 func refusingThenAccepting(t *testing.T, refuseFor time.Duration) (addr string, dialled *int32) {
 	t.Helper()
-	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	// A socket in a directory of the test's own: the first dials find nothing,
+	// and no other test can take the address before it is listened on.
+	dir, err := os.MkdirTemp("", "yl")
 	if err != nil {
-		t.Fatalf("listen: %v", err)
+		t.Fatal(err)
 	}
-	addr = ln.Addr().String()
-	// Close it so the first dials are refused, then re-listen on the same port.
-	ln.Close() //nolint:errcheck
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	addr = filepath.Join(dir, "s.sock")
 	var count int32
 	go func() {
 		time.Sleep(refuseFor)
-		l2, lerr := new(net.ListenConfig).Listen(t.Context(), "tcp", addr)
+		l2, lerr := new(net.ListenConfig).Listen(t.Context(), "unix", addr)
 		if lerr != nil {
 			return
 		}
@@ -62,7 +65,7 @@ func TestClientWaitsForAServiceThatIsLate(t *testing.T) {
 	defer cancel()
 	client, err := locks.NewClientWaiting(ctx, func(ctx context.Context) (net.Conn, error) {
 		var d net.Dialer
-		return d.DialContext(ctx, "tcp", addr)
+		return d.DialContext(ctx, "unix", addr)
 	}, 5*time.Second)
 	if err != nil {
 		t.Fatalf("the client gave up on a service that was 300ms late: %v", err)

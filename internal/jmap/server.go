@@ -34,9 +34,10 @@ type Options struct {
 	Trust Trust
 	// Limits are the bounds advertised in the session resource.
 	Limits jmapcore.Limits
-	// OnListen fires once the port is bound. The co-located pod publishes its
-	// readiness from it, so it must not run before the listener exists.
-	OnListen func()
+	// OnListen fires once the port is bound, with the address it got. The
+	// co-located pod publishes its readiness from it, so it must not run
+	// before the listener exists; a test binds port 0 and reads the port here.
+	OnListen func(net.Addr)
 	// MaxBodyValueBytes is the server's ceiling on a returned body value. The
 	// client's own maxBodyValueBytes is honoured when smaller; a client naming
 	// none gets this, since the ceiling bounds the operator's work.
@@ -162,7 +163,7 @@ func (s *Server) Serve(ctx context.Context) error {
 		return fmt.Errorf("jmap: listen %s: %w", s.opts.Addr, err)
 	}
 	if s.opts.OnListen != nil {
-		s.opts.OnListen()
+		s.opts.OnListen(ln.Addr())
 	}
 	errCh := make(chan error, 1)
 	go func() {

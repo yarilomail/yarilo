@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -124,15 +123,7 @@ func startProxy(t *testing.T, opts Options) string {
 		opts.Auth = fakeAuth{users: map[string]string{"u1": "pw", "u2": "pw"}}
 	}
 
-	probe, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("probe listen: %v", err)
-	}
-	addr := probe.Addr().String()
-	if err := probe.Close(); err != nil {
-		t.Fatalf("probe close: %v", err)
-	}
-	opts.Addr = addr
+	bound := bindZero(&opts)
 
 	s := New(opts)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -146,18 +137,7 @@ func startProxy(t *testing.T, opts Options) string {
 			t.Error("Serve did not return after cancel")
 		}
 	})
-
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		c, err := (&net.Dialer{Timeout: 200 * time.Millisecond}).DialContext(ctx, "tcp", addr)
-		if err == nil {
-			c.Close() //nolint:errcheck
-			return "http://" + addr
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("proxy at %s never accepted", addr)
-	return ""
+	return "http://" + boundAddr(t, bound, done)
 }
 
 // keepAliveClient reuses one TCP connection, which is what makes the

@@ -11,25 +11,16 @@ import (
 // pool dials, does not hold the shutdown: net/http alone would wait 5 s on it
 // (#2462).
 func TestAConnectionWithoutARequestDoesNotHoldShutdown(t *testing.T) {
-	probe, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := probe.Addr().String()
-	probe.Close() //nolint:errcheck
-
-	s := New(Options{Addr: addr, Router: StaticRouter{Addr: "127.0.0.1:1"}, Auth: fakeAuth{}})
+	opts := Options{Router: StaticRouter{Addr: "127.0.0.1:1"}, Auth: fakeAuth{}}
+	bound := bindZero(&opts)
+	s := New(opts)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- s.Serve(ctx) }()
+	addr := boundAddr(t, bound, done)
 
-	var idle net.Conn
-	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if idle, err = (&net.Dialer{}).DialContext(t.Context(), "tcp", addr); err == nil {
-			break
-		}
-	}
-	if idle == nil {
+	idle, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", addr)
+	if err != nil {
 		t.Fatalf("proxy at %s never accepted: %v", addr, err)
 	}
 	defer idle.Close()                //nolint:errcheck

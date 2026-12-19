@@ -59,6 +59,7 @@ type Server struct {
 	lifecycle bool
 	wd        *watchdog
 	fault     *Gate
+	bound     atomic.Value // the address Start bound, a string
 }
 
 // Addr resolves the telemetry listen address; TELEMETRY_LISTEN overrides the
@@ -180,6 +181,7 @@ func (s *Server) Start(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("telemetry: listen %s: %w", s.srv.Addr, err)
 	}
+	s.bound.Store(ln.Addr().String())
 	if s.wd != nil {
 		go s.wd.run(ctx)
 	}
@@ -202,6 +204,13 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	}
 	<-ctx.Done()
 	return nil
+}
+
+// Addr is the address Start bound, empty before it: with port 0 in the
+// options it names the port the system gave.
+func (s *Server) Addr() string {
+	a, _ := s.bound.Load().(string)
+	return a
 }
 
 // Handler returns the HTTP handler used by the server (for testing).

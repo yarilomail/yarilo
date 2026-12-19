@@ -39,12 +39,7 @@ func streamBackend(t *testing.T, interval time.Duration) string {
 // startServer runs the proxy on a real socket and returns it with its URL.
 func startServer(t *testing.T, opts Options) (*Server, string) {
 	t.Helper()
-	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	opts.Addr = ln.Addr().String()
-	_ = ln.Close()
+	bound := bindZero(&opts)
 	if opts.Auth == nil {
 		opts.Auth = fakeAuth{users: map[string]string{"u1": "pw"}}
 	}
@@ -53,15 +48,7 @@ func startServer(t *testing.T, opts Options) (*Server, string) {
 	done := make(chan error, 1)
 	go func() { done <- s.Serve(ctx) }()
 	t.Cleanup(func() { cancel(); <-done })
-	for i := 0; i < 300; i++ {
-		if c, err := new(net.Dialer).DialContext(ctx, "tcp", opts.Addr); err == nil {
-			_ = c.Close()
-			return s, "http://" + opts.Addr
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("proxy never accepted")
-	return nil, ""
+	return s, "http://" + boundAddr(t, bound, done)
 }
 
 // openStream returns a channel of event ids, closed when the stream ends.

@@ -56,8 +56,9 @@ func outageServer(t *testing.T, db Passdb, cache *Cache) (net.Conn, *bufio.Scann
 	srv := NewServer([]Passdb{db}, WithCache(cache), WithFailureDelay(0), WithInternalFailureDelay(0))
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	addr := freeAddr(t)
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	srvLn := listenLocal(t)
+	addr := srvLn.Addr().String()
+	go srv.Serve(ctx, srvLn) //nolint:errcheck
 	time.Sleep(20 * time.Millisecond)
 	conn, sc := dialAndHandshake(t, addr)
 	t.Cleanup(func() { conn.Close() })
@@ -258,8 +259,9 @@ func penaltyRun(t *testing.T, db Passdb, cache *Cache) (net.Conn, *bufio.Scanner
 		}))
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	addr := freeAddr(t)
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	srvLn := listenLocal(t)
+	addr := srvLn.Addr().String()
+	go srv.Serve(ctx, srvLn) //nolint:errcheck
 	time.Sleep(20 * time.Millisecond)
 	conn, sc := dialAndHandshake(t, addr)
 	t.Cleanup(func() { conn.Close() })
@@ -335,8 +337,9 @@ func TestOutageRefusalsTakeTheSameTime(t *testing.T) {
 	srv := NewServer([]Passdb{db}, WithCache(cache), WithFailureDelay(400*time.Millisecond), WithInternalFailureDelay(delay))
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	addr := freeAddr(t)
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	srvLn := listenLocal(t)
+	addr := srvLn.Addr().String()
+	go srv.Serve(ctx, srvLn) //nolint:errcheck
 	time.Sleep(20 * time.Millisecond)
 	conn, sc := dialAndHandshake(t, addr)
 	t.Cleanup(func() { conn.Close() })
