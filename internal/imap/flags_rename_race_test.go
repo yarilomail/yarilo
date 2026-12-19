@@ -11,9 +11,10 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/maildir"
 )
 
-// A flag write commits to the index, then renames each file. A session that
-// syncs between two renames sees the second message under its old name; the
-// index must keep the new flags, not take the old ones back from the name.
+// A flag write commits to the index, then renames each file under the
+// folder's list and the index hold. A session that opens the folder while the
+// renames are half done waits for them, so it never meets the second message
+// under its old name, and the index keeps the new flags (#2937).
 func TestASyncBetweenAFlagWriteAndItsRenameKeepsTheNewFlags(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -71,11 +72,21 @@ func TestASyncBetweenAFlagWriteAndItsRenameKeepsTheNewFlags(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("the write never reached its second rename")
 			}
-			if _, err := b.Select("INBOX", nil).Wait(); err != nil {
+			selected := make(chan error, 1)
+			go func() {
+				_, err := b.Select("INBOX", nil).Wait()
+				selected <- err
+			}()
+			select {
+			case err := <-selected:
+				t.Fatalf("the other session synced between the renames: %v", err)
+			case <-time.After(300 * time.Millisecond):
+			}
+			close(release)
+			if err := <-selected; err != nil {
 				t.Fatal(err)
 			}
 			msgs, err := b.Fetch(imaplib.SeqSetNum(1, 2), &imaplib.FetchOptions{Flags: true}).Collect()
-			close(release)
 			if werr := <-written; werr != nil {
 				t.Fatal(werr)
 			}
