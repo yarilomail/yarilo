@@ -280,18 +280,25 @@ func expungeHoldsPastTTL(t *testing.T, driver string) {
 	}
 	// Under the first expunge's hold, between its records and bodies or its
 	// bodies and records, as the store orders them: four TTLs, once.
+	// pauseEnd is when the first expunge, still holding the folder, goes on:
+	// a second holder that waited cannot end before it. The first's answer
+	// reaches its client later, so its end is no bound for the second's.
 	held := make(chan struct{})
 	var once sync.Once
+	var mu sync.Mutex
+	var pauseEnd time.Time
 	pause := func() {
 		first := false
 		once.Do(func() { first = true; close(held) })
 		if first {
 			time.Sleep(4 * ttl)
+			mu.Lock()
+			pauseEnd = time.Now()
+			mu.Unlock()
 		}
 	}
 	t.Cleanup(mailboxbase.SetTestAfterBodyRemoved(pause))
 	t.Cleanup(mailboxbase.SetTestAfterRecordExpunged(pause))
-	var mu sync.Mutex
 	var firstEnd time.Time
 	done := make(chan []expungeAnswer, 1)
 	go func() {
@@ -321,12 +328,12 @@ func expungeHoldsPastTTL(t *testing.T, driver string) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	t.Logf("from the hold's start: the first expunge ended at %v, the second at %v", firstEnd.Sub(start), secondEnd.Sub(start))
+	t.Logf("from the hold's start: the first expunge left its pause at %v and ended at %v, the second ended at %v", pauseEnd.Sub(start), firstEnd.Sub(start), secondEnd.Sub(start))
 	if firstEnd.Sub(start) < 3*ttl {
 		t.Fatalf("the hold lasted %v, not past the TTL %v: the test measures nothing", firstEnd.Sub(start), ttl)
 	}
-	if secondEnd.Before(firstEnd) {
-		t.Errorf("the second expunge ended %v before the first ended its hold", firstEnd.Sub(secondEnd))
+	if secondEnd.Before(pauseEnd) {
+		t.Errorf("the second expunge ended %v before the first left its pause under the hold", pauseEnd.Sub(secondEnd))
 	}
 	if s := subjects(t, f, "Archive"); s != "late" {
 		t.Errorf("Archive holds %q, want the late delivery only", s)
