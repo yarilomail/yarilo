@@ -34,6 +34,9 @@ const service = "jmap"
 // rather than failing startup, so a deployment can offer one.
 type Options struct {
 	Addr string
+	// OnListen fires once Addr is bound, with the address it got: a test
+	// binds port 0 and reads the port here.
+	OnListen func(net.Addr)
 	// ExtTLS is the client-facing certificate. Nil serves plain HTTP, which is
 	// only sensible behind a TLS-terminating ingress.
 	ExtTLS *tls.Config
@@ -221,6 +224,9 @@ func (s *Server) Serve(ctx context.Context) error {
 	ln, err := new(net.ListenConfig).Listen(ctx, "tcp", s.opts.Addr)
 	if err != nil {
 		return fmt.Errorf("jmap-login: listen %s: %w", s.opts.Addr, err)
+	}
+	if s.opts.OnListen != nil {
+		s.opts.OnListen(ln.Addr())
 	}
 	// The PROXY header precedes TLS, so this wrapper is innermost.
 	if s.opts.ProxyProtocol {

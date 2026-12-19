@@ -337,7 +337,7 @@ func buildLocksClient(cfg *config.Config) (locks.Locker, error) {
 }
 
 // runTelemetry serves /healthz, /readyz and /metrics beside the admin API.
-func runTelemetry(cfg config.TelemetryConfig) {
+func runTelemetry(cfg config.TelemetryConfig) *telemetry.Server {
 	tel := telemetry.NewWithOptions(telemetry.Options{
 		Addr: telemetry.Addr(cfg.Listen),
 		Pprof: telemetry.PprofOptions{
@@ -350,6 +350,7 @@ func runTelemetry(cfg config.TelemetryConfig) {
 		slog.Error("telemetry: listen failed", "err", err)
 		os.Exit(1)
 	}
+	return tel
 }
 
 // buildIndex takes the index options every other binary takes: the admin API

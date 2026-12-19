@@ -21,23 +21,18 @@ func TestTheDirectorAPIIsBoundBeforeReady(t *testing.T) {
 	t.Cleanup(cancel)
 	noFail := func(err error) { t.Errorf("serve failed: %v", err) }
 
-	if err := startAPI(ctx, director.NewWithOptions(director.Options{Times: director.ConfigTimes(config.Defaults()), Limits: director.ConfigLimits(config.Defaults())}), config.DirectorAPIConfig{Listen: taken.Addr().String(), Token: "t"}, nil, noFail); err == nil {
+	if _, err := startAPI(ctx, director.NewWithOptions(director.Options{Times: director.ConfigTimes(config.Defaults()), Limits: director.ConfigLimits(config.Defaults())}), config.DirectorAPIConfig{Listen: taken.Addr().String(), Token: "t"}, nil, noFail); err == nil {
 		t.Error("a taken port started the API")
 	}
-	if err := startAPI(ctx, director.NewWithOptions(director.Options{Times: director.ConfigTimes(config.Defaults()), Limits: director.ConfigLimits(config.Defaults())}), config.DirectorAPIConfig{Listen: "127.0.0.1:0"}, nil, noFail); err == nil {
+	if _, err := startAPI(ctx, director.NewWithOptions(director.Options{Times: director.ConfigTimes(config.Defaults()), Limits: director.ConfigLimits(config.Defaults())}), config.DirectorAPIConfig{Listen: "127.0.0.1:0"}, nil, noFail); err == nil {
 		t.Error("an empty token started the API")
 	}
 
-	free, err := new(net.ListenConfig).Listen(ctx, "tcp", "127.0.0.1:0")
+	bound, err := startAPI(ctx, director.NewWithOptions(director.Options{Times: director.ConfigTimes(config.Defaults()), Limits: director.ConfigLimits(config.Defaults())}), config.DirectorAPIConfig{Listen: "127.0.0.1:0", Token: "t"}, nil, noFail)
 	if err != nil {
-		t.Fatal(err)
-	}
-	addr := free.Addr().String()
-	free.Close()
-	if err := startAPI(ctx, director.NewWithOptions(director.Options{Times: director.ConfigTimes(config.Defaults()), Limits: director.ConfigLimits(config.Defaults())}), config.DirectorAPIConfig{Listen: addr, Token: "t"}, nil, noFail); err != nil {
 		t.Fatalf("a free port: %v", err)
 	}
-	c, err := new(net.Dialer).DialContext(ctx, "tcp", addr)
+	c, err := new(net.Dialer).DialContext(ctx, "tcp", bound.String())
 	if err != nil {
 		t.Fatalf("the API is not listening when startAPI returns: %v", err)
 	}

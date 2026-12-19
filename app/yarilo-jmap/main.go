@@ -204,7 +204,7 @@ func main() {
 		TLSConfig:         tlsCfg,
 		Trust:             trust,
 		Limits:            jmap.LimitsFrom(cfg.Protocol.JMAP),
-		OnListen:          func() { ready.Store(true) },
+		OnListen:          func(net.Addr) { ready.Store(true) },
 		Storage:           store,
 		FTS:               ftsOpts,
 		SnippetMaxChars:   cfg.Protocol.JMAP.SnippetMaxChars,

@@ -3,6 +3,8 @@ package authclient
 import (
 	"context"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,18 +15,15 @@ import (
 // restart loop. It waits instead -- and the wait is bounded, because a
 // dependency that never comes back must not leave a pod hanging silently.
 func TestDialWaitingConnectsOnceTheServiceAppears(t *testing.T) {
-	// A port nobody is listening on yet: the address is reserved by binding
-	// and closing, so the dial fails until the listener is re-opened on it.
-	probe, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := probe.Addr().String()
-	probe.Close()
+	// A socket nobody is listening on yet, in a directory of the test's own:
+	// the dial fails until the listener is opened on it, and no other test
+	// can take the address in between.
+	path := lateSocket(t)
+	addr := "unix:" + path
 
 	go func() {
 		time.Sleep(400 * time.Millisecond)
-		ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", addr)
+		ln, err := new(net.ListenConfig).Listen(t.Context(), "unix", path)
 		if err != nil {
 			return
 		}
@@ -93,4 +92,16 @@ func TestDialWaitingWithoutWaitFailsImmediately(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Errorf("a zero wait took %v", elapsed)
 	}
+}
+
+// lateSocket is a socket path no listener holds yet, short enough for the
+// system's limit on socket paths.
+func lateSocket(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "ya")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return filepath.Join(dir, "s.sock")
 }
