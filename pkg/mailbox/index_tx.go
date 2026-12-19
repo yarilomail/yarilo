@@ -40,3 +40,13 @@ type TxResult struct {
 	// moved past the modseq the transaction read it at.
 	Skipped []uint32
 }
+
+// HeldCommitTx is an IndexTx whose commit runs section inside its hold,
+// before its ops apply. section reads each record's flag set as the hold
+// finds it and may queue more ops on the transaction, which the same hold
+// writes: what is read, what is done with it and what is recorded about it
+// are one critical section for every process (#2937).
+type HeldCommitTx interface {
+	IndexTx
+	CommitHeld(section func(current func(uid uint32) (flags, keywords []string, ok bool)) error) (TxResult, error)
+}

@@ -2803,6 +2803,64 @@ func (u *userMailbox) WriteFlagsMulti(folder string, writes []mailbox.FlagWrite)
 	return out
 }
 
+// WriteFlagsHeld takes the folder's crypt lock shared, its list and its
+// mutex, the order a save, a sync and an expunge take them in, then runs
+// section, whose write renames under them. The list held, a keyword with no
+// letter gets one in the write itself, from the file read again under it.
+func (u *userMailbox) WriteFlagsHeld(folder string, section func(write func([]mailbox.FlagWrite) []mailbox.FlagWriteResult) error) error {
+	release, err := u.sharedCrypt(folder, lockSiteWriteFlagsBulk)
+	if err != nil {
+		return err
+	}
+	defer release()
+	releaseList, err := u.holdList(folder, lockSiteWriteFlagsBulk)
+	if err != nil {
+		return err
+	}
+	defer releaseList()
+	return u.withMailboxLockSite(folder, lockSiteWriteFlagsBulk, func() error {
+		return section(func(writes []mailbox.FlagWrite) []mailbox.FlagWriteResult {
+			return u.writeFlagsListHeld(folder, writes)
+		})
+	})
+}
+
+// writeFlagsListHeld renames each message to carry its set, with the list and
+// the mutex held; a failure is reported against its uid.
+func (u *userMailbox) writeFlagsListHeld(folder string, writes []mailbox.FlagWrite) []mailbox.FlagWriteResult {
+	out := make([]mailbox.FlagWriteResult, len(writes))
+	for i := range writes {
+		out[i] = mailbox.FlagWriteResult{UID: writes[i].UID, Filename: writes[i].Filename}
+	}
+	t := u.loadKeywordTable(folder)
+	added := false
+	for i := range writes {
+		if t.allocate(u, folder, writes[i].Keywords) {
+			added = true
+		}
+	}
+	if added {
+		if err := u.writeKeywordFileHeld(folder, t.names); err != nil {
+			for i := range out {
+				out[i].Err = err
+			}
+			return out
+		}
+	}
+	for i := range writes {
+		if beforeFlagRename != nil {
+			beforeFlagRename()
+		}
+		name, err := u.writeFlagsLocked(folder, writes[i].Filename, writes[i].Flags, t.letters(writes[i].Keywords))
+		if err != nil {
+			out[i].Err = err
+			continue
+		}
+		out[i].Filename = name
+	}
+	return out
+}
+
 // beforeFlagRename runs before each rename. Test seam: the rename clock has to
 // be proven to span the writes, since a fast disk reports zero either way.
 var beforeFlagRename func()
