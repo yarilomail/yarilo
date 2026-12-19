@@ -2,6 +2,8 @@ package backendapi
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -35,7 +37,15 @@ func (s *Server) openFolder(ctx context.Context, uc *userContext, b *nsBundle, u
 		if err := b.materialise(); err != nil {
 			return false, http.StatusInternalServerError, err
 		}
-		mailboxcreate.One(s.autoTarget(uc, b), b.spec.AutoMailboxes(), name)
+		// A configured mailbox that could not be made says why: the mailbox
+		// count limit, say, and not a folder that is not there.
+		if _, err := mailboxcreate.OneErr(s.autoTarget(uc, b), b.spec.AutoMailboxes(), name); err != nil {
+			code := http.StatusInternalServerError
+			if errors.Is(err, mailboxcreate.ErrLimit) {
+				code = http.StatusInsufficientStorage
+			}
+			return false, code, fmt.Errorf("make the configured mailbox %s: %w", name, err)
+		}
 	}
 	ok, err := b.box.FolderExists(name)
 	if err != nil {

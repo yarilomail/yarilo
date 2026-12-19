@@ -223,8 +223,30 @@ func TestMessageCopyRefusals(t *testing.T) {
 	}
 }
 
+// usage is what quota/show answers for user: storage in KiB and messages.
+func (f *saveFixture) usage(t *testing.T, user string) (int64, int64) {
+	t.Helper()
+	code, data := doJSON(t, f.ts, http.MethodGet, "/api/backend/quota/show?user="+url.QueryEscape(user), "", nil)
+	if code != http.StatusOK {
+		t.Fatalf("quota/show %s: %d %s", user, code, data)
+	}
+	var q quotaShowResponse
+	if err := json.Unmarshal(data, &q); err != nil {
+		t.Fatalf("quota/show %s: %v", user, err)
+	}
+	return q.StorageValue, q.MessageValue
+}
+
+// big is a message of about 3 KiB, so a move or copy shows in the KiB the
+// quota answers.
+func big(subject string) string {
+	return "From: o@example.com\r\nSubject: " + subject + "\r\n\r\n" + strings.Repeat("0123456789abcdef", 190) + "\r\n"
+}
+
 // With source_user the messages come from another user's folders: a copy
-// leaves them there, a move takes them out of that user's store.
+// leaves them there and adds to the destination's usage alone; a move takes
+// them out of the source user's store, whose usage shrinks by what the
+// destination's grew.
 func TestMessageCopyAndMoveFromAnotherUser(t *testing.T) {
 	for _, driver := range []string{"maildir", "sdbox", "mdbox"} {
 		t.Run(driver, func(t *testing.T) {
@@ -234,22 +256,84 @@ func TestMessageCopyAndMoveFromAnotherUser(t *testing.T) {
 			}
 			other := f.addOther(t)
 			for _, s := range []string{"one", "two"} {
-				if code, a := f.save(t, url.Values{"user": {otherUser}}, "From: o@example.com\r\nSubject: "+s+"\r\n\r\nb\r\n"); code != http.StatusOK {
+				if code, a := f.save(t, url.Values{"user": {otherUser}}, big(s)); code != http.StatusOK {
 					t.Fatalf("save for %s: %d %+v", otherUser, code, a)
 				}
 			}
 			f.mkdir(t, newUser, "From other")
+			dst0, dstN0 := f.usage(t, newUser)
+			src0, srcN0 := f.usage(t, otherUser)
+
 			if code, lines, raw := f.copyMove(t, "copy", map[string]any{"destination": "From other", "source_user": otherUser, "query": "MAILBOX INBOX SUBJECT one"}); code != http.StatusOK || len(lines) != 1 || lines[0].Copied != 1 {
 				t.Fatalf("copy: %d %s", code, raw)
 			}
+			dst1, dstN1 := f.usage(t, newUser)
+			src1, srcN1 := f.usage(t, otherUser)
+			if dstN1 != dstN0+1 || dst1 < dst0+2 {
+				t.Errorf("after the copy %s holds %d KiB, %d messages; before %d KiB, %d: want the message added", newUser, dst1, dstN1, dst0, dstN0)
+			}
+			if src1 != src0 || srcN1 != srcN0 {
+				t.Errorf("after the copy %s holds %d KiB, %d messages; before %d KiB, %d: want no change", otherUser, src1, srcN1, src0, srcN0)
+			}
+
 			if code, lines, raw := f.copyMove(t, "move", map[string]any{"destination": "From other", "source_user": otherUser, "query": "MAILBOX INBOX SUBJECT two"}); code != http.StatusOK || len(lines) != 1 || lines[0].Moved != 1 {
 				t.Fatalf("move: %d %s", code, raw)
+			}
+			dst2, dstN2 := f.usage(t, newUser)
+			src2, srcN2 := f.usage(t, otherUser)
+			if dstN2 != dstN1+1 || srcN2 != srcN1-1 {
+				t.Errorf("after the move: %s %d messages (was %d), %s %d (was %d); want one more and one fewer", newUser, dstN2, dstN1, otherUser, srcN2, srcN1)
+			}
+			if grew, shrank := dst2-dst1, src1-src2; grew < 2 || shrank < 2 || grew-shrank > 1 || shrank-grew > 1 {
+				t.Errorf("after the move %s grew by %d KiB and %s shrank by %d: want the same message's size", newUser, grew, otherUser, shrank)
+			}
+
+			// The source's index is its own user's: the move retracts there.
+			f.fts.mu.Lock()
+			retracted := slices.Clone(f.fts.expunges)
+			f.fts.mu.Unlock()
+			if len(retracted) != 1 || retracted[0].User != otherUser || retracted[0].Folder != "INBOX" {
+				t.Errorf("FTS retractions %+v, want one, in %s's INBOX", retracted, otherUser)
 			}
 			if got, _ := held(t, f, f.info, "From other"); strings.Join(got, ",") != "one,two" {
 				t.Errorf("%s's folder holds %v, want the copy and the moved message", newUser, got)
 			}
 			if got, _ := held(t, f, other, "INBOX"); strings.Join(got, ",") != "one" {
 				t.Errorf("%s's INBOX holds %v, want the copied message only", otherUser, got)
+			}
+		})
+	}
+}
+
+// A move from another user that the destination's quota cannot hold is the
+// folder's line naming the quota: nothing moved, the source keeps it.
+func TestMessageMoveFromAnotherUserOverQuota(t *testing.T) {
+	for _, driver := range []string{"maildir", "sdbox", "mdbox"} {
+		t.Run(driver, func(t *testing.T) {
+			f := newSaveFixture(t, driver, "*:bytes=4500")
+			other := f.addOther(t)
+			if code, a := f.save(t, url.Values{"user": {otherUser}}, big("heavy")); code != http.StatusOK {
+				t.Fatalf("save for %s: %d %q", otherUser, code, a.Error)
+			}
+			if code, a := f.save(t, url.Values{}, big("there")); code != http.StatusOK {
+				t.Fatalf("save for %s: %d %q", newUser, code, a.Error)
+			}
+			src0, srcN0 := f.usage(t, otherUser)
+			code, lines, raw := f.copyMove(t, "move", map[string]any{"destination": "INBOX", "source_user": otherUser, "query": "MAILBOX INBOX ALL"})
+			if code != http.StatusOK || len(lines) != 1 {
+				t.Fatalf("move: %d %s", code, raw)
+			}
+			if l := lines[0]; l.Moved != 0 || l.Failed != 1 || !strings.Contains(strings.ToLower(l.Error), "quota") {
+				t.Errorf("line %+v, want nothing moved and the quota named", l)
+			}
+			if got, _ := held(t, f, other, "INBOX"); strings.Join(got, ",") != "heavy" {
+				t.Errorf("%s's INBOX holds %v, want the message kept", otherUser, got)
+			}
+			if s := subjects(t, f, "INBOX"); s != "there" {
+				t.Errorf("%s's INBOX holds %q, want its own message only", newUser, s)
+			}
+			if src, srcN := f.usage(t, otherUser); src != src0 || srcN != srcN0 {
+				t.Errorf("%s's usage %d KiB, %d messages after a refused move; before %d, %d", otherUser, src, srcN, src0, srcN0)
 			}
 		})
 	}
