@@ -23,6 +23,7 @@ func TestEveryACLStoreKeepsTheKeyCopiesOrOnlyReads(t *testing.T) {
 		"internal/backendapi/folder_write.go:materialiseFolderACL": true,
 		"internal/backendapi/folder_write.go:handleFolderDelete":   true,
 		"internal/backendapi/folder_write.go:renameFolderACL":      true,
+		"internal/backendapi/message_expunge.go:deleteIfEmpty":     true,
 		"internal/jmap/store.go:open":                              true,
 	}
 	readOnly := map[string]string{

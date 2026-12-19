@@ -305,3 +305,59 @@ func TestAFolderMailKeepsReachingIsRefused(t *testing.T) {
 		})
 	}
 }
+
+// DeleteEmptyFolder removes a folder that holds no message, with what a
+// delete does after it, and keeps one a message reached before its delete,
+// that message too, answering false with no error. A box without the save
+// hold is refused, never deleted unheld.
+func TestDeleteEmptyFolderKeepsAFolderAMessageReached(t *testing.T) {
+	for _, d := range keyedDrivers {
+		t.Run(d.name, func(t *testing.T) {
+			r := plainRig(t, d)
+			box, o, box2, o2, _ := twoSessions(t, r, "alice@example.com")
+			for _, name := range []string{"Empty", "Reached"} {
+				if err := o.CreateFolder(box, name, name); err != nil {
+					t.Fatal(err)
+				}
+			}
+			deleted, err := o.DeleteEmptyFolder(box, nil, "Empty", "Empty")
+			if err != nil || !deleted {
+				t.Fatalf("empty folder: deleted %v, %v", deleted, err)
+			}
+			if ok, _ := box.Store().FolderExists("Empty"); ok {
+				t.Fatal("the empty folder is still there")
+			}
+			PauseDeleteForTest(func(string) { fillFolder(t, box2, o2, "Reached", 1) })
+			t.Cleanup(func() { PauseDeleteForTest(nil) })
+			deleted, err = o.DeleteEmptyFolder(box, nil, "Reached", "Reached")
+			PauseDeleteForTest(nil)
+			if err != nil || deleted {
+				t.Fatalf("folder a message reached: deleted %v, %v, want kept with no error", deleted, err)
+			}
+			f, err := box.Folder("Reached", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if msgs, err := box.Messages(f.ID, mailbox.SeqSet{}); err != nil || len(msgs) != 1 {
+				t.Fatalf("Reached holds %d messages (%v), want the one saved", len(msgs), err)
+			}
+		})
+	}
+	t.Run("no save hold", func(t *testing.T) {
+		r := plainRig(t, keyedDrivers[0])
+		box, o := r.open(t, "alice@example.com")
+		if err := o.CreateFolder(box, "Unheld", "Unheld"); err != nil {
+			t.Fatal(err)
+		}
+		deleted, err := o.DeleteEmptyFolder(noEmptyDelete{box}, nil, "Unheld", "Unheld")
+		if err == nil || deleted {
+			t.Fatalf("deleted %v, %v, want refused", deleted, err)
+		}
+		if ok, _ := box.Store().FolderExists("Unheld"); !ok {
+			t.Fatal("the folder went")
+		}
+	})
+}
+
+// noEmptyDelete is a box that cannot delete a folder under the save hold.
+type noEmptyDelete struct{ mailbox.Box }

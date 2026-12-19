@@ -252,8 +252,10 @@ func (st *searchStream) folder(r *http.Request, name string) {
 
 // separator is the namespace's hierarchy separator, which "%" in a MAILBOX
 // pattern stops at, as LIST reads the same pattern.
-func (st *searchStream) separator() byte {
-	if sep := st.bundle.spec.Separator; sep != "" {
+func (st *searchStream) separator() byte { return namespaceSeparator(st.bundle) }
+
+func namespaceSeparator(b *nsBundle) byte {
+	if sep := b.spec.Separator; sep != "" {
 		return sep[0]
 	}
 	return 0
