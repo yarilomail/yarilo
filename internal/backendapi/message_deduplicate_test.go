@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
 type dedupAnswer struct {
@@ -161,6 +164,36 @@ func TestMessageDeduplicateStopsAFolderAtAnUnreadableKey(t *testing.T) {
 	}
 	if s := subjects(t, f, "INBOX"); s != "a1,bad,a3" {
 		t.Errorf("INBOX holds %q", s)
+	}
+}
+
+// A message expunged between the search and its read has no key: the walk
+// goes on past it, the later copy of another message goes, and the line
+// carries no error.
+func TestMessageDeduplicateSkipsAMessageExpungedMeanwhile(t *testing.T) {
+	f := newSaveFixture(t, "maildir")
+	f.put(t, "INBOX", "", "Message-ID: <a@example.com>\r\nSubject: a1\r\n\r\na\r\n")
+	f.put(t, "INBOX", "", "Message-ID: <b@example.com>\r\nSubject: gone\r\n\r\nb\r\n")
+	f.put(t, "INBOX", "", "Message-ID: <a@example.com>\r\nSubject: a2\r\n\r\na\r\n")
+	metas, _ := f.messages(t, "INBOX")
+	goneUID := metas[1].UID
+	prev := dedupKeyFault
+	dedupKeyFault = func(uid uint32) error {
+		if uid == goneUID {
+			return fmt.Errorf("read: %w", mailbox.ErrExpunged)
+		}
+		return nil
+	}
+	defer func() { dedupKeyFault = prev }()
+	code, lines, raw := f.deduplicate(t, true, "MAILBOX INBOX ALL")
+	if code != http.StatusOK || len(lines) != 1 {
+		t.Fatalf("deduplicate: %d %s, want one line", code, raw)
+	}
+	if l := lines[0]; l.Expunged != 1 || l.Error != "" {
+		t.Errorf("INBOX line %+v, want one expunged and no error", l)
+	}
+	if s := subjects(t, f, "INBOX"); s != "a1,gone" {
+		t.Errorf("INBOX holds %q, want a1,gone", s)
 	}
 }
 

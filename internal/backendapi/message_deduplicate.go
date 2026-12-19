@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"time"
@@ -91,6 +92,14 @@ var dedupFolderFault = func(string) error { return nil }
 // message's key failing to read.
 var dedupKeyFault = func(uint32) error { return nil }
 
+// dedupOpen opens a message for its key, through dedupKeyFault first.
+func dedupOpen(box mailbox.Box, name string, m *mailbox.MessageMeta) (io.ReadCloser, error) {
+	if err := dedupKeyFault(m.UID); err != nil {
+		return nil, err
+	}
+	return box.OpenMessage(name, m)
+}
+
 // dedupFolder expunges the later copies among one folder's matches under one
 // hold and answers its line. The first of a key in UID order stays; a message
 // with no key is left alone. A key that cannot be read stops the folder there,
@@ -172,16 +181,17 @@ func dedupFolder(r *http.Request, s *Server, b *nsBundle, ops *mailops.Ops, q *s
 // Message-ID header as the header reader gives it, unfolded and trimmed.
 // Empty is no key.
 func dedupKey(box mailbox.Box, name string, m *mailbox.MessageMeta, byMessageID bool) (string, error) {
-	if err := dedupKeyFault(m.UID); err != nil {
-		return "", err
-	}
 	if !byMessageID {
 		if m.GUID == ([16]byte{}) {
 			return "", nil
 		}
 		return mailbox.FormatObjectID(m.GUID), nil
 	}
-	rc, err := box.OpenMessage(name, m)
+	rc, err := dedupOpen(box, name, m)
+	if errors.Is(err, mailbox.ErrExpunged) {
+		// Expunged since the search: nothing to compare, and not a failure.
+		return "", nil
+	}
 	if err != nil {
 		return "", err
 	}
