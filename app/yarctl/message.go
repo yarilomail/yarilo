@@ -32,11 +32,15 @@ func dispatchMailbox(args []string) error {
 			return messageFetch(rest[1:])
 		case "expunge":
 			return messageExpunge(rest[1:])
+		case "copy":
+			return messageCopy(rest[1:])
+		case "move":
+			return messageMove(rest[1:])
 		}
 	}
 	if len(rest) < 2 || rest[0] != "get" {
 		printMailboxUsage()
-		return fmt.Errorf("usage: yarctl backend mailbox message get <mime|raw> ... | save <user> <file|-> | search <user> <query...> | fetch <user> <fields> <query...> | expunge <user> [-d] <query...>")
+		return fmt.Errorf("usage: yarctl backend mailbox message get <mime|raw> ... | save <user> <file|-> | search <user> <query...> | fetch <user> <fields> <query...> | expunge <user> [-d] <query...> | copy|move <user> <destination> [--source-user U] <query...>")
 	}
 	rest = rest[1:]
 	switch rest[0] {
@@ -80,7 +84,18 @@ yarctl backend mailbox message expunge <user> [-d] <query...>
   at a time, and prints each folder as it is done. Every branch of the
   query must name a folder (MAILBOX or MAILBOX-GUID) and something besides
   the folder: ALL takes a folder's every message. -d also deletes and
-  unsubscribes a folder left empty; INBOX is never deleted.`)
+  unsubscribes a folder left empty; INBOX is never deleted.
+
+yarctl backend mailbox message copy <user> <destination> [--source-user U] <query...>
+yarctl backend mailbox message move <user> <destination> [--source-user U] <query...>
+
+  Copies or moves every message the query matches into the user's
+  destination folder, which must exist, and prints each source folder as
+  it is done. The messages keep their flags, keywords, received date and
+  GUID. --source-user takes them from another user's folders. The
+  destination is never one of its own user's sources. A move is held to
+  the rules of expunge: every branch names a folder and something besides
+  it.`)
 }
 
 func messageSave(args []string) error {

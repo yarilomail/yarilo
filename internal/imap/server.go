@@ -3906,74 +3906,53 @@ func (s *session) Copy(numSet imaplib.NumSet, dest string) (*imaplib.CopyData, e
 		copyUIDToClientSeq[km.uid] = uint32(i + 1)
 	}
 	numSet = resolveStar(numSet, msgs, copyUIDToClientSeq)
-	var srcUIDs, dstUIDs imaplib.UIDSet
-	var count int
-	type copiedMsg struct {
-		uid      uint32
-		filename string
-	}
-	var copied []copiedMsg
-	var saves []*mailbox.MessageMeta
 	var selected []*mailbox.MessageMeta
-	var batchBytes, largest int64
 	for _, m := range msgs {
 		seqNum, ok := copyUIDToClientSeq[m.UID]
 		if !ok || !numSetContains(numSet, seqNum, imaplib.UID(m.UID)) {
 			continue
 		}
 		selected = append(selected, m)
-		size := int64(mailops.UsageDelta(m))
-		batchBytes += size
-		largest = max(largest, size)
 	}
-	// One count for the batch, as the reference takes its limits once per copy.
+	// The selected-message read: a virtual record reads its copy (as the
+	// reference does), whose stored body is not the selected folder's.
+	virtual := s.isVirtualSelected()
+	done, err := s.ops.CopyIn(mailops.CopyRequest{
+		Src: s.folderMailbox(), Dst: destH.mailbox(), SrcName: s.folder.Name, DstName: destRel,
+		DstFolder: destFolder, Msgs: selected, Read: s.fetchSelected,
+		Seal: func(m *mailbox.MessageMeta) bool { return m.VirtualBacking == 0 || !virtual },
+	})
 	var refused *mailops.RefusedError
-	if errors.As(s.ops.Quota.CheckBatch(dest, batchBytes, int64(len(selected)), largest), &refused) {
+	var readErr *mailops.ReadError
+	switch {
+	case errors.As(err, &refused):
 		return nil, s.quotaRefusal(refused)
+	case errors.As(err, &readErr) && s.expungedUnderUs(readErr.Msg, readErr.Err):
+		// RFC 2180 §4.4.1: a failed COPY leaves the destination as it was.
+		saves := make([]*mailbox.MessageMeta, len(done))
+		for i, c := range done {
+			saves[i] = c.Saved.Meta
+		}
+		s.undoCopies(destH, destRel, destFolder, saves)
+		return nil, &imaplib.Error{Type: imaplib.StatusResponseTypeNo,
+			Code: imaplib.ResponseCode("EXPUNGEISSUED"),
+			Text: "Some of the requested messages no longer exist."}
+	case errors.Is(err, mailbox.ErrFolderGone):
+		return nil, tryCreate(err)
+	case err != nil:
+		return nil, fmt.Errorf("imap/copy: %w", err)
 	}
-	for _, m := range selected {
-		// The selected-message read: a virtual record reads its copy (as the reference does).
-		rc, fetchErr := s.fetchSelected(m)
-		if fetchErr != nil && s.expungedUnderUs(m, fetchErr) {
-			// RFC 2180 §4.4.1: a failed COPY leaves the destination as it was.
-			s.undoCopies(destH, destRel, destFolder, saves)
-			return nil, &imaplib.Error{Type: imaplib.StatusResponseTypeNo,
-				Code: imaplib.ResponseCode("EXPUNGEISSUED"),
-				Text: "Some of the requested messages no longer exist."}
-		}
-		if fetchErr != nil {
-			return nil, fmt.Errorf("imap/copy fetch: %w", fetchErr)
-		}
-		data, readErr := io.ReadAll(rc)
-		rc.Close()
-		if readErr != nil {
-			return nil, fmt.Errorf("imap/copy read: %w", readErr)
-		}
-		// Under folder keys a copy between one user's folders re-wraps the
-		// stored body's header for the destination (MAILCRYPT §14.5).
-		var sealed *mailcrypt.Sealed
-		if m.VirtualBacking == 0 || !s.isVirtualSelected() {
-			var sealErr error
-			if sealed, sealErr = s.ops.SealedCopy(s.folderMailbox(), s.folder.Name, m, data, destH.mailbox(), destRel); sealErr != nil {
-				return nil, fmt.Errorf("imap/copy re-wrap: %w", sealErr)
-			}
-		}
-		// RFC 8474 §5.1: the copy keeps the source's EMAILID.
-		saved, saveErr := s.ops.Save(destH.mailbox(), destRel, destFolder, mailops.SaveRequest{
-			Body: bytes.NewReader(data), Size: int64(len(data)), Flags: m.Flags, Keywords: m.Keywords,
-			Received: m.InternalDate, GUID: m.GUID, QuotaChecked: true, Sealed: sealed,
-		})
-		if errors.Is(saveErr, mailbox.ErrFolderGone) {
-			return nil, tryCreate(saveErr)
-		}
-		if saveErr != nil {
-			return nil, fmt.Errorf("imap/copy: %w", saveErr)
-		}
-		count++
-		srcUIDs.AddNum(imaplib.UID(m.UID))
-		dstUIDs.AddNum(imaplib.UID(saved.Meta.UID))
-		copied = append(copied, copiedMsg{uid: saved.Meta.UID, filename: saved.Filename})
-		saves = append(saves, saved.Meta)
+	var srcUIDs, dstUIDs imaplib.UIDSet
+	count := len(done)
+	type copiedMsg struct {
+		uid      uint32
+		filename string
+	}
+	copied := make([]copiedMsg, 0, len(done))
+	for _, c := range done {
+		srcUIDs.AddNum(imaplib.UID(c.Src.UID))
+		dstUIDs.AddNum(imaplib.UID(c.Saved.Meta.UID))
+		copied = append(copied, copiedMsg{uid: c.Saved.Meta.UID, filename: c.Saved.Filename})
 	}
 	// imapsieve (RFC 6785): COPY cause fires on the destination mailbox for each
 	// copied message, after the copy is recorded (so COPYUID reflects the initial

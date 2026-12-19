@@ -117,6 +117,38 @@ func (ex *expungeStream) fail(folder string, err error) {
 // is opened.
 var expungeFolderFault = func(string) error { return nil }
 
+// matchFolder answers the messages of one folder the query matches, in the
+// folder's order; OLDESTONLY stops at the first that does not. An error is the
+// folder's, worded for its line.
+func matchFolder(r *http.Request, s *Server, box mailbox.Box, q *search.Query, user, name string,
+	f *mailbox.Folder, msgs []*mailbox.MessageMeta, sep byte) ([]*mailbox.MessageMeta, error) {
+	fm := s.opts.Search.Matcher(q, user, f, msgs, sep)
+	var hits []*mailbox.MessageMeta
+	for i, m := range msgs {
+		if err := r.Context().Err(); err != nil {
+			return nil, err
+		}
+		raw := lazyRaw(box, name, m)
+		saved := func() (time.Time, error) { return mailboxbase.SavedAt(box, name, m) }
+		ok, err := fm.Match(search.Message{Seq: uint32(i + 1), Meta: m, Raw: raw.get, Saved: saved})
+		if errors.Is(err, mailcrypt.ErrUserKeyLocked) {
+			mailcrypt.CountLocked("backend_api")
+			return nil, errors.New("the user's key is locked: password mode")
+		}
+		if err != nil {
+			return nil, fmt.Errorf("uid %d: %w", m.UID, err)
+		}
+		if !ok {
+			if q.OldestOnly {
+				break
+			}
+			continue
+		}
+		hits = append(hits, m)
+	}
+	return hits, nil
+}
+
 // folder expunges one folder's matches under one hold and answers one line; a
 // failure is that folder's line and the walk goes on, as the reference goes
 // on to the next folder.
@@ -142,31 +174,13 @@ func (ex *expungeStream) folder(r *http.Request, name string) {
 		ex.fail(name, fmt.Errorf("read folder: %w", err))
 		return
 	}
-	fm := ex.s.opts.Search.Matcher(ex.q, ex.req.User, f, msgs, sep)
-	var doomed []*mailbox.MessageMeta
-	for i, m := range msgs {
-		if r.Context().Err() != nil {
-			return
-		}
-		raw := lazyRaw(box, name, m)
-		saved := func() (time.Time, error) { return mailboxbase.SavedAt(box, name, m) }
-		ok, err := fm.Match(search.Message{Seq: uint32(i + 1), Meta: m, Raw: raw.get, Saved: saved})
-		if errors.Is(err, mailcrypt.ErrUserKeyLocked) {
-			mailcrypt.CountLocked("backend_api")
-			ex.fail(name, errors.New("the user's key is locked: password mode"))
-			return
-		}
-		if err != nil {
-			ex.fail(name, fmt.Errorf("uid %d: %w", m.UID, err))
-			return
-		}
-		if !ok {
-			if ex.q.OldestOnly {
-				break
-			}
-			continue
-		}
-		doomed = append(doomed, m)
+	doomed, err := matchFolder(r, ex.s, box, ex.q, ex.req.User, name, f, msgs, sep)
+	if r.Context().Err() != nil {
+		return
+	}
+	if err != nil {
+		ex.fail(name, err)
+		return
 	}
 	if len(doomed) == 0 {
 		return

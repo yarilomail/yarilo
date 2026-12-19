@@ -23,6 +23,8 @@ func (s *Server) registerMessageRoutes() {
 	s.mux.Handle("POST /api/backend/message/save", s.middleware(s.handleMessageSave))
 	s.mux.Handle("POST /api/backend/message/search", s.middleware(s.handleMessageSearch))
 	s.mux.Handle("POST /api/backend/message/expunge", s.middleware(s.handleMessageExpunge))
+	s.mux.Handle("POST /api/backend/message/copy", s.middleware(s.handleMessageCopy))
+	s.mux.Handle("POST /api/backend/message/move", s.middleware(s.handleMessageMove))
 }
 
 // messageGetRequest names one message and how much of it to return.
