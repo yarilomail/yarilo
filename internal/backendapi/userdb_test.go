@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 	"github.com/yarilomail/yarilo/v2/internal/storage/index/file"
@@ -55,22 +54,12 @@ func spawnAuthMaster(t *testing.T, userdb protocol.Userdb, opts ...protocol.Mast
 		t.Fatalf("listen: %v", err)
 	}
 	addr := ln.Addr().String()
-	ln.Close()
 
+	// Served on the listener it bound: a close and a rebind would let a
+	// test of another package take the port between them.
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
-
-	// Wait for the rebind to land before dialling.
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		c, err := (&net.Dialer{Timeout: 50 * time.Millisecond}).DialContext(ctx, "tcp", addr)
-		if err == nil {
-			c.Close()
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	go srv.Serve(ctx, ln) //nolint:errcheck
 
 	c, err := authclient.Dial(addr, nil, authclient.SettingsFrom(config.Defaults().AuthClient))
 	if err != nil {
