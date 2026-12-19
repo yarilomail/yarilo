@@ -26,6 +26,7 @@ func (s *Server) registerMessageRoutes() {
 	s.mux.Handle("POST /api/backend/message/copy", s.middleware(s.handleMessageCopy))
 	s.mux.Handle("POST /api/backend/message/move", s.middleware(s.handleMessageMove))
 	s.mux.Handle("POST /api/backend/message/flags", s.middleware(s.handleMessageFlags))
+	s.mux.Handle("POST /api/backend/message/deduplicate", s.middleware(s.handleMessageDeduplicate))
 }
 
 // messageGetRequest names one message and how much of it to return.

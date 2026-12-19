@@ -38,11 +38,13 @@ func dispatchMailbox(args []string) error {
 			return messageMove(rest[1:])
 		case "flags":
 			return messageFlags(rest[1:])
+		case "deduplicate":
+			return messageDeduplicate(rest[1:])
 		}
 	}
 	if len(rest) < 2 || rest[0] != "get" {
 		printMailboxUsage()
-		return fmt.Errorf("usage: yarctl backend mailbox message get <mime|raw> ... | save <user> <file|-> | search <user> <query...> | fetch <user> <fields> <query...> | expunge <user> [-d] <query...> | copy|move <user> <destination> [--source-user U] <query...> | flags add|remove|replace <user> \"<flags>\" <query...>")
+		return fmt.Errorf("usage: yarctl backend mailbox message get <mime|raw> ... | save <user> <file|-> | search <user> <query...> | fetch <user> <fields> <query...> | expunge <user> [-d] <query...> | copy|move <user> <destination> [--source-user U] <query...> | flags add|remove|replace <user> \"<flags>\" <query...> | deduplicate <user> [-m] <query...>")
 	}
 	rest = rest[1:]
 	switch rest[0] {
@@ -108,7 +110,14 @@ yarctl backend mailbox message flags add|remove|replace <user> "<flags>" <query.
   matches, one change per folder as one STORE over its matches, and
   prints each folder as it is done. The flags are one argument, split on
   spaces: a word starting with a backslash is a system flag, any other a
-  keyword. replace with no keywords clears them. \Recent is refused.`)
+  keyword. replace with no keywords clears them. \Recent is refused.
+
+yarctl backend mailbox message deduplicate <user> [-m] <query...>
+
+  Expunges the later copies of a message among the query's matches,
+  within each folder: the first in UID order stays. Copies are the same
+  message GUID, or with -m the same Message-ID header; a message with
+  none is kept. Folders are not compared with each other.`)
 }
 
 func messageSave(args []string) error {
