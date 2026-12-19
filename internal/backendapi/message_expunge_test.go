@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/storage/index/file"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/dboxv2"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxbase"
+	"github.com/yarilomail/yarilo/v2/internal/storage/mailops"
 	"github.com/yarilomail/yarilo/v2/internal/userstate/subs"
 	"github.com/yarilomail/yarilo/v2/pkg/config"
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
@@ -473,5 +475,87 @@ func TestMessageExpungeUserdbDown(t *testing.T) {
 	t.Cleanup(f.ts.Close)
 	if code, _, raw := f.expunge(t, "MAILBOX INBOX ALL", false); code != http.StatusServiceUnavailable {
 		t.Errorf("userdb down: %d %s, want 503", code, raw)
+	}
+}
+
+// A message saved between the expunge and the delete keeps the folder and
+// itself: -d deletes only a folder that is empty under the save hold, and a
+// folder that is not answers deleted false with no error.
+func TestMessageExpungeKeepsAFolderAMessageReachedBeforeTheDelete(t *testing.T) {
+	for _, driver := range []string{"mdbox", "maildir", "sdbox"} {
+		t.Run(driver, func(t *testing.T) {
+			f := expungeFixture(t, driver)
+			var once sync.Once
+			mailops.PauseDeleteForTest(func(folder string) {
+				if folder != "Archive/Old" {
+					return
+				}
+				once.Do(func() {
+					if code, a := f.save(t, url.Values{"folder": {"Archive/Old"}}, "From: c@example.com\r\nSubject: late\r\n\r\nl\r\n"); code != http.StatusOK {
+						t.Errorf("save during the delete: %d %+v", code, a)
+					}
+				})
+			})
+			t.Cleanup(func() { mailops.PauseDeleteForTest(nil) })
+			code, lines, raw := f.expunge(t, "MAILBOX Archive/Old SUBJECT purge", true)
+			if code != http.StatusOK {
+				t.Fatalf("expunge: %d %s", code, raw)
+			}
+			if len(lines) != 1 || lines[0].Mailbox != "Archive/Old" || lines[0].Expunged != 1 || lines[0].Deleted || lines[0].Error != "" {
+				t.Fatalf("lines %+v, want Archive/Old expunged 1, not deleted, no error", lines)
+			}
+			if got := subjects(t, f, "Archive/Old"); got != "late" {
+				t.Errorf("Archive/Old holds %q, want the late message", got)
+			}
+		})
+	}
+}
+
+// -d deletes an emptied special-use folder as any other but INBOX; a
+// configured one is listed as not created, and the next session's open,
+// which makes the configured folders, makes it again.
+func TestMessageExpungeDeletesAnEmptiedTrashAndASessionMakesItAgain(t *testing.T) {
+	ns := config.NamespaceConfig{Type: "personal", Prefix: "", Separator: "/", List: "yes", Inbox: true,
+		Mailboxes: map[string]config.NamespaceMailboxConfig{"Trash": {Auto: "subscribe", SpecialUse: `\Trash`}}}
+	f := newSaveFixtureNS(t, newCreateFixture(t, "sdbox", lockstest.Server(t)()), nil, ns)
+	if code, body := doJSON(t, f.ts, http.MethodPost, "/api/backend/folder/create", "", map[string]any{"user": newUser, "folder": "Trash"}); code != http.StatusOK {
+		t.Fatalf("create Trash: %d %s", code, body)
+	}
+	if code, a := f.save(t, url.Values{"folder": {"Trash"}}, "From: b@example.com\r\nSubject: purge\r\n\r\np\r\n"); code != http.StatusOK {
+		t.Fatalf("save into Trash: %d %+v", code, a)
+	}
+	code, lines, raw := f.expunge(t, "MAILBOX Trash ALL", true)
+	if code != http.StatusOK || len(lines) != 1 || !lines[0].Deleted || lines[0].Error != "" {
+		t.Fatalf("expunge: %d %s, want Trash deleted", code, raw)
+	}
+	var list struct {
+		NotCreated []string `json:"not_created"`
+	}
+	_, data := doJSON(t, f.ts, http.MethodPost, "/api/backend/folder/list", "", map[string]any{"user": newUser})
+	if err := json.Unmarshal(data, &list); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(list.NotCreated, ",") != "Trash" {
+		t.Fatalf("after -d: %s, want Trash listed as not created", data)
+	}
+
+	store := f.mb.OpenUser(f.info)
+	defer store.Close() //nolint:errcheck
+	idx := file.New().OpenUser(f.info)
+	defer idx.Close() //nolint:errcheck
+	box := mailboxbase.Open(store, idx, mailboxbase.WithAuto(mailboxbase.Auto{Mailboxes: ns.AutoMailboxes()}))
+	entries, err := box.ListFolders()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(mailbox.SelectableNames(entries), "Trash") {
+		t.Fatalf("a session's open made %v, want Trash", mailbox.SelectableNames(entries))
+	}
+	fo, err := idx.OpenFolder("Trash", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fo.Messages != 0 {
+		t.Errorf("Trash made again holds %d messages, want 0", fo.Messages)
 	}
 }

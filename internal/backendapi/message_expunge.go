@@ -184,7 +184,7 @@ func (ex *expungeStream) folder(r *http.Request, name string) {
 	out := map[string]any{"mailbox": name, "mailbox-guid": fmt.Sprintf("%x", f.GUID[:]),
 		"expunged": len(removed), "failed": failed, "deleted": false}
 	if ex.req.DeleteEmptyFolder && failed == 0 && !strings.EqualFold(name, "INBOX") {
-		deleted, err := ex.deleteIfEmpty(f, name)
+		deleted, err := ex.deleteIfEmpty(name)
 		if err != nil {
 			out["error"] = "delete the emptied folder: " + err.Error()
 		}
@@ -193,26 +193,17 @@ func (ex *expungeStream) folder(r *http.Request, name string) {
 	ex.line(out)
 }
 
-// deleteIfEmpty deletes a folder the expunge left with no message, through the
-// path folder/delete takes, and drops its subscription. A folder something
-// arrived in since is kept, and is no error. One with a folder under it stays
-// as a name that cannot be selected, its children whole (#2929).
-func (ex *expungeStream) deleteIfEmpty(f *mailbox.Folder, name string) (bool, error) {
-	left, err := ex.bundle.mbox.Messages(f.ID, mailbox.SeqSet{{From: 1, To: 0}})
-	if err != nil {
-		return false, err
-	}
-	if len(left) > 0 {
-		return false, nil
-	}
+// deleteIfEmpty deletes a folder the expunge left with no message and drops
+// its subscription. The delete holds the folder's saves and counts its
+// messages under that hold, so a folder something arrived in since is kept
+// and is no error. One with a folder under it stays as a name that cannot be
+// selected, its children whole (#2929).
+func (ex *expungeStream) deleteIfEmpty(name string) (bool, error) {
 	b := ex.bundle
 	store := ex.s.withKeyShares(nsopen.ACL(b.folderHome(), b.info, b.info.Username,
 		locks.Owner(b.info.Username, b.info.LockID()), adminACLPolicy, ex.s.opts.Locker), b)
-	if err := ex.ops.DeleteFolder(b.mbox, store, name, name); err != nil {
-		var busy *mailops.FolderBusyError
-		if errors.As(err, &busy) {
-			return false, nil
-		}
+	deleted, err := ex.ops.DeleteEmptyFolder(b.mbox, store, name, name)
+	if err != nil || !deleted {
 		return false, err
 	}
 	if err := ex.unsubscribe(name); err != nil {

@@ -71,13 +71,19 @@ func newSaveFixture(t *testing.T, driver string, rules ...string) *saveFixture {
 // newSaveFixtureOn serves f's store, under crypt when it is set.
 func newSaveFixtureOn(t *testing.T, f *createFixture, crypt *mailcrypt.Layer, rules ...string) *saveFixture {
 	t.Helper()
+	return newSaveFixtureNS(t, f, crypt, config.NamespaceConfig{Type: "personal", Prefix: "", Separator: "/", List: "yes", Inbox: true}, rules...)
+}
+
+// newSaveFixtureNS is newSaveFixtureOn with ns as the personal namespace.
+func newSaveFixtureNS(t *testing.T, f *createFixture, crypt *mailcrypt.Layer, ns config.NamespaceConfig, rules ...string) *saveFixture {
+	t.Helper()
 	f.ts.Close()
 	ftsc := &indexedFTS{}
 	resolver := &mailbox.Resolver{Root: strings.TrimSuffix(f.info.Home, "/example.com/new"), HomeTemplate: "%d/%n", DefaultQuotaRules: rules}
 	s := New(Options{
 		Mailbox: mailbox.Validating(f.mb, mailbox.DefaultNameRules()), Index: file.New(), Resolver: resolver,
 		AuthClient: spawnAuthMaster(t, f.udb), Locker: lockstest.Server(t)(), Crypt: crypt,
-		Namespaces: []config.NamespaceConfig{{Type: "personal", Prefix: "", Separator: "/", List: "yes", Inbox: true}},
+		Namespaces: []config.NamespaceConfig{ns},
 		Save: mailops.Config{
 			FTS: ftsc, FTSAutoindex: true,
 			Quota: mailops.QuotaConfig{Engine: len(rules) > 0, Policy: quota.Policy{StoragePercentage: 100, MessagePercentage: 100}, MailSize: 4096},

@@ -49,7 +49,44 @@ func (o *Ops) DeleteFolder(box mailbox.Box, acl FolderACL, rel, name string) err
 	} else if err := o.emptyAndDelete(box, f, rel); err != nil {
 		return err
 	}
-	if ferr == nil {
+	if ferr != nil {
+		f = nil
+	}
+	o.afterDelete(box, acl, f, rel, name)
+	return nil
+}
+
+// DeleteEmptyFolder removes rel from box only while it holds no message,
+// under the hold every save takes, and then does what DeleteFolder does
+// once the folder is gone. Nothing is expunged first: a folder a message
+// reached is kept and answers false with no error.
+func (o *Ops) DeleteEmptyFolder(box mailbox.Box, acl FolderACL, rel, name string) (bool, error) {
+	f, err := mailbox.Counting(box).Folder(rel, 0)
+	if err != nil {
+		return false, err
+	}
+	if p := deletePause.Load(); p != nil {
+		(*p)(rel)
+	}
+	del, holds := box.(emptyDeleter)
+	if !holds {
+		return false, fmt.Errorf("mailops: delete %s while empty: the store cannot hold its saves", rel)
+	}
+	if err := del.DeleteEmpty(f, rel); err != nil {
+		if errors.Is(err, mailbox.ErrFolderNotEmpty) {
+			return false, nil
+		}
+		return false, err
+	}
+	o.afterDelete(box, acl, f, rel, name)
+	return true, nil
+}
+
+// afterDelete is what follows a folder's removal: its documents out of the
+// index and its attributes when f, its identity, is known, its ACL file
+// when acl is set, and the announcement as name.
+func (o *Ops) afterDelete(box mailbox.Box, acl FolderACL, f *mailbox.Folder, rel, name string) {
+	if f != nil {
 		o.ftsDropFolder(f)
 		// Every attribute of the folder goes with it, by its GUID.
 		if err := DropFolderAttributes(o.cfg.MetadataDict, box.Username(), o.homeOf(box), f.GUID); err != nil {
@@ -65,7 +102,6 @@ func (o *Ops) DeleteFolder(box mailbox.Box, acl FolderACL, rel, name string) err
 	o.EmitListIn(box, locks.EventMailboxDelete, name)
 	o.markDropped(box, rel)
 	o.FlushCounts()
-	return nil
 }
 
 // RenameFolder renames oldRel to newRel in box, and every folder under it
@@ -230,7 +266,8 @@ type emptyDeleter interface {
 var deletePause atomic.Pointer[func(folder string)]
 
 // PauseDeleteForTest makes DeleteFolder call f between a round's last listing
-// of the folder and the delete; nil stops it. Tests only.
+// of the folder and the delete, and DeleteEmptyFolder before its delete; nil
+// stops it. Tests only.
 func PauseDeleteForTest(f func(folder string)) {
 	if f == nil {
 		deletePause.Store(nil)
