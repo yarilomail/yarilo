@@ -36,11 +36,13 @@ func dispatchMailbox(args []string) error {
 			return messageCopy(rest[1:])
 		case "move":
 			return messageMove(rest[1:])
+		case "flags":
+			return messageFlags(rest[1:])
 		}
 	}
 	if len(rest) < 2 || rest[0] != "get" {
 		printMailboxUsage()
-		return fmt.Errorf("usage: yarctl backend mailbox message get <mime|raw> ... | save <user> <file|-> | search <user> <query...> | fetch <user> <fields> <query...> | expunge <user> [-d] <query...> | copy|move <user> <destination> [--source-user U] <query...>")
+		return fmt.Errorf("usage: yarctl backend mailbox message get <mime|raw> ... | save <user> <file|-> | search <user> <query...> | fetch <user> <fields> <query...> | expunge <user> [-d] <query...> | copy|move <user> <destination> [--source-user U] <query...> | flags add|remove|replace <user> \"<flags>\" <query...>")
 	}
 	rest = rest[1:]
 	switch rest[0] {
@@ -98,7 +100,15 @@ yarctl backend mailbox message move <user> <destination> [--source-user U] <quer
   which is made. --source-user takes them from another user's folders.
   The destination is never one of its own user's sources. A move is
   held to the rules of expunge: every branch names a folder and
-  something besides it.`)
+  something besides it.
+
+yarctl backend mailbox message flags add|remove|replace <user> "<flags>" <query...>
+
+  Adds, removes or replaces flags and keywords on every message the query
+  matches, one change per folder as one STORE over its matches, and
+  prints each folder as it is done. The flags are one argument, split on
+  spaces: a word starting with a backslash is a system flag, any other a
+  keyword. replace with no keywords clears them. \Recent is refused.`)
 }
 
 func messageSave(args []string) error {

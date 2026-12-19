@@ -130,7 +130,8 @@ jmap forged client address header from an untrusted peer is ignored
 imap welcome message from admin user/create and user/welcome, once
 imap message/search through the backend API finds an appended message, with its fields
 imap message/expunge through the backend API removes the matched message and keeps the other
-imap message/copy and message/move through the backend API land the matched messages and move only the moved one'
+imap message/copy and message/move through the backend API land the matched messages and move only the moved one
+imap message/flags through the backend API sets a keyword IMAP then reads'
 # Skipped only while FTS is off.
 NOFTS_SKIPS='consistency imap SEARCH <-> jmap Email/query over one term
 jmap Email/query over full-text search'

@@ -29,6 +29,7 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailops"
 	"github.com/yarilomail/yarilo/v2/pkg/config"
 	"github.com/yarilomail/yarilo/v2/pkg/fts"
+	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/locks/lockstest"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 	"github.com/yarilomail/yarilo/v2/pkg/quota"
@@ -59,6 +60,8 @@ func (f *indexedFTS) indexed() []string {
 type saveFixture struct {
 	*createFixture
 	fts *indexedFTS
+	// locker is the backend API's lock service, for a test that listens.
+	locker locks.Locker
 }
 
 // newSaveFixture is a backend API with the save wired as a delivery has it,
@@ -79,6 +82,7 @@ func newSaveFixtureNS(t *testing.T, f *createFixture, crypt *mailcrypt.Layer, ns
 	t.Helper()
 	f.ts.Close()
 	ftsc := &indexedFTS{}
+	locker := lockstest.Server(t)()
 	resolver := &mailbox.Resolver{Root: strings.TrimSuffix(f.info.Home, "/example.com/new"), HomeTemplate: "%d/%n", DefaultQuotaRules: rules}
 	// The namespace's special uses, folded as the config loader folds them.
 	specialUse := map[string]string{}
@@ -90,7 +94,7 @@ func newSaveFixtureNS(t *testing.T, f *createFixture, crypt *mailcrypt.Layer, ns
 	s := New(Options{
 		SpecialUseDefaults: specialUse,
 		Mailbox:            mailbox.Validating(f.mb, mailbox.DefaultNameRules()), Index: file.New(), Resolver: resolver,
-		AuthClient: spawnAuthMaster(t, f.udb), Locker: lockstest.Server(t)(), Crypt: crypt,
+		AuthClient: spawnAuthMaster(t, f.udb), Locker: locker, Crypt: crypt,
 		Namespaces: []config.NamespaceConfig{ns},
 		Save: mailops.Config{
 			FTS: ftsc, FTSAutoindex: true,
@@ -99,7 +103,7 @@ func newSaveFixtureNS(t *testing.T, f *createFixture, crypt *mailcrypt.Layer, ns
 	})
 	f.ts = httptest.NewServer(s.Handler())
 	t.Cleanup(f.ts.Close)
-	return &saveFixture{createFixture: f, fts: ftsc}
+	return &saveFixture{createFixture: f, fts: ftsc, locker: locker}
 }
 
 type saveAnswer struct {
