@@ -1132,6 +1132,14 @@ type FlagWriterMulti interface {
 	WriteFlagsMulti(folder string, writes []FlagWrite) []FlagWriteResult
 }
 
+// FlagWriterHeld writes flags from inside a section its caller opens: the
+// driver takes its own locks first, in the order every path keeps, then runs
+// section, which writes through write. The caller holds the index inside
+// section, so the index is the innermost lock, as for a save or a sync.
+type FlagWriterHeld interface {
+	WriteFlagsHeld(folder string, section func(write func([]FlagWrite) []FlagWriteResult) error) error
+}
+
 // TempSweeper removes bodies a save never published, on a session open and
 // behind its own interval gate (#1801).
 type TempSweeper interface {
