@@ -64,8 +64,10 @@ yarctl backend mailbox message save <user> [--folder F] [--received T]
         [--guid G] [--uid N] <file|->
 
   Stores the message in the file, or read from standard input, as a
-  delivery stores it: quota, index, FTS and threads see it. INBOX is
-  made when missing; another missing folder fails. No Sieve runs.
+  delivery stores it: quota, index, FTS and threads see it. INBOX and
+  the namespace's configured mailboxes (auto = create or subscribe) are
+  made when missing, as a delivery makes them; another missing folder
+  fails. No Sieve runs.
 
 yarctl backend mailbox message search <user> <query...>
 yarctl backend mailbox message fetch <user> <fields> <query...>
@@ -90,12 +92,13 @@ yarctl backend mailbox message copy <user> <destination> [--source-user U] <quer
 yarctl backend mailbox message move <user> <destination> [--source-user U] <query...>
 
   Copies or moves every message the query matches into the user's
-  destination folder, which must exist, and prints each source folder as
-  it is done. The messages keep their flags, keywords, received date and
-  GUID. --source-user takes them from another user's folders. The
-  destination is never one of its own user's sources. A move is held to
-  the rules of expunge: every branch names a folder and something besides
-  it.`)
+  destination folder, and prints each source folder as it is done. The
+  messages keep their flags, keywords, received date and GUID. The
+  destination must exist, unless it is INBOX or a configured mailbox,
+  which is made. --source-user takes them from another user's folders.
+  The destination is never one of its own user's sources. A move is
+  held to the rules of expunge: every branch names a folder and
+  something besides it.`)
 }
 
 func messageSave(args []string) error {

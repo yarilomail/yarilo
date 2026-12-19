@@ -34,9 +34,14 @@ func (s *Server) handleMessageMove(w http.ResponseWriter, r *http.Request) {
 
 // openForWrite opens username's context and answers the refusal when it
 // cannot: 404 for a user the userdb does not know, 503 for a userdb not
-// reachable.
-func (s *Server) openForWrite(w http.ResponseWriter, username string) (*userContext, bool) {
-	uc, err := s.openUserContextSettled(username)
+// reachable. A destination is opened deferred, as message/save opens one,
+// so INBOX can be made for a user with no mail home yet.
+func (s *Server) openForWrite(w http.ResponseWriter, username string, deferred bool) (*userContext, bool) {
+	open := s.openUserContextSettled
+	if deferred {
+		open = s.openUserContextDeferred
+	}
+	uc, err := open(username)
 	switch {
 	case errors.Is(err, errUserNotFound):
 		apiError(w, err.Error(), http.StatusNotFound)
@@ -68,7 +73,7 @@ func (s *Server) copyOrMove(w http.ResponseWriter, r *http.Request, move bool) {
 		apiError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	dstUC, ok := s.openForWrite(w, req.User)
+	dstUC, ok := s.openForWrite(w, req.User, true)
 	if !ok {
 		return
 	}
@@ -78,8 +83,10 @@ func (s *Server) copyOrMove(w http.ResponseWriter, r *http.Request, move bool) {
 		return
 	}
 	dest := mailbox.NormalizeName(req.Destination, dst.info.SkipNFCNormalize)
-	if exists, err := dst.box.FolderExists(dest); err != nil {
-		apiError(w, "destination exists check: "+err.Error(), http.StatusServiceUnavailable)
+	// INBOX and the configured mailboxes are made as a session's open makes
+	// them; any other missing destination is an error, as in the reference.
+	if exists, code, err := s.openFolder(r.Context(), dstUC, dst, req.User, dest); err != nil {
+		apiError(w, "destination: "+err.Error(), code)
 		return
 	} else if !exists {
 		apiError(w, "destination folder not found", http.StatusNotFound)
@@ -92,7 +99,7 @@ func (s *Server) copyOrMove(w http.ResponseWriter, r *http.Request, move bool) {
 	}
 	src, same := dst, req.SourceUser == "" || req.SourceUser == req.User
 	if !same {
-		srcUC, ok := s.openForWrite(w, req.SourceUser)
+		srcUC, ok := s.openForWrite(w, req.SourceUser, false)
 		if !ok {
 			return
 		}

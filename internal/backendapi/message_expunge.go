@@ -14,7 +14,6 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailops"
 	"github.com/yarilomail/yarilo/v2/internal/storage/nsopen"
 	"github.com/yarilomail/yarilo/v2/internal/storage/search"
-	"github.com/yarilomail/yarilo/v2/internal/userstate/subs"
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
@@ -227,23 +226,12 @@ func (ex *expungeStream) deleteIfEmpty(name string) (bool, error) {
 }
 
 // unsubscribe removes name's row from the file that keeps the namespace's
-// subscriptions: its own, or the personal namespace's under its prefix.
+// subscriptions.
 func (ex *expungeStream) unsubscribe(name string) error {
-	b := ex.bundle
-	key := name
-	if !b.spec.KeepsSubscriptions() {
-		personal, ok := ex.uc.handles["personal"]
-		if !ok || personal == nil {
-			return nil
-		}
-		prefix := b.spec.Prefix
-		if mailbox.PrefixIsOwnerTemplated(prefix) {
-			prefix = strings.Replace(prefix, mailbox.OwnerVar, b.info.Username, 1)
-		}
-		key, b = prefix+name, personal
+	st, key := ex.s.subscriptions(ex.uc, ex.bundle, name)
+	if st == nil {
+		return nil
 	}
-	st := subs.New(b.folderControlRoot(), subsFileFor(b.spec),
-		ex.uc.info.Username, ex.uc.lockOwner(), ex.s.opts.Locker)
 	if err := st.Remove(key); err != nil {
 		return err
 	}

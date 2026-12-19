@@ -91,13 +91,10 @@ func (s *Server) handleMessageSave(w http.ResponseWriter, r *http.Request) {
 		apiError(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if folder == "INBOX" {
-		if code, err := s.createStructure(r.Context(), uc, bundle, user); err != nil {
-			apiError(w, err.Error(), code)
-			return
-		}
-	} else if ok, err := bundle.box.FolderExists(folder); err != nil {
-		apiError(w, "folder exists check: "+err.Error(), http.StatusInternalServerError)
+	// INBOX and the configured mailboxes are made as a delivery makes them;
+	// any other missing folder is an error.
+	if ok, code, err := s.openFolder(r.Context(), uc, bundle, user, folder); err != nil {
+		apiError(w, err.Error(), code)
 		return
 	} else if !ok {
 		apiError(w, "folder not found", http.StatusNotFound)
