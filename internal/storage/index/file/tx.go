@@ -105,6 +105,9 @@ func (t *indexTx) Commit() (mailbox.TxResult, error) {
 				out = mailbox.TxResult{}
 				return err
 			}
+			if len(out.Flags) > 0 && testInFlagCommit != nil {
+				testInFlagCommit()
+			}
 		}
 		gone = fs.cacheGone
 		if t.carry != nil {
@@ -270,4 +273,14 @@ func (t *indexTx) applyLocked(fs *folderState, op *txOp, modseq uint64) ([][]byt
 // then opens the transaction on the shared index beneath it.
 func (h *userHandle) Begin(folderID uint64) (mailbox.IndexTx, error) {
 	return h.stamped(folderID).Begin(folderID)
+}
+
+// testInFlagCommit runs inside a flag change's commit, under the folder's
+// journal lock, after the records are written. Test seam.
+var testInFlagCommit func()
+
+// SetTestInFlagCommit sets the seam and returns a function clearing it.
+func SetTestInFlagCommit(fn func()) func() {
+	testInFlagCommit = fn
+	return func() { testInFlagCommit = nil }
 }

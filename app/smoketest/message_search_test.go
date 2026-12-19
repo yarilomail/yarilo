@@ -101,6 +101,10 @@ func fakeSearchIMAP(t *testing.T) *[]string {
 						}
 						fmt.Fprintf(conn, "* SEARCH 4\r\n%s OK done\r\n", tag) //nolint:errcheck
 					case "UID FETCH":
+						if strings.HasSuffix(strings.TrimSpace(rest), "(FLAGS)") {
+							fmt.Fprintf(conn, "* 1 FETCH (UID 4 FLAGS (%s))\r\n%s OK done\r\n", flagsKeyword, tag) //nolint:errcheck
+							break
+						}
 						fmt.Fprintf(conn, "* 1 FETCH (UID 4 BODY[1] {10}\r\nsearch row BINARY[2] ~{4}\r\n\x00\x01\x02\x03)\r\n%s OK done\r\n", tag) //nolint:errcheck
 					default:
 						fmt.Fprintf(conn, "%s OK done\r\n", tag) //nolint:errcheck
