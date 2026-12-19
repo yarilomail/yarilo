@@ -2,7 +2,6 @@ package warden
 
 import (
 	"context"
-	"net"
 	"testing"
 	"time"
 )
@@ -32,8 +31,9 @@ func TestServer_PenaltyLookup_DefaultZero(t *testing.T) {
 	srv := NewServer(0)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	addr := freePort(t)
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	srvLn := listenLocal(t)
+	addr := srvLn.Addr().String()
+	go srv.Serve(ctx, srvLn) //nolint:errcheck
 	time.Sleep(20 * time.Millisecond)
 
 	c := dialWarden(t, addr)
@@ -54,8 +54,9 @@ func TestServer_PenaltyUpdate_RoundTrip(t *testing.T) {
 	srv := NewServer(0)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	addr := freePort(t)
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	srvLn := listenLocal(t)
+	addr := srvLn.Addr().String()
+	go srv.Serve(ctx, srvLn) //nolint:errcheck
 	time.Sleep(20 * time.Millisecond)
 
 	c := dialWarden(t, addr)
@@ -79,8 +80,9 @@ func TestServer_PenaltyUpdate_ZeroClearsEntry(t *testing.T) {
 	srv := NewServer(0)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	addr := freePort(t)
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	srvLn := listenLocal(t)
+	addr := srvLn.Addr().String()
+	go srv.Serve(ctx, srvLn) //nolint:errcheck
 	time.Sleep(20 * time.Millisecond)
 
 	c := dialWarden(t, addr)
@@ -104,8 +106,9 @@ func TestServer_PenaltyUpdate_Clamps(t *testing.T) {
 	srv := NewServer(0)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	addr := freePort(t)
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	srvLn := listenLocal(t)
+	addr := srvLn.Addr().String()
+	go srv.Serve(ctx, srvLn) //nolint:errcheck
 	time.Sleep(20 * time.Millisecond)
 
 	c := dialWarden(t, addr)
@@ -133,8 +136,9 @@ func TestServer_PenaltyDecay(t *testing.T) {
 	)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	addr := freePort(t)
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	srvLn := listenLocal(t)
+	addr := srvLn.Addr().String()
+	go srv.Serve(ctx, srvLn) //nolint:errcheck
 	time.Sleep(20 * time.Millisecond)
 
 	c := dialWarden(t, addr)
@@ -155,8 +159,9 @@ func TestServer_PenaltyIPIsolation(t *testing.T) {
 	srv := NewServer(0)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	addr := freePort(t)
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	srvLn := listenLocal(t)
+	addr := srvLn.Addr().String()
+	go srv.Serve(ctx, srvLn) //nolint:errcheck
 	time.Sleep(20 * time.Millisecond)
 
 	c := dialWarden(t, addr)
@@ -175,16 +180,6 @@ func TestServer_PenaltyIPIsolation(t *testing.T) {
 }
 
 // --- helpers ---
-
-func freePort(t *testing.T) string {
-	t.Helper()
-	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	return ln.Addr().String()
-}
 
 func dialWarden(t *testing.T, addr string) *Conn {
 	t.Helper()

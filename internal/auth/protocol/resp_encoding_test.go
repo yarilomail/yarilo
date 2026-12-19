@@ -15,8 +15,9 @@ func TestThePlainResponseIsBase64(t *testing.T) {
 	srv := NewServer([]Passdb{&credPassdb{"alice", "alicepass"}})
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	addr := freeAddr(t)
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	srvLn := listenLocal(t)
+	addr := srvLn.Addr().String()
+	go srv.Serve(ctx, srvLn) //nolint:errcheck
 	time.Sleep(20 * time.Millisecond)
 	conn, sc := dialAndHandshake(t, addr)
 	t.Cleanup(func() { conn.Close() }) //nolint:errcheck

@@ -72,12 +72,11 @@ func startWarden(t *testing.T, max int) string {
 		t.Fatal(err)
 	}
 	addr := ln.Addr().String()
-	ln.Close()
 
 	srv := warden.NewServer(max)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	go srv.Serve(ctx, ln) //nolint:errcheck
 	time.Sleep(20 * time.Millisecond)
 	return addr
 }

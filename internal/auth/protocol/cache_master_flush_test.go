@@ -52,8 +52,9 @@ func TestCacheFlushOfTargetEndsMasterLogin(t *testing.T) {
 					)
 					ctx, cancel := context.WithCancel(context.Background())
 					defer cancel()
-					addr := freeAddr(t)
-					go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+					srvLn := listenLocal(t)
+					addr := srvLn.Addr().String()
+					go srv.Serve(ctx, srvLn) //nolint:errcheck
 					time.Sleep(20 * time.Millisecond)
 					conn, sc := dialAndHandshake(t, addr)
 					defer conn.Close()

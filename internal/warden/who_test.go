@@ -12,8 +12,9 @@ func startServerWithRef(t *testing.T, max int) (*warden.Server, string, context.
 	t.Helper()
 	srv := warden.NewServer(max)
 	ctx, cancel := context.WithCancel(context.Background())
-	addr := freeAddr(t)
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	srvLn := listenLocal(t)
+	addr := srvLn.Addr().String()
+	go srv.Serve(ctx, srvLn) //nolint:errcheck
 	time.Sleep(30 * time.Millisecond)
 	return srv, addr, cancel
 }

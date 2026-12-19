@@ -46,10 +46,9 @@ func spawnUserdb(t *testing.T, db protocol.Userdb) string {
 		t.Fatal(err)
 	}
 	addr := ln.Addr().String()
-	ln.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	go srv.Serve(ctx, ln) //nolint:errcheck
 	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); {
 		if c, err := (&net.Dialer{Timeout: 50 * time.Millisecond}).DialContext(ctx, "tcp", addr); err == nil {
 			c.Close()

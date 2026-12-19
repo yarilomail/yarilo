@@ -74,13 +74,12 @@ func startEmbeddedWarden(t *testing.T) string {
 		t.Fatalf("listen: %v", err)
 	}
 	addr := ln.Addr().String()
-	ln.Close()
 
 	srv := warden.NewServer(0)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		_ = srv.ListenAndServe(ctx, addr, nil)
+		_ = srv.Serve(ctx, ln)
 		close(done)
 	}()
 	deadline := time.Now().Add(2 * time.Second)

@@ -56,10 +56,9 @@ func spawnMaster(t *testing.T, userdb protocol.Userdb) string {
 		t.Fatalf("listen: %v", err)
 	}
 	addr := ln.Addr().String()
-	ln.Close()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	go srv.Serve(ctx, ln) //nolint:errcheck
 
 	// Wait briefly for the real listener to come up after the
 	// probe-close above released the port.
