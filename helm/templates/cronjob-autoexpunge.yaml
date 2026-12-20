@@ -1,5 +1,5 @@
 {{- $job := .Values.components.backendAPI.autoexpungeJob | default dict }}
-{{- if and .Values.components.backendAPI.enabled $job.schedule }}
+{{- if include "yarilo.autoexpungeJobOn" . }}
 {{- $full := include "yarilo.fullname" . }}
 {{- $tokenSecret := .Values.components.backendAPI.token_secret | default (printf "%s-backend-api-token" $full) }}
 {{- $tls := eq (include "yarilo.internalTLSEnabled" .) "true" }}

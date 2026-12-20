@@ -198,6 +198,15 @@ Roles whose certificate the chart makes: an enabled component with internal TLS
 and no secretName of its own; admin rides along for yarctl and the smoketest.
 Renders a YAML list.
 */}}
+{{/*
+"true" when the autoexpunge CronJob renders: its certificate, its pod and the
+policy rows that admit it all follow this one condition.
+*/}}
+{{- define "yarilo.autoexpungeJobOn" -}}
+{{- $c := .Values.components }}
+{{- if and $c.backendAPI.enabled (($c.backendAPI.autoexpungeJob | default dict).schedule) }}true{{ end }}
+{{- end }}
+
 {{- define "yarilo.internalTLSRoles" -}}
 {{- $c := .Values.components }}
 {{- $on := .Values.internalTLS.enabled }}
@@ -221,7 +230,7 @@ Renders a YAML list.
 {{- end }}
 {{- if $roles }}
 {{- $roles = append $roles "admin" }}
-{{- if and $c.backendAPI.enabled ((($c.backendAPI.autoexpungeJob | default dict).schedule) | default "") }}
+{{- if include "yarilo.autoexpungeJobOn" $ }}
 {{- $roles = append $roles "autoexpunge" }}
 {{- end }}
 {{- $d := $c.director | default dict }}
@@ -563,6 +572,7 @@ it accepts. The guard checks the roles against mtls.Allowed both ways.
 {{- $co := $c.backend.coLocated }}
 {{- $logins := list "imap-login" "pop3-login" "submission-login" "managesieve-login" "lmtp-login" "jmap-login" }}
 {{- $sessions := list "imap" "pop3" "lmtp" "managesieve" }}
+{{- $aeRole := ternary (list "autoexpunge") list (eq (include "yarilo.autoexpungeJobOn" .) "true") }}
 {{- $rows := list }}
 {{- if $c.auth.enabled }}
 {{- $rows = append $rows (dict "listener" "auth-client" "server" "auth" "ports" (list (include "yarilo.portNum" $c.auth.listen)) "roles" (concat (list "imap-login" "pop3-login" "submission-login" "managesieve-login" "jmap-login" "sasl-login" "submission" "backend-api" "admin") $sessions)) }}
@@ -581,10 +591,10 @@ it accepts. The guard checks the roles against mtls.Allowed both ways.
 {{- end }}
 {{- if $c.director.enabled }}
 {{- $rows = append $rows (dict "listener" "director" "server" "director" "ports" (list (toString $c.director.directorPort)) "roles" (concat (list "director" "backend-api" "backend-reg") $logins)) }}
-{{- $rows = append $rows (dict "listener" "director-api" "server" "director" "ports" (list (toString $c.director.api.port)) "roles" (list "admin" "director-admin" "autoexpunge")) }}
+{{- $rows = append $rows (dict "listener" "director-api" "server" "director" "ports" (list (toString $c.director.api.port)) "roles" (concat (list "admin" "director-admin") $aeRole)) }}
 {{- end }}
 {{- if $co }}
-{{- $rows = append $rows (dict "listener" "backend-api" "server" "backend" "ports" (list "9105") "roles" (list "admin" "backend-api" "autoexpunge")) }}
+{{- $rows = append $rows (dict "listener" "backend-api" "server" "backend" "ports" (list "9105") "roles" (concat (list "admin" "backend-api") $aeRole)) }}
 {{- $rows = append $rows (dict "listener" "fts" "server" "backend" "ports" (list (toString $c.fts.port)) "roles" (concat (list "backend-api" "jmap") $sessions)) }}
 {{- $proto := list (list "imap" "imap" "10143" "imap-backend" "imap-login") (list "pop3" "pop3" "10110" "pop3-backend" "pop3-login") (list "lmtp" "lmtp" "10024" "lmtp-backend" "lmtp-login") (list "manageSieve" "managesieve" "14190" "managesieve-backend" "managesieve-login") (list "submission" "submission" "10587" "submission-backend" "submission-login") (list "jmap" "jmap" "10443" "jmap-backend" "jmap-login") }}
 {{- range $p := $proto }}
@@ -594,7 +604,7 @@ it accepts. The guard checks the roles against mtls.Allowed both ways.
 {{- end }}
 {{- else }}
 {{- if $c.backendAPI.enabled }}
-{{- $rows = append $rows (dict "listener" "backend-api" "server" "backend-api" "ports" (list "9105") "roles" (list "admin" "backend-api" "autoexpunge")) }}
+{{- $rows = append $rows (dict "listener" "backend-api" "server" "backend-api" "ports" (list "9105") "roles" (concat (list "admin" "backend-api") $aeRole)) }}
 {{- end }}
 {{- if $c.fts.enabled }}
 {{- $rows = append $rows (dict "listener" "fts" "server" "fts" "ports" (list (toString $c.fts.port)) "roles" (concat (list "backend-api" "jmap") $sessions)) }}

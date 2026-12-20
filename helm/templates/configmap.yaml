@@ -851,7 +851,13 @@ data:
             special_use: {{ . | quote }}
             {{- end }}
             {{- with $mb.autoexpunge }}
-            autoexpunge: {{ . | toString | quote }}
+            {{- if kindIs "string" . }}
+            autoexpunge: {{ . | quote }}
+            {{- else if ne (float64 (int64 .)) (float64 .) }}
+            {{- fail (printf "mailboxes.%s.autoexpunge: %v is not a whole number of seconds" $name .) }}
+            {{- else }}
+            autoexpunge: {{ . | int64 | toString | quote }}
+            {{- end }}
             {{- end }}
             {{- with $mb.autoexpunge_max_mails }}
             autoexpunge_max_mails: {{ . | int64 }}
