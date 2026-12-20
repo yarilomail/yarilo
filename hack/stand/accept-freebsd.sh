@@ -55,6 +55,14 @@ CLOCK_MAX_MS="${ACCEPT_CLOCK_MAX_MS:-1000}"
 # Both whole-server stalls on the host came with 12 % free and none of the
 # runs with 44 % free (#2715); no run lies between.
 DISK_MIN_FREE_PCT="${ACCEPT_DISK_MIN_FREE_PCT:-25}"
+# Around each imaptest the run records, once a second, a memory line (swap-ins
+# and swap-outs, free and inactive pages, swap in use, CPU split) and the
+# busiest processes, from before the test until this many seconds after it,
+# at this real-time priority so a starved host still records (docs-internal#528).
+SAMPLE_AFTER_S="${ACCEPT_SAMPLE_AFTER_S:-30}"
+# How long each imaptest runs (its secs=).
+IMAPTEST_SECS="${ACCEPT_IMAPTEST_SECS:-90}"
+SAMPLE_RTPRIO="${ACCEPT_SAMPLE_RTPRIO:-10}"
 
 # A run never writes over another run's evidence.
 [ -e "$OUT" ] && { echo "accept-freebsd: $OUT exists; pick a new directory" >&2; exit 2; }
@@ -360,7 +368,7 @@ cleanup() {
   done
   find /usr/ports/distfiles -mindepth 1 -type d -empty -delete 2>/dev/null || true
 }
-trap 'restore; cleanup; drop_priv || echo "accept-freebsd: the live config is not the start one; its copy is kept in $PRIV" >&2' EXIT
+trap 'samplers_end; restore; cleanup; drop_priv || echo "accept-freebsd: the live config is not the start one; its copy is kept in $PRIV" >&2' EXIT
 
 echo "== disk"
 # A precondition: a run on a fuller disk is not judged (#2715).
@@ -694,11 +702,39 @@ oks=$(grep -cE '^[bcdz] OK' "$OUT/logs/metadata.log" || true)
 grep -q "\"$mark\"" "$OUT/logs/metadata.log" && [ "$oks" = 4 ] && verdict "METADATA round trip" ok "SET, GET and DEPTH infinity OK" ||
   verdict "METADATA round trip" fail "ok=$oks of 4 (LOGOUT included), value $(grep -c "$mark" "$OUT/logs/metadata.log" || true)"
 
+# sample_start starts the two samplers of one imaptest, writing into
+# logs/<name>.vm.log and logs/<name>.top.log; sample_stop ends them
+# SAMPLE_AFTER_S seconds later without holding the run. SAMPLERS lists every
+# sampler pid, so the exit trap ends any still running.
+SAMPLERS=""
+sample_start() {
+  local name=$1
+  rtprio "$SAMPLE_RTPRIO" sh -c 'while :; do
+      echo "$(date -u +%T) swapin=$(sysctl -n vm.stats.vm.v_swappgsin) swapout=$(sysctl -n vm.stats.vm.v_swappgsout) free=$(sysctl -n vm.stats.vm.v_free_count) inact=$(sysctl -n vm.stats.vm.v_inactive_count) swapused_kb=$(swapinfo -k | awk "END {print \$3}") cp=$(sysctl -n kern.cp_time | tr " " ,)"
+      sleep 1
+    done' > "$OUT/logs/$name.vm.log" 2>&1 &
+  SAMPLE_VM=$!
+  rtprio "$SAMPLE_RTPRIO" sh -c 'while :; do
+      echo "=== $(date -u +%T)"
+      top -b -S -d 2 -s 1 -o cpu 8 2> /dev/null | awk "/^ *PID/ {n++} n == 2" | head -9
+    done' > "$OUT/logs/$name.top.log" 2>&1 &
+  SAMPLE_TOP=$!
+  SAMPLERS="$SAMPLERS $SAMPLE_VM $SAMPLE_TOP"
+}
+sample_stop() {
+  local vm=$SAMPLE_VM top=$SAMPLE_TOP
+  { sleep "$SAMPLE_AFTER_S"; kill "$vm" "$top" 2> /dev/null; } > /dev/null 2>&1 &
+  SAMPLERS="$SAMPLERS $!"
+}
+samplers_end() { [ -z "$SAMPLERS" ] || kill $SAMPLERS 2> /dev/null || true; }
+
 echo "== imaptest, one type at a time"
 cm=$(master_pid); cl=$(log_pid); m0=$(cpu_s "$cm"); l0=$(cpu_s "$cl"); t0=$(date +%s)
 for spec in d00001.test:3-20 d00002.test:53-70 d00003.test:103-120; do
   dom=${spec%%:*}
-  as_client "$IMAPTEST host=127.0.0.1 port=143 user=u%d@$dom users=${spec##*:} pass='$PASS' clients=50 msgs=500 secs=90 mbox=$MBOX" > "$OUT/logs/imaptest-$dom.log" 2>&1 || true
+  sample_start "imaptest-$dom"
+  as_client "$IMAPTEST host=127.0.0.1 port=143 user=u%d@$dom users=${spec##*:} pass='$PASS' clients=50 msgs=500 secs=$IMAPTEST_SECS mbox=$MBOX" > "$OUT/logs/imaptest-$dom.log" 2>&1 || true
+  sample_stop
   errors=$(grep -ac '^Error' "$OUT/logs/imaptest-$dom.log" || true)
   stalls=$(grep -ac 'stalled' "$OUT/logs/imaptest-$dom.log" || true)
   logins=$(tail -1 "$OUT/logs/imaptest-$dom.log" | awk '{print $1}')
@@ -896,6 +932,35 @@ else
     welcome_clean "$WHOME"
   fi
 fi
+
+echo "== imaptest samples"
+# Each imaptest's samplers ran for the test and the time after it. The memory
+# log has a line a second, so at least one per second of the test; a top
+# sample takes one to two seconds, so at least half of the test and the time
+# after. The row also gives, per test, the longest pause between two memory
+# lines and what swap-ins and swap-outs grew by, with no limit on either.
+samplers_end
+vm_min=$IMAPTEST_SECS
+top_min=$(((IMAPTEST_SECS + SAMPLE_AFTER_S) / 2))
+short=""
+samples=""
+for dom in d00001.test d00002.test d00003.test; do
+  vml="$OUT/logs/imaptest-$dom.vm.log"
+  vm=$(grep -c ' swapin=' "$vml" 2> /dev/null || true)
+  tp=$(grep -c '^===' "$OUT/logs/imaptest-$dom.top.log" 2> /dev/null || true)
+  [ "${vm:-0}" -ge "$vm_min" ] && [ "${tp:-0}" -ge "$top_min" ] || short="$short $dom:vm=${vm:-0},top=${tp:-0}"
+  figs=$(awk '/ swapin=/ {
+      split($1, t, ":"); s = t[1] * 3600 + t[2] * 60 + t[3]
+      if (n++) { d = s - p; if (d < 0) d += 86400; if (d > gap) gap = d }
+      p = s
+      for (i = 2; i <= NF; i++) { split($i, kv, "="); if (kv[1] == "swapin") si = kv[2]; if (kv[1] == "swapout") so = kv[2] }
+      if (n == 1) { si0 = si; so0 = so }
+    }
+    END { if (n) printf "longest pause %d s, swapin +%d, swapout +%d", gap, si - si0, so - so0; else printf "no memory lines" }' "$vml" 2> /dev/null || echo "no memory log")
+  samples="$samples $dom: ${vm:-0} memory lines, ${tp:-0} top samples, $figs;"
+done
+[ -z "$short" ] && verdict "imaptest samples recorded" ok "${samples# } (logs/imaptest-*.vm.log, *.top.log)" ||
+  verdict "imaptest samples recorded" fail "too few:$short; want $vm_min memory lines and $top_min top samples each;$samples"
 
 echo "== restore"
 trap - EXIT
