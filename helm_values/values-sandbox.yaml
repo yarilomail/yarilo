@@ -81,6 +81,9 @@ namespaces:
       Trash:    { auto: subscribe, special_use: "\\Trash" }
       Junk:     { auto: subscribe, special_use: "\\Junk" }
       Receipts: { auto: subscribe }
+      # The smoketest's autoexpunge row: the row makes it, fills it past its
+      # count, and deletes it; no account shows it otherwise.
+      YariloSmokeExpiring: { auto: "no", autoexpunge_max_mails: 1 }
   # A public namespace is declared as type: shared with a public prefix and
   # location; there is no "public" type. It was silently skipped, so nothing
   # under Public/ was ever a shared mailbox (#1086).

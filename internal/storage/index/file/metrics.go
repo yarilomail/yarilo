@@ -87,6 +87,7 @@ const (
 	lockSiteTestWrite       = "test-write"
 	lockSiteAdoptUidSpace   = "adopt-uid-space"
 	lockSiteMaildirStamp    = "maildir-stamp"
+	lockSiteRenameStamp     = "rename-stamp"
 	lockSiteVirtualHeader   = "virtual-header"
 	lockSiteGUIDAppend      = "guid-append"
 	lockSiteGUIDRebuild     = "guid-rebuild"

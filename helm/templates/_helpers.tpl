@@ -221,6 +221,9 @@ Renders a YAML list.
 {{- end }}
 {{- if $roles }}
 {{- $roles = append $roles "admin" }}
+{{- if and $c.backendAPI.enabled ((($c.backendAPI.autoexpungeJob | default dict).schedule) | default "") }}
+{{- $roles = append $roles "autoexpunge" }}
+{{- end }}
 {{- $d := $c.director | default dict }}
 {{- if and $d.enabled $on }}
 {{- $roles = append $roles "director-admin" }}
@@ -578,10 +581,10 @@ it accepts. The guard checks the roles against mtls.Allowed both ways.
 {{- end }}
 {{- if $c.director.enabled }}
 {{- $rows = append $rows (dict "listener" "director" "server" "director" "ports" (list (toString $c.director.directorPort)) "roles" (concat (list "director" "backend-api" "backend-reg") $logins)) }}
-{{- $rows = append $rows (dict "listener" "director-api" "server" "director" "ports" (list (toString $c.director.api.port)) "roles" (list "admin" "director-admin")) }}
+{{- $rows = append $rows (dict "listener" "director-api" "server" "director" "ports" (list (toString $c.director.api.port)) "roles" (list "admin" "director-admin" "autoexpunge")) }}
 {{- end }}
 {{- if $co }}
-{{- $rows = append $rows (dict "listener" "backend-api" "server" "backend" "ports" (list "9105") "roles" (list "admin" "backend-api")) }}
+{{- $rows = append $rows (dict "listener" "backend-api" "server" "backend" "ports" (list "9105") "roles" (list "admin" "backend-api" "autoexpunge")) }}
 {{- $rows = append $rows (dict "listener" "fts" "server" "backend" "ports" (list (toString $c.fts.port)) "roles" (concat (list "backend-api" "jmap") $sessions)) }}
 {{- $proto := list (list "imap" "imap" "10143" "imap-backend" "imap-login") (list "pop3" "pop3" "10110" "pop3-backend" "pop3-login") (list "lmtp" "lmtp" "10024" "lmtp-backend" "lmtp-login") (list "manageSieve" "managesieve" "14190" "managesieve-backend" "managesieve-login") (list "submission" "submission" "10587" "submission-backend" "submission-login") (list "jmap" "jmap" "10443" "jmap-backend" "jmap-login") }}
 {{- range $p := $proto }}
@@ -591,7 +594,7 @@ it accepts. The guard checks the roles against mtls.Allowed both ways.
 {{- end }}
 {{- else }}
 {{- if $c.backendAPI.enabled }}
-{{- $rows = append $rows (dict "listener" "backend-api" "server" "backend-api" "ports" (list "9105") "roles" (list "admin" "backend-api")) }}
+{{- $rows = append $rows (dict "listener" "backend-api" "server" "backend-api" "ports" (list "9105") "roles" (list "admin" "backend-api" "autoexpunge")) }}
 {{- end }}
 {{- if $c.fts.enabled }}
 {{- $rows = append $rows (dict "listener" "fts" "server" "fts" "ports" (list (toString $c.fts.port)) "roles" (concat (list "backend-api" "jmap") $sessions)) }}

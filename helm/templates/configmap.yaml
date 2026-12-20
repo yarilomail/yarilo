@@ -850,6 +850,12 @@ data:
             {{- with $mb.special_use }}
             special_use: {{ . | quote }}
             {{- end }}
+            {{- with $mb.autoexpunge }}
+            autoexpunge: {{ . | toString | quote }}
+            {{- end }}
+            {{- with $mb.autoexpunge_max_mails }}
+            autoexpunge_max_mails: {{ . | int64 }}
+            {{- end }}
           {{- end }}
         {{- end }}
       {{- end }}
@@ -880,6 +886,7 @@ data:
       mdbox_rebuild_lock_wait: {{ $storage.mdbox_rebuild_lock_wait | int64 }}
       virtual_sync_lock_ttl: {{ $storage.virtual_sync_lock_ttl | int64 }}
       virtual_sync_lock_wait: {{ $storage.virtual_sync_lock_wait | int64 }}
+      autoexpunge_batch: {{ $storage.autoexpunge_batch | int64 }}
       mail_crypt:
         write: {{ $storage.mail_crypt.write | quote }}
         public_key: {{ $storage.mail_crypt.public_key | quote }}

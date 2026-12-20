@@ -56,7 +56,10 @@ func TestDeletionAddressesUIDsFromTheSnapshot(t *testing.T) {
 
 func assertDeletionUsesSnapshotUIDs(t *testing.T, locker locks.Locker) {
 	t.Helper()
-	idx := &mockIndex{}
+	// The index holds the records the session's snapshot names: an expunge
+	// removes what the folder holds under its hold, nothing else.
+	held := []*mailbox.MessageMeta{{UID: 11}, {UID: 12}, {UID: 13}}
+	idx := &mockIndex{msgs: held}
 	box := &mockMailbox{}
 	s := &session{
 		srv:      &Server{opts: Options{Locker: locker}},

@@ -150,6 +150,9 @@ type Options struct {
 	FTS FTSOptions
 	// QuotaClone mirrors usage to external dicts. Nil = disabled.
 	QuotaClone *quota.Clone
+	// AutoexpungeBatch is how many messages a folder's expunge rule removes
+	// in one commit, at the end of a session.
+	AutoexpungeBatch int
 
 	// IMAPQuota toggles the IMAP QUOTA extension (RFC 9208): capability plus
 	// GETQUOTA/GETQUOTAROOT. Query only, no enforcement. When false the
@@ -787,6 +790,7 @@ func (s *session) Close() error {
 		})
 		slog.Info("imap: logout", "sid", s.sid, "user", s.userInfo.Username, "stats", msg)
 	}
+	s.autoexpunge()
 	if s.srv.opts.MetadataDict != nil && s.userInfo != nil {
 		dict.ReleaseUser(s.srv.opts.MetadataDict, s.metadataOps())
 	}

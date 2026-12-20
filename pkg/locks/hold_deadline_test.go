@@ -307,3 +307,33 @@ func TestTheOldestHoldGaugeGrowsAndReturnsToZero(t *testing.T) {
 		t.Fatalf("after the release: %v, want 0", got)
 	}
 }
+
+// TryTake answers a held resource at once with ErrBusy, and its own hold is
+// renewed past the TTL until it is released.
+func TestTryTakeNeverWaits(t *testing.T) {
+	dial := lockstest.Server(t)
+	l, other := dial(), dial()
+	ctx := locks.WithSite(context.Background(), "test")
+	const ttl = 300 * time.Millisecond
+	h, err := locks.TryTake(ctx, l, "test:try", locks.Owner("a@example.com", "s1"), ttl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if _, err := locks.TryTake(ctx, other, "test:try", locks.Owner("b@example.com", "s2"), ttl); !errors.Is(err, locks.ErrBusy) {
+		t.Fatalf("a held resource answered %v, want busy", err)
+	}
+	if waited := time.Since(start); waited > ttl {
+		t.Errorf("the refusal took %v, longer than the lease", waited)
+	}
+	time.Sleep(2 * ttl)
+	if _, err := other.Lock(ctx, "test:try", locks.Owner("b@example.com", "s2"), ttl); !errors.Is(err, locks.ErrBusy) {
+		t.Fatalf("past two leases the hold was not renewed: %v", err)
+	}
+	if err := h.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := locks.TryTake(ctx, other, "test:try", locks.Owner("b@example.com", "s2"), ttl); err != nil {
+		t.Errorf("after the release: %v", err)
+	}
+}

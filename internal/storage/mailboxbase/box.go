@@ -436,10 +436,21 @@ func (b *Box) expungeEach(f *mailbox.Folder, folder string, msgs []*mailbox.Mess
 	}
 	refs := newBodyRefs(bodyNames(b.store, folder, all))
 
+	// A message another session expunged since the caller read it is not
+	// there to remove: taken as removed, its size would leave the quota a
+	// second time and its expunge be announced twice.
+	present := make(map[uint32]struct{}, len(all))
+	for _, m := range all {
+		present[m.UID] = struct{}{}
+	}
+
 	// Every name is read before any record goes: a driver named by uid reads
 	// it out of the record this command is about to remove (#1712).
 	list := make([]doomed, 0, len(msgs))
 	for _, m := range msgs {
+		if _, ok := present[m.UID]; !ok {
+			continue
+		}
 		name, nameErr := MessagePath(b.store, folder, m)
 		if nameErr != nil {
 			name = ""

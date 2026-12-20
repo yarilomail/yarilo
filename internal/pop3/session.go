@@ -145,6 +145,7 @@ func (s *session) serve() {
 			break
 		}
 	}
+	s.autoexpunge()
 }
 
 func (s *session) dispatch(line string) {

@@ -119,6 +119,7 @@ func requiredKeys(cfg *Config) []intKey {
 		{"storage.index_stump_lock_wait_ms", &cfg.Storage.IndexStumpLockWaitMs},
 		{"storage.index_log_lock_wait", &cfg.Storage.IndexLogLockWait},
 		{"storage.index_guid_rebuild_lock_wait", &cfg.Storage.IndexGUIDRebuildLockWait},
+		{"storage.autoexpunge_batch", &cfg.Storage.AutoexpungeBatch},
 		{"threading.threading_lock_ttl", &cfg.Threading.ThreadingLockTTL},
 		{"threading.threading_lock_wait", &cfg.Threading.ThreadingLockWait},
 		{"threading.threading_lock_timeout", &cfg.Threading.ThreadingLockTimeout},

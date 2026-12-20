@@ -416,9 +416,18 @@ type NamespaceConfig struct {
 
 // NamespaceMailboxConfig is one configured mailbox: auto is no, create or
 // subscribe; special_use is its RFC 6154 attribute, personal namespace only.
+// Autoexpunge and AutoexpungeMaxMails are the folder's expunge rules; a name
+// with * or ? is a mask over the user's folders for them.
 type NamespaceMailboxConfig struct {
 	Auto       string `koanf:"auto"`
 	SpecialUse string `koanf:"special_use"`
+	// Autoexpunge: how long a message stays after it was saved, or after the
+	// folder's last rename if that is later; a number of seconds or a number
+	// with a unit (s, m, h, d, w or their words). Unset or 0 is off.
+	Autoexpunge string `koanf:"autoexpunge"`
+	// AutoexpungeMaxMails: the most messages the folder keeps, the oldest
+	// going first. Unset or 0 is off.
+	AutoexpungeMaxMails int `koanf:"autoexpunge_max_mails"`
 }
 
 // AutoMailboxes is the namespace's mailboxes block in the form sessions read.
@@ -429,7 +438,10 @@ func (ns NamespaceConfig) AutoMailboxes() map[string]mailbox.AutoMailbox {
 	out := make(map[string]mailbox.AutoMailbox, len(ns.Mailboxes))
 	for name, mb := range ns.Mailboxes {
 		mode, _ := mailbox.NormalizeAuto(mb.Auto)
-		out[name] = mailbox.AutoMailbox{Auto: mode, SpecialUse: strings.TrimSpace(mb.SpecialUse)}
+		// Load refused a value that does not parse.
+		age, _ := ParseInterval(mb.Autoexpunge)
+		out[name] = mailbox.AutoMailbox{Auto: mode, SpecialUse: strings.TrimSpace(mb.SpecialUse),
+			Autoexpunge: age, AutoexpungeMaxMails: uint32(max(mb.AutoexpungeMaxMails, 0))}
 	}
 	return out
 }
@@ -2758,6 +2770,9 @@ type StorageConfig struct {
 	// VirtualSyncLockWait: seconds a session waits for another session's sync
 	// of the same virtual folder. Unset 10.
 	VirtualSyncLockWait int `koanf:"virtual_sync_lock_wait"`
+	// AutoexpungeBatch: messages a folder's expunge rule removes in one
+	// commit; a folder with more goes over several. Unset 1000.
+	AutoexpungeBatch int `koanf:"autoexpunge_batch"`
 	// MailDriver names the mailbox storage driver (maildir / mdbox / sdbox).
 	// Canonical spelling; "mailbox" is the pre-beta alias.
 	MailDriver  string `koanf:"mail_driver"`
@@ -3168,6 +3183,7 @@ func Defaults() *Config {
 			// fallback for a StorageConfig built without Defaults.
 			MailDriver:                "maildir",
 			MaildirRoot:               "/var/mail/vhosts",
+			AutoexpungeBatch:          1000,
 			MailHome:                  "%d/%u",
 			MailFsync:                 "optimized",
 			LockMethod:                "flock",
@@ -4182,6 +4198,9 @@ func validateNamespaceMailboxes(namespaces []NamespaceConfig, i int) error {
 			return fmt.Errorf("config: namespace %d (prefix %q) mailbox %q has auto %s, but the namespace "+
 				"has no store of its own to create it in", i, ns.Prefix, name, mode)
 		}
+		if err := validateAutoexpunge(shapes, i, ns, name, mb, mode, primary); err != nil {
+			return err
+		}
 		attr := strings.TrimSpace(mb.SpecialUse)
 		if attr == "" {
 			continue
@@ -4194,6 +4213,36 @@ func validateNamespaceMailboxes(namespaces []NamespaceConfig, i int) error {
 			return fmt.Errorf("config: namespace %d (prefix %q) mailbox %q has special_use %s; special_use "+
 				"is kept for the personal namespace only", i, ns.Prefix, name, attr)
 		}
+	}
+	return nil
+}
+
+// validateAutoexpunge refuses an expunge rule that does not parse, one in a
+// namespace with no store of its own, and a mask that would also be made.
+func validateAutoexpunge(shapes []mailbox.NamespaceShape, i int, ns NamespaceConfig, name string,
+	mb NamespaceMailboxConfig, mode string, primary bool) error {
+	age, err := ParseInterval(mb.Autoexpunge)
+	if err != nil {
+		return fmt.Errorf("config: namespace %d (prefix %q) mailbox %q autoexpunge: %w", i, ns.Prefix, name, err)
+	}
+	if mb.AutoexpungeMaxMails < 0 {
+		return fmt.Errorf("config: namespace %d (prefix %q) mailbox %q has autoexpunge_max_mails %d; "+
+			"0 is off, above 0 the most messages the folder keeps", i, ns.Prefix, name, mb.AutoexpungeMaxMails)
+	}
+	if age == 0 && mb.AutoexpungeMaxMails == 0 {
+		return nil
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(ns.Location)), "virtual:") {
+		return fmt.Errorf("config: namespace %d (prefix %q) mailbox %q has an autoexpunge rule, but a "+
+			"virtual mailbox holds no messages of its own to expunge", i, ns.Prefix, name)
+	}
+	if !primary && !namespaceHoldsItsOwnStore(shapes, i, ns) {
+		return fmt.Errorf("config: namespace %d (prefix %q) mailbox %q has an autoexpunge rule, but the "+
+			"namespace has no store of its own", i, ns.Prefix, name)
+	}
+	if mailbox.IsAutoexpungeMask(name) && mode != mailbox.AutoNo {
+		return fmt.Errorf("config: namespace %d (prefix %q) mailbox %q is a mask for its autoexpunge rule "+
+			"and has auto %s; a mask names no one folder to make, so set auto: no", i, ns.Prefix, name, mode)
 	}
 	return nil
 }
@@ -4512,7 +4561,7 @@ func (cfg *Config) SubmissionHostname() string {
 // rendered at. Raised in the same commit that starts reading a key the chart
 // did not render before, together with the entry in schemaAdditions below and
 // the bump in values.yaml.
-const minConfigSchema = 41
+const minConfigSchema = 42
 
 // schemaAdditions names what each schema version started rendering, so a
 // warning can say which settings are being defaulted rather than only that a
@@ -4570,6 +4619,7 @@ var schemaAdditions = map[int][]string{
 	37: {"auth.cache.driver", "auth.cache.key_prefix", "auth.cache.digest_key"},
 	40: {"auth.mechanisms", "login.login_greeting_timeout"},
 	41: {"protocol.imap.compress_deflate", "protocol.imap.compress_memory_guard"},
+	42: {"storage.autoexpunge_batch"},
 	39: {"storage.mail_crypt.password_derivations"},
 	38: {"storage.mail_crypt.keys", "storage.mail_crypt.key_type", "storage.mail_crypt.user_key",
 		"storage.mail_crypt.server_public_key", "storage.mail_crypt.server_private_keys"},

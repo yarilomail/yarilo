@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/yarilomail/yarilo/v2/internal/msgcache"
 	"github.com/yarilomail/yarilo/v2/internal/storage/idxrebuild"
@@ -140,8 +141,60 @@ func (b *Box) Rename(oldName, newName string) error {
 	if err := b.index.RenameFolder(oldName, newName); err != nil {
 		slog.Warn("mailbox: folder index not moved with the folder", "user", b.store.Username(),
 			"from", oldName, "to", newName, "err", err)
+		return nil
+	}
+	b.stampRename(newName)
+	return nil
+}
+
+// stampRename records when the folder was renamed, as the reference does on
+// every rename: an expunge rule counts a message's age from it, so a folder
+// renamed into a rule's place is not emptied at once.
+func (b *Box) stampRename(name string) {
+	rs, ok := b.index.(mailbox.RenameStamped)
+	if !ok {
+		return
+	}
+	f, err := b.index.OpenFolder(name, 0)
+	if err == nil {
+		err = rs.SetRenameStamp(f.ID, uint32(renameNow().Unix()))
+	}
+	if err != nil {
+		slog.Warn("mailbox: folder rename not stamped in its index", "user", b.store.Username(),
+			"folder", name, "err", err)
+	}
+}
+
+// renameNow is the rename's time. Test seam.
+var renameNow = time.Now
+
+// RenameStamp is when the folder was last renamed, from an index that keeps it.
+func (b *Box) RenameStamp(folderID uint64) (uint32, bool) {
+	if rs, ok := b.index.(mailbox.RenameStamped); ok {
+		return rs.RenameStamp(folderID)
+	}
+	return 0, false
+}
+
+// SetRenameStamp records it, for an index that keeps it.
+func (b *Box) SetRenameStamp(folderID uint64, at uint32) error {
+	if rs, ok := b.index.(mailbox.RenameStamped); ok {
+		return rs.SetRenameStamp(folderID, at)
 	}
 	return nil
+}
+
+// OldestMessages reads the folder's first n records in uid order; an index
+// that cannot read part of a folder reads all of it.
+func (b *Box) OldestMessages(folderID uint64, n int) ([]*mailbox.MessageMeta, error) {
+	if o, ok := b.index.(mailbox.OldestReader); ok {
+		return o.OldestMessages(folderID, n)
+	}
+	msgs, err := ReadMessages(b.index, folderID, mailbox.SeqSet{{From: 1, To: 0}})
+	if err != nil || len(msgs) <= n {
+		return msgs, err
+	}
+	return msgs[:n], nil
 }
 
 // movedWithParent reports a folder the store holds under newName and no

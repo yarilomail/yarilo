@@ -150,6 +150,9 @@ type Options struct {
 	Save mailops.Config
 	// Welcome is the texts user/welcome sends; nil when the welcome is off.
 	Welcome *welcome.Texts
+	// AutoexpungeBatch is how many messages one commit of a folder's expunge
+	// rule removes, for autoexpunge/run.
+	AutoexpungeBatch int
 }
 
 // mailboxForDriver returns the MailboxBackend for driver, using opts.Mailbox
@@ -197,6 +200,7 @@ func New(opts Options) *Server {
 	s.registerIndexRoutes()
 	s.registerMessageRoutes()
 	s.registerWelcomeRoutes()
+	s.registerAutoexpungeRoutes()
 	s.registerMdboxRoutes()
 	s.registerSubscriptionRoutes()
 	s.registerSpecialUseRoutes()
