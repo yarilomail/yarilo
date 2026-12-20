@@ -25,7 +25,7 @@ func (s *session) autoexpunge(ui *mailbox.UserInfo) {
 	box := mailboxbase.Open(store, s.opts.Index.OpenUser(ui), mailboxbase.SaveOnly())
 	defer box.Close()
 	r := autoexpunge.Runner{
-		Box: box, Ops: mailops.New(s.mailopsConfig(), box, ui), Rules: rules, Batch: s.opts.AutoexpungeBatch,
+		Box: box, Ops: mailops.New(s.mailopsConfig(), box, ui), Rules: rules, Batch: s.opts.AutoexpungeBatch, StampSkew: s.opts.AutoexpungeStampSkew,
 		Locker: s.opts.Locker, LockOwner: locks.Owner(ui.Username, ui.LockID()),
 		LockTTL: locktimes.Get().UserTTL, Trigger: autoexpunge.TriggerLMTP,
 	}

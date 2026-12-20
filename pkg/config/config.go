@@ -2773,6 +2773,10 @@ type StorageConfig struct {
 	// AutoexpungeBatch: messages a folder's expunge rule removes in one
 	// commit; a folder with more goes over several. Unset 1000.
 	AutoexpungeBatch int `koanf:"autoexpunge_batch"`
+	// AutoexpungeRenameStampSkew: seconds a folder's rename time may lie
+	// ahead of the clock and still count for its age rule; a time further
+	// ahead is not trusted. 0 trusts none ahead. Unset 60.
+	AutoexpungeRenameStampSkew int `koanf:"autoexpunge_rename_stamp_skew"`
 	// MailDriver names the mailbox storage driver (maildir / mdbox / sdbox).
 	// Canonical spelling; "mailbox" is the pre-beta alias.
 	MailDriver  string `koanf:"mail_driver"`
@@ -3181,16 +3185,17 @@ func Defaults() *Config {
 			// What the code takes for an empty value, written here so the
 			// defaults read as the binary behaves; the code keeps its own
 			// fallback for a StorageConfig built without Defaults.
-			MailDriver:                "maildir",
-			MaildirRoot:               "/var/mail/vhosts",
-			AutoexpungeBatch:          1000,
-			MailHome:                  "%d/%u",
-			MailFsync:                 "optimized",
-			LockMethod:                "flock",
-			MdboxMapFormat:            "v2",
-			MailCachePurgeMinSizeRaw:  "32k",
-			MailIndexIdleCacheSizeRaw: "64M",
-			MaildirSyncOnSelect:       true,
+			MailDriver:                 "maildir",
+			MaildirRoot:                "/var/mail/vhosts",
+			AutoexpungeBatch:           1000,
+			AutoexpungeRenameStampSkew: 60,
+			MailHome:                   "%d/%u",
+			MailFsync:                  "optimized",
+			LockMethod:                 "flock",
+			MdboxMapFormat:             "v2",
+			MailCachePurgeMinSizeRaw:   "32k",
+			MailIndexIdleCacheSizeRaw:  "64M",
+			MaildirSyncOnSelect:        true,
 			// Both are documented as defaulting to true and neither was
 			// defaulted, so ByDriver passed false and every folder name went
 			// to disk as modified-UTF-7 with no NFC normalisation -- the
@@ -3691,6 +3696,10 @@ func (cfg *Config) validate() error {
 	}
 	if err := foldNamespaceLocations(cfg.Namespaces); err != nil {
 		return err
+	}
+	if cfg.Storage.AutoexpungeRenameStampSkew < 0 {
+		return fmt.Errorf("config: storage.autoexpunge_rename_stamp_skew %d is below 0: it is how many seconds a folder's rename time may lie ahead of the clock",
+			cfg.Storage.AutoexpungeRenameStampSkew)
 	}
 	if err := validateMailDriver(cfg.Storage.MailDriver); err != nil {
 		return err
@@ -4619,7 +4628,7 @@ var schemaAdditions = map[int][]string{
 	37: {"auth.cache.driver", "auth.cache.key_prefix", "auth.cache.digest_key"},
 	40: {"auth.mechanisms", "login.login_greeting_timeout"},
 	41: {"protocol.imap.compress_deflate", "protocol.imap.compress_memory_guard"},
-	42: {"storage.autoexpunge_batch"},
+	42: {"storage.autoexpunge_batch", "storage.autoexpunge_rename_stamp_skew"},
 	39: {"storage.mail_crypt.password_derivations"},
 	38: {"storage.mail_crypt.keys", "storage.mail_crypt.key_type", "storage.mail_crypt.user_key",
 		"storage.mail_crypt.server_public_key", "storage.mail_crypt.server_private_keys"},

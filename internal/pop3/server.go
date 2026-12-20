@@ -101,8 +101,9 @@ type Options struct {
 	QuotaClone   *quota.Clone
 	// Autoexpunge are the personal namespace's expunge rules, run at the end
 	// of a session; AutoexpungeBatch is what one commit of them removes.
-	Autoexpunge      []autoexpunge.Rule
-	AutoexpungeBatch int
+	Autoexpunge          []autoexpunge.Rule
+	AutoexpungeBatch     int
+	AutoexpungeStampSkew time.Duration
 }
 
 // Server is the yarilo POP3 server.

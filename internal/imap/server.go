@@ -153,6 +153,8 @@ type Options struct {
 	// AutoexpungeBatch is how many messages a folder's expunge rule removes
 	// in one commit, at the end of a session.
 	AutoexpungeBatch int
+	// AutoexpungeStampSkew is how far ahead a rename time may lie and count.
+	AutoexpungeStampSkew time.Duration
 
 	// IMAPQuota toggles the IMAP QUOTA extension (RFC 9208): capability plus
 	// GETQUOTA/GETQUOTAROOT. Query only, no enforcement. When false the

@@ -100,7 +100,7 @@ func (s *Server) handleAutoexpungeRun(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		run := autoexpunge.Runner{
-			Box: b.mbox, Ops: s.writeOps(b), Rules: rules, Batch: s.opts.AutoexpungeBatch,
+			Box: b.mbox, Ops: s.writeOps(b), Rules: rules, Batch: s.opts.AutoexpungeBatch, StampSkew: s.opts.AutoexpungeStampSkew,
 			Locker: s.opts.Locker, LockOwner: uc.lockOwner(),
 			LockTTL: locktimes.Get().UserTTL, Trigger: autoexpunge.TriggerCommand,
 		}

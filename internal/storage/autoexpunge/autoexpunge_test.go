@@ -36,6 +36,7 @@ type rig struct {
 	ops    *mailops.Ops
 	locker *countingLocker
 	now    time.Time
+	skew   time.Duration
 }
 
 // countingLocker counts the requests for the user's autoexpunge lock; the
@@ -76,7 +77,8 @@ func newRig(t *testing.T, driver string) *rig {
 	t.Cleanup(box.Close)
 	lk := &countingLocker{Locker: lockstest.Server(t)()}
 	r := &rig{t: t, driver: driver, box: box, idx: idx, store: store, info: info, locker: lk,
-		ops: mailops.New(mailops.Config{Protocol: "test", Locker: lk}, box, info), now: time.Now().Truncate(time.Second)}
+		ops: mailops.New(mailops.Config{Protocol: "test", Locker: lk}, box, info), now: time.Now().Truncate(time.Second),
+		skew: time.Minute}
 	was := now
 	now = func() time.Time { return r.now }
 	t.Cleanup(func() { now = was })
@@ -141,7 +143,7 @@ func (r *rig) left(name string) []int {
 }
 
 func (r *rig) run(rules ...Rule) Result {
-	run := Runner{Box: r.box, Ops: r.ops, Rules: rules, Batch: 1000, Locker: r.locker,
+	run := Runner{Box: r.box, Ops: r.ops, Rules: rules, Batch: 1000, StampSkew: r.skew, Locker: r.locker,
 		LockOwner: locks.Owner("u@example.com", "test"), LockTTL: 30 * time.Second, Trigger: TriggerCommand}
 	return run.Run(context.Background())
 }
@@ -445,5 +447,38 @@ func TestRulesAreTheEntriesThatCarryOne(t *testing.T) {
 	})
 	if fmt.Sprint(got) != fmt.Sprint([]Rule{{Name: "Arch*", MaxMails: 10}, {Name: "Trash", Age: 30 * day}}) {
 		t.Errorf("rules %v", got)
+	}
+}
+
+// A rename time up to the skew ahead of the clock is trusted, one second more
+// is not; with no skew any time ahead is not.
+func TestARenameStampAheadIsTrustedUpToTheSkew(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		skew  time.Duration
+		ahead time.Duration
+		kept  bool
+	}{
+		{"at the skew", time.Minute, 60 * time.Second, true},
+		{"past the skew", time.Minute, 61 * time.Second, false},
+		{"no skew, now", 0, 0, true},
+		{"no skew, one second ahead", 0, time.Second, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, "maildir")
+			r.skew = tc.skew
+			r.fill("Trash", 40*day)
+			f, err := r.box.Folder("Trash", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.box.SetRenameStamp(f.ID, uint32(r.now.Add(tc.ahead).Unix())); err != nil {
+				t.Fatal(err)
+			}
+			r.run(Rule{Name: "Trash", Age: 30 * day})
+			if kept := len(r.left("Trash")) == 1; kept != tc.kept {
+				t.Errorf("a stamp %v ahead with skew %v kept the mail: %v, want %v", tc.ahead, tc.skew, kept, tc.kept)
+			}
+		})
 	}
 }

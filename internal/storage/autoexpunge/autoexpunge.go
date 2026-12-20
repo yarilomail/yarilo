@@ -76,6 +76,9 @@ type Runner struct {
 	Rules []Rule
 	// Batch is how many messages one commit removes.
 	Batch int
+	// StampSkew is how far ahead of the clock a folder's rename time may lie
+	// and still be trusted; one further ahead counts as none.
+	StampSkew time.Duration
 	// Locker, when set, keeps two processes off one user: the lock is tried
 	// once, only when a folder has work, and never waited for.
 	Locker    locks.Locker
@@ -337,7 +340,7 @@ func (r *Runner) expunge(ctx context.Context, name string, rule Rule, t time.Tim
 		}
 		stamp := int64(0)
 		if rs, ok := r.Box.(mailbox.RenameStamped); ok {
-			if at, ok := rs.RenameStamp(f.ID); ok && int64(at) <= t.Unix()+60 {
+			if at, ok := rs.RenameStamp(f.ID); ok && int64(at) <= t.Add(r.StampSkew).Unix() {
 				// A stamp further ahead is not trusted, as the reference.
 				stamp = int64(at)
 			}

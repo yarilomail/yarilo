@@ -95,6 +95,8 @@ type Options struct {
 	// AutoexpungeBatch is how many messages a folder's expunge rule removes
 	// in one commit, after a delivery.
 	AutoexpungeBatch int
+	// AutoexpungeStampSkew is how far ahead a rename time may lie and count.
+	AutoexpungeStampSkew time.Duration
 
 	// MetadataDict backs the mboxmetadata / servermetadata Sieve tests
 	// (RFC 5490 §4); same dict IMAP uses for RFC 5464 METADATA. Nil

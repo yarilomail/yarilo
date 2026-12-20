@@ -20,7 +20,7 @@ func (s *session) autoexpunge() {
 			continue
 		}
 		runs = append(runs, autoexpunge.Runner{
-			Box: h.mailbox(), Ops: s.ops, Rules: rules, Batch: s.srv.opts.AutoexpungeBatch,
+			Box: h.mailbox(), Ops: s.ops, Rules: rules, Batch: s.srv.opts.AutoexpungeBatch, StampSkew: s.srv.opts.AutoexpungeStampSkew,
 			Locker: s.srv.opts.Locker, LockOwner: s.owner(s.userInfo.Username),
 			LockTTL: locktimes.Get().UserTTL, Trigger: autoexpunge.TriggerIMAP,
 		})

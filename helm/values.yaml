@@ -273,6 +273,10 @@ storage:
   ## autoexpunge_max_mails) removes from a folder in one commit; a folder with
   ## more goes over several.
   autoexpunge_batch: 1000
+  ## Seconds a folder's rename time may lie ahead of the clock and still count
+  ## for its autoexpunge age; a time further ahead is not trusted. 0 trusts
+  ## none ahead.
+  autoexpunge_rename_stamp_skew: 60
   ## Encryption of message bodies at rest. write: off stores bodies as given,
   ## age encrypts new ones to public_key. Reading needs private_keys (age
   ## identities, one per line during a rotation) and, for a store taken from

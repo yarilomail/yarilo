@@ -153,6 +153,8 @@ type Options struct {
 	// AutoexpungeBatch is how many messages one commit of a folder's expunge
 	// rule removes, for autoexpunge/run.
 	AutoexpungeBatch int
+	// AutoexpungeStampSkew is how far ahead a rename time may lie and count.
+	AutoexpungeStampSkew time.Duration
 }
 
 // mailboxForDriver returns the MailboxBackend for driver, using opts.Mailbox

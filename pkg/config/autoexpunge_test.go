@@ -48,6 +48,15 @@ func TestAFolderRuleIsReadOrRefusedAtLoad(t *testing.T) {
 	if got["Trash"].Autoexpunge != 30*24*time.Hour || got["Arch*"].AutoexpungeMaxMails != 500 || got["Arch*"].Auto != "no" {
 		t.Errorf("the sessions read %+v", got)
 	}
+	if cfg.Storage.AutoexpungeRenameStampSkew != 60 {
+		t.Errorf("autoexpunge_rename_stamp_skew left out reads %d, want 60", cfg.Storage.AutoexpungeRenameStampSkew)
+	}
+	if c, err := loadYAML(t, "mode: single\nstorage:\n  autoexpunge_rename_stamp_skew: 0\n"); err != nil || c.Storage.AutoexpungeRenameStampSkew != 0 {
+		t.Errorf("a skew of 0 loaded as %v (%v), want 0", c, err)
+	}
+	if _, err := loadYAML(t, "mode: single\nstorage:\n  autoexpunge_rename_stamp_skew: -1\n"); err == nil || !strings.Contains(err.Error(), "storage.autoexpunge_rename_stamp_skew -1") {
+		t.Errorf("a negative skew loaded: %v", err)
+	}
 	if cfg.Storage.AutoexpungeBatch != 1000 {
 		t.Errorf("autoexpunge_batch left out reads %d, want 1000", cfg.Storage.AutoexpungeBatch)
 	}

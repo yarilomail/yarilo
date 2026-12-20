@@ -344,6 +344,7 @@ func New(cfg *config.Config) (*Server, error) {
 			QuotaWarner:          quotaWarner,
 			QuotaClone:           quotaClone,
 			AutoexpungeBatch:     cfg.Storage.AutoexpungeBatch,
+			AutoexpungeStampSkew: time.Duration(cfg.Storage.AutoexpungeRenameStampSkew) * time.Second,
 			FTS: imapsvr.FTSOptions{
 				Client:          ftsClient,
 				Chain:           ftsChain,
@@ -417,8 +418,9 @@ func New(cfg *config.Config) (*Server, error) {
 			QuotaClone:   quotaClone,
 			// The personal namespace's rules: a POP3 session sees its INBOX
 			// and nothing else, and its end runs them all.
-			Autoexpunge:      autoexpunge.Rules(cfg.PersonalAutoMailboxes()),
-			AutoexpungeBatch: cfg.Storage.AutoexpungeBatch,
+			Autoexpunge:          autoexpunge.Rules(cfg.PersonalAutoMailboxes()),
+			AutoexpungeBatch:     cfg.Storage.AutoexpungeBatch,
+			AutoexpungeStampSkew: time.Duration(cfg.Storage.AutoexpungeRenameStampSkew) * time.Second,
 		})
 	}
 
@@ -493,6 +495,7 @@ func New(cfg *config.Config) (*Server, error) {
 			QuotaWarner:          quotaWarner,
 			QuotaClone:           quotaClone,
 			AutoexpungeBatch:     cfg.Storage.AutoexpungeBatch,
+			AutoexpungeStampSkew: time.Duration(cfg.Storage.AutoexpungeRenameStampSkew) * time.Second,
 			Threads:              threadRecorder,
 			FTSClient:            ftsClient,
 			FTSAutoindex:         cfg.FTS.Autoindex,
