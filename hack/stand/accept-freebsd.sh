@@ -39,8 +39,9 @@ SCAN_DIRS="${ACCEPT_SCAN_DIRS:-/usr/ports /usr/local /root /tmp /home/$CLIENT}"
 CA="${ACCEPT_CA:-/home/$CLIENT/host-cert.pem}"
 IMAPTEST="${ACCEPT_IMAPTEST:-/home/$CLIENT/imaptest/src/imaptest}"
 MBOX="${ACCEPT_MBOX:-/home/$CLIENT/test.mbox}"
-# yarilo processes: the components, the log process and yarilo-master (#2715).
-PROCS="${ACCEPT_PROCS:-19}"
+# yarilo processes: the components, the log process and yarilo-master (#2715);
+# by default counted from master_components of the host config at the start.
+PROCS="${ACCEPT_PROCS:-}"
 # CPU of the supervisor and of the log process over the imaptest part, at
 # info: measured on the host at 0.4-0.7 % and 2.1-4.3 % (2026-11-26).
 MASTER_CPU_MAX="${ACCEPT_MASTER_CPU_MAX:-3}"
@@ -279,7 +280,27 @@ smoke_part() {
 }
 
 date -u +"start %FT%TZ" > "$OUT/times"
-cp "$CONF" "$OUT/yarilo.yaml.start"
+# No copy of the host config goes into the output directory, whole or in
+# part: it may hold the backend API's token and other secrets. The copies the
+# run restores from live in a directory only root reads, removed once the live
+# config is the start one again and kept, named in the row, when it is not.
+# The output directory gets the start config's SHA-256 and the text the run
+# adds to it (reviewer, 2026-12-20).
+PRIV=$(mktemp -d /var/tmp/accept-freebsd.XXXXXX)
+chmod 700 "$PRIV"
+START="$PRIV/yarilo.yaml.start"
+cp "$CONF" "$START"
+sha256 -q "$START" > "$OUT/yarilo.yaml.start.sha256"
+ADDED="$OUT/config-added.txt"
+: > "$ADDED"
+# drop_priv removes the private copies only when the live config is the
+# start one; it says whether it did.
+drop_priv() { if cmp -s "$START" "$CONF"; then rm -rf "$PRIV"; return 0; fi; return 1; }
+if [ -z "$PROCS" ]; then
+  ncomp=$("$YARCTL" config -c "$START" -h master.master_components 2> /dev/null | grep -v '^#' | head -1 | tr ',' '\n' | grep -c . || true)
+  [ "$ncomp" -gt 0 ] || { echo "accept-freebsd: no master_components in $CONF" >&2; drop_priv || true; exit 2; }
+  PROCS=$((ncomp + 2))
+fi
 cp "$RCCONF" "$OUT/rc.conf.start"
 # The owner and mode go back as they were: yarilo.yaml is root with the service group,
 # 0640, and a run that left it 0644 failed the next run's log-process row.
@@ -291,7 +312,7 @@ rc_owner=$1 rc_group=$2 rc_mode=$3
 WELCOME_DIR="${ACCEPT_WELCOME_DIR:-/usr/local/etc/yarilo/welcome-accept}"
 restore() {
   rm -rf "$WELCOME_DIR"
-  install -m "$conf_mode" -o "$conf_owner" -g "$conf_group" "$OUT/yarilo.yaml.start" "$CONF"
+  install -m "$conf_mode" -o "$conf_owner" -g "$conf_group" "$START" "$CONF"
   install -m "$rc_mode" -o "$rc_owner" -g "$rc_group" "$OUT/rc.conf.start" "$RCCONF"
   service yarilo restart > /dev/null 2>&1 || true
 }
@@ -339,7 +360,7 @@ cleanup() {
   done
   find /usr/ports/distfiles -mindepth 1 -type d -empty -delete 2>/dev/null || true
 }
-trap 'restore; cleanup' EXIT
+trap 'restore; cleanup; drop_priv || echo "accept-freebsd: the live config is not the start one; its copy is kept in $PRIV" >&2' EXIT
 
 echo "== disk"
 # A precondition: a run on a fuller disk is not judged (#2715).
@@ -453,21 +474,23 @@ echo "== folder rule for the autoexpunge row"
 # stand's values carry. A host config with no namespaces section runs on the
 # default personal namespace and its four folders: the run declares that same
 # namespace with those folders and the one rule; restore() puts the file back.
-RUNCONF="$OUT/yarilo.yaml.run"
-if grep -qE '^namespaces:' "$OUT/yarilo.yaml.start"; then
-  cp "$OUT/yarilo.yaml.start" "$RUNCONF"
+RUNCONF="$PRIV/yarilo.yaml.run"
+if grep -qE '^namespaces:' "$START"; then
+  cp "$START" "$RUNCONF"
   verdict "folder rule for the autoexpunge row" fail "the host config has its own namespaces section; the run does not edit it"
 else
-  { cat "$OUT/yarilo.yaml.start"
-    printf '%s\n' '' 'namespaces:' '  - type: personal' '    prefix: ""' '    separator: "/"' '    list: "yes"' '    inbox: true' \
+  RULE="$PRIV/rule.yaml"
+  { printf '%s\n' '' 'namespaces:' '  - type: personal' '    prefix: ""' '    separator: "/"' '    list: "yes"' '    inbox: true' \
       '    mailboxes:' \
       '      Drafts: { auto: subscribe, special_use: "\\Drafts" }' \
       '      Junk: { auto: subscribe, special_use: "\\Junk" }' \
       '      Sent: { auto: subscribe, special_use: "\\Sent" }' \
       '      Trash: { auto: subscribe, special_use: "\\Trash" }' \
       '      YariloSmokeExpiring: { auto: "no", autoexpunge_max_mails: 1 }'
-  } > "$RUNCONF"
+  } > "$RULE"
+  cat "$START" "$RULE" > "$RUNCONF"
   cat "$RUNCONF" > "$CONF"
+  { echo "## added for the run, at the end of the host config"; cat "$RULE"; } >> "$ADDED"
   if "$YARCTL" config -c "$CONF" check > "$OUT/logs/runconf-check.log" 2>&1; then
     verdict "folder rule for the autoexpunge row" ok "default personal namespace with YariloSmokeExpiring autoexpunge_max_mails 1; config check passes"
   else
@@ -764,14 +787,26 @@ cmp -s "$OUT/imap-start.nofts" "$OUT/imap-start.nofts-end" && verdict "no restar
   verdict "no restart during the no-FTS part" fail "yarilo-imap started $(cat "$OUT/imap-start.nofts-end")"
 
 echo "== welcome"
-# The backend API joins for this part alone, on 127.0.0.1 with a token of the
-# run and the live config's auth master, and the welcome reads one default
-# text. The user must be in the userdb. Its home comes from user info and is
-# removed, with the welcome entry, before and after, only once it is checked.
+# The welcome reads one default text, from a section the run adds. A host
+# whose config has its own backend_api keeps it, and yarctl reaches it with
+# the address and token of the host's yarctl.env, read in a subshell into the
+# environment: never an argument, never printed. A host without one gets
+# backend-api for this part alone, on 127.0.0.1 with a token of the run,
+# handed to yarctl the same way. The user must be in the userdb. Its home
+# comes from user info and is removed, with the welcome entry, before and
+# after, only once it is checked.
 WU="${ACCEPT_WELCOME_USER:-welcome-new@d00001.test}"
-WTOK=$(openssl rand -hex 24)
-conf_value() { "$YARCTL" config -c "$OUT/yarilo.yaml.start" -h "$1" 2> /dev/null | grep -v '^#' | head -1 || true; }
-y() { YARILO_ADMIN_TYPE=backend YARILO_BACKEND_API_TOKEN="$WTOK" "$YARCTL" --backend-url http://127.0.0.1:9105 "$@"; }
+YENV="${ACCEPT_YARCTL_ENV:-/usr/local/etc/yarilo/yarctl.env}"
+conf_value() { "$YARCTL" config -c "$START" -h "$1" 2> /dev/null | grep -v '^#' | head -1 || true; }
+if grep -qE '^backend_api:' "$START"; then
+  HOST_API=1
+  # shellcheck source=/dev/null
+  y() { (set -a; . "$YENV"; set +a; YARILO_ADMIN_TYPE=backend exec "$YARCTL" "$@"); }
+else
+  HOST_API=0
+  WTOK=$(openssl rand -hex 24)
+  y() { (export YARILO_ADMIN_TYPE=backend YARILO_BACKEND_API_URL=http://127.0.0.1:9105 YARILO_BACKEND_API_TOKEN="$WTOK"; exec "$YARCTL" "$@"); }
+fi
 # welcome_home prints the home user info answers for $1, or says on stderr
 # why it is not one to remove: $1 is not name@domain, or the home is empty,
 # relative, holds a . or .. step, or is not under the mail root $2.
@@ -807,15 +842,37 @@ welcome_clean() {
 }
 WMASTER=$(conf_value auth_service.master_addr)
 WROOT=$(conf_value storage.maildir_root)
-if grep -qE '^(backend_api|welcome):' "$OUT/yarilo.yaml.start" || ! grep -qE '^  master_components: *\[' "$OUT/yarilo.yaml.start" || [ -z "$WMASTER" ]; then
-  verdict "welcome: create, welcome, the message, a second refused" fail "the host config has its own backend_api or welcome section, master_components is not a flow list, or auth_service.master_addr is empty ('$WMASTER'); the part does not edit those"
+welcome_refused=""
+if grep -qE '^welcome:' "$START"; then
+  welcome_refused="the host config has its own welcome section; the part does not edit it"
+elif [ "$HOST_API" = 1 ]; then
+  # The env file holds the token: root's, 0600, with both variables, or the
+  # part does not read it.
+  if [ ! -f "$YENV" ] || [ "$(stat -f '%Su %Lp' "$YENV")" != "root 600" ]; then
+    welcome_refused="the host config has backend_api but $YENV is missing or not root's with mode 0600"
+  elif [ "$(grep -cE '^YARILO_BACKEND_API_(URL|TOKEN)=.' "$YENV")" != 2 ]; then
+    welcome_refused="$YENV does not set YARILO_BACKEND_API_URL and YARILO_BACKEND_API_TOKEN"
+  fi
+elif ! grep -qE '^  master_components: *\[' "$START" || [ -z "$WMASTER" ]; then
+  welcome_refused="master_components is not a flow list, or auth_service.master_addr is empty ('$WMASTER'); the part does not edit those"
+fi
+if [ -n "$welcome_refused" ]; then
+  verdict "welcome: create, welcome, the message, a second refused" fail "$welcome_refused"
 else
   mkdir -p "$WELCOME_DIR"
   printf 'From: Postmaster <postmaster@%%d>\nSubject: Welcome to your new mailbox\n\nHello %%u, this mailbox is ready.\n' > "$WELCOME_DIR/default.eml"
   chmod 755 "$WELCOME_DIR"
   chmod 644 "$WELCOME_DIR/default.eml"
-  sed 's/^\(  master_components: *\[\)/\1backend-api, /' "$RUNCONF" > "$CONF"
-  printf '\nbackend_api:\n  listen: "127.0.0.1:9105"\n  token: "%s"\n  allowed_nets: ["127.0.0.1/32"]\n  auth_master_addr: "%s"\nwelcome:\n  welcome_message_file: "%s/%%d.eml"\n' "$WTOK" "$WMASTER" "$WELCOME_DIR" >> "$CONF"
+  if [ "$HOST_API" = 1 ]; then
+    cat "$RUNCONF" > "$CONF"
+  else
+    sed 's/^\(  master_components: *\[\)/\1backend-api, /' "$RUNCONF" > "$CONF"
+    printf '\nbackend_api:\n  listen: "127.0.0.1:9105"\n  token: "%s"\n  allowed_nets: ["127.0.0.1/32"]\n  auth_master_addr: "%s"\n' "$WTOK" "$WMASTER" >> "$CONF"
+    { echo "## added for the welcome part, the token being the run's own, not kept"; echo "master_components: backend-api added"
+      printf 'backend_api:\n  listen: "127.0.0.1:9105"\n  token: <the run'"'"'s>\n  allowed_nets: ["127.0.0.1/32"]\n  auth_master_addr: "%s"\n' "$WMASTER"; } >> "$ADDED"
+  fi
+  printf '\nwelcome:\n  welcome_message_file: "%s/%%d.eml"\n' "$WELCOME_DIR" >> "$CONF"
+  { echo "## added for the welcome part"; printf 'welcome:\n  welcome_message_file: "%s/%%d.eml"\n' "$WELCOME_DIR"; } >> "$ADDED"
   service yarilo restart > /dev/null 2>&1 || true
   if ! up_within 30 backend-api imap; then
     verdict "welcome: create, welcome, the message, a second refused" fail "backend-api or imap not running 30 s after the restart: $(service yarilo status backend-api 2>&1 | tr '\n' ' ')"
@@ -869,8 +926,10 @@ else
 fi
 sleep 6
 n=$(running)
-cmp -s "$OUT/yarilo.yaml.start" "$CONF" && [ "$n" = "$((PROCS - 1))" ] && verdict "run config restored" ok "$n running" ||
-  verdict "run config restored" fail "running=$n config $(cmp -s "$OUT/yarilo.yaml.start" "$CONF" && echo same || echo differs)"
+if cmp -s "$START" "$CONF"; then config_back=same; else config_back=differs; fi
+if drop_priv; then kept="start copy removed"; else kept="start copy kept in $PRIV"; fi
+[ "$config_back" = same ] && [ "$n" = "$((PROCS - 1))" ] && verdict "run config restored" ok "$n running; $kept" ||
+  verdict "run config restored" fail "running=$n config $config_back; $kept"
 date -u +"end %FT%TZ" >> "$OUT/times"
 
 echo "accept-freebsd: version=$VERSION fails=$FAILS skips=$SKIPS" | tee -a "$OUT/verdict.txt"
