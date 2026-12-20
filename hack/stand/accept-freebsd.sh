@@ -322,7 +322,7 @@ growth_bytes() { echo $(($(size_sum "$2") - $(size_sum "$1"))); }
 # files, so a growth below zero is ok too.
 space_kept() { if [ "$1" -le $(($2 * 1048576)) ]; then echo ok; else echo fail; fi; }
 # The list before the build: what cleanup may remove under the ports tree is
-# what is not in it.
+# what is not in it, and what the space row compares the end with.
 file_list > "$OUT/files.start"
 # cleanup removes what the run added: the port copy, and every file under
 # the ports tree that was not in the list before the run, outside the
@@ -447,10 +447,6 @@ got_pkg=$(pkg info -x '^yarilo-[0-9]' 2>/dev/null | head -1)
 [ "$port_ver" = "$VERSION" ] && [ "$got_pkg" = "$want_pkg" ] && verdict "installed version" ok "$got_pkg" ||
   verdict "installed version" fail "port DISTVERSION '$port_ver' (want '$VERSION'), installed '$got_pkg', port names '$want_pkg'"
 install -o "$CLIENT" -m 755 "$SMOKE_SRC" "$SMOKE"
-# The list the space row compares with: taken with the tested package
-# installed, since the run leaves it so; from here on any file left fails
-# the row (reviewer, 2026-12-20).
-file_list > "$OUT/files.before"
 
 echo "== folder rule for the autoexpunge row"
 # The smoketest's autoexpunge row needs a rule on YariloSmokeExpiring, as the
@@ -855,13 +851,17 @@ got_end=$(pkg info -x '^yarilo-[0-9]' 2>/dev/null | head -1)
   verdict "tested package stays installed" fail "installed '$got_end', the run built '$want_pkg'"
 cleanup
 file_list > "$OUT/files.after"
-new_paths "$OUT/files.before" "$OUT/files.after" > "$OUT/files.new"
+# New paths allowed at the end: the installed package's files, since the
+# run leaves the tested build installed, and the smoketest binary
+# (reviewer, 2026-12-20). Anything else fails the row.
+{ pkg info -ql yarilo 2>/dev/null || true; echo "$SMOKE"; } | LC_ALL=C sort -u > "$OUT/files.allowed"
+new_paths "$OUT/files.start" "$OUT/files.after" | LC_ALL=C comm -23 - "$OUT/files.allowed" > "$OUT/files.new"
 new=$(wc -l < "$OUT/files.new" | tr -d ' ')
 # What the run left is what the files under SCAN_DIRS grew by, by their
 # sizes; the report directory is not in the lists, and the free space on /
 # is not read: other files there change for reasons of their own.
-grew=$(growth_bytes "$OUT/files.before" "$OUT/files.after")
-figures="files under $SCAN_DIRS: $(($(size_sum "$OUT/files.before") / 1048576)) MB before, $(($(size_sum "$OUT/files.after") / 1048576)) MB after, grew $((grew / 1048576)) MB"
+grew=$(growth_bytes "$OUT/files.start" "$OUT/files.after")
+figures="files under $SCAN_DIRS: $(($(size_sum "$OUT/files.start") / 1048576)) MB before, $(($(size_sum "$OUT/files.after") / 1048576)) MB after, grew $((grew / 1048576)) MB"
 if [ "$(space_kept "$grew" "$SPACE_LOSS_MAX_MB")" = ok ] && [ "$new" = 0 ]; then
   verdict "space on / kept" ok "$figures; no file under $SCAN_DIRS that was not there before"
 else
