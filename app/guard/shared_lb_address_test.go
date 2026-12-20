@@ -45,14 +45,16 @@ func TestSharedLoadBalancerAddressesCanBeShared(t *testing.T) {
 	for _, e := range examples {
 		sets = append(sets, []string{e})
 	}
+	// Rendered ahead and concurrently: the rows below run one after another.
+	prefetch := make([][]string, 0, len(sets))
+	for _, set := range sets {
+		prefetch = append(prefetch, renderArgs(set))
+	}
+	helmPrefetch(prefetch...)
 	shared := 0
 	for _, set := range sets {
 		t.Run(filepath.Base(set[len(set)-1]), func(t *testing.T) {
-			args := []string{"template", "yarilo", "../../helm"}
-			for _, f := range set {
-				args = append(args, "-f", f)
-			}
-			out, err := helmOutput(t, args...)
+			out, err := helmOutput(t, renderArgs(set)...)
 			if err != nil {
 				t.Fatalf("helm template: %v", err)
 			}

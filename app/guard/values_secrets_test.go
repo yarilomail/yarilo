@@ -92,16 +92,18 @@ func TestValuesHoldOnlySecretReferences(t *testing.T) {
 			t.Errorf("%s writes a secret as a value: %s; reference a Secret as ${VAR}", filepath.Base(f), lit)
 		}
 	}
+	// Rendered ahead and concurrently: the loop below reads them one by one.
+	prefetch := make([][]string, 0, len(sets))
+	for _, set := range sets {
+		prefetch = append(prefetch, renderArgs(set))
+	}
+	helmPrefetch(prefetch...)
 	for _, set := range sets {
 		name := "chart defaults"
 		if len(set) > 0 {
 			name = filepath.Base(set[len(set)-1])
 		}
-		args := []string{"template", "yarilo", "../../helm"}
-		for _, f := range set {
-			args = append(args, "-f", f)
-		}
-		out, err := helmOutput(t, args...)
+		out, err := helmOutput(t, renderArgs(set)...)
 		if err != nil {
 			t.Fatalf("helm template %s: %v", name, err)
 		}
