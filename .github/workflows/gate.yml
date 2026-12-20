@@ -239,6 +239,26 @@ jobs:
     permissions:
       checks: write
       contents: read
+    env:
+      ## The packages tested under the race detector, and only there: the plain
+      ## pass leaves them out, so no package runs twice. These are the packages
+      ## where a handle is shared between goroutines, and a plain run cannot see
+      ## a data race at all -- a test asserting that a cache is safe passed for
+      ## a day while the fields inside it were unguarded (#1626). LMTP and the
+      ## tier-to-tier protocol joined when the backend began delivering a
+      ## transaction's recipients in parallel and lmtp-login began sharing a
+      ## backend connection across messages (#2724): two races in their tests
+      ## had passed this gate unseen (reviewer, 2026-12-02).
+      RACE_PACKAGES: >-
+        ./internal/storage/... ./internal/imap/... ./internal/msgcache/...
+        ./internal/lmtp/... ./internal/lmtplogin/... ./internal/loginproto/...
+      ## Tests in those packages that cannot run under the detector: they
+      ## measure allocations, and the detector allocates on its own. They get a
+      ## plain call of their own, and the step that makes it fails on any other
+      ## test the race pass did not run.
+      PLAIN_ONLY_TESTS: >-
+        internal/lmtp:TestADeliveryCostsNothingAFolderMessage
+        internal/storage/mailboxbase:TestAWalkCostsWhatTheBudgetWeighs
     steps:
       - name: Checkout
         uses: actions/checkout@v7.0.1
@@ -268,24 +288,25 @@ jobs:
           command -v go-junit-report >/dev/null || \
             go install github.com/jstemmer/go-junit-report/v2@v2.1.0
 
+      - name: Split the tests into a plain and a race pass
+        run: bash hack/ci/test-passes.sh plan "$RUNNER_TEMP/passes"
+
       - name: Run tests
         run: |
           set -o pipefail
-          go test -v ./... 2>&1 | tee /tmp/test-output.log | go-junit-report -set-exit-code > /tmp/test-results.xml
+          # shellcheck disable=SC2046 # one package per word
+          go test -v $(cat "$RUNNER_TEMP/passes/plain.pkgs") 2>&1 | tee /tmp/test-output.log
 
-      ## Storage and IMAP under the race detector. Not the whole tree: these are
-      ## the packages where a handle is shared between goroutines, and the plain
-      ## run above cannot see a data race at all -- a test asserting that a
-      ## cache is safe passed for a day while the fields inside it were
-      ## unguarded (#1626). Half a minute of runner time buys the only check
-      ## that can fail on it.
-      ##
-      ## LMTP and the tier-to-tier protocol joined when the backend began
-      ## delivering a transaction's recipients in parallel and lmtp-login
-      ## began sharing a backend connection across messages (#2724): two races
-      ## in their tests had passed this gate unseen (reviewer, 2026-12-02).
-      - name: Run storage, IMAP, cache and LMTP tests under the race detector
-        run: go test -race -count=1 ./internal/storage/... ./internal/imap/... ./internal/msgcache/... ./internal/lmtp/... ./internal/lmtplogin/... ./internal/loginproto/...
+      - name: Run the race packages under the race detector
+        run: |
+          set -o pipefail
+          # shellcheck disable=SC2086 # the patterns are a word list
+          go test -race -count=1 -v ${RACE_PACKAGES} 2>&1 | tee -a /tmp/test-output.log "$RUNNER_TEMP/passes/race.log"
+
+      - name: Run the race packages' tests the detector cannot run
+        run: |
+          set -o pipefail
+          bash hack/ci/test-passes.sh plain-only "$RUNNER_TEMP/passes" "$RUNNER_TEMP/passes/race.log" 2>&1 | tee -a /tmp/test-output.log
 
       ## The flatcurve FTS engine is cgo + libxapian and only builds with the
       ## "flatcurve" tag; the runner installs libxapian-dev / g++ on demand.
@@ -300,6 +321,12 @@ jobs:
           CGO_ENABLED=1 go test -tags flatcurve ./internal/fts/flatcurve/ ./internal/ftsservice/ ./internal/ftsbench/
           # Only the smoketest rows the tag adds: the untagged run above has the rest.
           CGO_ENABLED=1 go test -tags flatcurve -run '^TestFTS' ./app/smoketest/
+
+      - name: Convert the test output for the report
+        if: always()
+        run: |
+          [ -f /tmp/test-output.log ] || exit 0
+          go-junit-report -in /tmp/test-output.log > /tmp/test-results.xml
 
       - name: Publish test results
         uses: dorny/test-reporter@cfe4f467e06cc05e761e95598cef167f4cdde525 # v3
