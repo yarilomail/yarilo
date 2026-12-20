@@ -280,19 +280,25 @@ smoke_part() {
 }
 
 date -u +"start %FT%TZ" > "$OUT/times"
-# The config copies the run restores from stay out of the output directory:
-# the host config may hold the backend API's token. They live in a directory
-# only root reads and go at the end; the output directory gets them with the
-# values of secret keys replaced.
+# No copy of the host config goes into the output directory, whole or in
+# part: it may hold the backend API's token and other secrets. The copies the
+# run restores from live in a directory only root reads, removed once the live
+# config is the start one again and kept, named in the row, when it is not.
+# The output directory gets the start config's SHA-256 and the text the run
+# adds to it (reviewer, 2026-12-20).
 PRIV=$(mktemp -d /var/tmp/accept-freebsd.XXXXXX)
 chmod 700 "$PRIV"
 START="$PRIV/yarilo.yaml.start"
 cp "$CONF" "$START"
-redacted() { sed -E 's/^([[:space:]]*-?[[:space:]]*[A-Za-z_]*(token|password|secret|dsn)[A-Za-z_]*:).*/\1 "[redacted]"/' "$1"; }
-redacted "$START" > "$OUT/yarilo.yaml.start"
+sha256 -q "$START" > "$OUT/yarilo.yaml.start.sha256"
+ADDED="$OUT/config-added.txt"
+: > "$ADDED"
+# drop_priv removes the private copies only when the live config is the
+# start one; it says whether it did.
+drop_priv() { if cmp -s "$START" "$CONF"; then rm -rf "$PRIV"; return 0; fi; return 1; }
 if [ -z "$PROCS" ]; then
   ncomp=$("$YARCTL" config -c "$START" -h master.master_components 2> /dev/null | grep -v '^#' | head -1 | tr ',' '\n' | grep -c . || true)
-  [ "$ncomp" -gt 0 ] || { echo "accept-freebsd: no master_components in $CONF" >&2; rm -rf "$PRIV"; exit 2; }
+  [ "$ncomp" -gt 0 ] || { echo "accept-freebsd: no master_components in $CONF" >&2; drop_priv || true; exit 2; }
   PROCS=$((ncomp + 2))
 fi
 cp "$RCCONF" "$OUT/rc.conf.start"
@@ -354,7 +360,7 @@ cleanup() {
   done
   find /usr/ports/distfiles -mindepth 1 -type d -empty -delete 2>/dev/null || true
 }
-trap 'restore; cleanup; rm -rf "$PRIV"' EXIT
+trap 'restore; cleanup; drop_priv || echo "accept-freebsd: the live config is not the start one; its copy is kept in $PRIV" >&2' EXIT
 
 echo "== disk"
 # A precondition: a run on a fuller disk is not judged (#2715).
@@ -473,17 +479,18 @@ if grep -qE '^namespaces:' "$START"; then
   cp "$START" "$RUNCONF"
   verdict "folder rule for the autoexpunge row" fail "the host config has its own namespaces section; the run does not edit it"
 else
-  { cat "$START"
-    printf '%s\n' '' 'namespaces:' '  - type: personal' '    prefix: ""' '    separator: "/"' '    list: "yes"' '    inbox: true' \
+  RULE="$PRIV/rule.yaml"
+  { printf '%s\n' '' 'namespaces:' '  - type: personal' '    prefix: ""' '    separator: "/"' '    list: "yes"' '    inbox: true' \
       '    mailboxes:' \
       '      Drafts: { auto: subscribe, special_use: "\\Drafts" }' \
       '      Junk: { auto: subscribe, special_use: "\\Junk" }' \
       '      Sent: { auto: subscribe, special_use: "\\Sent" }' \
       '      Trash: { auto: subscribe, special_use: "\\Trash" }' \
       '      YariloSmokeExpiring: { auto: "no", autoexpunge_max_mails: 1 }'
-  } > "$RUNCONF"
+  } > "$RULE"
+  cat "$START" "$RULE" > "$RUNCONF"
   cat "$RUNCONF" > "$CONF"
-  redacted "$RUNCONF" > "$OUT/yarilo.yaml.run"
+  { echo "## added for the run, at the end of the host config"; cat "$RULE"; } >> "$ADDED"
   if "$YARCTL" config -c "$CONF" check > "$OUT/logs/runconf-check.log" 2>&1; then
     verdict "folder rule for the autoexpunge row" ok "default personal namespace with YariloSmokeExpiring autoexpunge_max_mails 1; config check passes"
   else
@@ -861,8 +868,11 @@ else
   else
     sed 's/^\(  master_components: *\[\)/\1backend-api, /' "$RUNCONF" > "$CONF"
     printf '\nbackend_api:\n  listen: "127.0.0.1:9105"\n  token: "%s"\n  allowed_nets: ["127.0.0.1/32"]\n  auth_master_addr: "%s"\n' "$WTOK" "$WMASTER" >> "$CONF"
+    { echo "## added for the welcome part, the token being the run's own, not kept"; echo "master_components: backend-api added"
+      printf 'backend_api:\n  listen: "127.0.0.1:9105"\n  token: <the run'"'"'s>\n  allowed_nets: ["127.0.0.1/32"]\n  auth_master_addr: "%s"\n' "$WMASTER"; } >> "$ADDED"
   fi
   printf '\nwelcome:\n  welcome_message_file: "%s/%%d.eml"\n' "$WELCOME_DIR" >> "$CONF"
+  { echo "## added for the welcome part"; printf 'welcome:\n  welcome_message_file: "%s/%%d.eml"\n' "$WELCOME_DIR"; } >> "$ADDED"
   service yarilo restart > /dev/null 2>&1 || true
   if ! up_within 30 backend-api imap; then
     verdict "welcome: create, welcome, the message, a second refused" fail "backend-api or imap not running 30 s after the restart: $(service yarilo status backend-api 2>&1 | tr '\n' ' ')"
@@ -916,9 +926,10 @@ else
 fi
 sleep 6
 n=$(running)
-cmp -s "$START" "$CONF" && [ "$n" = "$((PROCS - 1))" ] && verdict "run config restored" ok "$n running" ||
-  verdict "run config restored" fail "running=$n config $(cmp -s "$START" "$CONF" && echo same || echo differs)"
-rm -rf "$PRIV"
+if cmp -s "$START" "$CONF"; then config_back=same; else config_back=differs; fi
+if drop_priv; then kept="start copy removed"; else kept="start copy kept in $PRIV"; fi
+[ "$config_back" = same ] && [ "$n" = "$((PROCS - 1))" ] && verdict "run config restored" ok "$n running; $kept" ||
+  verdict "run config restored" fail "running=$n config $config_back; $kept"
 date -u +"end %FT%TZ" >> "$OUT/times"
 
 echo "accept-freebsd: version=$VERSION fails=$FAILS skips=$SKIPS" | tee -a "$OUT/verdict.txt"
