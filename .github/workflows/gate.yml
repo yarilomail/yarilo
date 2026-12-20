@@ -297,11 +297,15 @@ jobs:
           # shellcheck disable=SC2046 # one package per word
           go test -v $(cat "$RUNNER_TEMP/passes/plain.pkgs") 2>&1 | tee /tmp/test-output.log
 
+      ## Results come from the Go cache: a cached result is the same code and
+      ## tests under the same detector, so only the packages a change reaches
+      ## run again, and an unchanged package also runs again once the runner's
+      ## cache prune (ci-develop.yml) has deleted its entry.
       - name: Run the race packages under the race detector
         run: |
           set -o pipefail
           # shellcheck disable=SC2086 # the patterns are a word list
-          go test -race -count=1 -v ${RACE_PACKAGES} 2>&1 | tee -a /tmp/test-output.log "$RUNNER_TEMP/passes/race.log"
+          go test -race -v ${RACE_PACKAGES} 2>&1 | tee -a /tmp/test-output.log "$RUNNER_TEMP/passes/race.log"
 
       - name: Run the race packages' tests the detector cannot run
         run: |
