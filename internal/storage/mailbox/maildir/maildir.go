@@ -157,7 +157,10 @@ type folderCache struct {
 	uidMap                   map[string]uint32
 	// byUID is the same mapping read the other way, which is how a record asks:
 	// it has the uid and wants the name (#1700).
-	byUID    map[uint32]string
+	byUID map[uint32]string
+	// shared counts the bases of each uid more than one base names: a row a
+	// later one did not replace, which byUID answers with one of them (#2941).
+	shared   map[uint32]int
 	guidMap  map[string][16]byte // explicit GUID overrides; empty for name-derived GUIDs
 	uidStamp listStamp
 	entries  []os.DirEntry
@@ -207,10 +210,17 @@ func (c *folderCache) keepScanned(facts map[string]scanFacts) {
 // snapshotUIDs returns the cached map when the uidlist has not moved. The map
 // escapes the lock, so nothing may write into it afterwards.
 func (c *folderCache) snapshotUIDs(stamp listStamp) (map[string]uint32, bool) {
+	return c.snapshotUIDsAs(stamp, true)
+}
+
+// snapshotUIDsAs is snapshotUIDs for a caller that may only ask whether the
+// map stands for stamp: lend false hands the map to no one, and the caller
+// must not keep it past the call.
+func (c *folderCache) snapshotUIDsAs(stamp listStamp, lend bool) (map[string]uint32, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.uidMap != nil && stamp.same(c.uidStamp) {
-		c.uidLent = true
+		c.uidLent = c.uidLent || lend
 		return c.uidMap, true
 	}
 	return nil, false
@@ -225,12 +235,118 @@ func (c *folderCache) baseOfLoaded(uid uint32) (string, bool) {
 	return base, ok
 }
 
+// lookupLocked answers base's uid and whether another base names it too, from
+// the map as it stands, lending nothing: a delivery's questions are about a
+// few names, and a lent map is copied whole by the next row (#2941).
+func (c *folderCache) lookupLocked(base string) (uid uint32, known, shared bool) {
+	uid, known = c.uidMap[base]
+	if known {
+		_, shared = c.shared[uid]
+	}
+	return uid, known, shared
+}
+
+// ownerLocked names a base other than base that the map gives uid, if any.
+func (c *folderCache) ownerLocked(uid uint32, base string) (string, bool) {
+	owner, ok := c.byUID[uid]
+	if !ok {
+		return "", false
+	}
+	if owner != base {
+		return owner, true
+	}
+	if _, shared := c.shared[uid]; !shared {
+		return "", false
+	}
+	// Two bases name uid and byUID kept this one: the other is found by a
+	// walk, which only a list already wrong in this way pays for.
+	for b, u := range c.uidMap {
+		if u == uid && b != base {
+			return b, true
+		}
+	}
+	return "", false
+}
+
+// copyLentLocked gives the cache a map of its own before a change, when the
+// one it holds was lent to a reader who may range over it unlocked (#2184).
+func (c *folderCache) copyLentLocked(extra int) {
+	if !c.uidLent {
+		return
+	}
+	m := make(map[string]uint32, len(c.uidMap)+extra)
+	for k, v := range c.uidMap {
+		m[k] = v
+	}
+	c.uidMap, c.uidLent = m, false
+	listMapCopies.Add(1)
+}
+
+// listMapCopies counts the copies a change made of a lent map: what lending
+// costs, as a number a test asserts.
+var listMapCopies atomic.Int64
+
+// ListMapCopies is how many lent list maps a change has copied since the
+// process started. Test seam.
+func ListMapCopies() int64 { return listMapCopies.Load() }
+
+// putLocked sets base's uid, keeping byUID and shared in step with uidMap.
+func (c *folderCache) putLocked(base string, uid uint32) {
+	old, had := c.uidMap[base]
+	if had && old == uid {
+		return
+	}
+	c.uidMap[base] = uid
+	if had {
+		c.leaveLocked(old, base)
+	}
+	if c.byUID == nil {
+		c.byUID = map[uint32]string{}
+	}
+	if owner, taken := c.byUID[uid]; taken && owner != base {
+		if c.shared == nil {
+			c.shared = map[uint32]int{}
+		}
+		if c.shared[uid] == 0 {
+			c.shared[uid] = 1
+		}
+		c.shared[uid]++
+	}
+	c.byUID[uid] = base
+}
+
+// leaveLocked takes base off uid, which it no longer holds.
+func (c *folderCache) leaveLocked(uid uint32, base string) {
+	n := c.shared[uid]
+	if n == 0 {
+		if c.byUID[uid] == base {
+			delete(c.byUID, uid)
+		}
+		return
+	}
+	if n > 2 {
+		c.shared[uid] = n - 1
+	} else {
+		delete(c.shared, uid)
+	}
+	if c.byUID[uid] == base {
+		// Another base still holds uid: byUID names it, found by a walk that
+		// only a list already naming one uid twice pays for.
+		for b, v := range c.uidMap {
+			if v == uid {
+				c.byUID[uid] = b
+				break
+			}
+		}
+	}
+}
+
 // snapshotChecked answers from the map alone, inside the window a walk earned.
-func (c *folderCache) snapshotChecked() (map[string]uint32, listStamp, bool) {
+func (c *folderCache) snapshotChecked(lend bool) (map[string]uint32, listStamp, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.checked && c.uidMap != nil {
-		c.uidLent = true
+		c.uidLent = c.uidLent || lend
 		return c.uidMap, c.uidStamp, true
 	}
 	return nil, listStamp{}, false
@@ -239,7 +355,7 @@ func (c *folderCache) snapshotChecked() (map[string]uint32, listStamp, bool) {
 // readTail parses the rows appended since the map was read, through the
 // descriptor it was read with: a path opened again may name another file by
 // then (#1875, #2183).
-func (c *folderCache) readTail(stamp listStamp) (map[string]uint32, bool, error) {
+func (c *folderCache) readTail(stamp listStamp, lend bool) (map[string]uint32, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.uidMap == nil || !c.holdsLocked(stamp) || stamp.size <= c.uidStamp.size {
@@ -254,23 +370,24 @@ func (c *folderCache) readTail(stamp listStamp) (map[string]uint32, bool, error)
 	if !appendedAt(c.listFD, at) {
 		return nil, false, nil
 	}
-	uids := make(map[string]uint32, len(c.uidMap)+8)
-	for k, v := range c.uidMap {
-		uids[k] = v
-	}
-	var guids map[string][16]byte
-	if c.guidMap != nil {
-		guids = make(map[string][16]byte, len(c.guidMap))
-		for k, v := range c.guidMap {
-			guids[k] = v
-		}
-	}
-	uids, guids, err := parseUIDRows(io.NewSectionReader(c.listFD, at, stamp.size-at), uids, guids)
+	// The tail alone is parsed, then merged: the map is copied only when it
+	// was lent, not on every row another process appends (#2941).
+	tail, tailGUIDs, err := parseUIDRowsOrdered(io.NewSectionReader(c.listFD, at, stamp.size-at))
 	if err != nil {
 		return nil, false, err
 	}
-	c.setUIDsLocked(uids, guids, stamp)
-	return uids, true, nil
+	c.copyLentLocked(len(tail))
+	for _, r := range tail {
+		c.putLocked(r.base, r.uid)
+	}
+	for k, v := range tailGUIDs {
+		if c.guidMap == nil {
+			c.guidMap = make(map[string][16]byte, len(tailGUIDs))
+		}
+		c.guidMap[k] = v
+	}
+	c.uidStamp, c.uidLent = stamp, c.uidLent || lend
+	return c.uidMap, true, nil
 }
 
 // holdsLocked says the stamp names the file the held descriptor is open on.
@@ -342,20 +459,10 @@ func (c *folderCache) addUID(base string, uid uint32, guid [16]byte, hasGUID boo
 		c.uidStamp = listStamp{}
 		return
 	}
-	if c.uidLent {
-		// A reader may be ranging over the map it was handed: the row goes
-		// into a copy, never under its feet (#2184).
-		m := make(map[string]uint32, len(c.uidMap)+1)
-		for k, v := range c.uidMap {
-			m[k] = v
-		}
-		c.uidMap, c.uidLent = m, false
-	}
-	c.uidMap[base] = uid
-	if c.byUID == nil {
-		c.byUID = map[uint32]string{}
-	}
-	c.byUID[uid] = base
+	// A reader may be ranging over the map it was handed: the row goes into
+	// a copy, never under its feet (#2184).
+	c.copyLentLocked(1)
+	c.putLocked(base, uid)
 	if hasGUID {
 		if c.guidMap == nil {
 			c.guidMap = map[string][16]byte{}
@@ -367,17 +474,33 @@ func (c *folderCache) addUID(base string, uid uint32, guid [16]byte, hasGUID boo
 
 // storeUIDs keeps m as the list f is open on; the cache owns f from here.
 func (c *folderCache) storeUIDs(m map[string]uint32, guids map[string][16]byte, stamp listStamp, f *os.File) {
+	c.storeUIDsAs(m, guids, stamp, f, true)
+}
+
+// storeUIDsAs is storeUIDs for a caller that keeps m (lend) or drops it.
+func (c *folderCache) storeUIDsAs(m map[string]uint32, guids map[string][16]byte, stamp listStamp, f *os.File, lend bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.holdFDLocked(f, stamp)
 	c.setUIDsLocked(m, guids, stamp)
+	c.uidLent = lend
 }
 
 func (c *folderCache) setUIDsLocked(m map[string]uint32, guids map[string][16]byte, stamp listStamp) {
 	// The caller hands m on to its own caller.
 	c.uidMap, c.guidMap, c.uidStamp, c.uidLent = m, guids, stamp, true
 	c.byUID = make(map[uint32]string, len(m))
+	c.shared = nil
 	for base, uid := range m {
+		if _, taken := c.byUID[uid]; taken {
+			if c.shared == nil {
+				c.shared = map[uint32]int{}
+			}
+			if c.shared[uid] == 0 {
+				c.shared[uid] = 1
+			}
+			c.shared[uid]++
+		}
 		c.byUID[uid] = base
 	}
 }
@@ -389,31 +512,33 @@ func (u *userMailbox) listCanTakeRow(folder, base string) bool {
 	if st == (listStamp{}) {
 		return false
 	}
-	m, ok := u.folderCacheFor(folder).snapshotUIDs(st)
-	if !ok {
+	c := u.folderCacheFor(folder)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.uidMap == nil || !st.same(c.uidStamp) {
 		return false
 	}
-	_, known := m[base]
+	_, known := c.uidMap[base]
 	return !known
 }
 
-// cachedUIDOwner names the base the cached list gives uid; taken is false when
-// the cache cannot say, and the rewrite path checks the file instead.
-func (u *userMailbox) cachedUIDOwner(folder string, uid uint32) (string, bool) {
+// cachedUIDOwner names a base other than base that the cached list gives uid;
+// taken is false when it names none, or the cache cannot say, and the rewrite
+// path checks the file instead.
+func (u *userMailbox) cachedUIDOwner(folder string, uid uint32, base string) (string, bool) {
 	st := u.listStampNow(folder)
 	if st == (listStamp{}) {
 		return "", false
 	}
-	m, ok := u.folderCacheFor(folder).snapshotUIDs(st)
-	if !ok {
+	c := u.folderCacheFor(folder)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.uidMap == nil || !st.same(c.uidStamp) {
 		return "", false
 	}
-	for base, have := range m {
-		if have == uid {
-			return base, true
-		}
-	}
-	return "", false
+	// From uid -> base, not a walk of the map: one answer per delivery's row
+	// was a pass over the folder (#2941).
+	return c.ownerLocked(uid, base)
 }
 
 // AlignUIDSpace brings the index to the list's UID space before a delivery hands
@@ -684,7 +809,7 @@ func (c *folderCache) invalidateUIDs(by string) {
 		metricWindowClosed.WithLabelValues(by).Inc()
 	}
 	c.checked = false
-	c.uidMap, c.guidMap, c.byUID = nil, nil, nil
+	c.uidMap, c.guidMap, c.byUID, c.shared = nil, nil, nil, nil
 	c.dropFDLocked()
 }
 
@@ -1240,7 +1365,7 @@ func (u *userMailbox) appendUIDListLocked(folder string, uid uint32, filename st
 			rec.psize, rec.vsize, rec.hasSizes = psize, vsize, true
 		}
 	}
-	if owner, taken := u.cachedUIDOwner(folder, uid); taken && owner != base {
+	if owner, taken := u.cachedUIDOwner(folder, uid, base); taken {
 		return fmt.Errorf("maildir/uidlist: uid %d already names %s: %w", uid, owner, mailbox.ErrUIDInUse)
 	}
 	// The ordinary case is a name the list has never seen: one line at the end
@@ -1583,7 +1708,7 @@ func (u *userMailbox) Scan(folder string) ([]mailbox.ScanRecord, error) {
 	}
 	// Warm the uidlist cache so explicit GUID overrides win over the derived
 	// value; a missing uidlist just leaves every GUID name-derived.
-	_, _ = u.readUIDList(folder)
+	_, _, _ = u.readUIDListAs(folder, false)
 	out := make([]mailbox.ScanRecord, 0, 128)
 	kwNames := u.keywordNames(folder)
 	cache := u.folderCacheFor(folder)
@@ -1669,7 +1794,7 @@ func (u *userMailbox) scanNamed(folder string, names []string) []mailbox.ScanRec
 	if len(names) == 0 {
 		return nil
 	}
-	_, _ = u.readUIDList(folder)
+	_, _, _ = u.readUIDListAs(folder, false)
 	kwNames := u.keywordNames(folder)
 	curDir := filepath.Join(u.folderPath(folder), "cur")
 	out := make([]mailbox.ScanRecord, 0, len(names))
@@ -1718,7 +1843,7 @@ func (u *userMailbox) Close() error {
 	defer u.cacheMu.Unlock()
 	for _, c := range u.cache {
 		c.mu.Lock()
-		c.uidMap, c.guidMap, c.byUID, c.checked = nil, nil, nil, false
+		c.uidMap, c.guidMap, c.byUID, c.shared, c.checked = nil, nil, nil, nil, false
 		c.dropFDLocked()
 		c.mu.Unlock()
 	}
@@ -1982,17 +2107,28 @@ func (u *userMailbox) reconcileOnce(idx mailbox.UserIndex, folder *mailbox.Folde
 				return fmt.Errorf("maildir/sync: refresh: %w", rerr)
 			}
 		}
-		existing, err := idx.GetMessages(folder.ID, mailbox.SeqSet{{From: 1, To: 0}})
-		if err != nil {
-			return fmt.Errorf("maildir/sync: get messages: %w", err)
+		// A pass that takes in arrivals asks the index about them alone; one
+		// that judges the folder reads every record (#2941).
+		var existing []*mailbox.MessageMeta
+		var uidToBase map[uint32]string
+		var listFrom listRead
+		var ownUID map[string]string
+		tracked := map[string]struct{}{}
+		if arrivalsOnly {
+			if ownUID, err = u.claimArrivals(idx, folder, onDisk, tracked); err != nil {
+				return err
+			}
+		} else {
+			if existing, err = idx.GetMessages(folder.ID, mailbox.SeqSet{{From: 1, To: 0}}); err != nil {
+				return fmt.Errorf("maildir/sync: get messages: %w", err)
+			}
+			// The list says which base a uid holds; the record itself no
+			// longer carries a name (#1700).
+			if uidToBase, listFrom, err = u.basesByUIDFrom(folder.Name); err != nil {
+				return err
+			}
+			tracked = make(map[string]struct{}, len(existing))
 		}
-		// The list says which base a uid holds; the record itself no longer
-		// carries a name (#1700).
-		uidToBase, listFrom, err := u.basesByUIDFrom(folder.Name)
-		if err != nil {
-			return err
-		}
-		tracked := make(map[string]struct{}, len(existing))
 		// Read once, and only when a record's base is missing from the scan:
 		// the old name a flag change left behind proves nothing (#2176).
 		var basesNow map[string]struct{}
@@ -2009,16 +2145,6 @@ func (u *userMailbox) reconcileOnce(idx mailbox.UserIndex, folder *mailbox.Folde
 				baseByGUID[rec.GUID] = base
 			}
 		}
-		// The absence of a name means nothing to a pass that did not read cur/:
-		// every record there would look missing. Known bases are claimed so
-		// they are not imported twice, and nothing else is judged (#1875).
-		if arrivalsOnly {
-			for _, m := range existing {
-				if base, known := uidToBase[m.UID]; known {
-					tracked[base] = struct{}{}
-				}
-			}
-		}
 		// One transaction for the pass: a write per message was a journal
 		// append per message, five per STORE under concurrent writers (#714).
 		var tx mailbox.IndexTx
@@ -2033,9 +2159,6 @@ func (u *userMailbox) reconcileOnce(idx mailbox.UserIndex, folder *mailbox.Folde
 			return tx, nil
 		}
 		for _, m := range existing {
-			if arrivalsOnly {
-				break
-			}
 			base, known := uidToBase[m.UID]
 			if !known {
 				// The row is what was lost, so write it back: importing the
@@ -2163,9 +2286,20 @@ func (u *userMailbox) reconcileOnce(idx mailbox.UserIndex, folder *mailbox.Folde
 				Keywords:     rec.Keywords,
 				GUID:         rec.GUID,
 			}
-			// The list's uid for this file wins (#1739). The index cannot refuse a
-			// returned uid, allocated before the append, so expunges drop the row (#2176).
-			if uid, known := u.UIDFor(folder.Name, rec.Filename); known {
+			// An arrival whose list uid is not shown to be its own takes a new
+			// one, its row with it: tracked by the uid alone it was hidden behind
+			// another message, appended there it was refused (#2941).
+			if why, own := ownUID[base]; own {
+				metricArrivalOwnUID.WithLabelValues(why).Inc()
+				slog.Debug("maildir: an arrival's list uid is not shown to be its own; it takes a new uid",
+					"user", u.username, "folder", folder.Name, "file", rec.Filename, "reason", why)
+				if reissue == nil {
+					reissue = map[string]struct{}{}
+				}
+				reissue[base] = struct{}{}
+			} else if uid, known := u.UIDFor(folder.Name, rec.Filename); known {
+				// The list's uid for this file wins (#1739). The index cannot refuse a
+				// returned uid, allocated before the append, so expunges drop the row (#2176).
 				m.UID = uid
 				err := idx.AppendMessage(folder.ID, m)
 				if err == nil {
@@ -2520,11 +2654,18 @@ type listRead struct {
 }
 
 func (u *userMailbox) readUIDListFrom(folder string) (map[string]uint32, listRead, error) {
+	return u.readUIDListAs(folder, true)
+}
+
+// readUIDListAs makes the folder's cached list current. lend false is for a
+// caller that asks the cache under its lock afterwards and keeps no map: the
+// map returned must then not be read past the call, and is not lent (#2941).
+func (u *userMailbox) readUIDListAs(folder string, lend bool) (map[string]uint32, listRead, error) {
 	// The stamp first, by one path walk: a hit must open nothing, and knowing
 	// whether another process changed the file needs the filesystem asked
 	// (#1875).
 	cache := u.folderCacheFor(folder)
-	if m, st, ok := cache.snapshotChecked(); ok {
+	if m, st, ok := cache.snapshotChecked(lend); ok {
 		u.debugListRead(folder, "checked", len(m), st)
 		u.touch(cache)
 		return m, listRead{"window", st}, nil
@@ -2532,12 +2673,12 @@ func (u *userMailbox) readUIDListFrom(folder string) (map[string]uint32, listRea
 	metricCacheStat.WithLabelValues("list").Inc()
 	if fi, err := statPath(u.uidListPath(folder)); err == nil {
 		st := stampOf(fi)
-		if m, ok := cache.snapshotUIDs(st); ok {
+		if m, ok := cache.snapshotUIDsAs(st, lend); ok {
 			u.debugListRead(folder, "cache", len(m), st)
 			u.touch(cache)
 			return m, listRead{"cache", st}, nil
 		}
-		m, ok, terr := cache.readTail(st)
+		m, ok, terr := cache.readTail(st, lend)
 		if terr != nil {
 			return nil, listRead{}, terr
 		}
@@ -2557,7 +2698,7 @@ func (u *userMailbox) readUIDListFrom(folder string) (map[string]uint32, listRea
 		return make(map[string]uint32), listRead{"none", listStamp{}}, nil
 	}
 	st := stampOf(fi)
-	if m, ok := cache.snapshotUIDs(st); ok {
+	if m, ok := cache.snapshotUIDsAs(st, lend); ok {
 		_ = f.Close()
 		u.debugListRead(folder, "cache", len(m), st)
 		u.touch(cache)
@@ -2570,7 +2711,7 @@ func (u *userMailbox) readUIDListFrom(folder string) (map[string]uint32, listRea
 	}
 	listReads.Add(1)
 	metricUIDListRead.WithLabelValues("whole").Inc()
-	cache.storeUIDs(m, guids, st, f)
+	cache.storeUIDsAs(m, guids, st, f, lend)
 	u.touch(cache)
 	u.boundHeldLists()
 	u.debugListRead(folder, "disk", len(m), st)
@@ -2579,6 +2720,49 @@ func (u *userMailbox) readUIDListFrom(folder string) (map[string]uint32, listRea
 
 // parseUIDRows adds the rows r holds to m and guids.
 func parseUIDRows(r io.Reader, m map[string]uint32, guids map[string][16]byte) (map[string]uint32, map[string][16]byte, error) {
+	err := eachUIDRow(r, func(base string, uid uint32, guid [16]byte, hasGUID bool) {
+		m[base] = uid
+		if hasGUID {
+			if guids == nil {
+				guids = make(map[string][16]byte)
+			}
+			guids[base] = guid
+		}
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return m, guids, nil
+}
+
+// uidRow is one row of the list as it lies, base and uid.
+type uidRow struct {
+	base string
+	uid  uint32
+}
+
+// parseUIDRowsOrdered is the rows r holds in the order they lie, for a merge
+// that must apply them as a later row supersedes an earlier one.
+func parseUIDRowsOrdered(r io.Reader) ([]uidRow, map[string][16]byte, error) {
+	var rows []uidRow
+	var guids map[string][16]byte
+	err := eachUIDRow(r, func(base string, uid uint32, guid [16]byte, hasGUID bool) {
+		rows = append(rows, uidRow{base: base, uid: uid})
+		if hasGUID {
+			if guids == nil {
+				guids = make(map[string][16]byte)
+			}
+			guids[base] = guid
+		}
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return rows, guids, nil
+}
+
+// eachUIDRow calls fn for every row r holds, in order.
+func eachUIDRow(r io.Reader, fn func(base string, uid uint32, guid [16]byte, hasGUID bool)) error {
 	sc := bufio.NewScanner(r)
 	for sc.Scan() {
 		line := sc.Text()
@@ -2601,9 +2785,11 @@ func parseUIDRows(r io.Reader, m map[string]uint32, guids map[string][16]byte) (
 		// The key is the base name: it survives a flag change, and it is what
 		// the other implementation writes. Normalising on read keeps the files
 		// we wrote whole under one rule instead of two (#1593).
-		m[maildirBase(filename)] = uint32(uid64)
+		base := maildirBase(filename)
 		// Optional "G<hex>" field: an explicit GUID that must win over the
 		// name-derived one. A later record for the same file supersedes.
+		var guid [16]byte
+		hasGUID := false
 		for _, fld := range parts[1:] {
 			if len(fld) != 1+2*16 || fld[0] != 'G' {
 				continue
@@ -2612,18 +2798,12 @@ func parseUIDRows(r io.Reader, m map[string]uint32, guids map[string][16]byte) (
 			if decErr != nil {
 				continue
 			}
-			if guids == nil {
-				guids = make(map[string][16]byte)
-			}
-			var g [16]byte
-			copy(g[:], raw)
-			guids[maildirBase(filename)] = g
+			copy(guid[:], raw)
+			hasGUID = true
 		}
+		fn(base, uint32(uid64), guid, hasGUID)
 	}
-	if err := sc.Err(); err != nil {
-		return nil, nil, err
-	}
-	return m, guids, nil
+	return sc.Err()
 }
 
 // folderCacheFor returns this folder's cache entry, creating it if needed.
@@ -3340,12 +3520,45 @@ func (u *userMailbox) UIDSpace(folder string) (uidValidity, nextUID uint32, ok b
 
 // UIDFor returns the UID a folder's uidlist records for one file.
 func (u *userMailbox) UIDFor(folder, filename string) (uint32, bool) {
-	m, err := u.readUIDList(folder)
+	uid, known, _, err := u.listUIDOf(folder, maildirBase(filename))
 	if err != nil {
 		return 0, false
 	}
-	uid, ok := m[maildirBase(filename)]
-	return uid, ok
+	return uid, known
+}
+
+// listUIDOf answers base's uid from the folder's list, and whether another
+// base names that uid too, lending the cached map to no one: a lookup made
+// per delivery would otherwise make the next row copy the whole map (#2941).
+func (u *userMailbox) listUIDOf(folder, base string) (uid uint32, known, shared bool, err error) {
+	if _, _, err = u.readUIDListAs(folder, false); err != nil {
+		return 0, false, false, err
+	}
+	c := u.folderCacheFor(folder)
+	c.mu.Lock()
+	if c.uidMap != nil {
+		uid, known, shared = c.lookupLocked(base)
+		c.mu.Unlock()
+		return uid, known, shared, nil
+	}
+	c.mu.Unlock()
+	// No map held: the folder has no list, or another call dropped the map
+	// since. The read that hands one out answers instead.
+	m, err := u.readUIDList(folder)
+	if err != nil {
+		return 0, false, false, err
+	}
+	uid, known = m[base]
+	if known {
+		n := 0
+		for _, v := range m {
+			if v == uid {
+				n++
+			}
+		}
+		shared = n > 1
+	}
+	return uid, known, shared, nil
 }
 
 // unlistedBase finds the base holding an unlisted record's own identity. Zero
@@ -3858,3 +4071,73 @@ func (u *userMailbox) FileChangeTime(folder, filename string) (time.Time, error)
 // HierarchySeparator is the separator of the folder names this store is given
 // (mailbox.HierarchySeparated): RENAME finds a folder's children by it.
 func (u *userMailbox) HierarchySeparator() string { return u.separator }
+
+// claimArrivals marks in tracked the arrivals the index already holds, asking
+// it about their uids alone: a delivery's reconcile read every record of the
+// folder for this and paid for the folder's size (#2941). It returns the
+// arrivals whose list uid cannot be shown to be theirs, with why: they take a
+// uid of their own.
+//
+// A record under the uid an arrival's row names is that arrival's when no
+// other base names the uid, or, if one does, when the record carries the
+// arrival's GUID. A uid two bases name with nothing to tell them apart is
+// given to neither arrival: tracked by it, the arrival would be hidden behind
+// the other message; appended under it, refused.
+func (u *userMailbox) claimArrivals(idx mailbox.UserIndex, folder *mailbox.Folder, onDisk map[string]*mailbox.ScanRecord, tracked map[string]struct{}) (map[string]string, error) {
+	type claim struct {
+		base   string
+		shared bool
+	}
+	byUID := make(map[uint32][]claim, len(onDisk))
+	set := make(mailbox.SeqSet, 0, len(onDisk))
+	for base := range onDisk {
+		uid, known, shared, err := u.listUIDOf(folder.Name, base)
+		if err != nil {
+			return nil, fmt.Errorf("maildir/sync: read list %q: %w", folder.Name, err)
+		}
+		if !known {
+			continue
+		}
+		if len(byUID[uid]) == 0 {
+			set = append(set, mailbox.SeqRange{From: uid, To: uid})
+		}
+		byUID[uid] = append(byUID[uid], claim{base: base, shared: shared})
+	}
+	if len(set) == 0 {
+		return nil, nil
+	}
+	recs, err := idx.GetMessages(folder.ID, set)
+	if err != nil {
+		return nil, fmt.Errorf("maildir/sync: get messages: %w", err)
+	}
+	held := make(map[uint32]*mailbox.MessageMeta, len(recs))
+	for _, m := range recs {
+		held[m.UID] = m
+	}
+	var own map[string]string
+	give := func(base, why string) {
+		if own == nil {
+			own = make(map[string]string, 1)
+		}
+		own[base] = why
+	}
+	var zero [16]byte
+	for uid, claims := range byUID {
+		rec, has := held[uid]
+		for _, c := range claims {
+			scanned := onDisk[c.base]
+			theirs := rec != nil && rec.GUID != zero && scanned.GUID != zero && rec.GUID == scanned.GUID
+			switch {
+			case has && !c.shared && (theirs || rec.GUID == zero || scanned.GUID == zero):
+				tracked[c.base] = struct{}{}
+			case has && c.shared && theirs:
+				tracked[c.base] = struct{}{}
+			case has && !c.shared:
+				give(c.base, "other")
+			case c.shared:
+				give(c.base, "shared")
+			}
+		}
+	}
+	return own, nil
+}
