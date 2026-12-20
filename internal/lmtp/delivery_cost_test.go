@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -64,10 +65,16 @@ func costOptions(d costDriver, resolver *mailbox.Resolver) Options {
 	})
 }
 
-// deliveryCost fills a folder of n through one open mailbox, conversations
-// recorded, then makes one delivery as the first of a process: no parse of a
-// base cached, a thread cache of its own. It returns what that one allocates.
-func deliveryCost(t *testing.T, d costDriver, n int) uint64 {
+// costFolder is one driver's folder, filled through one open mailbox with
+// conversations recorded, then measured by one delivery.
+type costFolder struct {
+	d        costDriver
+	resolver *mailbox.Resolver
+	info     *mailbox.UserInfo
+	n        int // messages the folder holds
+}
+
+func newCostFolder(t *testing.T, d costDriver) *costFolder {
 	t.Helper()
 	resolver := &mailbox.Resolver{Root: t.TempDir(), HomeTemplate: "%d/%n", DefaultQuotaRules: []string{"*:storage=10G"}}
 	info, err := resolver.UserInfo("alice@example.com", "")
@@ -75,33 +82,62 @@ func deliveryCost(t *testing.T, d costDriver, n int) uint64 {
 		t.Fatal(err)
 	}
 	info.Driver = d.name
-	fill := &session{opts: costOptions(d, resolver)}
-	box := fill.opts.Mailbox.OpenUser(info)
-	if err := box.Init(); err != nil {
-		t.Fatal(err)
+	return &costFolder{d: d, resolver: resolver, info: info}
+}
+
+// fillAll fills every folder to its size at once, and fails on the first error.
+func fillAll(t *testing.T, folders []*costFolder, sizes map[*costFolder]int) {
+	t.Helper()
+	errs := make([]error, len(folders))
+	var wg sync.WaitGroup
+	for i, f := range folders {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = f.fillTo(sizes[f])
+		}()
 	}
-	ui := fill.opts.Index.OpenUser(info)
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// fillTo delivers into the folder until it holds n messages, then merges the
+// thread log, as a merge leaves it: what a delivery reads of it is bounded by
+// threading_tail_size, and not the folder's to measure.
+func (f *costFolder) fillTo(n int) error {
+	fill := &session{opts: costOptions(f.d, f.resolver)}
+	box := fill.opts.Mailbox.OpenUser(f.info)
+	if err := box.Init(); err != nil {
+		return err
+	}
+	ui := fill.opts.Index.OpenUser(f.info)
 	mbox := mailboxbase.Open(box, ui)
-	ops := mailops.NewDelivery(fill.mailopsConfig(), mbox, info)
-	for i := range n {
-		raw := costMessage(i)
-		if _, _, _, err := deliverOne(ops, mbox, "INBOX", strings.NewReader(raw), int64(len(raw)), info.Username, "s@x", nil); err != nil {
-			t.Fatalf("%s fill %d: %v", d.name, i, err)
+	ops := mailops.NewDelivery(fill.mailopsConfig(), mbox, f.info)
+	for ; f.n < n; f.n++ {
+		raw := costMessage(f.n)
+		if _, _, _, err := deliverOne(ops, mbox, "INBOX", strings.NewReader(raw), int64(len(raw)), f.info.Username, "s@x", nil); err != nil {
+			return fmt.Errorf("%s fill %d: %w", f.d.name, f.n, err)
 		}
 	}
 	box.Close() //nolint:errcheck
 	ui.Close()  //nolint:errcheck
-	// The thread log merged, as a merge leaves it: what a delivery reads of it
-	// is bounded by threading_tail_size, and not the folder's to measure.
-	if err := threads.MergeStore(threads.PathFor(info), func(fn func() error) error { return fn() }); err != nil {
-		t.Fatal(err)
-	}
+	return threads.MergeStore(threads.PathFor(f.info), func(fn func() error) error { return fn() })
+}
 
+// measure makes one delivery as the first of a process: no parse of a base
+// cached, a thread cache of its own. It returns what that one allocates.
+func (f *costFolder) measure(t *testing.T) uint64 {
+	t.Helper()
+	d, info := f.d, f.info
 	fileindex.DropBaseImages()
 	// As RCPT TO left it from the userdb: the driver is the user's.
-	s := &session{opts: costOptions(d, resolver), from: "s@x", rcpts: []string{info.Username},
+	s := &session{opts: costOptions(d, f.resolver), from: "s@x", rcpts: []string{info.Username},
 		rcptUserInfo: map[string]*mailbox.UserInfo{info.Username: info}}
-	raw := costMessage(n)
+	raw := costMessage(f.n)
 	runtime.GC()
 	var m0, m1 runtime.MemStats
 	runtime.ReadMemStats(&m0)
@@ -113,15 +149,16 @@ func deliveryCost(t *testing.T, d costDriver, n int) uint64 {
 	if err := sink.errs[info.Username]; err != nil {
 		t.Fatalf("%s: the delivery was refused: %v", d.name, err)
 	}
+	f.n++
 	// Into the folder filled, not one the delivery made for itself.
 	check := s.opts.Index.OpenUser(info)
 	defer check.Close() //nolint:errcheck
-	f, err := check.OpenFolder("INBOX", 0)
+	fo, err := check.OpenFolder("INBOX", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f.Messages != uint32(n+1) {
-		t.Fatalf("%s: the folder holds %d messages after the delivery, want %d", d.name, f.Messages, n+1)
+	if fo.Messages != uint32(f.n) {
+		t.Fatalf("%s: the folder holds %d messages after the delivery, want %d", d.name, fo.Messages, f.n)
 	}
 	return m1.TotalAlloc - m0.TotalAlloc
 }
@@ -136,9 +173,28 @@ func TestADeliveryCostsNothingAFolderMessage(t *testing.T) {
 	if raceDetector {
 		t.Skip("allocations under the race detector measure the detector; the plain run measures a delivery")
 	}
-	for _, d := range costDrivers {
+	// Two folders a driver, each in its own directory, filled at once; the
+	// deliveries measured go one at a time, as TotalAlloc counts the whole
+	// process, and each into a folder no measure has touched yet.
+	smallF := make([]*costFolder, len(costDrivers))
+	largeF := make([]*costFolder, len(costDrivers))
+	var all []*costFolder
+	sizes := map[*costFolder]int{}
+	for i, d := range costDrivers {
+		smallF[i], largeF[i] = newCostFolder(t, d), newCostFolder(t, d)
+		sizes[smallF[i]], sizes[largeF[i]] = costSmall, costLarge
+		all = append(all, smallF[i], largeF[i])
+	}
+	fillAll(t, all, sizes)
+	small := make([]uint64, len(costDrivers))
+	large := make([]uint64, len(costDrivers))
+	for i := range costDrivers {
+		small[i] = smallF[i].measure(t)
+		large[i] = largeF[i].measure(t)
+	}
+	for i, d := range costDrivers {
+		small, large := small[i], large[i]
 		t.Run(d.name, func(t *testing.T) {
-			small, large := deliveryCost(t, d, costSmall), deliveryCost(t, d, costLarge)
 			grow := (float64(large) - float64(small)) / (costLarge - costSmall)
 			measured := fmt.Sprintf("one delivery allocates %d B into %d, %d B into %d: %.1f B a message, bound %d",
 				small, costSmall, large, costLarge, grow, costNoise)

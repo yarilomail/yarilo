@@ -100,7 +100,7 @@ func renderedConfig(t *testing.T, manifests string) string {
 }
 
 func renderArgs(set []string) []string {
-	args := []string{"template", "../../helm"}
+	args := []string{"template", "yarilo", "../../helm"}
 	for _, f := range set {
 		args = append(args, "-f", f)
 	}
