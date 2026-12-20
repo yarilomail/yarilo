@@ -1263,27 +1263,6 @@ var imapFlagSets = func() (out [256][]string) {
 	return out
 }()
 
-// seqSetContains reports whether uid falls in the set; an empty one matches
-// everything, the "give me all records" idiom.
-func seqSetContains(s mailbox.SeqSet, uid uint32) bool {
-	if len(s) == 0 {
-		return true
-	}
-	for _, r := range s {
-		if r.From == 0 && r.To == 0 {
-			return true
-		}
-		hi := r.To
-		if hi == 0 {
-			hi = ^uint32(0)
-		}
-		if uid >= r.From && uid <= hi {
-			return true
-		}
-	}
-	return false
-}
-
 // newFolderGUID is the GUID a folder created now gets.
 func (u *userIndex) newFolderGUID() [16]byte {
 	if u.b.guidSource != nil {

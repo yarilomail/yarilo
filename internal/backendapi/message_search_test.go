@@ -325,7 +325,10 @@ func TestMessageSearchAnUnreadableMessageIsALine(t *testing.T) {
 // folder is walked, and a client that hangs up ends the walk.
 func TestMessageSearchStreamsAndStopsWhenTheClientGoes(t *testing.T) {
 	f := newSearchFixture(t, "sdbox")
-	firstRead := make(chan struct{})
+	// Archive's walk starts before the client hangs up, so the walk is seen
+	// to stop inside it: a hang-up before that ends the walk at the loop's own
+	// check, and Archive is never visited at all (gate 50570740939).
+	archiveEntered := make(chan struct{})
 	type visit struct {
 		name      string
 		cancelled bool
@@ -338,12 +341,7 @@ func TestMessageSearchStreamsAndStopsWhenTheClientGoes(t *testing.T) {
 			visits <- visit{name: name}
 			return
 		}
-		select {
-		case <-firstRead:
-		case <-time.After(5 * time.Second):
-			visits <- visit{name: name + " (INBOX's lines never reached the client)"}
-			return
-		}
+		close(archiveEntered)
 		select {
 		case <-ctx.Done():
 			visits <- visit{name: name, cancelled: true}
@@ -363,10 +361,16 @@ func TestMessageSearchStreamsAndStopsWhenTheClientGoes(t *testing.T) {
 	if ct := resp.Header.Get("Content-Type"); ct != "application/x-ndjson" {
 		t.Errorf("Content-Type %q", ct)
 	}
+	// INBOX's first line reaches the client while the walk is held in
+	// Archive: the lines stream, they are not held until the walk ends.
 	if _, err := bufio.NewReader(resp.Body).ReadString('\n'); err != nil {
 		t.Fatalf("the first line: %v", err)
 	}
-	close(firstRead)
+	select {
+	case <-archiveEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the walk never reached Archive")
+	}
 	cancel()
 	resp.Body.Close() //nolint:errcheck
 

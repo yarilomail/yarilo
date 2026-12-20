@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -2162,44 +2163,7 @@ func (u *userIndex) getMessages(folderID uint64, uids mailbox.SeqSet) ([]*mailbo
 		if err := fs.loadRecords(); err != nil {
 			return err
 		}
-		for i := range fs.recordCount() {
-			uid, flags := fs.recUID(i), fs.recFlags(i)
-			if !seqSetContains(uids, uid) {
-				continue
-			}
-			ext := func(name string) []byte { v, _ := fs.recExt(i, name); return v }
-			backing, realUID := decodeVirtualRec(ext(extNameVirtual))
-			mapUID, saveDate := decodeMdboxRec(ext(extNameMdbox))
-			meta := &mailbox.MessageMeta{
-				UID:            uid,
-				MapUID:         mapUID,
-				SaveDate:       saveDate,
-				VirtualBacking: backing,
-				VirtualRealUID: realUID,
-				Flags:          indexFlagsToIMAP(uint8(flags)),
-				FlagsDirty:     flags&mailindex.FlagDirty != 0,
-				Size:           decodeVsizeRec(ext(extNameVsize)),
-				VSize:          decodeVsizeRec(ext(extNameVsize)),
-				AltTier:        flags&mailindex.FlagBackend != 0,
-			}
-			if data, ok := fs.recExt(i, extNameModSeq); ok {
-				meta.ModSeq = decodeModseqRec(data)
-			}
-			if data, ok := fs.recExt(i, extNameKeywords); ok {
-				meta.Keywords = keywordsFromBitmask(fs.keywords, decodeKeywordsRec(data))
-			}
-			if data, ok := fs.recExt(i, extNameCache); ok {
-				meta.CacheOffset = decodeCacheRec(data)
-				meta.CacheCRC = decodeCacheRec(ext(extNameCacheCRC))
-			}
-			if data, ok := fs.recExt(i, extNameInternalDate); ok {
-				meta.InternalDate = decodeIdateRec(data)
-			}
-			if data, ok := fs.recExt(i, extNameGUID); ok {
-				meta.GUID = decodeGUIDRec(data)
-			}
-			out = append(out, meta)
-		}
+		fs.eachRecordIn(uids, func(i int) { out = append(out, fs.metaAt(i)) })
 		return nil
 	})
 	if err != nil {
@@ -2207,6 +2171,110 @@ func (u *userIndex) getMessages(folderID uint64, uids mailbox.SeqSet) ([]*mailbo
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].UID < out[j].UID })
 	return out, nil
+}
+
+// eachRecordIn calls fn for every loaded record whose uid uids holds, once
+// each and in uid order. A set naming uids is searched range by range, so a
+// read of a few uids costs what they hold, not the folder; a set that means
+// every uid walks them all.
+func (fs *folderState) eachRecordIn(uids mailbox.SeqSet, fn func(i int)) {
+	n := fs.recordCount()
+	ranges, all := uidRanges(uids)
+	if all {
+		for i := range n {
+			fn(i)
+		}
+		recordsRead.Add(int64(n))
+		return
+	}
+	for _, r := range ranges {
+		i, _ := fs.recSeqOfUID(r.lo)
+		for ; i < n && fs.recUID(i) <= r.hi; i++ {
+			fn(i)
+			recordsRead.Add(1)
+		}
+	}
+}
+
+type uidRange struct{ lo, hi uint32 }
+
+// uidRanges turns a set into sorted, disjoint ranges with the bounds
+// seqSetContains gives it: To 0 is open-ended, a range whose start is past its
+// end holds nothing. all is true for a set that holds every uid.
+func uidRanges(s mailbox.SeqSet) (out []uidRange, all bool) {
+	if len(s) == 0 {
+		return nil, true
+	}
+	for _, r := range s {
+		if r.From == 0 && r.To == 0 {
+			return nil, true
+		}
+		hi := r.To
+		if hi == 0 {
+			hi = ^uint32(0)
+		}
+		if r.From > hi {
+			continue
+		}
+		out = append(out, uidRange{lo: r.From, hi: hi})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].lo < out[j].lo })
+	merged := out[:0]
+	for _, r := range out {
+		if k := len(merged) - 1; k >= 0 && (r.lo <= merged[k].hi || merged[k].hi != ^uint32(0) && r.lo == merged[k].hi+1) {
+			if r.hi > merged[k].hi {
+				merged[k].hi = r.hi
+			}
+			continue
+		}
+		merged = append(merged, r)
+	}
+	return merged, false
+}
+
+// recordsRead counts the records reads of messages visited: what a reconcile
+// costs the index, as a number a test asserts rather than a claim.
+var recordsRead atomic.Int64
+
+// RecordsRead is how many records reads of messages have visited since the
+// process started. Test seam.
+func RecordsRead() int64 { return recordsRead.Load() }
+
+// metaAt decodes the loaded record at i.
+func (fs *folderState) metaAt(i int) *mailbox.MessageMeta {
+	uid, flags := fs.recUID(i), fs.recFlags(i)
+	ext := func(name string) []byte { v, _ := fs.recExt(i, name); return v }
+	backing, realUID := decodeVirtualRec(ext(extNameVirtual))
+	mapUID, saveDate := decodeMdboxRec(ext(extNameMdbox))
+	meta := &mailbox.MessageMeta{
+		UID:            uid,
+		MapUID:         mapUID,
+		SaveDate:       saveDate,
+		VirtualBacking: backing,
+		VirtualRealUID: realUID,
+		Flags:          indexFlagsToIMAP(uint8(flags)),
+		FlagsDirty:     flags&mailindex.FlagDirty != 0,
+		Size:           decodeVsizeRec(ext(extNameVsize)),
+		VSize:          decodeVsizeRec(ext(extNameVsize)),
+		AltTier:        flags&mailindex.FlagBackend != 0,
+	}
+	if data, ok := fs.recExt(i, extNameModSeq); ok {
+		meta.ModSeq = decodeModseqRec(data)
+	}
+	if data, ok := fs.recExt(i, extNameKeywords); ok {
+		meta.Keywords = keywordsFromBitmask(fs.keywords, decodeKeywordsRec(data))
+	}
+	if data, ok := fs.recExt(i, extNameCache); ok {
+		meta.CacheOffset = decodeCacheRec(data)
+		meta.CacheCRC = decodeCacheRec(ext(extNameCacheCRC))
+	}
+	if data, ok := fs.recExt(i, extNameInternalDate); ok {
+		meta.InternalDate = decodeIdateRec(data)
+	}
+	if data, ok := fs.recExt(i, extNameGUID); ok {
+		meta.GUID = decodeGUIDRec(data)
+	}
+	return meta
 }
 
 // Vanished returns every UID expunged with modseq above sinceModSeq, driving
