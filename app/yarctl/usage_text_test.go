@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -158,5 +159,36 @@ func TestFolderStatsAndExpungeByUID(t *testing.T) {
 	}
 	if _, err := yarctl(t, "backend", "folder", "expunge", liveUser, "INBOX", "--uids", "1,x"); err == nil {
 		t.Error("a malformed UID list was sent")
+	}
+}
+
+// Every backend family's help starts with the form that reaches it, and every
+// "yarctl <word>" it names is a word the dispatcher takes: the fts help said
+// "yarctl fts", which answered "unknown plane" (#2948).
+func TestEveryHelpNamesAFormTheDispatcherTakes(t *testing.T) {
+	families := []string{"dict", "acl", "quota", "folder", "user", "index", "mdbox", "subscriptions",
+		"specialuse", "metadata", "mailbox", "welcome", "autoexpunge", "sessions", "crypt", "fts"}
+	named := regexp.MustCompile(`yarctl ([a-z][a-z-]*)`)
+	words := map[string][]string{}
+	for _, f := range families {
+		out, err := yarctlBoth(t, "backend", f)
+		if err != nil {
+			t.Errorf("yarctl backend %s: %v", f, err)
+			continue
+		}
+		if want := "yarctl backend " + f; !strings.HasPrefix(out, want) {
+			t.Errorf("yarctl backend %s: help starts %q, want %q", f, strings.SplitN(out, "\n", 2)[0], want)
+		}
+		for _, m := range named.FindAllStringSubmatch(out, -1) {
+			words[m[1]] = append(words[m[1]], f)
+		}
+	}
+	if len(words) == 0 {
+		t.Fatal("no help named any yarctl form; the check looks at nothing")
+	}
+	for w, from := range words {
+		if _, err := yarctlBoth(t, w); err != nil && strings.Contains(err.Error(), "unknown plane") {
+			t.Errorf("the help of %v names \"yarctl %s\", which the dispatcher refuses: %v", from, w, err)
+		}
 	}
 }
