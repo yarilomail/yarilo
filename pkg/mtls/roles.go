@@ -44,6 +44,9 @@ const (
 	RoleSASLLogin        Role = "sasl-login"
 	RoleQuotaStatus      Role = "quota-status"
 	RoleAdmin            Role = "admin"
+	// RoleAutoexpunge is the scheduled run of the folders' expunge rules: the
+	// backend API it calls and the director that routes it, nothing else.
+	RoleAutoexpunge Role = "autoexpunge"
 	// RoleDirectorAdmin is the director pod's console: its own admin API only.
 	RoleDirectorAdmin Role = "director-admin"
 )
@@ -53,7 +56,7 @@ var Roles = []Role{
 	RoleAuth, RoleWarden, RoleLocks, RoleDict, RoleDirector, RoleFTS, RoleBackendAPI, RoleBackendReg,
 	RoleIMAP, RolePOP3, RoleLMTP, RoleManageSieve, RoleSubmission, RoleJMAP,
 	RoleIMAPLogin, RolePOP3Login, RoleSubmissionLogin, RoleManageSieveLogin, RoleLMTPLogin, RoleJMAPLogin,
-	RoleSASLLogin, RoleQuotaStatus, RoleAdmin, RoleDirectorAdmin,
+	RoleSASLLogin, RoleQuotaStatus, RoleAdmin, RoleDirectorAdmin, RoleAutoexpunge,
 }
 
 // Listener names an internal server socket; the allow-list is keyed by it.
@@ -99,8 +102,8 @@ var allowed = map[Listener][]Role{
 	ListenerDict:  append([]Role{RoleJMAP, RoleBackendAPI}, sessions...),
 	ListenerDirector: {RoleDirector, RoleIMAPLogin, RolePOP3Login, RoleSubmissionLogin, RoleManageSieveLogin,
 		RoleLMTPLogin, RoleJMAPLogin, RoleBackendAPI, RoleBackendReg},
-	ListenerDirectorAPI:   {RoleAdmin, RoleDirectorAdmin},
-	ListenerBackendAPI:    {RoleAdmin, RoleBackendAPI},
+	ListenerDirectorAPI:   {RoleAdmin, RoleDirectorAdmin, RoleAutoexpunge},
+	ListenerBackendAPI:    {RoleAdmin, RoleBackendAPI, RoleAutoexpunge},
 	ListenerIMAPBackend:   {RoleIMAPLogin},
 	ListenerPOP3Backend:   {RolePOP3Login},
 	ListenerLMTPBackend:   {RoleLMTPLogin},

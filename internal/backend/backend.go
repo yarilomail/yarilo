@@ -28,6 +28,7 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/readyfile"
 	"github.com/yarilomail/yarilo/v2/internal/sieve"
 	"github.com/yarilomail/yarilo/v2/internal/stopaccept"
+	"github.com/yarilomail/yarilo/v2/internal/storage/autoexpunge"
 	"github.com/yarilomail/yarilo/v2/internal/storage/folderstamp"
 	"github.com/yarilomail/yarilo/v2/internal/storage/index/file"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/virtual"
@@ -342,6 +343,8 @@ func New(cfg *config.Config) (*Server, error) {
 			QuotaPolicy:          cfg.Quota.QuotaPolicy(),
 			QuotaWarner:          quotaWarner,
 			QuotaClone:           quotaClone,
+			AutoexpungeBatch:     cfg.Storage.AutoexpungeBatch,
+			AutoexpungeStampSkew: time.Duration(cfg.Storage.AutoexpungeRenameStampSkew) * time.Second,
 			FTS: imapsvr.FTSOptions{
 				Client:          ftsClient,
 				Chain:           ftsChain,
@@ -413,6 +416,11 @@ func New(cfg *config.Config) (*Server, error) {
 			QuotaPolicy:  cfg.Quota.QuotaPolicy(),
 			QuotaWarner:  quotaWarner,
 			QuotaClone:   quotaClone,
+			// The personal namespace's rules: a POP3 session sees its INBOX
+			// and nothing else, and its end runs them all.
+			Autoexpunge:          autoexpunge.Rules(cfg.PersonalAutoMailboxes()),
+			AutoexpungeBatch:     cfg.Storage.AutoexpungeBatch,
+			AutoexpungeStampSkew: time.Duration(cfg.Storage.AutoexpungeRenameStampSkew) * time.Second,
 		})
 	}
 
@@ -486,6 +494,8 @@ func New(cfg *config.Config) (*Server, error) {
 			QuotaPolicy:          cfg.Quota.QuotaPolicy(),
 			QuotaWarner:          quotaWarner,
 			QuotaClone:           quotaClone,
+			AutoexpungeBatch:     cfg.Storage.AutoexpungeBatch,
+			AutoexpungeStampSkew: time.Duration(cfg.Storage.AutoexpungeRenameStampSkew) * time.Second,
 			Threads:              threadRecorder,
 			FTSClient:            ftsClient,
 			FTSAutoindex:         cfg.FTS.Autoindex,
@@ -655,6 +665,7 @@ func bindTCP(proto string, svc *config.ServiceConfig) (net.Listener, error) {
 
 // RunIMAP starts the IMAP/IMAPS listeners and telemetry, then blocks until ctx is cancelled.
 func (s *Server) RunIMAP(ctx context.Context) error {
+	autoexpunge.StopOn(ctx)
 	if err := s.telem.Start(ctx); err != nil {
 		return err
 	}
@@ -686,6 +697,7 @@ func (s *Server) RunIMAP(ctx context.Context) error {
 
 // RunPOP3 starts the POP3/POP3S listeners and telemetry, then blocks until ctx is cancelled.
 func (s *Server) RunPOP3(ctx context.Context) error {
+	autoexpunge.StopOn(ctx)
 	if err := s.telem.Start(ctx); err != nil {
 		return err
 	}
@@ -713,6 +725,7 @@ func (s *Server) RunPOP3(ctx context.Context) error {
 
 // RunLMTP starts the LMTP listener and telemetry, then blocks until ctx is cancelled.
 func (s *Server) RunLMTP(ctx context.Context) error {
+	autoexpunge.StopOn(ctx)
 	if err := s.telem.Start(ctx); err != nil {
 		return err
 	}
@@ -786,6 +799,7 @@ func (s *Server) RunManageSieve(ctx context.Context) error {
 
 // Run starts all configured servers and blocks until ctx is cancelled.
 func (s *Server) Run(ctx context.Context) error {
+	autoexpunge.StopOn(ctx)
 	if err := s.telem.Start(ctx); err != nil {
 		return err
 	}

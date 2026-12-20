@@ -1,0 +1,100 @@
+{{- $job := .Values.components.backendAPI.autoexpungeJob | default dict }}
+{{- if include "yarilo.autoexpungeJobOn" . }}
+{{- $full := include "yarilo.fullname" . }}
+{{- $tokenSecret := .Values.components.backendAPI.token_secret | default (printf "%s-backend-api-token" $full) }}
+{{- $tls := eq (include "yarilo.internalTLSEnabled" .) "true" }}
+{{- $scheme := ternary "https" "http" $tls }}
+{{- /* The run is yarctl's: one backend-api to list the users from, and with a
+       director every user routed to the pod that keeps the mail. Co-located,
+       backend-api has no Service of its own; the first backend pod lists. */}}
+{{- $api := printf "%s://%s-backend-api:9105" $scheme $full }}
+{{- if .Values.components.backend.coLocated }}
+{{- $api = printf "%s://%s-backend-0.%s-backend:9105" $scheme $full $full }}
+{{- end }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $full }}-autoexpunge
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "yarilo.componentLabels" (dict "root" . "component" "autoexpunge") | nindent 4 }}
+spec:
+  schedule: {{ $job.schedule | quote }}
+  {{- with $job.timeZone }}
+  timeZone: {{ . | quote }}
+  {{- end }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: {{ $job.startingDeadlineSeconds | int64 }}
+  successfulJobsHistoryLimit: {{ $job.successfulJobsHistoryLimit | int64 }}
+  failedJobsHistoryLimit: {{ $job.failedJobsHistoryLimit | int64 }}
+  jobTemplate:
+    spec:
+      backoffLimit: {{ $job.backoffLimit | int64 }}
+      {{- with $job.activeDeadlineSeconds }}
+      activeDeadlineSeconds: {{ . | int64 }}
+      {{- end }}
+      template:
+        metadata:
+          labels:
+            {{- include "yarilo.componentLabels" (dict "root" . "component" "autoexpunge") | nindent 12 }}
+          {{- with .Values.podAnnotations }}
+          annotations:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+        spec:
+          restartPolicy: Never
+          securityContext:
+            {{- toYaml .Values.podSecurityContext | nindent 12 }}
+          containers:
+            - name: yarilo-autoexpunge
+              image: {{ include "yarilo.image" . }}
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              command: ["yarctl", "backend", "autoexpunge", "run", "--all"]
+              env:
+                {{- include "yarilo.goMemLimitEnv" ($job.resources) | nindent 16 }}
+                - name: LOG_LEVEL
+                  value: {{ include "yarilo.logLevel" (dict "name" "yarilo-autoexpunge" "root" $) | quote }}
+                - name: YARILO_BACKEND_API_URL
+                  value: {{ $api | quote }}
+                - name: YARILO_BACKEND_API_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ $tokenSecret }}
+                      key: token
+                {{- if .Values.components.director.enabled }}
+                {{- include "yarilo.adminDirectorEnv" . | nindent 16 }}
+                {{- end }}
+                {{- if $tls }}
+                - name: YARILO_ADMIN_TLS_CERT
+                  value: /etc/yarilo/internal-tls/tls.crt
+                - name: YARILO_ADMIN_TLS_KEY
+                  value: /etc/yarilo/internal-tls/tls.key
+                - name: YARILO_ADMIN_TLS_CA
+                  value: /etc/yarilo/internal-tls/ca.crt
+                - name: YARILO_ADMIN_TLS_SERVER_NAME
+                  value: {{ .Values.internalTLS.serverName | default (printf "%s-internal" $full) | quote }}
+                {{- end }}
+                {{- with .Values.extraEnv }}
+                {{- toYaml . | nindent 16 }}
+                {{- end }}
+              securityContext:
+                {{- toYaml .Values.containerSecurityContext | nindent 16 }}
+              resources:
+                {{- toYaml ($job.resources | default dict) | nindent 16 }}
+              volumeMounts:
+                {{- include "yarilo.internalTLSMount" (dict "root" $ "itls" dict "role" "autoexpunge") | nindent 16 }}
+          volumes:
+            {{- include "yarilo.internalTLSVolume" (dict "root" $ "itls" dict "role" "autoexpunge") | nindent 12 }}
+          {{- with $job.nodeSelector }}
+          nodeSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $job.tolerations }}
+          tolerations:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $job.affinity }}
+          affinity:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+{{- end }}

@@ -17,6 +17,7 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/connlimit"
 	"github.com/yarilomail/yarilo/v2/internal/loginproto"
 	"github.com/yarilomail/yarilo/v2/internal/quotawarn"
+	"github.com/yarilomail/yarilo/v2/internal/storage/autoexpunge"
 	"github.com/yarilomail/yarilo/v2/pkg/authclient"
 	"github.com/yarilomail/yarilo/v2/pkg/ftsproto"
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
@@ -98,6 +99,11 @@ type Options struct {
 	QuotaPolicy  quota.Policy
 	QuotaWarner  *quotawarn.Runner
 	QuotaClone   *quota.Clone
+	// Autoexpunge are the personal namespace's expunge rules, run at the end
+	// of a session; AutoexpungeBatch is what one commit of them removes.
+	Autoexpunge          []autoexpunge.Rule
+	AutoexpungeBatch     int
+	AutoexpungeStampSkew time.Duration
 }
 
 // Server is the yarilo POP3 server.

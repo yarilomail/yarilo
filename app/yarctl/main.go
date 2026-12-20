@@ -216,6 +216,8 @@ func dispatchBackend(args []string) error {
 		return dispatchMailbox(args[1:])
 	case "welcome":
 		return dispatchWelcome(args[1:])
+	case "autoexpunge":
+		return dispatchAutoexpunge(args[1:])
 	case "folder":
 		return dispatchFolder(args[1:])
 	case "user":
@@ -249,7 +251,7 @@ func dispatchBackend(args []string) error {
 		// top-level shorthand.
 		return dispatchWarden(args[1:])
 	default:
-		return fmt.Errorf("unknown backend service %q - available: dict, folder, user, index, mdbox, subscriptions, specialuse, metadata, acl, who, sessions, quota, fts, crypt, warden", args[0])
+		return fmt.Errorf("unknown backend service %q - available: dict, folder, user, index, mdbox, subscriptions, specialuse, metadata, acl, who, sessions, quota, fts, crypt, warden, autoexpunge", args[0])
 	}
 }
 
@@ -322,6 +324,7 @@ Services:
   metadata      - IMAP METADATA (RFC 5464)
   mailbox       - message retrieval and save (mailbox message get|save)
   welcome       - the welcome texts (welcome template list|get)
+  autoexpunge   - run the folders' expunge rules (autoexpunge run <user|mask>... | --all)
   who           - active session listing
   sessions      - session management (kick)
   crypt         - mail encryption at rest: status, re-encryption, keys

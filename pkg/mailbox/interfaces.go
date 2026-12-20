@@ -205,6 +205,20 @@ type MaildirStamped interface {
 	SetMaildirStamp(folderID uint64, s MaildirStamp) error
 }
 
+// RenameStamped is an index that keeps when a folder was last renamed, in
+// Unix seconds, as the reference's last-rename-stamp: an expunge rule counts
+// a message's age from it when it is later than the save.
+type RenameStamped interface {
+	RenameStamp(folderID uint64) (uint32, bool)
+	SetRenameStamp(folderID uint64, at uint32) error
+}
+
+// OldestReader reads a folder's first n records in uid order, the oldest
+// saves, without reading the rest.
+type OldestReader interface {
+	OldestMessages(folderID uint64, n int) ([]*MessageMeta, error)
+}
+
 // DirTimes is when a maildir folder's new/ and cur/ last changed, to the
 // nanosecond; a directory not there reads as zero.
 type DirTimes struct {

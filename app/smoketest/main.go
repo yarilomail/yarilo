@@ -347,6 +347,9 @@ func register() []check {
 	want("imap", *flagIMAPUser != "" && *flagBackendAPI != "", messageDeduplicateCheck, "needs -imap-user and -backend-api", func() error {
 		return checkMessageDeduplicate(*flagIMAPUser, *flagIMAPPass)
 	})
+	want("imap", *flagIMAPUser != "", autoexpungeCheck, "needs -imap-user", func() error {
+		return checkAutoexpunge(*flagIMAPUser, *flagIMAPPass)
+	})
 	want("imap", *flagIMAPUser != "" && *flagBackendAPI != "", authTestCheck, "needs -imap-user and -backend-api", func() error {
 		return checkAuthTest(*flagIMAPUser, *flagIMAPPass)
 	})

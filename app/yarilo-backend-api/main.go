@@ -287,6 +287,9 @@ func main() {
 		Crypt:   mailboxbuild.CryptLayer(cfg.Storage),
 		Save:    saveCfg,
 		Welcome: welcomeTexts,
+		// The namespaces' rules ride in Namespaces; this is their commit size.
+		AutoexpungeBatch:     cfg.Storage.AutoexpungeBatch,
+		AutoexpungeStampSkew: time.Duration(cfg.Storage.AutoexpungeRenameStampSkew) * time.Second,
 	})
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

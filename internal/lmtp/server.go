@@ -92,6 +92,11 @@ type Options struct {
 	QuotaWarner *quotawarn.Runner
 	// QuotaClone mirrors usage to external dicts after delivery. Nil = disabled.
 	QuotaClone *quota.Clone
+	// AutoexpungeBatch is how many messages a folder's expunge rule removes
+	// in one commit, after a delivery.
+	AutoexpungeBatch int
+	// AutoexpungeStampSkew is how far ahead a rename time may lie and count.
+	AutoexpungeStampSkew time.Duration
 
 	// MetadataDict backs the mboxmetadata / servermetadata Sieve tests
 	// (RFC 5490 §4); same dict IMAP uses for RFC 5464 METADATA. Nil
@@ -735,6 +740,9 @@ func (s *session) deliverRcpt(rcpt string, data []byte, status goSmtp.StatusColl
 		setStatus(status, rcpt, deliveryStart, &goSmtp.SMTPError{Code: 550, EnhancedCode: goSmtp.EnhancedCode{5, 1, 1}, Message: "No such user here"})
 		return
 	}
+	// The recipient's expunge rules run once it is answered, whatever the
+	// delivery's outcome, as the reference runs them.
+	defer s.autoexpunge(userInfo)
 
 	mboxBackend := mailbox.SelectPersonalBackend(s.opts.Mailbox, s.opts.MailboxByDriver, userInfo.Driver)
 	rcptBox := mboxBackend.OpenUser(userInfo)

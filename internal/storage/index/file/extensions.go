@@ -549,6 +549,7 @@ var ourExtensions = map[string]bool{
 	extNameModSeq:       true,
 	extNameKeywords:     true,
 	extNameExpungeFloor: true,
+	extNameRenameStamp:  true,
 	extNameInternalDate: true,
 	extNameHdrVsize:     true,
 	extNameVsize:        true,

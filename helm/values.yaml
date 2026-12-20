@@ -12,7 +12,7 @@ hostname: ""
 ## the binary compares it against what it needs and says which settings it will
 ## be defaulting silently. The chart version cannot do this job: it does not
 ## move on develop (#1528).
-config_schema_version: 41
+config_schema_version: 42
 
 ## Size limit of the /tmp emptyDir in every pod; empty: none. Past it kubelet
 ## evicts the pod. storage.mail_temp_dir lives there, with its
@@ -269,6 +269,14 @@ storage:
   ## seconds a session waits for another session's sync of the same folder.
   virtual_sync_lock_ttl: 30
   virtual_sync_lock_wait: 10
+  ## Messages an autoexpunge rule (namespaces[].mailboxes.<name>.autoexpunge,
+  ## autoexpunge_max_mails) removes from a folder in one commit; a folder with
+  ## more goes over several.
+  autoexpunge_batch: 1000
+  ## Seconds a folder's rename time may lie ahead of the clock and still count
+  ## for its autoexpunge age; a time further ahead is not trusted. 0 trusts
+  ## none ahead.
+  autoexpunge_rename_stamp_skew: 60
   ## Encryption of message bodies at rest. write: off stores bodies as given,
   ## age encrypts new ones to public_key. Reading needs private_keys (age
   ## identities, one per line during a rotation) and, for a store taken from
@@ -1392,6 +1400,25 @@ components:
     ## account, and how long a second one waits for it, above the lease.
     user_lock_ttl: 30
     user_lock_wait: 35
+
+    ## The scheduled run of the folders' expunge rules (namespaces[].mailboxes
+    ## .<name>.autoexpunge, autoexpunge_max_mails) for every user the userdb
+    ## lists: a session's end and a delivery run them for their own user, this
+    ## reaches mailboxes nobody touches. It calls
+    ## `yarctl backend autoexpunge run --all`, so the userdb must list its
+    ## users. Off until schedule is set; one run at a time (Forbid).
+    autoexpungeJob:
+      schedule: ""                    # cron syntax, e.g. "17 3 * * *"; "" renders no CronJob
+      timeZone: ""                    # e.g. "Europe/Kyiv"; "" is the controller's zone
+      startingDeadlineSeconds: 600    # a run missed by more than this is skipped
+      activeDeadlineSeconds: 0        # 0 = no limit on one run
+      backoffLimit: 0                 # retries of a failed run within one schedule
+      successfulJobsHistoryLimit: 1
+      failedJobsHistoryLimit: 3
+      resources: {}
+      nodeSelector: {}
+      tolerations: []
+      affinity: {}
 
     internalTLS:
       secretName: ""
@@ -3579,6 +3606,14 @@ namespaces: []
 #       Drafts: { auto: subscribe, special_use: "\\Drafts" }
 #       Trash:  { auto: subscribe, special_use: "\\Trash" }
 #       Junk:   { auto: subscribe, special_use: "\\Junk" }
+#                                 # autoexpunge: a message goes this long after
+#                                 # it was saved there, or after the folder's
+#                                 # last rename if later: seconds, or 30d,
+#                                 # 2w, 12h. autoexpunge_max_mails: the most the
+#                                 # folder keeps, oldest first. Both 0 = off. A
+#                                 # name with * or ? is a mask (auto: no), e.g.
+#                                 #   Trash: { auto: subscribe, special_use: "\\Trash", autoexpunge: 30d }
+#                                 #   "Archive.*": { autoexpunge_max_mails: 5000 }
 #   - type: shared
 #     prefix: "Shared/"
 #     separator: "."

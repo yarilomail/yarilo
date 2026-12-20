@@ -403,6 +403,20 @@ func (h *userHandle) SetMaildirStamp(folderID uint64, s mailbox.MaildirStamp) er
 	return h.stamped(folderID).SetMaildirStamp(folderID, s)
 }
 
+// RenameStamp and SetRenameStamp satisfy mailbox.RenameStamped on the handle.
+func (h *userHandle) RenameStamp(folderID uint64) (uint32, bool) {
+	return h.ui.RenameStamp(folderID)
+}
+
+func (h *userHandle) SetRenameStamp(folderID uint64, at uint32) error {
+	return h.stamped(folderID).SetRenameStamp(folderID, at)
+}
+
+// OldestMessages satisfies mailbox.OldestReader on the handle.
+func (h *userHandle) OldestMessages(folderID uint64, n int) ([]*mailbox.MessageMeta, error) {
+	return h.ui.OldestMessages(folderID, n)
+}
+
 // GUIDCopies satisfies mailbox.GUIDResolver on the handle too.
 func (h *userHandle) GUIDCopies(guids [][16]byte) ([]mailbox.GUIDRecord, error) {
 	return h.ui.GUIDCopies(guids)
