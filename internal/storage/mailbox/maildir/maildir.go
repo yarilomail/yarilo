@@ -210,20 +210,30 @@ func (c *folderCache) keepScanned(facts map[string]scanFacts) {
 // snapshotUIDs returns the cached map when the uidlist has not moved. The map
 // escapes the lock, so nothing may write into it afterwards.
 func (c *folderCache) snapshotUIDs(stamp listStamp) (map[string]uint32, bool) {
-	return c.snapshotUIDsAs(stamp, true)
+	m, _, ok := c.snapshotUIDsAs(stamp, true)
+	return m, ok
 }
 
 // snapshotUIDsAs is snapshotUIDs for a caller that may only ask whether the
-// map stands for stamp: lend false hands the map to no one, and the caller
-// must not keep it past the call.
-func (c *folderCache) snapshotUIDsAs(stamp listStamp, lend bool) (map[string]uint32, bool) {
+// map stands for stamp: lend false returns no map, only its row count taken
+// under the lock, since a map not lent is changed in place by the next row.
+func (c *folderCache) snapshotUIDsAs(stamp listStamp, lend bool) (map[string]uint32, int, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.uidMap != nil && stamp.same(c.uidStamp) {
-		c.uidLent = c.uidLent || lend
-		return c.uidMap, true
+		return c.handOutLocked(lend), len(c.uidMap), true
 	}
-	return nil, false
+	return nil, 0, false
+}
+
+// handOutLocked is the map a read returns: the cache's own, marked lent, or
+// none for a caller that asks under the lock afterwards (#2941).
+func (c *folderCache) handOutLocked(lend bool) map[string]uint32 {
+	if !lend {
+		return nil
+	}
+	c.uidLent = true
+	return c.uidMap
 }
 
 // baseOfLoaded names a uid from the map as it stands, for a caller that has
@@ -342,39 +352,38 @@ func (c *folderCache) leaveLocked(uid uint32, base string) {
 }
 
 // snapshotChecked answers from the map alone, inside the window a walk earned.
-func (c *folderCache) snapshotChecked(lend bool) (map[string]uint32, listStamp, bool) {
+func (c *folderCache) snapshotChecked(lend bool) (map[string]uint32, int, listStamp, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.checked && c.uidMap != nil {
-		c.uidLent = c.uidLent || lend
-		return c.uidMap, c.uidStamp, true
+		return c.handOutLocked(lend), len(c.uidMap), c.uidStamp, true
 	}
-	return nil, listStamp{}, false
+	return nil, 0, listStamp{}, false
 }
 
 // readTail parses the rows appended since the map was read, through the
 // descriptor it was read with: a path opened again may name another file by
 // then (#1875, #2183).
-func (c *folderCache) readTail(stamp listStamp, lend bool) (map[string]uint32, bool, error) {
+func (c *folderCache) readTail(stamp listStamp, lend bool) (map[string]uint32, int, bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.uidMap == nil || !c.holdsLocked(stamp) || stamp.size <= c.uidStamp.size {
-		return nil, false, nil
+		return nil, 0, false, nil
 	}
 	// The descriptor's own size, not the path's: they differ when the path no
 	// longer names this file.
 	if fi, err := c.listFD.Stat(); err != nil || fi.Size() != stamp.size {
-		return nil, false, nil
+		return nil, 0, false, nil
 	}
 	at := c.uidStamp.size
 	if !appendedAt(c.listFD, at) {
-		return nil, false, nil
+		return nil, 0, false, nil
 	}
 	// The tail alone is parsed, then merged: the map is copied only when it
 	// was lent, not on every row another process appends (#2941).
 	tail, tailGUIDs, err := parseUIDRowsOrdered(io.NewSectionReader(c.listFD, at, stamp.size-at))
 	if err != nil {
-		return nil, false, err
+		return nil, 0, false, err
 	}
 	c.copyLentLocked(len(tail))
 	for _, r := range tail {
@@ -386,8 +395,8 @@ func (c *folderCache) readTail(stamp listStamp, lend bool) (map[string]uint32, b
 		}
 		c.guidMap[k] = v
 	}
-	c.uidStamp, c.uidLent = stamp, c.uidLent || lend
-	return c.uidMap, true, nil
+	c.uidStamp = stamp
+	return c.handOutLocked(lend), len(c.uidMap), true, nil
 }
 
 // holdsLocked says the stamp names the file the held descriptor is open on.
@@ -1708,7 +1717,7 @@ func (u *userMailbox) Scan(folder string) ([]mailbox.ScanRecord, error) {
 	}
 	// Warm the uidlist cache so explicit GUID overrides win over the derived
 	// value; a missing uidlist just leaves every GUID name-derived.
-	_, _, _ = u.readUIDListAs(folder, false)
+	_, _ = u.refreshUIDList(folder)
 	out := make([]mailbox.ScanRecord, 0, 128)
 	kwNames := u.keywordNames(folder)
 	cache := u.folderCacheFor(folder)
@@ -1794,7 +1803,7 @@ func (u *userMailbox) scanNamed(folder string, names []string) []mailbox.ScanRec
 	if len(names) == 0 {
 		return nil
 	}
-	_, _, _ = u.readUIDListAs(folder, false)
+	_, _ = u.refreshUIDList(folder)
 	kwNames := u.keywordNames(folder)
 	curDir := filepath.Join(u.folderPath(folder), "cur")
 	out := make([]mailbox.ScanRecord, 0, len(names))
@@ -2657,35 +2666,42 @@ func (u *userMailbox) readUIDListFrom(folder string) (map[string]uint32, listRea
 	return u.readUIDListAs(folder, true)
 }
 
-// readUIDListAs makes the folder's cached list current. lend false is for a
-// caller that asks the cache under its lock afterwards and keeps no map: the
-// map returned must then not be read past the call, and is not lent (#2941).
+// refreshUIDList makes the folder's cached list current and returns no map:
+// the caller asks the cache under its lock afterwards, so nothing is lent and
+// the next row changes the map in place (#2941).
+func (u *userMailbox) refreshUIDList(folder string) (listRead, error) {
+	_, read, err := u.readUIDListAs(folder, false)
+	return read, err
+}
+
+// readUIDListAs makes the folder's cached list current. With lend it returns
+// the cache's map, lent; without, it returns nil.
 func (u *userMailbox) readUIDListAs(folder string, lend bool) (map[string]uint32, listRead, error) {
 	// The stamp first, by one path walk: a hit must open nothing, and knowing
 	// whether another process changed the file needs the filesystem asked
 	// (#1875).
 	cache := u.folderCacheFor(folder)
-	if m, st, ok := cache.snapshotChecked(lend); ok {
-		u.debugListRead(folder, "checked", len(m), st)
+	if m, rows, st, ok := cache.snapshotChecked(lend); ok {
+		u.debugListRead(folder, "checked", rows, st)
 		u.touch(cache)
 		return m, listRead{"window", st}, nil
 	}
 	metricCacheStat.WithLabelValues("list").Inc()
 	if fi, err := statPath(u.uidListPath(folder)); err == nil {
 		st := stampOf(fi)
-		if m, ok := cache.snapshotUIDsAs(st, lend); ok {
-			u.debugListRead(folder, "cache", len(m), st)
+		if m, rows, ok := cache.snapshotUIDsAs(st, lend); ok {
+			u.debugListRead(folder, "cache", rows, st)
 			u.touch(cache)
 			return m, listRead{"cache", st}, nil
 		}
-		m, ok, terr := cache.readTail(st, lend)
+		m, rows, ok, terr := cache.readTail(st, lend)
 		if terr != nil {
 			return nil, listRead{}, terr
 		}
 		if ok {
 			listAppendReads.Add(1)
 			metricUIDListRead.WithLabelValues("tail").Inc()
-			u.debugListRead(folder, "tail", len(m), st)
+			u.debugListRead(folder, "tail", rows, st)
 			u.touch(cache)
 			return m, listRead{"tail", st}, nil
 		}
@@ -2695,12 +2711,15 @@ func (u *userMailbox) readUIDListAs(folder string, lend bool) (map[string]uint32
 		return nil, listRead{}, err
 	}
 	if f == nil {
+		if !lend {
+			return nil, listRead{"none", listStamp{}}, nil
+		}
 		return make(map[string]uint32), listRead{"none", listStamp{}}, nil
 	}
 	st := stampOf(fi)
-	if m, ok := cache.snapshotUIDsAs(st, lend); ok {
+	if m, rows, ok := cache.snapshotUIDsAs(st, lend); ok {
 		_ = f.Close()
-		u.debugListRead(folder, "cache", len(m), st)
+		u.debugListRead(folder, "cache", rows, st)
 		u.touch(cache)
 		return m, listRead{"cache", st}, nil
 	}
@@ -2711,10 +2730,16 @@ func (u *userMailbox) readUIDListAs(folder string, lend bool) (map[string]uint32
 	}
 	listReads.Add(1)
 	metricUIDListRead.WithLabelValues("whole").Inc()
+	// Counted before the cache owns m: from there on a map not lent is
+	// changed in place under the cache's lock.
+	rows := len(m)
 	cache.storeUIDsAs(m, guids, st, f, lend)
 	u.touch(cache)
 	u.boundHeldLists()
-	u.debugListRead(folder, "disk", len(m), st)
+	u.debugListRead(folder, "disk", rows, st)
+	if !lend {
+		return nil, listRead{"file", st}, nil
+	}
 	return m, listRead{"file", st}, nil
 }
 
@@ -3531,7 +3556,7 @@ func (u *userMailbox) UIDFor(folder, filename string) (uint32, bool) {
 // base names that uid too, lending the cached map to no one: a lookup made
 // per delivery would otherwise make the next row copy the whole map (#2941).
 func (u *userMailbox) listUIDOf(folder, base string) (uid uint32, known, shared bool, err error) {
-	if _, _, err = u.readUIDListAs(folder, false); err != nil {
+	if _, err = u.refreshUIDList(folder); err != nil {
 		return 0, false, false, err
 	}
 	c := u.folderCacheFor(folder)
