@@ -321,51 +321,25 @@ growth_bytes() { echo $(($(size_sum "$2") - $(size_sum "$1"))); }
 # space_kept says ok for a growth up to the threshold in MB; a run may remove
 # files, so a growth below zero is ok too.
 space_kept() { if [ "$1" -le $(($2 * 1048576)) ]; then echo ok; else echo fail; fi; }
-file_list > "$OUT/files.before"
-# The package installed before the run, kept as a file and put back from it
-# at the end, with no rebuild.
-PKG_BEFORE=$(pkg info -x '^yarilo-[0-9]' 2>/dev/null | head -1)
-PKG_FILE=""
-if [ -n "$PKG_BEFORE" ]; then
-  mkdir -p "$OUT/pkg"
-  pkg create -o "$OUT/pkg" "$PKG_BEFORE" > "$OUT/logs/pkg-create.log" 2>&1 || true
-  PKG_FILE=$(ls "$OUT/pkg/$PKG_BEFORE".* 2>/dev/null | head -1)
-  [ -n "$PKG_FILE" ] || { echo "accept-freebsd: could not keep $PKG_BEFORE as a file (logs/pkg-create.log)" >&2; exit 2; }
-fi
-PKG_RESTORED=1
-# put_back reinstalls the package of before the run from its file.
-put_back() {
-  [ -n "$PKG_FILE" ] || return 0
-  local got
-  got=$(pkg info -x '^yarilo-[0-9]' 2>/dev/null | head -1)
-  if [ "$got" != "$PKG_BEFORE" ]; then
-    { [ -z "$got" ] || pkg delete -y "$got"; } > "$OUT/logs/pkg-restore.log" 2>&1 || true
-    pkg add "$PKG_FILE" >> "$OUT/logs/pkg-restore.log" 2>&1 || true
-    service yarilo restart > /dev/null 2>&1 || true
-  fi
-  got=$(pkg info -x '^yarilo-[0-9]' 2>/dev/null | head -1)
-  if [ "$got" = "$PKG_BEFORE" ]; then
-    # Kept only while it may still be needed, on every way out.
-    rm -f "$PKG_FILE"
-  else
-    PKG_RESTORED=0
-  fi
-}
+# The list before the build: what cleanup may remove under the ports tree is
+# what is not in it.
+file_list > "$OUT/files.start"
 # cleanup removes what the run added: the port copy, and every file under
 # the ports tree that was not in the list before the run, outside the
-# owner's port, which is only read. Nothing is removed when the package could
-# not be put back.
+# owner's port, which is only read. The package the run built stays
+# installed: the host keeps the version last tested (owner, 2026-12-20).
 cleanup() {
-  [ "$PKG_RESTORED" = 1 ] || return 0
   if [ -f "$PORT/.accept-freebsd-copy" ]; then rm -rf "$PORT"; fi
   file_list > "$OUT/files.after-run"
-  new_paths "$OUT/files.before" "$OUT/files.after-run" | grep '^/usr/ports/' | outside_port "$PORT_SRC" | while IFS= read -r f; do
+  # A run of a version whose distfiles were already there adds nothing under
+  # the ports tree, and grep finding nothing is not a failure.
+  new_paths "$OUT/files.start" "$OUT/files.after-run" | { grep '^/usr/ports/' || true; } | outside_port "$PORT_SRC" | while IFS= read -r f; do
     chmod u+w "$(dirname "$f")" 2>/dev/null || true
     rm -f "$f"
   done
   find /usr/ports/distfiles -mindepth 1 -type d -empty -delete 2>/dev/null || true
 }
-trap 'restore; put_back; cleanup' EXIT
+trap 'restore; cleanup' EXIT
 
 echo "== disk"
 # A precondition: a run on a fuller disk is not judged (#2715).
@@ -473,6 +447,37 @@ got_pkg=$(pkg info -x '^yarilo-[0-9]' 2>/dev/null | head -1)
 [ "$port_ver" = "$VERSION" ] && [ "$got_pkg" = "$want_pkg" ] && verdict "installed version" ok "$got_pkg" ||
   verdict "installed version" fail "port DISTVERSION '$port_ver' (want '$VERSION'), installed '$got_pkg', port names '$want_pkg'"
 install -o "$CLIENT" -m 755 "$SMOKE_SRC" "$SMOKE"
+# The list the space row compares with: taken with the tested package
+# installed, since the run leaves it so; from here on any file left fails
+# the row (reviewer, 2026-12-20).
+file_list > "$OUT/files.before"
+
+echo "== folder rule for the autoexpunge row"
+# The smoketest's autoexpunge row needs a rule on YariloSmokeExpiring, as the
+# stand's values carry. A host config with no namespaces section runs on the
+# default personal namespace and its four folders: the run declares that same
+# namespace with those folders and the one rule; restore() puts the file back.
+RUNCONF="$OUT/yarilo.yaml.run"
+if grep -qE '^namespaces:' "$OUT/yarilo.yaml.start"; then
+  cp "$OUT/yarilo.yaml.start" "$RUNCONF"
+  verdict "folder rule for the autoexpunge row" fail "the host config has its own namespaces section; the run does not edit it"
+else
+  { cat "$OUT/yarilo.yaml.start"
+    printf '%s\n' '' 'namespaces:' '  - type: personal' '    prefix: ""' '    separator: "/"' '    list: "yes"' '    inbox: true' \
+      '    mailboxes:' \
+      '      Drafts: { auto: subscribe, special_use: "\\Drafts" }' \
+      '      Junk: { auto: subscribe, special_use: "\\Junk" }' \
+      '      Sent: { auto: subscribe, special_use: "\\Sent" }' \
+      '      Trash: { auto: subscribe, special_use: "\\Trash" }' \
+      '      YariloSmokeExpiring: { auto: "no", autoexpunge_max_mails: 1 }'
+  } > "$RUNCONF"
+  cat "$RUNCONF" > "$CONF"
+  if "$YARCTL" config -c "$CONF" check > "$OUT/logs/runconf-check.log" 2>&1; then
+    verdict "folder rule for the autoexpunge row" ok "default personal namespace with YariloSmokeExpiring autoexpunge_max_mails 1; config check passes"
+  else
+    verdict "folder rule for the autoexpunge row" fail "config check refuses the run config: $(tail -1 "$OUT/logs/runconf-check.log")"
+  fi
+fi
 
 echo "== restart on the installed binaries"
 service yarilo restart > /dev/null 2>&1 || true
@@ -741,8 +746,8 @@ cmp -s "$OUT/imap-start.fts" "$OUT/imap-start.fts-end" && verdict "no restart du
 echo "== smoketest without FTS"
 # Only the fts block's own enabled line: any other section keeps its value.
 awk '/^[^[:space:]#]/ { in_fts = ($0 ~ /^fts:/) } in_fts && /^  enabled: true$/ { sub(/true$/, "false") } { print }' \
-  "$OUT/yarilo.yaml.start" > "$CONF"
-changed=$(diff "$OUT/yarilo.yaml.start" "$CONF" | grep -c '^[<>]' || true)
+  "$RUNCONF" > "$CONF"
+changed=$(diff "$RUNCONF" "$CONF" | grep -c '^[<>]' || true)
 [ "$changed" = 2 ] && verdict "FTS off changes one line" ok "fts.enabled false" ||
   verdict "FTS off changes one line" fail "$changed changed lines, want 2 (one out, one in)"
 # The component list is master_components now: fts leaves it, as a flow list
@@ -813,7 +818,7 @@ else
   printf 'From: Postmaster <postmaster@%%d>\nSubject: Welcome to your new mailbox\n\nHello %%u, this mailbox is ready.\n' > "$WELCOME_DIR/default.eml"
   chmod 755 "$WELCOME_DIR"
   chmod 644 "$WELCOME_DIR/default.eml"
-  sed 's/^\(  master_components: *\[\)/\1backend-api, /' "$OUT/yarilo.yaml.start" > "$CONF"
+  sed 's/^\(  master_components: *\[\)/\1backend-api, /' "$RUNCONF" > "$CONF"
   printf '\nbackend_api:\n  listen: "127.0.0.1:9105"\n  token: "%s"\n  allowed_nets: ["127.0.0.1/32"]\n  auth_master_addr: "%s"\nwelcome:\n  welcome_message_file: "%s/%%d.eml"\n' "$WTOK" "$WMASTER" "$WELCOME_DIR" >> "$CONF"
   service yarilo restart > /dev/null 2>&1 || true
   if ! up_within 30 backend-api imap; then
@@ -842,15 +847,12 @@ fi
 echo "== restore"
 trap - EXIT
 restore
-put_back
 # The supervisor brings its components up after the restart; counted once
 # they had the time, as for the config row below.
 sleep 6
-if [ "$PKG_RESTORED" = 1 ]; then
-  verdict "package of before put back" ok "${PKG_BEFORE:-none} from ${PKG_FILE:-no file}, $(running) running"
-else
-  verdict "package of before put back" fail "$PKG_FILE not reinstalled (logs/pkg-restore.log), the file is kept there; nothing removed"
-fi
+got_end=$(pkg info -x '^yarilo-[0-9]' 2>/dev/null | head -1)
+[ "$got_end" = "$want_pkg" ] && verdict "tested package stays installed" ok "$got_end, $(running) running" ||
+  verdict "tested package stays installed" fail "installed '$got_end', the run built '$want_pkg'"
 cleanup
 file_list > "$OUT/files.after"
 new_paths "$OUT/files.before" "$OUT/files.after" > "$OUT/files.new"
@@ -860,7 +862,7 @@ new=$(wc -l < "$OUT/files.new" | tr -d ' ')
 # is not read: other files there change for reasons of their own.
 grew=$(growth_bytes "$OUT/files.before" "$OUT/files.after")
 figures="files under $SCAN_DIRS: $(($(size_sum "$OUT/files.before") / 1048576)) MB before, $(($(size_sum "$OUT/files.after") / 1048576)) MB after, grew $((grew / 1048576)) MB"
-if [ "$PKG_RESTORED" = 1 ] && [ "$(space_kept "$grew" "$SPACE_LOSS_MAX_MB")" = ok ] && [ "$new" = 0 ]; then
+if [ "$(space_kept "$grew" "$SPACE_LOSS_MAX_MB")" = ok ] && [ "$new" = 0 ]; then
   verdict "space on / kept" ok "$figures; no file under $SCAN_DIRS that was not there before"
 else
   verdict "space on / kept" fail "$figures; $new new files (files.new): $(head -3 "$OUT/files.new" | tr '\n' ' ')"
