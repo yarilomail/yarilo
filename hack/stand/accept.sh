@@ -137,9 +137,10 @@ ACCEPT_FILL="${ACCEPT_FILL:-200}"
 # JMAP load, one type at a time (docs-internal#537): five accounts per store
 # that no other accept step touches, emptied and filled to JMAP_FILL, so the
 # steady state the mix keeps (imports below -msgs, destroys above twice it)
-# starts where it holds. JMAP_DURATION is in seconds; its default is the one
-# the trial in #537 chooses. JMAP_JOB_GRACE is how long past it the job may
-# take to end before the run calls it hung.
+# starts where it holds. JMAP_DURATION is in seconds: at 45 s three runs of
+# one store spread 15 %, at 90 s every store within 5 % (docs-internal#537).
+# JMAP_JOB_GRACE is how long past it the job may take to end before the run
+# calls it hung.
 JMAP_RANGES="${JMAP_RANGES:-d00001.test:21:25 d00002.test:71:75 d00003.test:121:125}"
 JMAP_FILL="${JMAP_FILL:-200}"
 JMAP_CLIENTS="${JMAP_CLIENTS:-8}"
