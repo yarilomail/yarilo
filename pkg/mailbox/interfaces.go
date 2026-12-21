@@ -608,6 +608,14 @@ type FolderAgnosticStorage interface {
 	FolderAgnosticScan() bool
 }
 
+// HeldScanner is a store whose files carry flags that its writers change by
+// renaming. ScanHeld scans folder holding the lock those writers take, and
+// runs fn on the scan before releasing it: what fn writes to the index from
+// the scan is what the files said while no writer could rename one (#2957).
+type HeldScanner interface {
+	ScanHeld(folder string, fn func([]ScanRecord) error) error
+}
+
 // StorageRebuildStats reports what a storage-wide rebuild did.
 type StorageRebuildStats struct {
 	Scanned             int    // physical messages read from storage
@@ -834,6 +842,11 @@ type ScanRecord struct {
 	// adopted store held (#1605).
 	Flags    []string
 	Keywords []string
+	// KeywordsIncomplete says the stored message carries a keyword the store
+	// cannot name: Keywords holds only the ones it can. A consumer keeps the
+	// keywords it already has for the message instead of taking this set
+	// (#2957).
+	KeywordsIncomplete bool
 	// OrigMailbox is the mailbox a message was originally saved into, recovered
 	// from storage metadata (mdbox trailer). Empty when unrecorded. A storage-wide
 	// rebuild uses it to restore an orphan to its home folder instead of guessing.

@@ -1780,15 +1780,16 @@ func (u *userMailbox) Scan(folder string) ([]mailbox.ScanRecord, error) {
 			kept[name] = facts
 			// Derived every walk: the keyword file and the list's overrides
 			// change without renaming anything.
-			flags, keywords := decodeFlagsWith(name, kwNames)
+			flags, keywords, unnamed := decodeFlagsKnown(name, kwNames)
 			out = append(out, mailbox.ScanRecord{
-				Filename:     name,
-				Size:         facts.size,
-				VSize:        facts.vsize,
-				InternalDate: facts.date,
-				Flags:        flags,
-				Keywords:     keywords,
-				GUID:         u.guidFor(folder, name),
+				Filename:           name,
+				Size:               facts.size,
+				VSize:              facts.vsize,
+				InternalDate:       facts.date,
+				Flags:              flags,
+				Keywords:           keywords,
+				KeywordsIncomplete: unnamed,
+				GUID:               u.guidFor(folder, name),
 			})
 		}
 	}
@@ -1834,15 +1835,16 @@ func (u *userMailbox) scanFile(folder, path, name string, kwNames map[byte]strin
 			virt = measured
 		}
 	}
-	flags, keywords := decodeFlagsWith(name, kwNames)
+	flags, keywords, unnamed := decodeFlagsKnown(name, kwNames)
 	return mailbox.ScanRecord{
-		Filename:     name,
-		Size:         size,
-		VSize:        virt,
-		InternalDate: info.ModTime(),
-		Flags:        append([]string(nil), flags...),
-		Keywords:     append([]string(nil), keywords...),
-		GUID:         u.guidFor(folder, name),
+		Filename:           name,
+		Size:               size,
+		VSize:              virt,
+		InternalDate:       info.ModTime(),
+		Flags:              append([]string(nil), flags...),
+		Keywords:           append([]string(nil), keywords...),
+		KeywordsIncomplete: unnamed,
+		GUID:               u.guidFor(folder, name),
 	}, true
 }
 
@@ -1933,6 +1935,8 @@ func (u *userMailbox) moveNewToCurLocked(folder string) ([]string, error) {
 // ReconcileIndex brings idx into agreement with the maildir, matching by base
 // name so a flag rename keeps its UID. An unchanged name is left alone: the
 // index is authoritative for flags this server set.
+var _ mailbox.HeldScanner = (*userMailbox)(nil)
+
 func (u *userMailbox) ReconcileIndex(box mailbox.Box, idx mailbox.UserIndex, folder *mailbox.Folder) (mailbox.SyncStats, error) {
 	return u.reconcile(idx, folder, false)
 }
@@ -2102,6 +2106,11 @@ func (u *userMailbox) reconcileOnce(idx mailbox.UserIndex, folder *mailbox.Folde
 			}
 		}()
 		var reissue map[string]struct{}
+		// The scan read the keyword file and the directory at two moments: a
+		// flag write between them gave it current names decoded with an older
+		// table. A writer adds letters and renames only under the list, held
+		// here, so a name still on disk means what the table says now (#2957).
+		u.redecodeHeld(folder.Name, scanned, lockSiteReconcileApply)
 		onDisk := make(map[string]*mailbox.ScanRecord, len(scanned))
 		for i := range scanned {
 			if scanned[i].Filename != "" {
@@ -2130,6 +2139,9 @@ func (u *userMailbox) reconcileOnce(idx mailbox.UserIndex, folder *mailbox.Folde
 		} else {
 			if existing, err = idx.GetMessages(folder.ID, mailbox.SeqSet{{From: 1, To: 0}}); err != nil {
 				return fmt.Errorf("maildir/sync: get messages: %w", err)
+			}
+			if afterRecordsRead != nil {
+				afterRecordsRead()
 			}
 			// The list says which base a uid holds; the record itself no
 			// longer carries a name (#1700).
@@ -2231,7 +2243,13 @@ func (u *userMailbox) reconcileOnce(idx mailbox.UserIndex, folder *mailbox.Folde
 				}
 				restamp[m.UID] = rec.GUID
 			}
-			if !sameFlags(rec.Flags, m.Flags) || !sameFlags(rec.Keywords, m.Keywords) {
+			keywords := rec.Keywords
+			if rec.KeywordsIncomplete {
+				// A letter nothing names says the message has a keyword, not
+				// which: the record's own keywords stand (#2957).
+				keywords = m.Keywords
+			}
+			if !sameFlags(rec.Flags, m.Flags) || !sameFlags(keywords, m.Keywords) {
 				// The name carries the flags and is the truth, except where a
 				// failed rename marked the record's own flags dirty (#1700).
 				if m.FlagsDirty {
@@ -2244,7 +2262,12 @@ func (u *userMailbox) reconcileOnce(idx mailbox.UserIndex, folder *mailbox.Folde
 				if err != nil {
 					return err
 				}
-				t.UpdateFlags(m.UID, mailbox.FlagsUpdate{Flags: rec.Flags, Keywords: rec.Keywords})
+				if rec.KeywordsIncomplete {
+					// The kept set is the one this pass read: a change the index
+					// took since then is not undone with it.
+					t.Expect(m.UID, m.ModSeq)
+				}
+				t.UpdateFlags(m.UID, mailbox.FlagsUpdate{Flags: rec.Flags, Keywords: keywords})
 				st.Updated++
 			}
 		}
@@ -3230,6 +3253,10 @@ var movePhaseProbe func(taken bool)
 // a name the scan saw may already have moved on (#1626).
 var afterScan func()
 
+// afterRecordsRead runs once a full pass has read the folder's records under
+// the list. Test seam: a STORE's index half commits without the list.
+var afterRecordsRead func()
+
 // keywordFileRead is called with the keyword file's path on every read of it.
 // Nil in a running server; a test sets it to count reads, which is how "once
 // per batch" is asserted rather than described (#1623).
@@ -3440,9 +3467,16 @@ func decodeFlags(filename string) (flags, keywords []string) {
 // decodeFlagsWith reads a filename's flags, resolving keyword letters through
 // the folder's keyword file when it names them.
 func decodeFlagsWith(filename string, names map[byte]string) (flags, keywords []string) {
+	flags, keywords, _ = decodeFlagsKnown(filename, names)
+	return flags, keywords
+}
+
+// decodeFlagsKnown is decodeFlagsWith that also says whether the name carries
+// a keyword letter the table does not name.
+func decodeFlagsKnown(filename string, names map[byte]string) (flags, keywords []string, unnamed bool) {
 	idx := strings.Index(filename, ":2,")
 	if idx < 0 {
-		return nil, nil
+		return nil, nil, false
 	}
 	var set uint8
 	for _, c := range filename[idx+3:] {
@@ -3456,10 +3490,12 @@ func decodeFlagsWith(filename string, names map[byte]string) (flags, keywords []
 			// what nothing on disk said (#1600).
 			if name, ok := names[byte(c)]; ok {
 				keywords = append(keywords, name)
+			} else {
+				unnamed = true
 			}
 		}
 	}
-	return infoFlagSets[set], keywords
+	return infoFlagSets[set], keywords, unnamed
 }
 
 // infoFlagBit is each system flag's letter in a maildir name, in name order.
@@ -3619,6 +3655,52 @@ func (u *userMailbox) stillOnDisk(folder, filename string) bool {
 	return false
 }
 
+// ScanHeld is Scan with the folder's list held until fn returns: no flag
+// write renames a file or adds a keyword letter in between, so what fn writes
+// to the index is what the files said (#2957).
+func (u *userMailbox) ScanHeld(folder string, fn func([]mailbox.ScanRecord) error) error {
+	release, err := u.holdList(folder, lockSiteRebuildScan)
+	if err != nil {
+		return err
+	}
+	defer release()
+	scanned, err := u.Scan(folder)
+	if err != nil {
+		return err
+	}
+	for i := range scanned {
+		if scanned[i].KeywordsIncomplete {
+			u.noteUnnamedLetter(folder, scanned[i].Filename, lockSiteRebuildScan)
+		}
+	}
+	return fn(scanned)
+}
+
+// redecodeHeld decodes every scanned name again with the keyword file as it
+// is now. The caller holds the folder's list.
+func (u *userMailbox) redecodeHeld(folder string, scanned []mailbox.ScanRecord, site string) {
+	names := u.keywordNames(folder)
+	for i := range scanned {
+		rec := &scanned[i]
+		if rec.Filename == "" {
+			continue
+		}
+		rec.Flags, rec.Keywords, rec.KeywordsIncomplete = decodeFlagsKnown(rec.Filename, names)
+		if rec.KeywordsIncomplete {
+			u.noteUnnamedLetter(folder, rec.Filename, site)
+		}
+	}
+}
+
+// noteUnnamedLetter counts a name whose keyword letter the keyword file does
+// not name, read under the list. The record keeps its keywords, so nothing is
+// lost and nothing needs the operator: Debug, with the counter for how often.
+func (u *userMailbox) noteUnnamedLetter(folder, filename, site string) {
+	metricUnnamedKeywordLetter.WithLabelValues(site).Inc()
+	slog.Debug("maildir: a file carries a keyword letter the keyword file does not name; the record keeps its keywords",
+		"user", u.username, "folder", folder, "file", filename, "site", site)
+}
+
 // basesOnDisk is every base in cur/ and new/, read under the list lock (#2184):
 // no other reconcile or save moves files meanwhile; false drops nothing.
 func (u *userMailbox) basesOnDisk(folder string) (map[string]struct{}, bool) {
@@ -3733,6 +3815,11 @@ func (u *userMailbox) reconcileIsClean(idx mailbox.UserIndex, folder *mailbox.Fo
 			(!sameFlags(scanned[i].Flags, m.Flags) || !sameFlags(scanned[i].Keywords, m.Keywords)) {
 			// The name says something else about the flags, and the name is
 			// the truth: adopting it is work (#1700).
+			return false
+		}
+		if !m.FlagsDirty && scanned[i].KeywordsIncomplete {
+			// A letter the unheld scan could not name may be one a writer
+			// named since: only the table read under the list says (#2957).
 			return false
 		}
 	}
