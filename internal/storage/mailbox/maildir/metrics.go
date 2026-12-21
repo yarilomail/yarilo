@@ -81,6 +81,7 @@ const (
 	lockSiteRemove         = "remove"          // an unlink outside an expunge's hold
 	lockSiteExpunge        = "expunge"         // an expunge's records and unlinks
 	lockSiteRewrite        = "rewrite"         // re-encryption replacing a body
+	lockSiteRebuildScan    = "rebuild-scan"    // an index rebuild's scan and its index write
 )
 
 // metricCryptLock counts the folder crypt lock's holds by mode, and how many
@@ -163,3 +164,8 @@ var metricArrivalOwnUID = promauto.NewCounterVec(prometheus.CounterOpts{
 	Name: "maildir_arrival_own_uid_total",
 	Help: "Arrivals a reconcile gave a new uid because the uid their list row names is another message's or shared with another file, by reason.",
 }, []string{"reason"})
+
+var metricUnnamedKeywordLetter = promauto.NewCounterVec(prometheus.CounterOpts{
+	Name: "maildir_keyword_letter_unnamed_total",
+	Help: "Files read under the folder list whose name carries a keyword letter the keyword file does not name; the record kept its keywords. By site.",
+}, []string{"site"})
