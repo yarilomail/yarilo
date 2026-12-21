@@ -134,6 +134,21 @@ disk_messages() {
 IMAPTEST_RANGES="d00001.test:3:20 d00002.test:53:70 d00003.test:103:120"
 ACCEPT_FILL="${ACCEPT_FILL:-200}"
 
+# JMAP load, one type at a time (docs-internal#537): five accounts per store
+# that no other accept step touches, emptied and filled to JMAP_FILL, so the
+# steady state the mix keeps (imports below -msgs, destroys above twice it)
+# starts where it holds. JMAP_DURATION is in seconds: at 45 s three runs of
+# one store spread 15 %, at 90 s every store within 5 % (docs-internal#537).
+# JMAP_JOB_GRACE is how long past it the job may take to end before the run
+# calls it hung.
+JMAP_RANGES="${JMAP_RANGES:-d00001.test:21:25 d00002.test:71:75 d00003.test:121:125}"
+JMAP_FILL="${JMAP_FILL:-200}"
+JMAP_CLIENTS="${JMAP_CLIENTS:-8}"
+JMAP_MIX="${JMAP_MIX:-read=40,changes=25,flag=15,move=10,import=5,destroy=5}"
+JMAP_DURATION="${JMAP_DURATION:-90}"
+JMAP_MAX_ERRORS_IN_ROW="${JMAP_MAX_ERRORS_IN_ROW:-10}"
+JMAP_JOB_GRACE="${JMAP_JOB_GRACE:-180}"
+
 # store_sizes prints "<domain> files=<n> du_kb=<k>" for each type's domain: the
 # size the run's numbers belong to, at its start and at its end.
 store_sizes() {
@@ -146,11 +161,11 @@ store_sizes() {
   done
 }
 
-# fill_start empties the imaptest accounts and delivers ACCEPT_FILL messages to
-# each, as an arm starts: the smoketest and aged accounts are outside them.
-fill_start() {
-  local spec dom from to pod
-  for spec in $IMAPTEST_RANGES; do
+# fill_ranges empties every account of each "<domain>:<from>:<to>" in $1 and
+# delivers $2 messages to each, the fill's output appended to $3.
+fill_ranges() {
+  local spec dom from to pod left
+  for spec in $1; do
     IFS=: read -r dom from to <<< "$spec"
     for pod in $(kube get pods -l app.kubernetes.io/component=backend -o name | cut -d/ -f2); do
       kube exec "$pod" -c yarilo-imap -- sh -c \
@@ -161,10 +176,14 @@ fill_start() {
       "f=0; for n in \$(seq $from $to); do f=\$((f+\$(find \"/var/mail/vhosts/$dom/u\${n}@$dom\" -type f 2>/dev/null | wc -l))); done; echo \$f" 2>/dev/null)
     [ "$left" = 0 ] || { echo "accept: the wipe of $dom $from-$to left ${left:-an unreadable count of} files" >&2; exit 1; }
     YARILO_NS="$NS" YARILO_FILL_DOMAIN="$dom" \
-      bash "$REPO/hack/stand/fill-mailboxes.sh" "$from" "$to" "$ACCEPT_FILL" >> "$OUT/fill.txt" 2>&1 ||
-      { echo "accept: the fill of $dom did not take ($OUT/fill.txt)" >&2; exit 1; }
+      bash "$REPO/hack/stand/fill-mailboxes.sh" "$from" "$to" "$2" >> "$3" 2>&1 ||
+      { echo "accept: the fill of $dom did not take ($3)" >&2; exit 1; }
   done
 }
+
+# fill_start empties the imaptest accounts and delivers ACCEPT_FILL messages to
+# each, as an arm starts: the smoketest and aged accounts are outside them.
+fill_start() { fill_ranges "$IMAPTEST_RANGES" "$ACCEPT_FILL" "$OUT/fill.txt"; }
 
 # terminations prints, for every container that restarted, why its last run
 # ended: an OOM kill and a crash read the same in a restart count (#2661).
@@ -456,6 +475,7 @@ cross_check() {
 VALUES=(-f "$REPO/helm_values/values-sandbox.yaml")
 [ -n "${ACCEPT_VALUES:-}" ] && VALUES+=(-f "$ACCEPT_VALUES")
 echo "-- tooling: $(git -C "$REPO" log --oneline -1) tag=$TAG${ACCEPT_VALUES:+ values+=$ACCEPT_VALUES}"
+echo "-- jmap: $JMAP_RANGES fill=$JMAP_FILL clients=$JMAP_CLIENTS mix=$JMAP_MIX duration=${JMAP_DURATION}s max-errors-in-row=$JMAP_MAX_ERRORS_IN_ROW grace=${JMAP_JOB_GRACE}s"
 
 echo "== deploy $(date -u +%FT%TZ)"
 . "$REPO/hack/stand/deploy.sh"
@@ -689,6 +709,64 @@ for spec in d00001.test:3-20 d00002.test:53-70 d00003.test:103-120; do
     verdict "imaptest $dom" fail "errors=$errors stalled=$stalls logins=${logins:-?}"
 done
 kube delete job imaptest --ignore-not-found > /dev/null
+
+echo "== JMAP load, one type at a time"
+# jmap_manifest renders the stand's JMAP job for one store's accounts: the mix,
+# the fill as -msgs, and the public mail host the session names mapped to the
+# JMAP login service, as the curl checks reach it with --resolve.
+jmap_manifest() {
+  local dom="$1" from="$2" to="$3"
+  sed -e "/- -max-errors-in-row=/d" \
+      -e "s|- -users=.*|- -users=u${from}@${dom}:$((to - from + 1))|" \
+      -e "s|- -concurrency=.*|- -concurrency=$JMAP_CLIENTS|" \
+      -e "s|- -duration=.*|- -duration=${JMAP_DURATION}s|" \
+      -e "s|- -interval=.*|- -interval=0\n        - -json\n        - -profile=$JMAP_MIX\n        - -msgs=$JMAP_FILL\n        - -max-errors-in-row=$JMAP_MAX_ERRORS_IN_ROW|" \
+      -e "s|^      restartPolicy: Never|      restartPolicy: Never\n      hostAliases:\n      - ip: \"$JMAP_IP\"\n        hostnames: [\"$MAIL_HOST\"]|" \
+      "$REPO/hack/loadtest/jmap-job.yaml"
+}
+# jmap_ops prints "<operation>=<count>" for every row of a summary, one line.
+jmap_ops() {
+  awk '/^  "commands": \{/ { in_cmds = 1; next }
+       in_cmds && /^  \}/ { in_cmds = 0 }
+       in_cmds && /^    "[^"]*": \{/ { op = $0; sub(/^    "/, "", op); sub(/": \{.*/, "", op) }
+       in_cmds && /^      "count": / { n = $2; sub(/,$/, "", n); printf "%s%s=%s", sep, op, n; sep = " " }' "$1"
+}
+for spec in $JMAP_RANGES; do
+  IFS=: read -r dom from to <<< "$spec"
+  name="JMAP load $dom"
+  if [ -z "$MAIL_HOST" ] || [ -z "$JMAP_IP" ]; then
+    verdict "$name" fail "mail host '$MAIL_HOST' or JMAP address '$JMAP_IP' not read"; continue
+  fi
+  fill_ranges "$spec" "$JMAP_FILL" "$OUT/fill-jmap.txt"
+  jmap_manifest "$dom" "$from" "$to" > "$OUT/jmap-$dom.yaml"
+  # A line the job file no longer carries leaves its flag out unnoticed.
+  for want in "-users=u${from}@${dom}:" "-concurrency=$JMAP_CLIENTS" "-duration=${JMAP_DURATION}s" \
+              "-profile=$JMAP_MIX" "-msgs=$JMAP_FILL" "-max-errors-in-row=$JMAP_MAX_ERRORS_IN_ROW" "hostnames: [\"$MAIL_HOST\"]"; do
+    grep -qF -- "$want" "$OUT/jmap-$dom.yaml" || { verdict "$name" fail "'$want' not in the rendered job: hack/loadtest/jmap-job.yaml changed shape"; continue 2; }
+  done
+  kube delete job yarilo-loadtest-jmap --ignore-not-found --wait=true > /dev/null
+  kube apply -f "$OUT/jmap-$dom.yaml" > /dev/null
+  start=$(date -u +%FT%TZ)
+  deadline=$(( $(date +%s) + JMAP_DURATION + JMAP_JOB_GRACE ))
+  result=hung
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    [ "$(kube get job yarilo-loadtest-jmap -o jsonpath='{.status.succeeded}' 2>/dev/null)" = 1 ] && { result=succeeded; break; }
+    [ "$(kube get job yarilo-loadtest-jmap -o jsonpath='{.status.failed}' 2>/dev/null)" = 1 ] && { result=failed; break; }
+    sleep 5
+  done
+  kube logs job/yarilo-loadtest-jmap > "$OUT/jmap-$dom.log" 2>&1 || true
+  echo "$dom start $start end $(date -u +%FT%TZ) job=$result" >> "$OUT/jmap-times.txt"
+  ran=$(sed -n 's/^  "durationSeconds": \([0-9.]*\),$/\1/p' "$OUT/jmap-$dom.log" | tail -1)
+  errors=$(sed -n 's/^  "errors": \([0-9]*\),$/\1/p' "$OUT/jmap-$dom.log" | tail -1)
+  ops=$(jmap_ops "$OUT/jmap-$dom.log")
+  if [ "$result" = succeeded ] && [ "$errors" = 0 ] && [ -n "$ran" ] &&
+     awk -v r="$ran" -v d="$JMAP_DURATION" 'BEGIN { exit !(r >= d) }'; then
+    verdict "$name" ok "ran ${ran}s, 0 errors; $ops"
+  else
+    verdict "$name" fail "job $result, ran ${ran:-?}s of ${JMAP_DURATION}s, errors ${errors:-?}; $ops; $({ grep -m3 '"firstError"' "$OUT/jmap-$dom.log" || true; } | tr -s ' \n' ' ' | cut -c1-300)"
+  fi
+done
+kube delete job yarilo-loadtest-jmap --ignore-not-found > /dev/null
 
 echo "== aged mailboxes after an open"
 for spec in "${SDBOX_AGED:-}:sdbox" "${MAILDIR_AGED:-}:maildir"; do
