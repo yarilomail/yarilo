@@ -176,6 +176,13 @@ data:
         imap_max_line_length: {{ .Values.protocol.imap.imap_max_line_length | int64 }}
         compress_deflate: {{ .Values.protocol.imap.compress_deflate }}
         compress_memory_guard: {{ .Values.protocol.imap.compress_memory_guard | quote }}
+        imap_metadata: {{ .Values.protocol.imap.imap_metadata }}
+        {{- with .Values.protocol.imap.imap_metadata_networks }}
+        imap_metadata_networks:
+          {{- range . }}
+          - {{ . | quote }}
+          {{- end }}
+        {{- end }}
         imap_id_send: {{ .Values.protocol.imap.imap_id_send | quote }}
         imap_id_retain: {{ .Values.protocol.imap.imap_id_retain }}
         login_greeting: {{ .Values.protocol.imap.login_greeting | quote }}

@@ -19,3 +19,12 @@ func NewMuxPreambleConn(c net.Conn, username, home, sessionID string) *PreambleC
 	pc.mux = &muxWriter{w: c}
 	return pc
 }
+
+// NewPreambleConnFrom is NewPreambleConn for a preamble that named the
+// client's address: the session sees addr as the client, as a listener hands
+// it over.
+func NewPreambleConnFrom(c net.Conn, username, home, sessionID string, addr net.Addr) *PreambleConn {
+	pc := NewPreambleConn(c, username, home, sessionID)
+	pc.realAddr = addr
+	return pc
+}
