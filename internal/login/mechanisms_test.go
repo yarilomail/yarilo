@@ -275,9 +275,7 @@ func TestTheGreetingWaitsForTheAuthService(t *testing.T) {
 			if n, _ := cli.Read(make([]byte, 1)); n != 0 {
 				t.Fatal("a greeting went out with the auth service unreachable")
 			}
-			ctx, cancel := context.WithCancel(context.Background())
-			srvAuth := protocol.NewServer([]protocol.Passdb{scramChain{}}, protocol.WithMechanisms([]string{"PLAIN"}))
-			go srvAuth.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+			stopAuth := startAuthService(t, protocol.NewServer([]protocol.Passdb{scramChain{}}, protocol.WithMechanisms([]string{"PLAIN"})), addr)
 			_ = cli.SetDeadline(time.Now().Add(5 * time.Second))
 			r = bufio.NewReader(cli)
 			text := readUntilJoined(t, r, tc.greetEnd)
@@ -290,12 +288,8 @@ func TestTheGreetingWaitsForTheAuthService(t *testing.T) {
 			}
 
 			// The service goes away after the greeting: a temporary refusal.
-			// Serve closes its listener on its own goroutine, so the test
-			// waits until the address refuses: a redial that still reached
-			// it would be answered, not refused.
-			cancel()
-			waitRefused(t, addr)
 			s.closeAuthClient()
+			stopAuth()
 			cli.Write([]byte(tc.login)) //nolint:errcheck
 			got := readLineT(t, r)
 			if tc.p == ProtocolPOP3 {
@@ -473,19 +467,4 @@ func TestTheWaitBoundCountsMemory(t *testing.T) {
 			t.Errorf("%s: %d, want %d", tc.name, got, tc.want)
 		}
 	}
-}
-
-// waitRefused waits until addr no longer accepts a connection.
-func waitRefused(t *testing.T, addr string) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		c, err := (&net.Dialer{Timeout: 100 * time.Millisecond}).Dial("tcp", addr)
-		if err != nil {
-			return
-		}
-		_ = c.Close()
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatalf("%s still accepts connections after its server stopped", addr)
 }

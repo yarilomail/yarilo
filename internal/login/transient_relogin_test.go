@@ -48,8 +48,7 @@ func TestTransientReloginKeepsConnectionOpen(t *testing.T) {
 	// The greeting waits for the auth service's handshake (#2830): the
 	// service answers it, then goes away, so every login after is transient.
 	addr := reservedDeadAddr(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	go protocol.NewServer(nil).ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	stopAuth := startAuthService(t, protocol.NewServer(nil), addr)
 	s := &Server{
 		opts: testOpts(Options{
 			Protocol:            ProtocolIMAP,
@@ -67,8 +66,8 @@ func TestTransientReloginKeepsConnectionOpen(t *testing.T) {
 	if _, err := crd.ReadString('\n'); err != nil { // greeting
 		t.Fatalf("greeting: %v", err)
 	}
-	cancel()
-	s.closeAuthClient() // unreachable from here → transient auth_dial
+	s.closeAuthClient()
+	stopAuth() // unreachable from here → transient auth_dial
 
 	// First LOGIN → tagged NO [UNAVAILABLE], connection stays open.
 	if _, err := cli.Write([]byte("a1 LOGIN alice secret\r\n")); err != nil {
