@@ -917,6 +917,13 @@ type IMAPProtocolConfig struct {
 	// COMPRESS with NO [LIMIT] while the memory the Go runtime holds is above
 	// a share of its memory limit; the session goes on uncompressed.
 	CompressMemoryGuard string `koanf:"compress_memory_guard"`
+	// IMAPMetadata offers METADATA (RFC 5464) to IMAP clients. Off, a client
+	// is not told of it and its GETMETADATA and SETMETADATA reach
+	// /private/specialuse only; the store stays for the server's own uses.
+	IMAPMetadata bool `koanf:"imap_metadata"`
+	// IMAPMetadataNetworks, when not empty, limits IMAPMetadata to clients
+	// whose address is in one of these CIDRs or addresses.
+	IMAPMetadataNetworks []string `koanf:"imap_metadata_networks"`
 	// SpecialUseDefaults maps a folder name (case-sensitive) to its RFC 6154
 	// special-use attribute. Per-user CREATE (USE ...) overrides win via the
 	// on-disk special_use file.
@@ -3146,6 +3153,7 @@ func Defaults() *Config {
 				IMAPQuota:           true,
 				CompressDeflate:     true,
 				CompressMemoryGuard: CompressMemoryGuardAuto,
+				IMAPMetadata:        true,
 				// Conventional special-use mappings.
 				// Operators override via yarilo.yaml; per-user CREATE USE
 				// overrides via the on-disk special_use file.
@@ -3834,6 +3842,9 @@ func (cfg *Config) validate() error {
 		return err
 	}
 	if err := checkMechanisms(cfg); err != nil {
+		return err
+	}
+	if err := checkIMAPMetadata(cfg); err != nil {
 		return err
 	}
 	switch cfg.Protocol.IMAP.CompressMemoryGuard {
@@ -4570,7 +4581,7 @@ func (cfg *Config) SubmissionHostname() string {
 // rendered at. Raised in the same commit that starts reading a key the chart
 // did not render before, together with the entry in schemaAdditions below and
 // the bump in values.yaml.
-const minConfigSchema = 42
+const minConfigSchema = 43
 
 // schemaAdditions names what each schema version started rendering, so a
 // warning can say which settings are being defaulted rather than only that a
@@ -4629,6 +4640,7 @@ var schemaAdditions = map[int][]string{
 	40: {"auth.mechanisms", "login.login_greeting_timeout"},
 	41: {"protocol.imap.compress_deflate", "protocol.imap.compress_memory_guard"},
 	42: {"storage.autoexpunge_batch", "storage.autoexpunge_rename_stamp_skew"},
+	43: {"protocol.imap.imap_metadata", "protocol.imap.imap_metadata_networks"},
 	39: {"storage.mail_crypt.password_derivations"},
 	38: {"storage.mail_crypt.keys", "storage.mail_crypt.key_type", "storage.mail_crypt.user_key",
 		"storage.mail_crypt.server_public_key", "storage.mail_crypt.server_private_keys"},

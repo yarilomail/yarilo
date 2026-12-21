@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"strings"
 	"sync"
@@ -294,6 +295,10 @@ func New(cfg *config.Config) (*Server, error) {
 			slog.Warn("imap: unknown client workarounds ignored",
 				"values", unknownWorkarounds, "known", imapsvr.KnownWorkarounds())
 		}
+		metadataNets, err := imapMetadataNetworks(cfg)
+		if err != nil {
+			return nil, err
+		}
 		imapServer = imapsvr.New(imapsvr.Options{
 			AddrPlain: listenAddr(svcs.IMAP),
 			Mailbox:   mbox,
@@ -321,30 +326,32 @@ func New(cfg *config.Config) (*Server, error) {
 			MaxLineLength:      p.MaxLineLength,
 			ConnLimit:          imapConnLimiter,
 			// warden push of the SELECTed mailbox, used by `yarctl who`
-			WardenAddr:           cfg.WardenService.ClientAddr(),
-			WardenEventQueue:     cfg.WardenService.EventQueueSize,
-			WardenTLS:            authTLS,
-			IDSend:               p.IDSend,
-			LoginGreeting:        p.LoginGreeting,
-			LogoutFormat:         p.LogoutFormat,
-			ClientWorkarounds:    imapWorkarounds,
-			Locker:               locker,
-			SpecialUseDefaults:   p.SpecialUseDefaults,
-			MetadataDict:         metadataDict,
-			SharedDict:           sharedDict,
-			SieveEngine:          sieveEngine,
-			IMAPQuota:            cfg.Protocol.IMAP.IMAPQuota,
-			CompressDeflate:      cfg.Protocol.IMAP.CompressDeflate,
-			DboxReactiveRebuild:  cfg.Storage.DboxReactiveRebuild,
-			QuotaEngine:          cfg.Quota.Enabled,
-			QuotaName:            cfg.Quota.Name,
-			QuotaExceededMessage: cfg.Quota.ExceededMessage,
-			QuotaMailSize:        quota.ParseSize(cfg.Quota.MailSize),
-			QuotaPolicy:          cfg.Quota.QuotaPolicy(),
-			QuotaWarner:          quotaWarner,
-			QuotaClone:           quotaClone,
-			AutoexpungeBatch:     cfg.Storage.AutoexpungeBatch,
-			AutoexpungeStampSkew: time.Duration(cfg.Storage.AutoexpungeRenameStampSkew) * time.Second,
+			WardenAddr:            cfg.WardenService.ClientAddr(),
+			WardenEventQueue:      cfg.WardenService.EventQueueSize,
+			WardenTLS:             authTLS,
+			IDSend:                p.IDSend,
+			LoginGreeting:         p.LoginGreeting,
+			LogoutFormat:          p.LogoutFormat,
+			ClientWorkarounds:     imapWorkarounds,
+			Locker:                locker,
+			SpecialUseDefaults:    p.SpecialUseDefaults,
+			MetadataDict:          metadataDict,
+			MetadataOffForClients: !cfg.Protocol.IMAP.IMAPMetadata,
+			MetadataNetworks:      metadataNets,
+			SharedDict:            sharedDict,
+			SieveEngine:           sieveEngine,
+			IMAPQuota:             cfg.Protocol.IMAP.IMAPQuota,
+			CompressDeflate:       cfg.Protocol.IMAP.CompressDeflate,
+			DboxReactiveRebuild:   cfg.Storage.DboxReactiveRebuild,
+			QuotaEngine:           cfg.Quota.Enabled,
+			QuotaName:             cfg.Quota.Name,
+			QuotaExceededMessage:  cfg.Quota.ExceededMessage,
+			QuotaMailSize:         quota.ParseSize(cfg.Quota.MailSize),
+			QuotaPolicy:           cfg.Quota.QuotaPolicy(),
+			QuotaWarner:           quotaWarner,
+			QuotaClone:            quotaClone,
+			AutoexpungeBatch:      cfg.Storage.AutoexpungeBatch,
+			AutoexpungeStampSkew:  time.Duration(cfg.Storage.AutoexpungeRenameStampSkew) * time.Second,
 			FTS: imapsvr.FTSOptions{
 				Client:          ftsClient,
 				Chain:           ftsChain,
@@ -1472,4 +1479,15 @@ func SetWalkBudget(sc config.StorageConfig) { mailboxbase.SetWalkBudget(sc.MailS
 // and report each as missing.
 func sieveRuns(cfg *config.Config) bool {
 	return cfg.Sieve.Enabled && (cfg.Services.IMAP.Active() || cfg.Services.LMTP.Active())
+}
+
+// imapMetadataNetworks is protocol.imap.imap_metadata_networks as the IMAP
+// server takes it. Checked at config load; an error here is a config the
+// loader never saw.
+func imapMetadataNetworks(cfg *config.Config) ([]netip.Prefix, error) {
+	nets, err := config.ParseNetworks(cfg.Protocol.IMAP.IMAPMetadataNetworks)
+	if err != nil {
+		return nil, fmt.Errorf("backend: protocol.imap.imap_metadata_networks: %w", err)
+	}
+	return nets, nil
 }

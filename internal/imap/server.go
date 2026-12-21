@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"sort"
 	"strconv"
 	"strings"
@@ -125,6 +126,14 @@ type Options struct {
 	// advertised (the lib needs them to parse the commands) but every op
 	// returns "metadata storage disabled".
 	MetadataDict dict.Dict
+	// MetadataOffForClients hides METADATA from every client
+	// (protocol.imap.imap_metadata false): CAPABILITY leaves it out and
+	// GETMETADATA and SETMETADATA reach /private/specialuse only. The dict
+	// stays for the server's own uses.
+	MetadataOffForClients bool
+	// MetadataNetworks, when not empty, offers METADATA only to clients whose
+	// address is in one of them (protocol.imap.imap_metadata_networks).
+	MetadataNetworks []netip.Prefix
 
 	// SieveEngine runs imapsieve scripts (RFC 6785) on APPEND, COPY/MOVE and
 	// flag changes. Nil disables imapsieve.
@@ -487,6 +496,7 @@ var testSessionID string
 
 func (s *Server) newSession(c *imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
 	sess := &session{srv: s, imapConn: c, enabledCaps: c.EnabledCaps}
+	sess.metadataOn = s.metadataForClient(remoteIP(c.NetConn()))
 	if pc := unwrapPreambleConn(c.NetConn()); pc != nil {
 		sess.sid = pc.SessionID
 		if sess.sid == "" {
@@ -660,6 +670,9 @@ type session struct {
 	// specialUse persists per-user RFC 6154 overrides set via CREATE
 	// (USE ...) and resolves folder→attr for LIST. Personal namespace only.
 	specialUse *specialuse.Store
+	// metadataOn: METADATA is offered to this client, decided once from its
+	// address when the connection opens.
+	metadataOn bool
 
 	statsDeleted    int
 	statsExpunged   int
@@ -4042,6 +4055,9 @@ func (s *session) GetMetadata(folder string, entries []string, opts *imaplib.Get
 		maxSize = opts.MaxSize
 	}
 	out := map[string]*[]byte{}
+	if !s.metadataOn {
+		return s.getOpenMetadata(h, folder, guid, entries, depth, maxSize, out)
+	}
 	for _, entry := range entries {
 		scope, attrName, err := mailbox.ParseAttrEntry(entry)
 		if root, ok := mailbox.ParseAttrScopeRoot(entry); ok {
@@ -4069,6 +4085,10 @@ func (s *session) collectMetadata(
 	out map[string]*[]byte,
 ) error {
 	if folder != "" && mailbox.ServerSubtree(attrName) {
+		return nil
+	}
+	if isSpecialUseEntry(folder, scope, attrName) {
+		s.putSpecialUse(folder, requestedEntry, maxSize, out)
 		return nil
 	}
 	ctx := context.Background()
@@ -4117,12 +4137,18 @@ func (s *session) collectMetadata(
 			continue
 		}
 		entryName := mailbox.TrimAttrPrefix(k, stripPrefix)
-		if entryName == "" || folder != "" && mailbox.ServerSubtree(entryName) {
+		if entryName == "" || folder != "" && mailbox.ServerSubtree(entryName) || isSpecialUseEntry(folder, scope, entryName) {
 			continue
 		}
 		out[mailbox.FormatAttrEntry(scope, entryName)] = &v
 	}
-	return it.Err()
+	if err := it.Err(); err != nil {
+		return err
+	}
+	if attrName == "" && isSpecialUseEntry(folder, scope, specialUseAttrName) {
+		s.putSpecialUse(folder, metadataOpenEntryName, maxSize, out)
+	}
+	return nil
 }
 
 // SetMetadata implements RFC 5464 SETMETADATA. A nil value in entries
@@ -4132,6 +4158,13 @@ func (s *session) SetMetadata(folder string, entries map[string]*[]byte) error {
 	slog.Debug("imap: command", "sid", s.sid, "cmd", "SetMetadata")
 	if s.srv.opts.MetadataDict == nil {
 		return &imaplib.Error{Type: imaplib.StatusResponseTypeNo, Text: "Metadata storage not configured"}
+	}
+	if !s.metadataOn {
+		for entry := range entries {
+			if !metadataOpenEntry(folder, entry) {
+				return errMetadataNotOffered
+			}
+		}
 	}
 	h, guid, err := s.metadataResolve(folder)
 	if err != nil {
@@ -4151,6 +4184,10 @@ func (s *session) SetMetadata(folder string, entries map[string]*[]byte) error {
 		if folder != "" && mailbox.ServerSubtree(attrName) {
 			_ = tx.Rollback()
 			return &imaplib.Error{Type: imaplib.StatusResponseTypeNo, Text: "Entry " + entry + " is reserved"}
+		}
+		if isSpecialUseEntry(folder, scope, attrName) {
+			_ = tx.Rollback()
+			return errSpecialUseReadOnly
 		}
 		key := s.metadataKey(h, folder, guid, scope, attrName)
 		if value == nil {

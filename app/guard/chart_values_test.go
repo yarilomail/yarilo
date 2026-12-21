@@ -24,15 +24,27 @@ func renderWith(t *testing.T, extra string) ([]byte, error) {
 // loadRendered loads the rendered ConfigMap the way a pod does.
 func loadRendered(t *testing.T, out []byte) *config.Config {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "yarilo.yaml")
-	if err := os.WriteFile(path, []byte(renderedConfig(t, string(out))), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := config.Load(path)
+	cfg, err := loadRenderedAs(t, out)
 	if err != nil {
 		t.Fatalf("a pod given this configuration refuses to start: %v", err)
 	}
 	return cfg
+}
+
+// loadRenderedErr is the error a pod given the rendered ConfigMap starts with.
+func loadRenderedErr(t *testing.T, out []byte) error {
+	t.Helper()
+	_, err := loadRenderedAs(t, out)
+	return err
+}
+
+func loadRenderedAs(t *testing.T, out []byte) (*config.Config, error) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "yarilo.yaml")
+	if err := os.WriteFile(path, []byte(renderedConfig(t, string(out))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return config.Load(path)
 }
 
 // An explicit 0, false or "" reaches the config instead of the chart's default,

@@ -12,7 +12,7 @@ hostname: ""
 ## the binary compares it against what it needs and says which settings it will
 ## be defaulting silently. The chart version cannot do this job: it does not
 ## move on develop (#1528).
-config_schema_version: 42
+config_schema_version: 43
 
 ## Size limit of the /tmp emptyDir in every pod; empty: none. Past it kubelet
 ## evicts the pod. storage.mail_temp_dir lives there, with its
@@ -2511,6 +2511,14 @@ protocol:
     ## the session goes on uncompressed. With no limit set it watches nothing.
     ## disabled: no guard.
     compress_memory_guard: auto
+    ## RFC 5464 METADATA offered to IMAP clients. false: no client is told of
+    ## it and GETMETADATA / SETMETADATA reach /private/specialuse only; the
+    ## METADATA store (dicts.metadata) stays for the server's own uses.
+    imap_metadata: true
+    ## When not empty, METADATA only for clients in these CIDRs or addresses,
+    ## e.g. the webmail's. The address is the one a trusted proxy forwards
+    ## (general.xclient.trusted_nets), else the connection's own.
+    imap_metadata_networks: []
     ## RFC 6154 SPECIAL-USE - map a folder name to a special-use attribute
     ## advertised in LIST replies. Operators can override per deployment;
     ## per-user CREATE (USE ...) takes precedence at runtime via the

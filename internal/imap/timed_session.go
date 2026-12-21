@@ -30,8 +30,9 @@ import (
 type timedSession struct{ s *session }
 
 var (
-	_ imapserver.SessionIMAP4rev2 = (*timedSession)(nil)
-	_ imapserver.SessionCompress  = (*timedSession)(nil)
+	_ imapserver.SessionIMAP4rev2         = (*timedSession)(nil)
+	_ imapserver.SessionCompress          = (*timedSession)(nil)
+	_ imapserver.SessionMetadataAvailable = (*timedSession)(nil)
 )
 
 // observe records one command. The driver is a label because the question this
@@ -75,12 +76,13 @@ func (t *timedSession) classify(err error) error {
 	return out
 }
 
-// SessionID, Close and AuthenticateMechanisms are plumbing rather than
-// commands: they answer no client request of their own.
+// SessionID, Close, AuthenticateMechanisms and the capability asks are
+// plumbing rather than commands: they answer no client request of their own.
 func (t *timedSession) SessionID() string                { return t.s.SessionID() }
 func (t *timedSession) Close() error                     { return t.s.Close() }
 func (t *timedSession) AuthenticateMechanisms() []string { return t.s.AuthenticateMechanisms() }
 func (t *timedSession) CompressAvailable() bool          { return t.s.CompressAvailable() }
+func (t *timedSession) MetadataAvailable() bool          { return t.s.MetadataAvailable() }
 
 func (t *timedSession) GetACL(folder string) (*imaplib.GetACLData, error) {
 	defer t.observe("GetACL", time.Now())

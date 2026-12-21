@@ -18,6 +18,7 @@ var plumbing = map[string]bool{
 	"AuthenticateMechanisms": true,
 	// Asked when capabilities are listed, not a command.
 	"CompressAvailable": true,
+	"MetadataAvailable": true,
 }
 
 // Every command a client can issue must be timed. The wrapper does not embed
