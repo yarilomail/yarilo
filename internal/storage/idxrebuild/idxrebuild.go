@@ -83,16 +83,45 @@ func ExpungeMissing(b mailbox.Box, idx mailbox.UserIndex, folder *mailbox.Folder
 // driver that has not implemented Scan yet).
 func RebuildFolder(b mailbox.Box, idx mailbox.UserIndex, folder *mailbox.Folder) (Stats, error) {
 	var stats Stats
-
-	scanned, err := b.Store().Scan(folder.Name)
-	if err != nil {
-		return stats, fmt.Errorf("idxrebuild/scan: %w", err)
+	// A store whose writers rename files to change flags is scanned with their
+	// lock held through the index write: unheld, a flag write between the
+	// scan and the reset is undone by it (#2957).
+	var err error
+	if hs, ok := mailbox.Driver(b.Store()).(mailbox.HeldScanner); ok {
+		err = hs.ScanHeld(folder.Name, func(scanned []mailbox.ScanRecord) error {
+			return resetFromScan(idx, folder, scanned, &stats)
+		})
+	} else {
+		var scanned []mailbox.ScanRecord
+		if scanned, err = b.Store().Scan(folder.Name); err != nil {
+			err = fmt.Errorf("idxrebuild/scan: %w", err)
+		} else {
+			err = resetFromScan(idx, folder, scanned, &stats)
+		}
 	}
+	if err != nil {
+		return stats, err
+	}
+	// A UID minted here is in no row of a driver that keeps its own (maildir),
+	// and a read by UID fails until a session relinks it (#2392): relink now.
+	if r, ok := mailbox.Driver(b.Store()).(mailbox.StoreReconciler); ok {
+		if folder, err = idx.OpenFolder(folder.Name, folder.UIDValidity); err != nil {
+			return stats, fmt.Errorf("idxrebuild/reopen: %w", err)
+		}
+		if _, err := r.ReconcileIndex(b, idx, folder); err != nil {
+			return stats, fmt.Errorf("idxrebuild/relink: %w", err)
+		}
+	}
+	return stats, nil
+}
+
+// resetFromScan replaces folder's records with the scanned set.
+func resetFromScan(idx mailbox.UserIndex, folder *mailbox.Folder, scanned []mailbox.ScanRecord, stats *Stats) error {
 	stats.Scanned = len(scanned)
 
 	existing, err := idx.GetMessages(folder.ID, mailbox.SeqSet{{From: 1, To: 0}})
 	if err != nil {
-		return stats, fmt.Errorf("idxrebuild/get messages: %w", err)
+		return fmt.Errorf("idxrebuild/get messages: %w", err)
 	}
 
 	byGUID := make(map[[16]byte]*mailbox.MessageMeta, len(existing))
@@ -136,6 +165,11 @@ func RebuildFolder(b mailbox.Box, idx mailbox.UserIndex, folder *mailbox.Folder)
 				newMeta.Flags = old.Flags
 				newMeta.Keywords = old.Keywords
 			}
+			// A keyword the store cannot name is still a keyword: the record's
+			// own set stands rather than losing it (#2957).
+			if rec.KeywordsIncomplete {
+				newMeta.Keywords = old.Keywords
+			}
 			// Preserve the AltTier marker so Fetch of alt-moved mail still
 			// skips the primary open after a rebuild.
 			newMeta.AltTier = old.AltTier
@@ -156,20 +190,10 @@ func RebuildFolder(b mailbox.Box, idx mailbox.UserIndex, folder *mailbox.Folder)
 
 	expunged, err := idx.ResetFolder(folder.ID, rebuilt)
 	if err != nil {
-		return stats, fmt.Errorf("idxrebuild/reset folder: %w", err)
+		return fmt.Errorf("idxrebuild/reset folder: %w", err)
 	}
 	stats.ExpungedCopies = expunged
-	// A UID minted here is in no row of a driver that keeps its own (maildir),
-	// and a read by UID fails until a session relinks it (#2392): relink now.
-	if r, ok := mailbox.Driver(b.Store()).(mailbox.StoreReconciler); ok {
-		if folder, err = idx.OpenFolder(folder.Name, folder.UIDValidity); err != nil {
-			return stats, fmt.Errorf("idxrebuild/reopen: %w", err)
-		}
-		if _, err := r.ReconcileIndex(b, idx, folder); err != nil {
-			return stats, fmt.Errorf("idxrebuild/relink: %w", err)
-		}
-	}
-	return stats, nil
+	return nil
 }
 
 // mapUIDOf reads an mdbox storage key out of the name a scan reported. Other
