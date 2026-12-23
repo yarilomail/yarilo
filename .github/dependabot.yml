@@ -12,6 +12,10 @@ updates:
       day: monday
       time: "09:00"
       timezone: UTC
+    ## modernc.org/libc moves only together with modernc.org/sqlite, to the
+    ## exact version sqlite requires.
+    ignore:
+      - dependency-name: modernc.org/libc
     labels:
       - dependencies
     open-pull-requests-limit: 5
