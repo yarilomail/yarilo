@@ -11,6 +11,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxbase"
+	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
 func folderGone(t *testing.T, site string) float64 {
@@ -42,14 +43,23 @@ func TestAnOpenOfAFolderDeletedUnderItIsNoWarning(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() { slog.SetDefault(old) })
 
+	configured := []mailboxbase.BoxOption{mailboxbase.WithAuto(mailboxbase.Auto{
+		Mailboxes: map[string]mailbox.AutoMailbox{"Junk": {Auto: mailbox.AutoCreate}}})}
 	for _, tc := range []struct {
 		site string
 		hook func(fn func(string)) func()
+		opts []mailboxbase.BoxOption
 	}{
-		{mailboxbase.FolderGoneAlignUIDSpace, mailboxbase.SetBeforeAlignUIDSpace},
-		{mailboxbase.FolderGoneReconcile, mailboxbase.SetWalkedFolder},
+		{mailboxbase.FolderGoneAlignUIDSpace, mailboxbase.SetBeforeAlignUIDSpace, nil},
+		{mailboxbase.FolderGoneReconcile, mailboxbase.SetWalkedFolder, nil},
+		{mailboxbase.FolderGoneAlignUIDSpace, mailboxbase.SetBeforeAlignUIDSpace, configured},
+		{mailboxbase.FolderGoneReconcile, mailboxbase.SetWalkedFolder, configured},
 	} {
-		t.Run(tc.site, func(t *testing.T) {
+		name := tc.site
+		if tc.opts != nil {
+			name += "/configured"
+		}
+		t.Run(name, func(t *testing.T) {
 			box, idx, _ := recSetup(t)
 			if err := box.Create("Junk"); err != nil {
 				t.Fatal(err)
@@ -71,7 +81,7 @@ func TestAnOpenOfAFolderDeletedUnderItIsNoWarning(t *testing.T) {
 			})()
 			before := folderGone(t, tc.site)
 			buf.Reset()
-			_, _ = mailboxbase.Open(box, idx).Folder("Junk", 0)
+			_, _ = mailboxbase.Open(box, idx, tc.opts...).Folder("Junk", 0)
 			if !deleted {
 				t.Fatal("the hook did not run: the open took another way")
 			}
@@ -80,6 +90,9 @@ func TestAnOpenOfAFolderDeletedUnderItIsNoWarning(t *testing.T) {
 			}
 			if strings.Contains(buf.String(), "level=WARN") {
 				t.Errorf("warned:\n%s", buf.String())
+			}
+			if ok, _ := box.FolderExists("Junk"); ok {
+				t.Error("the open's check made the deleted folder again")
 			}
 		})
 	}

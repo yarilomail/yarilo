@@ -40,12 +40,17 @@ func FolderGone(site, user, folder string, err error) bool {
 
 // GoneIfDeleted names err ErrFolderGone when folder no longer exists: a lock
 // or list file that went with the folder fails a step as a missing file, not
-// as the deletion it is (#2838, #2965).
+// as the deletion it is (#2838, #2965). It asks the store, not the box: a box
+// that makes configured folders would make the deleted one again.
 func GoneIfDeleted(box mailbox.Box, folder string, err error) error {
 	if err == nil || errors.Is(err, mailbox.ErrFolderGone) {
 		return err
 	}
-	if ok, ferr := box.FolderExists(folder); ferr != nil || ok {
+	var store interface{ FolderExists(string) (bool, error) } = box
+	if s, ok := box.(interface{ Store() mailbox.UserMailbox }); ok {
+		store = s.Store()
+	}
+	if ok, ferr := store.FolderExists(folder); ferr != nil || ok {
 		return err
 	}
 	return fmt.Errorf("%w: %w", &mailbox.FolderGoneError{Folder: folder}, err)

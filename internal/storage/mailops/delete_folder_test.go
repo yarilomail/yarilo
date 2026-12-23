@@ -119,11 +119,11 @@ func (e *expungeRecorder) waitExpunged(t *testing.T, want int64) {
 
 // twoSessions opens one account twice, as two processes on its storage do:
 // separate store and index handles over one home.
-func twoSessions(t *testing.T, r *keyedRig, user string) (mailbox.Box, *Ops, mailbox.Box, *Ops, *expungeRecorder) {
+func twoSessions(t *testing.T, r *keyedRig, user string, second ...mailboxbase.BoxOption) (mailbox.Box, *Ops, mailbox.Box, *Ops, *expungeRecorder) {
 	t.Helper()
 	home := t.TempDir()
 	rec := &expungeRecorder{}
-	open := func(session string) (mailbox.Box, *Ops) {
+	open := func(session string, opts ...mailboxbase.BoxOption) (mailbox.Box, *Ops) {
 		info := &mailbox.UserInfo{Username: user, Home: home, Driver: r.drv.name, SessionID: session,
 			QuotaRules: []string{"*:storage=1G"}}
 		store := mailbox.Validating(r.drv.make(r.layer), mailbox.NameRules{}).OpenUser(info)
@@ -131,11 +131,11 @@ func twoSessions(t *testing.T, r *keyedRig, user string) (mailbox.Box, *Ops, mai
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = store.Close() })
-		box := mailboxbase.Open(store, file.New().OpenUser(info))
+		box := mailboxbase.Open(store, file.New().OpenUser(info), opts...)
 		return box, New(Config{Protocol: "test", Locker: r.dial(), FTS: rec}, box, info)
 	}
 	box, o := open("s-1")
-	box2, o2 := open("s-2")
+	box2, o2 := open("s-2", second...)
 	return box, o, box2, o2, rec
 }
 
@@ -210,61 +210,67 @@ func TestASaveBeforeTheDeleteLooksIsRemovedTheOrdinaryWay(t *testing.T) {
 // fails: the folder is gone, and the sender is not told the message was
 // kept. Its body does not stay on disk (#2838).
 func TestASaveDuringTheDeleteIsRefused(t *testing.T) {
-	for _, d := range keyedDrivers {
-		t.Run(d.name, func(t *testing.T) {
-			r := plainRig(t, d)
-			box, o, box2, o2, rec := twoSessions(t, r, "alice@example.com")
-			if err := o.CreateFolder(box, "Gone", "Gone"); err != nil {
-				t.Fatal(err)
-			}
-			fillFolder(t, box, o, "INBOX", 1)
-			fillFolder(t, box, o, "Gone", 2)
-			f2, err := box2.Folder("Gone", 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			done := make(chan error, 1)
-			started := false
-			file.PauseDeleteHeldForTest(func(string) {
-				if started {
-					return
+	configured := mailboxbase.WithAuto(mailboxbase.Auto{Mailboxes: map[string]mailbox.AutoMailbox{"Gone": {Auto: mailbox.AutoCreate}}})
+	for _, kind := range []struct {
+		name string
+		opts []mailboxbase.BoxOption
+	}{{"plain", nil}, {"configured", []mailboxbase.BoxOption{configured}}} {
+		for _, d := range keyedDrivers {
+			t.Run(kind.name+"/"+d.name, func(t *testing.T) {
+				r := plainRig(t, d)
+				box, o, box2, o2, rec := twoSessions(t, r, "alice@example.com", kind.opts...)
+				if err := o.CreateFolder(box, "Gone", "Gone"); err != nil {
+					t.Fatal(err)
 				}
-				started = true
-				go func() {
-					body := "Subject: late\r\n\r\nlate\r\n"
-					_, err := o2.Save(box2, "Gone", f2, SaveRequest{Body: strings.NewReader(body), Size: int64(len(body))})
-					done <- err
-				}()
-				time.Sleep(300 * time.Millisecond)
+				fillFolder(t, box, o, "INBOX", 1)
+				fillFolder(t, box, o, "Gone", 2)
+				f2, err := box2.Folder("Gone", 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				done := make(chan error, 1)
+				started := false
+				file.PauseDeleteHeldForTest(func(string) {
+					if started {
+						return
+					}
+					started = true
+					go func() {
+						body := "Subject: late\r\n\r\nlate\r\n"
+						_, err := o2.Save(box2, "Gone", f2, SaveRequest{Body: strings.NewReader(body), Size: int64(len(body))})
+						done <- err
+					}()
+					time.Sleep(300 * time.Millisecond)
+				})
+				t.Cleanup(func() { file.PauseDeleteHeldForTest(nil) })
+				if err := o.DeleteFolder(box, nil, "Gone", "Gone"); err != nil {
+					t.Fatalf("delete: %v", err)
+				}
+				if !started {
+					t.Fatal("the seam did not run")
+				}
+				select {
+				case err := <-done:
+					if !errors.Is(err, mailbox.ErrFolderGone) {
+						t.Fatalf("a save into the folder being deleted answered %v, want the folder gone", err)
+					}
+				case <-time.After(10 * time.Second):
+					t.Fatal("the save never answered")
+				}
+				if ok, _ := box.Store().FolderExists("Gone"); ok {
+					t.Fatal("the save brought the folder back")
+				}
+				if n := usageOf(t, o); n != 1 {
+					t.Fatalf("usage %d messages, want INBOX's 1", n)
+				}
+				rec.waitExpunged(t, 2)
+				if d.name == "mdbox" {
+					if st := purgeOf(t, box); st.RecordsKept != 1 {
+						t.Fatalf("purge: %+v, want only INBOX's record kept", st)
+					}
+				}
 			})
-			t.Cleanup(func() { file.PauseDeleteHeldForTest(nil) })
-			if err := o.DeleteFolder(box, nil, "Gone", "Gone"); err != nil {
-				t.Fatalf("delete: %v", err)
-			}
-			if !started {
-				t.Fatal("the seam did not run")
-			}
-			select {
-			case err := <-done:
-				if !errors.Is(err, mailbox.ErrFolderGone) {
-					t.Fatalf("a save into the folder being deleted answered %v, want the folder gone", err)
-				}
-			case <-time.After(10 * time.Second):
-				t.Fatal("the save never answered")
-			}
-			if ok, _ := box.Store().FolderExists("Gone"); ok {
-				t.Fatal("the save brought the folder back")
-			}
-			if n := usageOf(t, o); n != 1 {
-				t.Fatalf("usage %d messages, want INBOX's 1", n)
-			}
-			rec.waitExpunged(t, 2)
-			if d.name == "mdbox" {
-				if st := purgeOf(t, box); st.RecordsKept != 1 {
-					t.Fatalf("purge: %+v, want only INBOX's record kept", st)
-				}
-			}
-		})
+		}
 	}
 }
 

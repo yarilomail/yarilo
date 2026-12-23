@@ -22,20 +22,27 @@ func TestGoneIfDeleted(t *testing.T) {
 		t.Fatal(err)
 	}
 	box := mailboxbase.Open(store, idx)
+	made := mailboxbase.Open(store, idx, mailboxbase.WithAuto(mailboxbase.Auto{
+		Mailboxes: map[string]mailbox.AutoMailbox{"Nope": {Auto: mailbox.AutoCreate}}}))
 	lock := errors.New("open yarilo-uidlist.lock: no such file or directory")
 	said := fmt.Errorf("op: %w", &mailbox.FolderGoneError{Folder: "INBOX"})
 	for _, tc := range []struct {
 		name, folder string
+		box          mailbox.Box
 		err          error
 		gone         bool
 	}{
-		{"no error", "Nope", nil, false},
-		{"the folder is there", "INBOX", lock, false},
-		{"the folder is not there", "Nope", lock, true},
-		{"it said so already", "INBOX", said, true},
+		{"no error", "Nope", box, nil, false},
+		{"the folder is there", "INBOX", box, lock, false},
+		{"the folder is not there", "Nope", box, lock, true},
+		{"it said so already", "INBOX", box, said, true},
+		{"not there, on a box that would make it", "Nope", made, lock, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := mailboxbase.GoneIfDeleted(box, tc.folder, tc.err)
+			got := mailboxbase.GoneIfDeleted(tc.box, tc.folder, tc.err)
+			if ok, _ := store.FolderExists("Nope"); ok {
+				t.Fatal("asking made the folder")
+			}
 			if errors.Is(got, mailbox.ErrFolderGone) != tc.gone {
 				t.Errorf("GoneIfDeleted = %v, want gone=%v", got, tc.gone)
 			}
