@@ -2,13 +2,10 @@ package jmaplogin
 
 import (
 	"encoding/base64"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httputil"
-	"net/url"
 	"strings"
-	"time"
 
 	"github.com/yarilomail/yarilo/v2/pkg/jmapcore"
 )
@@ -62,45 +59,69 @@ type backendProxy struct {
 	localIP   string
 	tickets   bool
 	transport http.RoundTripper
+	timing    Timing
+	router    Router
+	// password says whether the backend gets the user's password, which a
+	// push stream is never reconnected with (docs-internal#550).
+	password bool
+	// maxSizeRequest caps one client WebSocket message, as a request body.
+	maxSizeRequest int64
+	clock          clock
 }
 
 func newBackendProxy(opts Options) *backendProxy {
 	scheme := "http"
 	tr := &http.Transport{
-		MaxIdleConnsPerHost:   32,
-		IdleConnTimeout:       90 * time.Second,
-		ResponseHeaderTimeout: 60 * time.Second,
+		MaxIdleConnsPerHost:   opts.Timing.BackendIdleConns,
+		IdleConnTimeout:       opts.Timing.BackendIdleConnTimeout,
+		ResponseHeaderTimeout: opts.Timing.BackendResponseHeaderTimeout,
+		// A request body goes only after the backend's 100 Continue, which is
+		// what lets a failed attempt be repeated (retryTransport).
+		ExpectContinueTimeout: opts.Timing.BackendResponseHeaderTimeout,
 	}
 	if opts.BackendTLS != nil {
 		scheme = "https"
 		tr.TLSClientConfig = opts.BackendTLS
 	}
-	return &backendProxy{scheme: scheme, localIP: opts.LocalIP, transport: tr}
+	return &backendProxy{scheme: scheme, localIP: opts.LocalIP, transport: tr, timing: opts.Timing,
+		router: opts.Router, password: opts.PasswordToBackend, maxSizeRequest: opts.MaxSizeRequest, clock: realClock{}}
 }
 
-func (p *backendProxy) serve(w http.ResponseWriter, r *http.Request, backend, username, sessionID, clientIP string, password []byte) {
-	target := &url.URL{Scheme: p.scheme, Host: backend}
+// leg is one client request's route and identity, which every attempt and
+// every reconnect to a backend carries.
+type leg struct {
+	r                             *http.Request
+	backend                       string
+	username, sessionID, clientIP string
+	password                      []byte
+}
+
+// setHeaders writes the login to backend contract on an outgoing request.
+func (p *backendProxy) setHeaders(h http.Header, l leg) {
+	stripClientIdentity(h)
+	h.Set(hdrForwarded, forwardedValue(l.r, l.clientIP, p.localIP))
+	h.Set(hdrSessionID, l.sessionID)
+	h.Set(hdrProxyTTL, firstHopTTL)
+	h.Set(hdrUser, l.username)
+	if p.tickets {
+		h.Set(hdrTickets, "1")
+	}
+	if len(l.password) > 0 {
+		h.Set(jmapcore.HdrPassword, base64.StdEncoding.EncodeToString(l.password))
+	}
+}
+
+func (p *backendProxy) serve(w http.ResponseWriter, r *http.Request, l leg) {
 	rp := &httputil.ReverseProxy{
-		Transport: p.transport,
+		Transport: &retryTransport{p: p, l: l},
 		Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.Out.URL.Scheme = target.Scheme
-			pr.Out.URL.Host = target.Host
-			pr.Out.Host = target.Host
-			stripClientIdentity(pr.Out.Header)
-			pr.Out.Header.Set(hdrForwarded, forwardedValue(r, clientIP, p.localIP))
-			pr.Out.Header.Set(hdrSessionID, sessionID)
-			pr.Out.Header.Set(hdrProxyTTL, firstHopTTL)
-			pr.Out.Header.Set(hdrUser, username)
-			if p.tickets {
-				pr.Out.Header.Set(hdrTickets, "1")
-			}
-			if len(password) > 0 {
-				pr.Out.Header.Set(jmapcore.HdrPassword, base64.StdEncoding.EncodeToString(password))
-			}
+			pr.Out.URL.Scheme = p.scheme
+			pr.Out.URL.Host = l.backend
+			pr.Out.Host = l.backend
+			p.setHeaders(pr.Out.Header, l)
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
-			slog.Warn("jmap-login: backend unreachable", "backend", backend, "user", username, "err", err)
-			jmapcore.WriteProblem(w, http.StatusBadGateway, "Backend unavailable")
+			writeBackendError(w, l, err)
 		},
 	}
 	rp.ServeHTTP(w, r)

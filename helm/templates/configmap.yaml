@@ -46,6 +46,7 @@ data:
         mail_max_userip_connections: {{ .Values.general.limits.max_user_ip_connections }}
       startup_dial_retries: {{ .Values.general.startup_dial_retries }}
       repeat_error_log_every: {{ .Values.general.repeat_error_log_every | int64 }}
+      shutdown_timeout: {{ .Values.general.shutdown_timeout }}
 
     ## A pod is reached over its own network, so every listener takes every
     ## interface; outside k8s an empty address leaves it to the process's role.
@@ -1150,6 +1151,17 @@ data:
       director_tag: {{ .Values.components.jmapLogin.director_tag | quote }}
       websocket_ticket_key: "${JMAP_WEBSOCKET_TICKET_KEY}"
       client_ip_header: {{ .Values.components.jmapLogin.client_ip_header | quote }}
+      http_read_header_timeout: {{ .Values.components.jmapLogin.http_read_header_timeout }}
+      http_timeout: {{ .Values.components.jmapLogin.http_timeout }}
+      http_idle_timeout: {{ .Values.components.jmapLogin.http_idle_timeout }}
+      backend_idle_conn_timeout: {{ .Values.components.jmapLogin.backend_idle_conn_timeout }}
+      backend_response_header_timeout: {{ .Values.components.jmapLogin.backend_response_header_timeout }}
+      backend_idle_conns: {{ .Values.components.jmapLogin.backend_idle_conns }}
+      backend_retry_window: {{ .Values.components.jmapLogin.backend_retry_window }}
+      push_reconnect_window: {{ .Values.components.jmapLogin.push_reconnect_window }}
+      shutdown_poll_ms: {{ .Values.components.jmapLogin.shutdown_poll_ms }}
+      kick_retry_ms: {{ .Values.components.jmapLogin.kick_retry_ms }}
+      cors_max_age: {{ .Values.components.jmapLogin.cors_max_age }}
     {{- end }}
 
     {{- if .Values.components.submissionLogin.enabled }}

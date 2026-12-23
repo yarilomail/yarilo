@@ -1,36 +1,36 @@
 package jmaplogin
 
 import (
-	"bufio"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"errors"
-	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 )
 
-// upgradeBackend switches every request to an echo of the raw connection, the
-// shape of a WebSocket upgrade without its framing.
+// upgradeBackend is a WebSocket backend that echoes every message.
 func upgradeBackend(t *testing.T) string {
 	t.Helper()
 	b := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Upgrade") != "websocket" {
-			http.Error(w, "upgrade only", http.StatusBadRequest)
-			return
-		}
-		c, brw, err := http.NewResponseController(w).Hijack()
+		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{wsSubprotocol}})
 		if err != nil {
 			return
 		}
-		defer c.Close() //nolint:errcheck
-		_, _ = brw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
-		_ = brw.Flush()
-		_, _ = io.Copy(c, brw)
+		defer c.CloseNow() //nolint:errcheck
+		for {
+			typ, b, err := c.Read(r.Context())
+			if err != nil {
+				return
+			}
+			if c.Write(r.Context(), typ, b) != nil {
+				return
+			}
+		}
 	}))
 	t.Cleanup(b.Close)
 	return b.Listener.Addr().String()
@@ -46,60 +46,50 @@ func testTLS(t *testing.T) (server, client *tls.Config) {
 	return ts.TLS.Clone(), &tls.Config{RootCAs: pool, ServerName: "127.0.0.1", MinVersion: tls.VersionTLS12}
 }
 
-// openUpgrade upgrades a connection through the proxy and returns it raw; a
-// non-nil client config dials TLS.
-func openUpgrade(t *testing.T, base string, client *tls.Config) net.Conn {
+// openUpgrade opens a WebSocket through the proxy; a non-nil client config
+// dials TLS.
+func openUpgrade(t *testing.T, base string, client *tls.Config) *websocket.Conn {
 	t.Helper()
-	addr := strings.TrimPrefix(base, "http://")
-	var c net.Conn
-	var err error
+	u := "ws://" + strings.TrimPrefix(base, "http://") + "/jmap/ws/"
+	tr := &http.Transport{}
 	if client != nil {
-		c, err = (&tls.Dialer{Config: client}).DialContext(t.Context(), "tcp", addr)
-	} else {
-		c, err = new(net.Dialer).DialContext(t.Context(), "tcp", addr)
+		u = "wss://" + strings.TrimPrefix(base, "http://") + "/jmap/ws/"
+		tr.TLSClientConfig = client
 	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	c, resp, err := websocket.Dial(ctx, u, &websocket.DialOptions{ //nolint:bodyclose // the library owns the handshake response and nils its body
+		HTTPClient:   &http.Client{Transport: tr},
+		HTTPHeader:   http.Header{"Authorization": {basic("u1", "pw")}},
+		Subprotocols: []string{wsSubprotocol},
+	})
 	if err != nil {
-		t.Fatal(err)
+		code := 0
+		if resp != nil {
+			code = resp.StatusCode
+		}
+		t.Fatalf("websocket through the proxy: %v (status %d)", err, code)
 	}
-	t.Cleanup(func() { c.Close() }) //nolint:errcheck
-	req := "GET /jmap/ws/ HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n" +
-		"Authorization: " + basic("u1", "pw") + "\r\n\r\n"
-	if _, err := c.Write([]byte(req)); err != nil {
-		t.Fatal(err)
-	}
-	_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
-	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusSwitchingProtocols {
-		t.Fatalf("status %d, want 101", resp.StatusCode)
-	}
-	_ = c.SetReadDeadline(time.Time{})
+	t.Cleanup(func() { c.CloseNow() }) //nolint:errcheck
 	return c
 }
 
-func echoes(c net.Conn) bool {
-	if _, err := c.Write([]byte("ping")); err != nil {
+func echoes(c *websocket.Conn) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if c.Write(ctx, websocket.MessageText, []byte(`{"ping":1}`)) != nil {
 		return false
 	}
-	_ = c.SetReadDeadline(time.Now().Add(time.Second))
-	defer c.SetReadDeadline(time.Time{}) //nolint:errcheck
-	buf := make([]byte, 4)
-	_, err := io.ReadFull(c, buf)
-	return err == nil && string(buf) == "ping"
+	_, b, err := c.Read(ctx)
+	return err == nil && string(b) == `{"ping":1}`
 }
 
 // closedWithin reports whether the peer closes c within the wait.
-func closedWithin(c net.Conn, within time.Duration) bool {
-	_ = c.SetReadDeadline(time.Now().Add(within))
-	_, err := c.Read(make([]byte, 1))
-	var ne net.Error
-	if err == nil || (errors.As(err, &ne) && ne.Timeout()) {
-		return false
-	}
-	return true
+func closedWithin(c *websocket.Conn, within time.Duration) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), within)
+	defer cancel()
+	_, _, err := c.Read(ctx)
+	return err != nil && ctx.Err() == nil
 }
 
 func eventually(cond func() bool) bool {
@@ -136,7 +126,7 @@ func TestAnUpgradedConnectionStaysAccounted(t *testing.T) {
 			if n := w.countOp("disconnect"); n != 0 {
 				t.Errorf("%d disconnects while the connection is open, want 0", n)
 			}
-			_ = c.Close()
+			_ = c.CloseNow()
 			if !eventually(func() bool { return w.countOp("disconnect") == 1 }) {
 				t.Errorf("%d disconnects after the close, want 1", w.countOp("disconnect"))
 			}

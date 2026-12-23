@@ -24,7 +24,9 @@ func yamlAt(path, value string) string {
 // as 7 (or the value probe names), and a negative value is refused by name.
 func TestZeroTurnsTheSettingOff(t *testing.T) {
 	// 7 for each key, or the value probe names for a key bounded below 7.
-	probe := map[string]int{"auth_client.auth_client_pool_idle_timeout": 300}
+	probe := map[string]int{"auth_client.auth_client_pool_idle_timeout": 300,
+		// May not be below jmap_login_service.push_reconnect_window's default 120.
+		"protocol.jmap.jmap_websocket_timeout": 120}
 	keys := offKeys(&Config{})
 	if len(keys) < 65 {
 		t.Fatalf("only %d keys: the table lost rows", len(keys))
@@ -74,7 +76,9 @@ func TestARequiredKeyHasNoOff(t *testing.T) {
 		// May not be above director_service.peer_write_deadline's default 5.
 		"director_service.peer_quit_write_deadline": 4,
 		// Must exceed warden_service.sweep_interval's default 15.
-		"warden_service.session_ttl": 91}
+		"warden_service.session_ttl": 91,
+		// Must exceed jmap_login_service.backend_retry_window's default 30.
+		"jmap_login_service.http_timeout": 31}
 	keys := requiredKeys(&Config{})
 	if len(keys) < 50 {
 		t.Fatalf("only %d keys: the table lost rows", len(keys))
