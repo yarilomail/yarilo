@@ -6,35 +6,30 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 )
 
 const wardenUnblockCheck = "warden unblock clears the penalty a failed login left on this address"
 
-// checkWardenUnblock fails one login, finds the penalty it left in the warden
-// dump, clears it through the backend API and reads it gone. The address is
-// the one the server saw, so it is found as the entry the failed login
-// raised. Whatever goes wrong after the failed login, a login with the right
-// password clears the penalty the existing way before the row returns, so a
-// red row cannot slow the logins that come after it.
+// checkWardenUnblock fails one JMAP login, finds the penalty it raised in the
+// warden dump, clears it through the backend API and reads it gone; on any
+// failure a good login clears it. JMAP: a login proxy exempts a peer in
+// xclient.trusted_nets, and a cluster's pods are in them.
 func checkWardenUnblock(user, pass string) (err error) {
 	before, err := wardenPenalties()
 	if err != nil {
 		return err
 	}
-	c, err := imapDial()
-	if err != nil {
-		return fmt.Errorf("dial: %w", err)
-	}
-	lerr := c.login(user, pass+"-not")
-	c.close()
-	if lerr == nil {
-		return fmt.Errorf("login %q with a wrong password was accepted", user)
+	if lerr := jmapBasicLogin(user, pass+"-not"); lerr == nil {
+		return fmt.Errorf("JMAP login %q with a wrong password was accepted", user)
+	} else if !errors.Is(lerr, errJMAPRefused) {
+		return fmt.Errorf("the failed JMAP login: %w", lerr)
 	}
 	defer func() {
 		if err != nil {
-			if cerr := checkIMAPLogin(user, pass); cerr != nil {
+			if cerr := jmapBasicLogin(user, pass); cerr != nil {
 				err = fmt.Errorf("%w; the login that clears the penalty failed too: %v", err, cerr)
 			} else {
 				err = fmt.Errorf("%w; the penalty was cleared by a good login", err)
@@ -82,6 +77,33 @@ func checkWardenUnblock(user, pass string) (err error) {
 		return fmt.Errorf("penalty of %s still %d after the unblock", ip, n)
 	}
 	return nil
+}
+
+var errJMAPRefused = errors.New("JMAP login refused")
+
+// jmapBasicLogin asks for the JMAP session resource with Basic auth: nil on
+// 200, errJMAPRefused on 401.
+func jmapBasicLogin(user, pass string) error {
+	url := "https://" + net.JoinHostPort(jmapHost(), *flagJMAPPort) + "/.well-known/jmap"
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	req.SetBasicAuth(user, pass)
+	resp, err := jmapClient().Do(req)
+	if err != nil {
+		return fmt.Errorf("get %s: %w", url, err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return nil
+	case http.StatusUnauthorized:
+		return errJMAPRefused
+	default:
+		return fmt.Errorf("get %s: HTTP %d", url, resp.StatusCode)
+	}
 }
 
 // wardenPenalties reads the penalty entries from the backend API's warden

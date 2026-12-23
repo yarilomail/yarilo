@@ -127,7 +127,7 @@ var (
 
 	// The row fails a login on purpose, which leaves a penalty on the run's
 	// address: a deployment runs it where no later row logs in from there.
-	flagWardenUnblock = flag.Bool("warden-unblock", false, "run the warden unblock row: one failed login as -imap-user, its penalty cleared through -backend-api")
+	flagWardenUnblock = flag.Bool("warden-unblock", false, "run the warden unblock row: one failed JMAP login as -jmap-user, its penalty cleared through -backend-api")
 
 	flagFTSUser = flag.String("fts-user", "", "IMAP username for the full-text search check (enables it)")
 	flagFTSPass = flag.String("fts-pass", "", "password for -fts-user")
@@ -357,9 +357,9 @@ func register() []check {
 	want("imap", *flagIMAPUser != "" && *flagBackendAPI != "", authTestCheck, "needs -imap-user and -backend-api", func() error {
 		return checkAuthTest(*flagIMAPUser, *flagIMAPPass)
 	})
-	want("warden", *flagWardenUnblock && *flagIMAPUser != "" && *flagBackendAPI != "", wardenUnblockCheck,
-		"needs -warden-unblock, -imap-user and -backend-api", func() error {
-			return checkWardenUnblock(*flagIMAPUser, *flagIMAPPass)
+	want("warden", *flagWardenUnblock && *flagJMAPUser != "" && *flagBackendAPI != "", wardenUnblockCheck,
+		"needs -warden-unblock, -jmap-user and -backend-api", func() error {
+			return checkWardenUnblock(*flagJMAPUser, *flagJMAPPass)
 		})
 	want("imap", *flagQuotaUser != "", "imap QUOTA (GETQUOTA)", "needs -quota-user", func() error {
 		return checkQuota(*flagQuotaUser, *flagQuotaPass)
