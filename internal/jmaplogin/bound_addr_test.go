@@ -4,6 +4,8 @@ import (
 	"net"
 	"testing"
 	"time"
+
+	"github.com/yarilomail/yarilo/v2/pkg/config"
 )
 
 // bindZero has Serve bind port 0 and hand over the address it got, so no
@@ -12,6 +14,9 @@ func bindZero(opts *Options) <-chan net.Addr {
 	bound := make(chan net.Addr, 1)
 	opts.Addr = "127.0.0.1:0"
 	opts.OnListen = func(a net.Addr) { bound <- a }
+	if opts.Timing == (Timing{}) {
+		opts.Timing = TimingFrom(config.Defaults())
+	}
 	return bound
 }
 

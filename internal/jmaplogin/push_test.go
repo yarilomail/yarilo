@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yarilomail/yarilo/v2/pkg/config"
 )
 
 // streamBackend sends a state event every interval until the client goes.
@@ -54,7 +56,13 @@ func startServer(t *testing.T, opts Options) (*Server, string) {
 // openStream returns a channel of event ids, closed when the stream ends.
 func openStream(t *testing.T, base string) <-chan string {
 	t.Helper()
-	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, base+eventSourcePath+"?types=*", nil)
+	return openStreamQuery(t, base, "")
+}
+
+// openStreamQuery is openStream with more of the query, each part led by &.
+func openStreamQuery(t *testing.T, base, query string) <-chan string {
+	t.Helper()
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, base+eventSourcePath+"?types=*"+query, nil)
 	req.Header.Set("Authorization", basic("u1", "pw"))
 	resp, err := (&http.Client{Transport: &http.Transport{}}).Do(req)
 	if err != nil {
@@ -109,10 +117,9 @@ func TestStreamPassesThroughEventByEvent(t *testing.T) {
 }
 
 func TestStreamOutlivesTheProxyTimeouts(t *testing.T) {
-	old := serverTimeout
-	serverTimeout = 300 * time.Millisecond
-	t.Cleanup(func() { serverTimeout = old })
-	_, base := startServer(t, Options{Router: StaticRouter{Addr: streamBackend(t, 100*time.Millisecond)}})
+	tm := TimingFrom(config.Defaults())
+	tm.Timeout = 300 * time.Millisecond
+	_, base := startServer(t, Options{Router: StaticRouter{Addr: streamBackend(t, 100*time.Millisecond)}, Timing: tm})
 	ids := openStream(t, base)
 	time.Sleep(time.Second)
 	// What arrived before the timeout is buffered; only a later event counts.

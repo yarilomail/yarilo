@@ -3,7 +3,9 @@ package jmaplogin
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func req(t *testing.T, method, base, origin, authz string) *http.Response {
@@ -78,7 +80,7 @@ func TestCORSAllowsAConfiguredOrigin(t *testing.T) {
 // Matching is exact: prefix or suffix matching is how an allow-list quietly
 // becomes a wildcard.
 func TestCORSMatchesExactly(t *testing.T) {
-	c := newCORS([]string{"https://mail.example.com"})
+	c := newCORS([]string{"https://mail.example.com"}, time.Hour)
 	tests := []struct {
 		origin string
 		want   bool
@@ -104,5 +106,25 @@ func TestCORSIgnoresRequestsWithoutOrigin(t *testing.T) {
 	defer resp.Body.Close() //nolint:errcheck
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("status = %d, want 200", resp.StatusCode)
+	}
+}
+
+// The preflight answer carries the configured cache time.
+func TestThePreflightCarriesTheConfiguredMaxAge(t *testing.T) {
+	for _, tc := range []struct {
+		maxAge time.Duration
+		want   string
+	}{
+		{90 * time.Second, "90"},
+		{24 * time.Hour, "86400"},
+	} {
+		c := newCORS([]string{"https://mail.example.com"}, tc.maxAge)
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodOptions, "/jmap/api", nil)
+		r.Header.Set("Origin", "https://mail.example.com")
+		w := httptest.NewRecorder()
+		c.preflight(w, r)
+		if got := w.Header().Get("Access-Control-Max-Age"); got != tc.want {
+			t.Errorf("max age %v: header %q, want %q", tc.maxAge, got, tc.want)
+		}
 	}
 }

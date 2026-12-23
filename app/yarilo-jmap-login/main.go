@@ -231,6 +231,7 @@ func serverOptions(cfg *config.Config, svc *config.ServiceConfig, addr string, e
 		WebSocketTicketKey: cfg.JMAPLoginService.WebSocketTicketKey,
 		WebSocketTicketTTL: time.Duration(cfg.Protocol.JMAP.WebSocketTicketTTL) * time.Second,
 		LimitRetryAfter:    cfg.Protocol.JMAP.LimitRetryAfter,
+		Timing:             jmaplogin.TimingFrom(cfg),
 	}
 }
 

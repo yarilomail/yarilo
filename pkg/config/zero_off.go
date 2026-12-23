@@ -41,6 +41,8 @@ func offKeys(cfg *Config) []intKey {
 		{"internal_tls.session_cache_size", &cfg.InternalTLS.SessionCacheSize},
 		{"internal_tls.session_cache_ttl", &cfg.InternalTLS.SessionCacheTTL},
 		{"auth_service.shutdown.session_grace_period", &cfg.AuthService.Shutdown.SessionGracePeriod},
+		{"jmap_login_service.backend_retry_window", &cfg.JMAPLoginService.BackendRetryWindow},
+		{"jmap_login_service.push_reconnect_window", &cfg.JMAPLoginService.PushReconnectWindow},
 		{"warden_service.shutdown.session_grace_period", &cfg.WardenService.Shutdown.SessionGracePeriod},
 		{"locks_service.shutdown.session_grace_period", &cfg.LocksService.Shutdown.SessionGracePeriod},
 		{"director_service.shutdown.session_grace_period", &d.Shutdown.SessionGracePeriod},
@@ -226,6 +228,16 @@ func requiredKeys(cfg *Config) []intKey {
 		{"director_service.domain_assign_attempts", &d.DomainAssignAttempts},
 		{"director_service.backend_default_vhosts", &d.BackendDefaultVhosts},
 		{"general.repeat_error_log_every", &cfg.General.RepeatErrorLogEvery},
+		{"general.shutdown_timeout", &cfg.General.ShutdownTimeout},
+		{"jmap_login_service.http_read_header_timeout", &cfg.JMAPLoginService.HTTPReadHeaderTimeout},
+		{"jmap_login_service.http_timeout", &cfg.JMAPLoginService.HTTPTimeout},
+		{"jmap_login_service.http_idle_timeout", &cfg.JMAPLoginService.HTTPIdleTimeout},
+		{"jmap_login_service.backend_idle_conn_timeout", &cfg.JMAPLoginService.BackendIdleConnTimeout},
+		{"jmap_login_service.backend_response_header_timeout", &cfg.JMAPLoginService.BackendResponseHeaderTimeout},
+		{"jmap_login_service.backend_idle_conns", &cfg.JMAPLoginService.BackendIdleConns},
+		{"jmap_login_service.shutdown_poll_ms", &cfg.JMAPLoginService.ShutdownPollMs},
+		{"jmap_login_service.kick_retry_ms", &cfg.JMAPLoginService.KickRetryMs},
+		{"jmap_login_service.cors_max_age", &cfg.JMAPLoginService.CORSMaxAge},
 		{"dict_service.dict_max_conns", &cfg.DictService.DictMaxConns},
 		{"locks_client.locks_client_wait_pool_size", &cfg.LocksClient.WaitPoolSize},
 		{"locks_client.locks_client_wait_deadline_margin", &cfg.LocksClient.WaitDeadlineMargin},
@@ -270,6 +282,9 @@ func checkNumbers(cfg *Config) error {
 		return err
 	}
 	if err := checkWardenTimes(cfg); err != nil {
+		return err
+	}
+	if err := checkJMAPLoginTimes(cfg); err != nil {
 		return err
 	}
 	for path, v := range map[string]float64{"sieve.sieve_spamtest_max_value": cfg.Sieve.SpamMaxValue,

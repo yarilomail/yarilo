@@ -488,6 +488,9 @@ type GeneralConfig struct {
 	// RepeatErrorLogEvery is the least time, in seconds, between two log lines
 	// for the same repeated error. Must be positive.
 	RepeatErrorLogEvery int `koanf:"repeat_error_log_every"`
+	// ShutdownTimeout bounds a process's drain of its in-flight requests on
+	// shutdown, seconds. Must be positive. Default 10.
+	ShutdownTimeout int `koanf:"shutdown_timeout"`
 }
 
 // SSLConfig is general.ssl: the server certificate and the TLS settings every listener
@@ -2096,6 +2099,35 @@ type JMAPLoginServiceConfig struct {
 	// ClientIPHeader names the header a proxy in general.haproxy's trusted
 	// networks puts the client address in; empty reads none.
 	ClientIPHeader string `koanf:"client_ip_header"`
+
+	// HTTPReadHeaderTimeout, HTTPTimeout and HTTPIdleTimeout bound the client
+	// side, seconds: a request's headers, a request's read and its response's
+	// write, and a kept-alive connection with no request.
+	HTTPReadHeaderTimeout int `koanf:"http_read_header_timeout"`
+	HTTPTimeout           int `koanf:"http_timeout"`
+	HTTPIdleTimeout       int `koanf:"http_idle_timeout"`
+	// BackendIdleConnTimeout, BackendResponseHeaderTimeout and
+	// BackendIdleConns shape the pool to the backends: seconds an idle
+	// connection is kept, seconds to wait for a response's headers, idle
+	// connections kept to each backend.
+	BackendIdleConnTimeout       int `koanf:"backend_idle_conn_timeout"`
+	BackendResponseHeaderTimeout int `koanf:"backend_response_header_timeout"`
+	BackendIdleConns             int `koanf:"backend_idle_conns"`
+	// BackendRetryWindow is how long a request that never reached its backend
+	// keeps being tried against the backend the director names, seconds; 0
+	// turns the retry off (docs-internal#550).
+	BackendRetryWindow int `koanf:"backend_retry_window"`
+	// PushReconnectWindow is how long an EventSource or WebSocket whose backend
+	// went away keeps being reconnected, seconds; 0 closes it at once.
+	PushReconnectWindow int `koanf:"push_reconnect_window"`
+	// ShutdownPollMs is how often a draining jmap-login closes the connections
+	// that have sent no request, milliseconds.
+	ShutdownPollMs int `koanf:"shutdown_poll_ms"`
+	// KickRetryMs is the pause before a dropped kick source, warden or the
+	// director, is dialled again, milliseconds.
+	KickRetryMs int `koanf:"kick_retry_ms"`
+	// CORSMaxAge is how long a browser may keep a preflight answer, seconds.
+	CORSMaxAge int `koanf:"cors_max_age"`
 }
 
 // POP3LoginServiceConfig mirrors IMAPLoginServiceConfig for the POP3 proxy.
@@ -3503,6 +3535,18 @@ func Defaults() *Config {
 	c.General.HAProxy.Timeout = 3
 	c.General.StartupDialRetries = 3
 	c.General.RepeatErrorLogEvery = 60
+	c.General.ShutdownTimeout = 10
+	c.JMAPLoginService.HTTPReadHeaderTimeout = 10
+	c.JMAPLoginService.HTTPTimeout = 60
+	c.JMAPLoginService.HTTPIdleTimeout = 120
+	c.JMAPLoginService.BackendIdleConnTimeout = 90
+	c.JMAPLoginService.BackendResponseHeaderTimeout = 60
+	c.JMAPLoginService.BackendIdleConns = 32
+	c.JMAPLoginService.BackendRetryWindow = 30
+	c.JMAPLoginService.PushReconnectWindow = 120
+	c.JMAPLoginService.ShutdownPollMs = 20
+	c.JMAPLoginService.KickRetryMs = 2000
+	c.JMAPLoginService.CORSMaxAge = 86400
 	c.SASLLogin.HAProxyTimeout = 3
 	c.ManageSieveLoginService.HAProxyTimeout = 3
 	c.Protocol.JMAP.MaxConcurrentRequests = 10

@@ -7,9 +7,6 @@ import (
 	"time"
 )
 
-// corsMaxAge is how long a browser may cache a preflight result.
-const corsMaxAge = 24 * time.Hour
-
 // corsAllowedHeaders is what a JMAP client sends: its credentials and a JSON
 // content type. Listing them rather than reflecting the request keeps the
 // preflight answer independent of what the caller asks for.
@@ -25,10 +22,11 @@ var corsAllowedMethods = []string{http.MethodGet, http.MethodPost, http.MethodOp
 type cors struct {
 	origins  []string
 	wildcard bool
+	maxAge   time.Duration
 }
 
-func newCORS(allowed []string) cors {
-	c := cors{}
+func newCORS(allowed []string, maxAge time.Duration) cors {
+	c := cors{maxAge: maxAge}
 	for _, o := range allowed {
 		o = strings.TrimSpace(o)
 		if o == "" {
@@ -89,6 +87,6 @@ func (c cors) preflight(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("Access-Control-Allow-Methods", strings.Join(corsAllowedMethods, ", "))
 	h.Set("Access-Control-Allow-Headers", strings.Join(corsAllowedHeaders, ", "))
-	h.Set("Access-Control-Max-Age", strconv.Itoa(int(corsMaxAge.Seconds())))
+	h.Set("Access-Control-Max-Age", strconv.Itoa(int(c.maxAge.Seconds())))
 	w.WriteHeader(http.StatusNoContent)
 }

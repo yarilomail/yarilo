@@ -18,9 +18,6 @@ const kickChannel = "kick:" + service
 // eventSourcePath is the backend's push stream (RFC 8620 §7.3).
 const eventSourcePath = "/jmap/eventsource/"
 
-// kickRetry is the pause before a dropped kick source is dialled again.
-const kickRetry = 2 * time.Second
-
 // Kicks are where kicks arrive from; an empty address leaves that source off.
 type Kicks struct {
 	WardenAddr string
@@ -105,7 +102,7 @@ func (s *Server) wardenKicks(ctx context.Context, k Kicks) {
 			return
 		}
 		slog.Warn("jmap-login: warden kick subscription down, retrying", "err", err)
-		sleep(ctx, kickRetry)
+		sleep(ctx, s.opts.Timing.KickRetry)
 	}
 }
 
@@ -128,7 +125,7 @@ func (s *Server) directorKicks(ctx context.Context, k Kicks) {
 			return
 		}
 		slog.Warn("jmap-login: director kick watch down, retrying", "err", err)
-		sleep(ctx, kickRetry)
+		sleep(ctx, s.opts.Timing.KickRetry)
 	}
 }
 
