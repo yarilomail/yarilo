@@ -179,36 +179,9 @@ func (s *Server) openUserContextInner(username string, mode openMode) (*userCont
 	if username == "" {
 		return nil, fmt.Errorf("backendapi/userctx: user required")
 	}
-	resolver := s.opts.Resolver
-	if resolver == nil {
-		resolver = &mailbox.Resolver{}
-	}
-	if err := accountNameOK(resolver, username); err != nil {
-		return nil, err
-	}
-	// The userdb first: its home is what a session opens, and an operator
-	// command must not open another mailbox under the same name (#2024).
-	var pui *protocol.UserInfo
-	if s.opts.AuthClient != nil {
-		var err error
-		pui, err = s.opts.AuthClient.Userdb(context.Background(), username)
-		if err != nil {
-			return nil, fmt.Errorf("backendapi/userctx: userdb lookup: %w: %w", errUserdbUnavailable, err)
-		}
-		if pui == nil {
-			return nil, fmt.Errorf("backendapi/userctx: %w: %s", errUserNotFound, username)
-		}
-	}
-	home := ""
-	if pui != nil {
-		home = pui.Home
-	}
-	ui, err := resolver.UserInfo(username, home)
+	ui, pui, err := s.userInfo(username)
 	if err != nil {
 		return nil, err
-	}
-	if pui != nil {
-		userdbinfo.Apply(ui, pui, username)
 	}
 	reqID := locks.NewID()
 	ui.SessionID = reqID
@@ -242,6 +215,43 @@ func (s *Server) openUserContextInner(username string, mode openMode) (*userCont
 	}
 	uc.handles["personal"] = bundle
 	return uc, nil
+}
+
+// userInfo is the account a session opens: the userdb's home through the
+// resolver. pui is nil without an auth client.
+func (s *Server) userInfo(username string) (*mailbox.UserInfo, *protocol.UserInfo, error) {
+	resolver := s.opts.Resolver
+	if resolver == nil {
+		resolver = &mailbox.Resolver{}
+	}
+	if err := accountNameOK(resolver, username); err != nil {
+		return nil, nil, err
+	}
+	// The userdb first: its home is what a session opens, and an operator
+	// command must not open another mailbox under the same name (#2024).
+	var pui *protocol.UserInfo
+	if s.opts.AuthClient != nil {
+		var err error
+		pui, err = s.opts.AuthClient.Userdb(context.Background(), username)
+		if err != nil {
+			return nil, nil, fmt.Errorf("backendapi/userctx: userdb lookup: %w: %w", errUserdbUnavailable, err)
+		}
+		if pui == nil {
+			return nil, nil, fmt.Errorf("backendapi/userctx: %w: %s", errUserNotFound, username)
+		}
+	}
+	home := ""
+	if pui != nil {
+		home = pui.Home
+	}
+	ui, err := resolver.UserInfo(username, home)
+	if err != nil {
+		return nil, nil, err
+	}
+	if pui != nil {
+		userdbinfo.Apply(ui, pui, username)
+	}
+	return ui, pui, nil
 }
 
 // Close releases every opened namespace handle. Always safe to call.

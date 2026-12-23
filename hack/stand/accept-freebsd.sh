@@ -118,6 +118,7 @@ SMOKE="/home/$CLIENT/yarilo-smoketest.accept"
 # Rows the host cannot run, by name: no admin API, no director, no OAuth2
 # provider, no ACL, no WebSocket ticket, no extra passdbs or quota account.
 # The welcome row needs the admin API; the "welcome" part below covers it.
+# The sieve admin row needs the admin API as well.
 # The warden unblock row runs only when asked: it fails a login on purpose.
 HOST_SKIPS='smtp MX PROXY protocol
 smtp MX XCLIENT cap
@@ -138,6 +139,7 @@ jmap connection limit refused with 429 and Retry-After
 jmap WebSocket opened with a ticket alone pushes a StateChange
 jmap forged client address header from an untrusted peer is ignored
 imap welcome message from admin user/create and user/welcome, once
+managesieve lists the sieve scripts the backend API writes
 imap message/search through the backend API finds an appended message, with its fields
 imap message/expunge through the backend API removes the matched message and keeps the other
 imap message/copy and message/move through the backend API land the matched messages and move only the moved one

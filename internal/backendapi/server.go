@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"github.com/yarilomail/yarilo/v2/internal/pop3"
+	"github.com/yarilomail/yarilo/v2/internal/sieve"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailops"
 	"github.com/yarilomail/yarilo/v2/internal/storage/search"
 	"github.com/yarilomail/yarilo/v2/internal/welcome"
@@ -83,6 +84,9 @@ type Options struct {
 	NamespaceMailboxes map[string]mailbox.MailboxBackend
 	Namespaces         []config.NamespaceConfig
 	Locker             locks.Locker
+	// Sieve is the user script store and the PUTSCRIPT checks; a nil Store
+	// answers the sieve routes 503.
+	Sieve              sieve.WriteRules
 	SpecialUseDefaults map[string]string
 	MetadataDict       dict.Dict
 	QuotaDict          dict.Dict
@@ -209,6 +213,7 @@ func New(opts Options) *Server {
 	s.registerMdboxRoutes()
 	s.registerSubscriptionRoutes()
 	s.registerSpecialUseRoutes()
+	s.registerSieveRoutes()
 	s.registerMetadataRoutes()
 	s.registerACLRoutes()
 	s.registerACLRegistryRoutes()
