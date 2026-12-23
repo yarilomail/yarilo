@@ -24,15 +24,8 @@ type Conn struct {
 }
 
 // SessionTTL is the session TTL the warden named in its last CONNECT reply,
-// or DefaultSessionTTL before one, or from a warden that names none.
-func (c *Conn) SessionTTL() time.Duration { return ttlOr(c.ttl.Load()) }
-
-func ttlOr(ms int64) time.Duration {
-	if ms <= 0 {
-		return DefaultSessionTTL
-	}
-	return time.Duration(ms) * time.Millisecond
-}
+// 0 before one.
+func (c *Conn) SessionTTL() time.Duration { return time.Duration(c.ttl.Load()) * time.Millisecond }
 
 // Dial connects to the warden server, reads the version handshake, and returns
 // a ready Conn. tlsCfg may be nil for plain TCP.
@@ -42,9 +35,6 @@ func Dial(addr string, tlsCfg *tls.Config, timeout time.Duration) (*Conn, error)
 
 // DialContext is Dial that ctx can abandon, the greeting read included.
 func DialContext(ctx context.Context, addr string, tlsCfg *tls.Config, timeout time.Duration) (*Conn, error) {
-	if timeout == 0 {
-		timeout = 5 * time.Second
-	}
 	d := &net.Dialer{Timeout: timeout}
 	var raw net.Conn
 	var err error
@@ -362,7 +352,7 @@ func (c *Conn) Lookup(user, service string) (int, error) {
 // exists or the entry has decayed past the penalty timeout.
 //
 // Used by yarilo-auth BEFORE running the passdb chain: the
-// returned count is passed to PenaltyToSecs and the caller sleeps
+// returned count is passed to PenaltyDelays and the caller sleeps
 // that long so a single attacker IP pays exponential cost per
 // failed attempt regardless of which auth pod they land on.
 func (c *Conn) PenaltyLookup(ip string) (int, error) {
@@ -386,7 +376,7 @@ func (c *Conn) PenaltyLookup(ip string) (int, error) {
 }
 
 // PenaltyUpdate sets the auth-penalty counter for the supplied
-// client IP. Count is clamped server-side to [0, MaxPenalty];
+// client IP. Count is clamped server-side to [0, len(auth.penalty.delays)];
 // count==0 deletes the entry (auth success resets backoff).
 // Callers use count+1 on every fail, count=0 on every success.
 func (c *Conn) PenaltyUpdate(ip string, count int) error {
@@ -401,6 +391,36 @@ func (c *Conn) PenaltyUpdate(ip string, count int) error {
 		return fmt.Errorf("warden/client: unexpected PENALTY-UPDATE response: %q", line)
 	}
 	return nil
+}
+
+// Unblock clears ip's penalty and takes user's counters down to the user's
+// live sessions; either may be empty, not both. Returns the count the penalty
+// held and how many connections the counters lost.
+func (c *Conn) Unblock(ip, user string) (penalty, counters int, err error) {
+	if strings.ContainsAny(ip+user, "\t\r\n") {
+		return 0, 0, fmt.Errorf("warden/client: UNBLOCK argument holds a tab or a line break")
+	}
+	if _, err := fmt.Fprintf(c.conn, "UNBLOCK\t%s\t%s\n", ip, user); err != nil {
+		return 0, 0, fmt.Errorf("warden/client: write UNBLOCK: %w", err)
+	}
+	line, err := lineio.ReadLine(c.rd, lineio.MaxInternal)
+	if err != nil {
+		return 0, 0, fmt.Errorf("warden/client: read UNBLOCK response: %w", err)
+	}
+	fields := strings.Split(strings.TrimRight(line, "\n"), "\t")
+	switch {
+	case fields[0] == "FAIL" && len(fields) > 1:
+		return 0, 0, fmt.Errorf("warden: unblock: %s", fields[1])
+	case fields[0] != "UNBLOCKED" || len(fields) != 3:
+		return 0, 0, fmt.Errorf("warden/client: unexpected UNBLOCK response: %q", line)
+	}
+	if penalty, err = strconv.Atoi(fields[1]); err != nil {
+		return 0, 0, fmt.Errorf("warden/client: bad UNBLOCK penalty %q: %w", fields[1], err)
+	}
+	if counters, err = strconv.Atoi(fields[2]); err != nil {
+		return 0, 0, fmt.Errorf("warden/client: bad UNBLOCK counters %q: %w", fields[2], err)
+	}
+	return penalty, counters, nil
 }
 
 // Close closes the underlying TCP connection.

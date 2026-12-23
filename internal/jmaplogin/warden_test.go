@@ -55,7 +55,7 @@ func (f *fakeWarden) Disconnect(id, user, ip, _ string) error {
 
 func (f *fakeWarden) Heartbeat(string) (bool, error) { return true, nil }
 
-func (f *fakeWarden) SessionTTL() time.Duration { return warden.DefaultSessionTTL }
+func (f *fakeWarden) SessionTTL() time.Duration { return time.Minute }
 
 func (f *fakeWarden) snapshot() []wardenCall {
 	f.mu.Lock()

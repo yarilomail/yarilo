@@ -128,6 +128,14 @@ func requiredKeys(cfg *Config) []intKey {
 		{"protocol.jmap.jmap_lock_ttl", &cfg.Protocol.JMAP.LockTTL},
 		{"protocol.jmap.jmap_lock_wait", &cfg.Protocol.JMAP.LockWait},
 		{"backend_api.index_rebuild_lock_ttl", &cfg.BackendAPI.IndexRebuildLockTTL},
+		{"warden_service.redis_op_timeout", &cfg.WardenService.RedisOpTimeout},
+		{"warden_service.redis_probe_timeout", &cfg.WardenService.RedisProbeTimeout},
+		{"warden_service.redis_scan_count", &cfg.WardenService.RedisScanCount},
+		{"warden_service.session_ttl", &cfg.WardenService.SessionTTL},
+		{"warden_service.sweep_interval", &cfg.WardenService.SweepInterval},
+		{"warden_service.subscriber_outbox", &cfg.WardenService.SubscriberOutbox},
+		{"warden_service.client_dial_timeout", &cfg.WardenService.ClientDialTimeout},
+		{"warden_service.client_attempts", &cfg.WardenService.ClientAttempts},
 		{"backend_api.index_rebuild_lock_wait", &cfg.BackendAPI.IndexRebuildLockWait},
 		{"fts.fts_index_lock_ttl", &cfg.FTS.IndexLockTTL},
 		{"fts.fts_index_lock_wait", &cfg.FTS.IndexLockWait},
@@ -259,6 +267,9 @@ func checkNumbers(cfg *Config) error {
 		}
 	}
 	if err := checkLockTimes(cfg); err != nil {
+		return err
+	}
+	if err := checkWardenTimes(cfg); err != nil {
 		return err
 	}
 	for path, v := range map[string]float64{"sieve.sieve_spamtest_max_value": cfg.Sieve.SpamMaxValue,

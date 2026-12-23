@@ -981,7 +981,7 @@ type PenaltyStore interface {
 // PenaltyStore.Lookup to the sleep duration applied before the
 // chain runs. Caller-supplied so a deployment can tune the
 // exponential curve without recompiling protocol - typical
-// implementations: warden.PenaltyToSecs (2/4/8/15 cap),
+// implementations: warden.PenaltyDelays(auth.penalty.delays),
 // linear, or capped-linear. Nil falls back to no-sleep.
 type PenaltyToSecsFunc func(count int) int
 

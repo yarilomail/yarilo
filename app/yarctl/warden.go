@@ -14,6 +14,7 @@ import (
 // warden), like `backend who`.
 //
 //	yarctl warden dump [--output table|json]
+//	yarctl warden unblock [--ip ADDR] [--user USER]
 func dispatchWarden(args []string) error {
 	if len(args) == 0 {
 		printWardenUsage()
@@ -22,8 +23,10 @@ func dispatchWarden(args []string) error {
 	switch args[0] {
 	case "dump":
 		return wardenDump(args[1:])
+	case "unblock":
+		return wardenUnblock(args[1:])
 	default:
-		return fmt.Errorf("unknown warden command %q - available: dump", args[0])
+		return fmt.Errorf("unknown warden command %q - available: dump, unblock", args[0])
 	}
 }
 
@@ -31,7 +34,64 @@ func printWardenUsage() {
 	fmt.Println(`yarctl warden <command>
 
   dump [--output table|json]          Connection counters per user@IP with their live
-                                      sessions, and the per-IP penalty entries`)
+                                      sessions, and the per-IP penalty entries
+  unblock [--ip ADDR] [--user USER]   Clear the address's auth penalty, take the user's
+                                      connection counters down to the user's live
+                                      sessions, or both; live sessions stay open`)
+}
+
+// wardenUnblockBody is a typed body, not a map: warden is one shared service,
+// so the request is not routed to the user's backend pod (resolveBackendUser),
+// and an unblock needs no director.
+type wardenUnblockBody struct {
+	IP   string `json:"ip"`
+	User string `json:"user"`
+}
+
+// wardenUnblock clears an address's penalty, a user's counters, or both, and
+// says what it cleared; nothing to clear is not an error.
+func wardenUnblock(args []string) error {
+	fs := flag.NewFlagSet("warden unblock", flag.ContinueOnError)
+	ip := fs.String("ip", "", "client address whose auth penalty is cleared")
+	user := fs.String("user", "", "user whose connection counters go down to the live sessions")
+	output := fs.String("output", "table", "table | json")
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 || (*ip == "" && *user == "") {
+		return fmt.Errorf("usage: yarctl warden unblock [--ip ADDR] [--user USER] [--output table|json]")
+	}
+	body, err := backendAPIPost("/api/backend/warden/unblock", wardenUnblockBody{IP: *ip, User: *user})
+	if err != nil {
+		return err
+	}
+	if *output == "json" {
+		os.Stdout.Write(body)
+		if n := len(body); n == 0 || body[n-1] != '\n' {
+			fmt.Println()
+		}
+		return nil
+	}
+	var r struct {
+		IP       string `json:"ip"`
+		User     string `json:"user"`
+		Penalty  int    `json:"penalty"`
+		Counters int    `json:"counters"`
+	}
+	if err := json.Unmarshal(body, &r); err != nil {
+		return fmt.Errorf("parse unblock: %w", err)
+	}
+	if r.Penalty == 0 && r.Counters == 0 {
+		fmt.Println("nothing to clear")
+		return nil
+	}
+	if r.IP != "" {
+		fmt.Printf("%s: penalty %d cleared\n", r.IP, r.Penalty)
+	}
+	if r.User != "" {
+		fmt.Printf("%s: %d connections taken off the counters\n", r.User, r.Counters)
+	}
+	return nil
 }
 
 // wardenDump prints the warden state snapshot: per-user@IP connection counters

@@ -121,6 +121,7 @@ func TestTransientReloginReleasesWardenSlot(t *testing.T) {
 			AuthAddr:            authAddr,
 			AuthClient:          yauth.OptionsFrom(config.Defaults().AuthClient),
 			WardenAddr:          wardenAddr,
+			WardenClient:        warden.PoolOptions{DialTimeout: time.Second, Attempts: 2, SessionTTL: time.Minute},
 			WardenConns:         4,
 			BackendAddr:         deadBackend,
 			TransientRetries:    -1, // fail the backend bring-up on the first error

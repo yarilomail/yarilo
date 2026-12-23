@@ -70,7 +70,8 @@ func main() {
 	// Shared-state backend (#908): memory (default) or Redis. Redis lets penalty
 	// state survive a restart and be shared across replicas; readiness gates on it
 	// like locks. In this phase only penalties are Redis-backed.
-	var stateOpts []warden.ServerOption
+	tuning := warden.TuningFrom(cfg)
+	stateOpts := []warden.ServerOption{warden.WithTuning(tuning)}
 	var stateChecks []telemetry.Check
 	var closeState func()
 	if cfg.WardenService.StateBackend == "redis" {
@@ -81,11 +82,11 @@ func main() {
 		}
 		rdb := redisopt.Client(opt, cfg.WardenService.Sentinel())
 		prefix, chanPrefix := redisPrefixes(cfg.WardenService)
-		backend := warden.NewRedisBackend(rdb, prefix, chanPrefix, warden.DefaultPenaltyDecay, warden.DefaultSessionTTL, limits)
+		backend := warden.NewRedisBackend(rdb, prefix, chanPrefix, tuning, limits)
 		stateOpts = append(stateOpts, warden.WithStateBackend(backend))
 		closeState = func() { _ = backend.Close() }
 		stateChecks = append(stateChecks, telemetry.FuncCheck("state-redis", func() bool {
-			pctx, pcancel := context.WithTimeout(context.Background(), 2*time.Second)
+			pctx, pcancel := context.WithTimeout(context.Background(), time.Duration(cfg.WardenService.RedisProbeTimeout)*time.Second)
 			defer pcancel()
 			return rdb.Ping(pctx).Err() == nil
 		}))

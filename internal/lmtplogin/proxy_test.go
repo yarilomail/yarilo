@@ -471,12 +471,13 @@ func TestServer_HappyPath(t *testing.T) {
 	stub, backendAddr := newStubBackend(t)
 
 	proxyAddr := startLMTPLogin(t, testOpts(Options{
-		Hostname:         "test.local",
-		BackendAddr:      backendAddr,
-		AuthMasterAddr:   authAddr,
-		AuthMasterClient: ymaster.SettingsFrom(config.Defaults().AuthClient),
-		WardenAddr:       wardenAddr,
-		ConcurrencyLimit: 5,
+		Hostname:          "test.local",
+		BackendAddr:       backendAddr,
+		AuthMasterAddr:    authAddr,
+		AuthMasterClient:  ymaster.SettingsFrom(config.Defaults().AuthClient),
+		WardenAddr:        wardenAddr,
+		WardenDialTimeout: time.Second,
+		ConcurrencyLimit:  5,
 	}))
 
 	mta := dialMTA(t, proxyAddr)
@@ -547,12 +548,13 @@ func TestServer_MultiRecipient(t *testing.T) {
 	stub, backendAddr := newStubBackend(t)
 
 	proxyAddr := startLMTPLogin(t, testOpts(Options{
-		Hostname:         "test.local",
-		BackendAddr:      backendAddr,
-		AuthMasterAddr:   authAddr,
-		AuthMasterClient: ymaster.SettingsFrom(config.Defaults().AuthClient),
-		WardenAddr:       wardenAddr,
-		ConcurrencyLimit: 5,
+		Hostname:          "test.local",
+		BackendAddr:       backendAddr,
+		AuthMasterAddr:    authAddr,
+		AuthMasterClient:  ymaster.SettingsFrom(config.Defaults().AuthClient),
+		WardenAddr:        wardenAddr,
+		WardenDialTimeout: time.Second,
+		ConcurrencyLimit:  5,
 	}))
 
 	mta := dialMTA(t, proxyAddr)
@@ -626,12 +628,13 @@ func TestServer_WardenConcurrencyLimit(t *testing.T) {
 	}
 
 	proxyAddr := startLMTPLogin(t, testOpts(Options{
-		Hostname:         "test.local",
-		BackendAddr:      backendAddr,
-		AuthMasterAddr:   authAddr,
-		AuthMasterClient: ymaster.SettingsFrom(config.Defaults().AuthClient),
-		WardenAddr:       wardenAddr,
-		ConcurrencyLimit: 2,
+		Hostname:          "test.local",
+		BackendAddr:       backendAddr,
+		AuthMasterAddr:    authAddr,
+		AuthMasterClient:  ymaster.SettingsFrom(config.Defaults().AuthClient),
+		WardenAddr:        wardenAddr,
+		WardenDialTimeout: time.Second,
+		ConcurrencyLimit:  2,
 	}))
 
 	mta := dialMTA(t, proxyAddr)
@@ -714,12 +717,13 @@ func TestServer_Reset(t *testing.T) {
 	_, backendAddr := newStubBackend(t)
 
 	proxyAddr := startLMTPLogin(t, testOpts(Options{
-		Hostname:         "test.local",
-		BackendAddr:      backendAddr,
-		AuthMasterAddr:   authAddr,
-		AuthMasterClient: ymaster.SettingsFrom(config.Defaults().AuthClient),
-		WardenAddr:       wardenAddr,
-		ConcurrencyLimit: 5,
+		Hostname:          "test.local",
+		BackendAddr:       backendAddr,
+		AuthMasterAddr:    authAddr,
+		AuthMasterClient:  ymaster.SettingsFrom(config.Defaults().AuthClient),
+		WardenAddr:        wardenAddr,
+		WardenDialTimeout: time.Second,
+		ConcurrencyLimit:  5,
 	}))
 
 	mta := dialMTA(t, proxyAddr)

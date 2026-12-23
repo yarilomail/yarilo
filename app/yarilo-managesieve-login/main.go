@@ -20,6 +20,7 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/login"
 	"github.com/yarilomail/yarilo/v2/internal/sieve"
 	"github.com/yarilomail/yarilo/v2/internal/telemetry"
+	"github.com/yarilomail/yarilo/v2/internal/warden"
 	"github.com/yarilomail/yarilo/v2/pkg/build"
 	"github.com/yarilomail/yarilo/v2/pkg/config"
 	"github.com/yarilomail/yarilo/v2/pkg/logging"
@@ -138,6 +139,7 @@ func main() {
 		WardenTLS:             intTLS,
 		WardenFailOpen:        cfg.WardenService.FailOpen,
 		WardenConns:           cfg.WardenService.Conns,
+		WardenClient:          warden.PoolOptionsFrom(cfg.WardenService),
 		DialRetries:           cfg.General.StartupDialRetries,
 		LookupHoldMax:         cfg.Login.LookupHoldMax,
 		SessionSyncInterval:   time.Duration(cfg.Login.SessionSyncInterval) * time.Second,

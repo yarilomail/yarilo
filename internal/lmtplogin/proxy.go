@@ -81,6 +81,8 @@ type Options struct {
 	WardenAddr string
 	// WardenTLS optionally wraps the warden dialer with mTLS.
 	WardenTLS *tls.Config
+	// WardenDialTimeout is warden_service.client_dial_timeout.
+	WardenDialTimeout time.Duration
 
 	// ConcurrencyLimit is the maximum number of concurrent in-flight
 	// deliveries to the same recipient across the cluster. -1 means
@@ -412,7 +414,7 @@ func (s *session) wardenConnect(user string) (string, error) {
 			return "", s.wardenErr
 		}
 		start := time.Now()
-		c, err := warden.Dial(s.opts.WardenAddr, s.opts.WardenTLS, 5*time.Second)
+		c, err := warden.Dial(s.opts.WardenAddr, s.opts.WardenTLS, s.opts.WardenDialTimeout)
 		observeRcptPhase(phaseWardenDial, start)
 		if err != nil {
 			s.wardenErr = fmt.Errorf("lmtplogin/warden: dial: %w", err)

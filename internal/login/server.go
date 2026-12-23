@@ -121,6 +121,8 @@ type Options struct {
 	// WardenConns sizes the shared warden pool; 0 takes the default. The
 	// protocol has no request id, so one connection serves one command.
 	WardenConns int
+	// WardenClient is the warden pool's dial timeout, attempts and session TTL.
+	WardenClient warden.PoolOptions
 	// DialRetries is the number of attempts (with exponential backoff) when
 	// dialling external dependencies at startup. 0 or 1 means a single attempt.
 	DialRetries int
@@ -424,7 +426,7 @@ func (s *Server) wardenClient() *warden.Pool {
 	s.wardenMu.Lock()
 	defer s.wardenMu.Unlock()
 	if s.wardenPool == nil {
-		s.wardenPool = warden.NewPool(s.opts.WardenAddr, s.opts.WardenTLS, s.opts.WardenConns, 0)
+		s.wardenPool = warden.NewPool(s.opts.WardenAddr, s.opts.WardenTLS, s.opts.WardenConns, s.opts.WardenClient)
 	}
 	return s.wardenPool
 }
@@ -1597,7 +1599,7 @@ func (s *Server) kickSubscribeLoop(ctx context.Context, channel string) {
 		if ctx.Err() != nil {
 			return
 		}
-		ac, err := warden.Dial(s.opts.WardenAddr, s.opts.WardenTLS, 5*time.Second)
+		ac, err := warden.Dial(s.opts.WardenAddr, s.opts.WardenTLS, s.opts.WardenClient.DialTimeout)
 		if err != nil {
 			slog.Warn("login: kick subscribe dial failed, retrying", "addr", s.opts.WardenAddr, "err", err)
 			if !sleepCtx(ctx, kickReconnectDelay) {

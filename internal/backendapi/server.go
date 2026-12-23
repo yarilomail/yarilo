@@ -99,6 +99,9 @@ type Options struct {
 	// rest of internal cluster traffic uses.
 	WardenAddr string
 	WardenTLS  *tls.Config
+	// WardenDialTimeout is warden_service.client_dial_timeout; it bounds the
+	// dial so an outage cannot stall the HTTP request.
+	WardenDialTimeout time.Duration
 
 	// PodIP is this backend pod's IP (from the POD_IP env / status.podIP).
 	// /who scopes to sessions routed to THIS backend by default, matching each

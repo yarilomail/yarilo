@@ -189,10 +189,10 @@ func main() {
 		// without an auth restart. It also dials lazily, so auth starts even
 		// if warden is momentarily down; penalty stays fail-open until it
 		// reconnects, so there is no startup CrashLoop.
-		penaltyPool := warden.NewPool(cfg.WardenService.ClientAddr(), penaltyTLS, cfg.WardenService.Conns, 5*time.Second)
+		penaltyPool := warden.NewPool(cfg.WardenService.ClientAddr(), penaltyTLS, cfg.WardenService.Conns, warden.PoolOptionsFrom(cfg.WardenService))
 		defer penaltyPool.Close()
 		srvOpts = append(srvOpts,
-			protocol.WithPenalty(penaltyPool, warden.PenaltyToSecs),
+			protocol.WithPenalty(penaltyPool, warden.PenaltyDelays(cfg.Auth.Penalty.Delays)),
 		)
 		slog.Info("yarilo-auth penalty enabled", "warden", cfg.WardenService.ClientAddr())
 	}

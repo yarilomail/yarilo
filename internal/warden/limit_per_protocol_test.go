@@ -39,12 +39,14 @@ func TestTheUserIPLimitIsCountedPerProtocol(t *testing.T) {
 			[]step{{"JMAP", 1, true}, {"jmap", 1, false}}},
 	}
 	backends := map[string]func(t *testing.T, l ConnLimits) StateBackend{
-		"memory": func(_ *testing.T, l ConnLimits) StateBackend { return newMemoryBackend(time.Minute, time.Minute, l) },
+		"memory": func(_ *testing.T, l ConnLimits) StateBackend {
+			return newMemoryBackend(tuning(time.Minute, time.Minute), l)
+		},
 		"redis": func(t *testing.T, l ConnLimits) StateBackend {
 			mr := miniredis.RunT(t)
 			rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 			t.Cleanup(func() { rdb.Close() })
-			return NewRedisBackend(rdb, "test:warden:", "test:warden:events:", time.Minute, time.Minute, l)
+			return NewRedisBackend(rdb, "test:warden:", "test:warden:events:", tuning(time.Minute, time.Minute), l)
 		},
 	}
 	for bname, mk := range backends {
@@ -74,13 +76,13 @@ func TestADisconnectFreesItsOwnProtocolsSlot(t *testing.T) {
 	const u, ip = "alice@example.com", "192.0.2.7"
 	backends := map[string]func(t *testing.T) StateBackend{
 		"memory": func(*testing.T) StateBackend {
-			return newMemoryBackend(time.Minute, time.Minute, ConnLimits{Default: 1})
+			return newMemoryBackend(tuning(time.Minute, time.Minute), ConnLimits{Default: 1})
 		},
 		"redis": func(t *testing.T) StateBackend {
 			mr := miniredis.RunT(t)
 			rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 			t.Cleanup(func() { rdb.Close() })
-			return NewRedisBackend(rdb, "test:warden:", "test:warden:events:", time.Minute, time.Minute, ConnLimits{Default: 1})
+			return NewRedisBackend(rdb, "test:warden:", "test:warden:events:", tuning(time.Minute, time.Minute), ConnLimits{Default: 1})
 		},
 	}
 	for name, mk := range backends {
@@ -129,7 +131,7 @@ func TestMaintainRemovesTheOldSharedCounters(t *testing.T) {
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	t.Cleanup(func() { rdb.Close() })
-	b := NewRedisBackend(rdb, "test:warden:", "test:warden:events:", time.Minute, time.Minute, ConnLimits{Default: 10})
+	b := NewRedisBackend(rdb, "test:warden:", "test:warden:events:", tuning(time.Minute, time.Minute), ConnLimits{Default: 10})
 	defer b.Close()
 	for _, k := range []string{"test:warden:cnt:alice@example.com@192.0.2.7", "test:warden:cnt:bob@example.com@192.0.2.8"} {
 		if err := mr.Set(k, "3"); err != nil {
@@ -166,12 +168,14 @@ func TestAUsersOwnLimitReplacesTheProtocols(t *testing.T) {
 		{"own 0 lifts the protocol's 1", 1, 0, 6, true},
 	}
 	backends := map[string]func(t *testing.T, l ConnLimits) StateBackend{
-		"memory": func(_ *testing.T, l ConnLimits) StateBackend { return newMemoryBackend(time.Minute, time.Minute, l) },
+		"memory": func(_ *testing.T, l ConnLimits) StateBackend {
+			return newMemoryBackend(tuning(time.Minute, time.Minute), l)
+		},
 		"redis": func(t *testing.T, l ConnLimits) StateBackend {
 			mr := miniredis.RunT(t)
 			rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 			t.Cleanup(func() { rdb.Close() })
-			return NewRedisBackend(rdb, "test:warden:", "test:warden:events:", time.Minute, time.Minute, l)
+			return NewRedisBackend(rdb, "test:warden:", "test:warden:events:", tuning(time.Minute, time.Minute), l)
 		},
 	}
 	for bname, mk := range backends {
@@ -201,13 +205,13 @@ func TestAUsersLimitAcrossAddresses(t *testing.T) {
 	two := 2
 	backends := map[string]func(t *testing.T) StateBackend{
 		"memory": func(*testing.T) StateBackend {
-			return newMemoryBackend(time.Minute, time.Minute, ConnLimits{Default: 10})
+			return newMemoryBackend(tuning(time.Minute, time.Minute), ConnLimits{Default: 10})
 		},
 		"redis": func(t *testing.T) StateBackend {
 			mr := miniredis.RunT(t)
 			rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 			t.Cleanup(func() { rdb.Close() })
-			return NewRedisBackend(rdb, "test:warden:", "test:warden:events:", time.Minute, time.Minute, ConnLimits{Default: 10})
+			return NewRedisBackend(rdb, "test:warden:", "test:warden:events:", tuning(time.Minute, time.Minute), ConnLimits{Default: 10})
 		},
 	}
 	for name, mk := range backends {
@@ -247,7 +251,7 @@ func TestMaintainReconcilesTheUsersCounter(t *testing.T) {
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	t.Cleanup(func() { rdb.Close() })
-	b := NewRedisBackend(rdb, "test:warden:", "test:warden:events:", time.Minute, time.Minute, ConnLimits{Default: 10})
+	b := NewRedisBackend(rdb, "test:warden:", "test:warden:events:", tuning(time.Minute, time.Minute), ConnLimits{Default: 10})
 	defer b.Close()
 	if ok, err := b.SessionConnect("s1", "alice@example.com", "192.0.2.7", "imap"); !ok || err != nil {
 		t.Fatalf("connect = (%v, %v)", ok, err)

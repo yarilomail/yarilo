@@ -107,6 +107,7 @@ func TestASessionLetInWithoutTheWardenIsCountedWhenItReturns(t *testing.T) {
 		Protocol:       ProtocolIMAP,
 		DirectorAddr:   stubDirector(t, backendAddr),
 		WardenAddr:     link.addr,
+		WardenClient:   warden.PoolOptions{DialTimeout: time.Second, Attempts: 2, SessionTTL: time.Minute},
 		WardenFailOpen: true,
 		AuthAddr:       startStubAuth(t),
 		AuthClient:     yauth.OptionsFrom(config.Defaults().AuthClient),

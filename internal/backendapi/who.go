@@ -70,7 +70,7 @@ func (s *Server) handleWho(w http.ResponseWriter, r *http.Request) {
 		apiError(w, "yarilo-warden endpoint not configured", http.StatusNotImplemented)
 		return
 	}
-	c, err := warden.Dial(s.opts.WardenAddr, s.opts.WardenTLS, 5*time.Second)
+	c, err := warden.Dial(s.opts.WardenAddr, s.opts.WardenTLS, s.opts.WardenDialTimeout)
 	if err != nil {
 		apiError(w, "warden dial: "+err.Error(), http.StatusBadGateway)
 		return
@@ -151,7 +151,7 @@ func (s *Server) handleWhoCount(w http.ResponseWriter, r *http.Request) {
 		apiError(w, "yarilo-warden endpoint not configured", http.StatusNotImplemented)
 		return
 	}
-	c, err := warden.Dial(s.opts.WardenAddr, s.opts.WardenTLS, 5*time.Second)
+	c, err := warden.Dial(s.opts.WardenAddr, s.opts.WardenTLS, s.opts.WardenDialTimeout)
 	if err != nil {
 		apiError(w, "warden dial: "+err.Error(), http.StatusBadGateway)
 		return

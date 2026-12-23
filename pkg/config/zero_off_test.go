@@ -72,7 +72,9 @@ func TestARequiredKeyHasNoOff(t *testing.T) {
 		"backend_api.crypt_job_lock_wait": 61, "storage.mdbox_rebuild_lock_wait": 91,
 		"backend_api.user_lock_wait": 31,
 		// May not be above director_service.peer_write_deadline's default 5.
-		"director_service.peer_quit_write_deadline": 4}
+		"director_service.peer_quit_write_deadline": 4,
+		// Must exceed warden_service.sweep_interval's default 15.
+		"warden_service.session_ttl": 91}
 	keys := requiredKeys(&Config{})
 	if len(keys) < 50 {
 		t.Fatalf("only %d keys: the table lost rows", len(keys))

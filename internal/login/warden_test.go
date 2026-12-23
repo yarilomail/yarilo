@@ -205,6 +205,7 @@ func buildWardenLoginServerAuth(t *testing.T, wardenAddr, authAddr string) (logi
 		Protocol:       ProtocolIMAP,
 		DirectorAddr:   dirAddr,
 		WardenAddr:     wardenAddr,
+		WardenClient:   warden.PoolOptions{DialTimeout: time.Second, Attempts: 2, SessionTTL: time.Minute},
 		WardenConns:    4,
 		WardenFailOpen: false,
 		AuthAddr:       authAddr,

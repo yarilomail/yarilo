@@ -145,6 +145,7 @@ func options(cfg *config.Config, hostname string, intTLS *tls.Config, authMaster
 		AuthMasterClient:    authclient.SettingsFrom(cfg.AuthClient),
 		WardenAddr:          cfg.WardenService.ClientAddr(),
 		WardenTLS:           intTLS,
+		WardenDialTimeout:   time.Duration(cfg.WardenService.ClientDialTimeout) * time.Second,
 		ConcurrencyLimit:    cfg.Protocol.LMTP.UserConcurrencyLimit,
 		// Inbound client-IP forwarding (#742): a Postfix relay in front conveys
 		// the original SMTP client's IP via PROXY protocol and/or XCLIENT.
