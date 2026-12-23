@@ -1,13 +1,17 @@
 package autoexpunge
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
 
 	fileindex "github.com/yarilomail/yarilo/v2/internal/storage/index/file"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/dboxv2"
@@ -57,7 +61,7 @@ func (c *countingLocker) Lock(ctx context.Context, resource, owner string, ttl t
 	return c.Locker.Lock(ctx, resource, owner, ttl)
 }
 
-func newRig(t *testing.T, driver string) *rig {
+func newRig(t *testing.T, driver string, opts ...mailboxbase.BoxOption) *rig {
 	t.Helper()
 	info := &mailbox.UserInfo{Username: "u@example.com", Home: t.TempDir(), Driver: driver}
 	var store mailbox.UserMailbox
@@ -73,7 +77,7 @@ func newRig(t *testing.T, driver string) *rig {
 		t.Fatal(err)
 	}
 	idx := fileindex.New(fileindex.WithFsync(mailbox.FsyncNever)).OpenUser(info)
-	box := mailboxbase.Open(store, idx)
+	box := mailboxbase.Open(store, idx, opts...)
 	t.Cleanup(box.Close)
 	lk := &countingLocker{Locker: lockstest.Server(t)()}
 	r := &rig{t: t, driver: driver, box: box, idx: idx, store: store, info: info, locker: lk,
@@ -478,6 +482,147 @@ func TestARenameStampAheadIsTrustedUpToTheSkew(t *testing.T) {
 			r.run(Rule{Name: "Trash", Age: 30 * day})
 			if kept := len(r.left("Trash")) == 1; kept != tc.kept {
 				t.Errorf("a stamp %v ahead with skew %v kept the mail: %v, want %v", tc.ahead, tc.skew, kept, tc.kept)
+			}
+		})
+	}
+}
+
+// A folder deleted while its rule runs is no warning on any store: the log
+// holds no WARN or ERROR, and a run that reports the folder reports it gone and
+// counts it. sdbox and mdbox find nothing to remove; maildir's expunge hold
+// fails on a lock file that went with the folder.
+func TestAFolderDeletedDuringTheRunIsNoWarning(t *testing.T) {
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	for _, k := range boxKinds {
+		for _, d := range drivers {
+			t.Run(k.name+"/"+d, func(t *testing.T) {
+				r := newRig(t, d, k.opts("Trash")...)
+				r.fill("Trash", 40*day, 39*day)
+				was := batchRead
+				batchRead = func(name string, _ []*mailbox.MessageMeta) {
+					if err := r.box.Delete(name); err != nil {
+						t.Fatal(err)
+					}
+				}
+				t.Cleanup(func() { batchRead = was })
+				before := folderGoneCount(t, mailboxbase.FolderGoneAutoexpunge)
+				buf.Reset()
+				res := r.run(Rule{Name: "Trash", Age: 30 * day})
+				f := folderOf(res, "Trash")
+				if f.Err != nil && !errors.Is(f.Err, mailbox.ErrFolderGone) {
+					t.Errorf("the run says %+v, want the folder gone or nothing", f)
+				}
+				want := 0.0
+				if f.Err != nil {
+					want = 1
+				}
+				if got := folderGoneCount(t, mailboxbase.FolderGoneAutoexpunge) - before; got != want {
+					t.Errorf("counted %v, want %v", got, want)
+				}
+				if d == "maildir" && f.Err == nil {
+					t.Errorf("maildir reported no error: the hold path this test is for was not reached")
+				}
+				if l := buf.String(); strings.Contains(l, "level=WARN") || strings.Contains(l, "level=ERROR") {
+					t.Errorf("warned:\n%s", l)
+				}
+			})
+		}
+	}
+}
+
+// configured is a box that makes the named folders on access, as a namespace
+// with auto: create does: asking it whether a folder exists can make it.
+func configured(names ...string) []mailboxbase.BoxOption {
+	m := map[string]mailbox.AutoMailbox{}
+	for _, n := range names {
+		m[n] = mailbox.AutoMailbox{Auto: mailbox.AutoCreate}
+	}
+	return []mailboxbase.BoxOption{mailboxbase.WithAuto(mailboxbase.Auto{Mailboxes: m})}
+}
+
+// boxKinds are the boxes every folder-gone test runs on: a plain one, and one
+// where the folder is configured.
+var boxKinds = []struct {
+	name string
+	opts func(folder string) []mailboxbase.BoxOption
+}{
+	{"plain", func(string) []mailboxbase.BoxOption { return nil }},
+	{"configured", func(f string) []mailboxbase.BoxOption { return configured(f) }},
+}
+
+// folderGoneCount reads the folder-gone counter of site from the registry.
+func folderGoneCount(t *testing.T, site string) float64 {
+	t.Helper()
+	mfs, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mf := range mfs {
+		if mf.GetName() != "yarilo_mailbox_folder_gone_total" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			for _, l := range m.GetLabel() {
+				if l.GetName() == "site" && l.GetValue() == site {
+					return m.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	return 0
+}
+
+// A folder the check could not read is no warning when the folder is gone,
+// told by the error or by the folder no longer being there; any other error
+// is.
+func TestACheckThatMetAGoneFolderIsNoWarning(t *testing.T) {
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	for _, k := range boxKinds {
+		for _, d := range drivers {
+			t.Run(k.name+"/"+d, func(t *testing.T) { checkMetAGoneFolder(t, &buf, newRig(t, d, k.opts("Nope")...)) })
+		}
+	}
+}
+
+// checkMetAGoneFolder runs the three cases on r's box; the configured box
+// must not make the folder it is asked about.
+func checkMetAGoneFolder(t *testing.T, buf *bytes.Buffer, r *rig) {
+	r.fill("Trash", 40*day)
+	run := Runner{Box: r.box, Trigger: TriggerCommand}
+	for _, tc := range []struct {
+		name, folder string
+		err          error
+		gone         bool
+	}{
+		{"the error says gone", "Trash", fmt.Errorf("open: %w", &mailbox.FolderGoneError{Folder: "Trash"}), true},
+		{"the folder is not there", "Nope", errors.New("open .Nope/yarilo-uidlist.lock: no such file or directory"), true},
+		{"the folder is there", "Trash", errors.New("index: read failed"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := folderGoneCount(t, mailboxbase.FolderGoneAutoexpungeCheck)
+			buf.Reset()
+			f := run.failed("u@example.com", tc.folder, tc.err)
+			if errors.Is(f.Err, mailbox.ErrFolderGone) != tc.gone {
+				t.Errorf("err %v, want gone=%v", f.Err, tc.gone)
+			}
+			want := 0.0
+			if tc.gone {
+				want = 1
+			}
+			if got := folderGoneCount(t, mailboxbase.FolderGoneAutoexpungeCheck) - before; got != want {
+				t.Errorf("counted %v, want %v", got, want)
+			}
+			if strings.Contains(buf.String(), "level=WARN") == tc.gone {
+				t.Errorf("logged:\n%s", buf.String())
+			}
+			if ok, _ := r.store.FolderExists("Nope"); ok {
+				t.Error("the check made the folder it asked about")
 			}
 		})
 	}
