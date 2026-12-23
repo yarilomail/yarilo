@@ -16,7 +16,8 @@ import (
 func TestSuccessfulLoginIsLoggedOncePerConnection(t *testing.T) {
 	var buf syncBuffer
 	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	// As logging.Setup tags every line: the login line must not tag it again.
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)).With("service", "jmap-login"))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 	base := startProxy(t, Options{Warden: &fakeWarden{}, Auth: &addrAuth{}, ClientIPHeader: "CF-Connecting-IP",
 		HAProxyTrustedNets: cidrs(t, "127.0.0.0/8")})
@@ -45,6 +46,9 @@ func TestSuccessfulLoginIsLoggedOncePerConnection(t *testing.T) {
 			if !strings.Contains(lines[i], field) {
 				t.Errorf("line %d %q lacks %s", i, lines[i], field)
 			}
+		}
+		if n := strings.Count(lines[i], "service="); n != 1 {
+			t.Errorf("line %d names service %d times, want once: %s", i, n, lines[i])
 		}
 	}
 }

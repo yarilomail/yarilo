@@ -490,7 +490,7 @@ func (s *Server) logAuth(st *connState, user, ip, peer, mech string) {
 			return
 		}
 	}
-	slog.Info("login: auth", "service", "jmap-login", "sid", sessionOf(st), "remote_ip", ip, "peer", peer,
+	slog.Info("login: auth", "sid", sessionOf(st), "remote_ip", ip, "peer", peer,
 		"user", user, "mech", mech, "result", "ok")
 }
 
