@@ -441,9 +441,10 @@ func TestTheSmoketestVerdictSkipsOnlyTheOAuth2RowsByName(t *testing.T) {
 	src := acceptSource(t)
 	checks := regexp.MustCompile(`(?m)^SMOKE_CHECKS=\d+$`).FindString(src)
 	names := regexp.MustCompile(`(?ms)^SMOKE_OAUTH2_SKIPS='.*?'$`).FindString(src)
+	later := regexp.MustCompile(`(?ms)^SMOKE_LATER_SKIPS='.*?'$`).FindString(src)
 	fn := regexp.MustCompile(`(?ms)^smoke_judge\(\) \{.*?^\}`).FindString(src)
-	if checks == "" || names == "" || fn == "" {
-		t.Fatal("accept.sh lost SMOKE_CHECKS, SMOKE_OAUTH2_SKIPS or smoke_judge")
+	if checks == "" || names == "" || later == "" || fn == "" {
+		t.Fatal("accept.sh lost SMOKE_CHECKS, SMOKE_OAUTH2_SKIPS, SMOKE_LATER_SKIPS or smoke_judge")
 	}
 	oauth := map[string]string{}
 	for _, n := range strings.Split(strings.Trim(strings.TrimPrefix(names, "SMOKE_OAUTH2_SKIPS="), "'"), "\n") {
@@ -453,6 +454,11 @@ func TestTheSmoketestVerdictSkipsOnlyTheOAuth2RowsByName(t *testing.T) {
 	if len(oauth) != 3 {
 		t.Fatalf("SMOKE_OAUTH2_SKIPS names %d rows, want 3", len(oauth))
 	}
+	// The rows the run makes later are skipped by name beside the oauth2 ones.
+	for _, n := range strings.Split(strings.Trim(strings.TrimPrefix(later, "SMOKE_LATER_SKIPS="), "'"), "\n") {
+		oauth[n] = "warden"
+	}
+	k := len(oauth)
 	swapped := map[string]string{"imap FTS (SEARCH BODY/TEXT/HEADER/FROM)": "imap"}
 	plusOne := map[string]string{"imap FTS (SEARCH BODY/TEXT/HEADER/FROM)": "imap"}
 	n := 0
@@ -468,16 +474,16 @@ func TestTheSmoketestVerdictSkipsOnlyTheOAuth2RowsByName(t *testing.T) {
 		log  string
 		ok   bool
 	}{
-		{"the oauth2 rows skipped", smokeLog(t, passed+3, passed, 0, oauth), true},
-		{"three skips, one of them not oauth2", smokeLog(t, passed+3, passed, 0, swapped), false},
-		{"another row skipped as well", smokeLog(t, passed+4, passed, 0, plusOne), false},
-		{"nothing skipped", smokeLog(t, passed+3, passed+3, 0, nil), false},
-		{"a failure", smokeLog(t, passed+3, passed-1, 1, oauth), false},
-		{"a row more than SMOKE_CHECKS", smokeLog(t, passed+4, passed+1, 0, oauth), false},
+		{"the oauth2 rows skipped", smokeLog(t, passed+k, passed, 0, oauth), true},
+		{"three skips, one of them not oauth2", smokeLog(t, passed+k, passed, 0, swapped), false},
+		{"another row skipped as well", smokeLog(t, passed+k+1, passed, 0, plusOne), false},
+		{"nothing skipped", smokeLog(t, passed+k, passed+k, 0, nil), false},
+		{"a failure", smokeLog(t, passed+k, passed-1, 1, oauth), false},
+		{"a row more than SMOKE_CHECKS", smokeLog(t, passed+k+1, passed+1, 0, oauth), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			out, err := exec.CommandContext(t.Context(), "bash", "-c", checks+"\n"+names+"\n"+fn+"\nsmoke_judge "+tt.log).CombinedOutput()
+			out, err := exec.CommandContext(t.Context(), "bash", "-c", checks+"\n"+names+"\n"+later+"\n"+fn+"\nsmoke_judge "+tt.log).CombinedOutput()
 			if err != nil {
 				t.Fatalf("smoke_judge: %v\n%s", err, out)
 			}
@@ -1079,5 +1085,66 @@ func TestEveryArmKeepsEveryPodsLogsAndMetrics(t *testing.T) {
 	}
 	if strings.Contains(block, "grep -E") {
 		t.Error("the metrics step filters the pages")
+	}
+}
+
+// The later run passes only when exactly the SMOKE_LATER_SKIPS rows ran, by
+// name, and every one passed.
+func TestTheLaterSmoketestRunIsJudgedByName(t *testing.T) {
+	src := acceptSource(t)
+	later := regexp.MustCompile(`(?ms)^SMOKE_LATER_SKIPS='(.*?)'$`).FindStringSubmatch(src)
+	fn := regexp.MustCompile(`(?ms)^smoke_later_judge\(\) \{.*?^\}`).FindString(src)
+	if later == nil || fn == "" {
+		t.Fatal("accept.sh lost SMOKE_LATER_SKIPS or smoke_later_judge")
+	}
+	rows := strings.Split(later[1], "\n")
+	log := func(passed []string, checks, failed, skipped int) string {
+		var b strings.Builder
+		for _, name := range passed {
+			fmt.Fprintf(&b, `{"level":"INFO","msg":"smoke: OK","check":%q}`+"\n", name)
+		}
+		fmt.Fprintf(&b, `{"level":"INFO","msg":"smoke: summary","checks":%d,"passed":%d,"failed":%d,"skipped":%d,"exempt":0}`+"\n",
+			checks, len(passed), failed, skipped)
+		p := filepath.Join(t.TempDir(), "later.log")
+		if err := os.WriteFile(p, []byte(b.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	n := len(rows)
+	for _, tt := range []struct {
+		name string
+		log  string
+		ok   bool
+	}{
+		{"the later rows passed", log(rows, n, 0, 0), true},
+		{"another row passed in their place", log(append(rows[1:], "imap login"), n, 0, 0), false},
+		{"one failed", log(rows[1:], n, 1, 0), false},
+		{"one skipped", log(rows[1:], n, 0, 1), false},
+		{"more rows ran", log(append(rows, "imap login"), n+1, 0, 0), false},
+		{"no summary", filepath.Join(t.TempDir(), "missing.log"), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := exec.CommandContext(t.Context(), "bash", "-c", "SMOKE_LATER_SKIPS='"+later[1]+"'\n"+fn+"\nsmoke_later_judge "+tt.log).CombinedOutput()
+			if err != nil {
+				t.Fatalf("smoke_later_judge: %v\n%s", err, out)
+			}
+			if got := strings.HasPrefix(string(out), "ok "); got != tt.ok {
+				t.Errorf("verdict %q, want ok=%v", out, tt.ok)
+			}
+		})
+	}
+}
+
+// The rows acceptance runs later are the rows the binary registers.
+func TestTheLaterSkipsAreTheSmoketestRows(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "app", "smoketest", "warden_unblock.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := regexp.MustCompile(`wardenUnblockCheck\s+= "([^"]+)"`).FindStringSubmatch(string(raw))
+	names := regexp.MustCompile(`(?ms)^SMOKE_LATER_SKIPS='(.*?)'$`).FindStringSubmatch(acceptSource(t))
+	if code == nil || names == nil || code[1] != names[1] {
+		t.Errorf("smoketest names %q, accept.sh runs later %q", code, names)
 	}
 }

@@ -403,6 +403,36 @@ func (c *Conn) PenaltyUpdate(ip string, count int) error {
 	return nil
 }
 
+// Unblock clears ip's penalty and takes user's counters down to the user's
+// live sessions; either may be empty, not both. Returns the count the penalty
+// held and how many connections the counters lost.
+func (c *Conn) Unblock(ip, user string) (penalty, counters int, err error) {
+	if strings.ContainsAny(ip+user, "\t\r\n") {
+		return 0, 0, fmt.Errorf("warden/client: UNBLOCK argument holds a tab or a line break")
+	}
+	if _, err := fmt.Fprintf(c.conn, "UNBLOCK\t%s\t%s\n", ip, user); err != nil {
+		return 0, 0, fmt.Errorf("warden/client: write UNBLOCK: %w", err)
+	}
+	line, err := lineio.ReadLine(c.rd, lineio.MaxInternal)
+	if err != nil {
+		return 0, 0, fmt.Errorf("warden/client: read UNBLOCK response: %w", err)
+	}
+	fields := strings.Split(strings.TrimRight(line, "\n"), "\t")
+	switch {
+	case fields[0] == "FAIL" && len(fields) > 1:
+		return 0, 0, fmt.Errorf("warden: unblock: %s", fields[1])
+	case fields[0] != "UNBLOCKED" || len(fields) != 3:
+		return 0, 0, fmt.Errorf("warden/client: unexpected UNBLOCK response: %q", line)
+	}
+	if penalty, err = strconv.Atoi(fields[1]); err != nil {
+		return 0, 0, fmt.Errorf("warden/client: bad UNBLOCK penalty %q: %w", fields[1], err)
+	}
+	if counters, err = strconv.Atoi(fields[2]); err != nil {
+		return 0, 0, fmt.Errorf("warden/client: bad UNBLOCK counters %q: %w", fields[2], err)
+	}
+	return penalty, counters, nil
+}
+
 // Close closes the underlying TCP connection.
 func (c *Conn) Close() { c.conn.Close() }
 

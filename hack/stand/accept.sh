@@ -36,6 +36,9 @@ SMOKE_CHECKS=69
 SMOKE_OAUTH2_SKIPS='oauth2 imap AUTHENTICATE OAUTHBEARER (SASL-IR) + SELECT INBOX
 oauth2 pop3 AUTH OAUTHBEARER + STAT
 oauth2 submission AUTH OAUTHBEARER + MAIL FROM'
+# Rows the three runs skip because the run makes them itself later: the warden
+# unblock row fails a login on purpose, so it runs after the load legs.
+SMOKE_LATER_SKIPS='warden unblock clears the penalty a failed login left on this address'
 mkdir -p "$OUT/logs" "$OUT/lines"
 : > "$OUT/verdict.txt"
 FAILS=0
@@ -43,18 +46,34 @@ SKIPS=0
 
 kube() { kubectl -n "$NS" --request-timeout=60s "$@"; }
 
-# smoke_judge reads one smoketest log: every row passed but the oauth2 rows,
-# which are skipped by name; any other skip fails, however the counts add up.
+# smoke_judge reads one smoketest log: every row passed but the oauth2 rows and
+# the rows the run makes later, which are skipped by name; any other skip
+# fails, however the counts add up.
 smoke_judge() {
   local summary skips want n
   summary=$(grep -o '"checks":[0-9]*,"passed":[0-9]*,"failed":[0-9]*,"skipped":[0-9]*' "$1" | tail -1 || true)
   skips=$(grep '"smoke: SKIP"' "$1" | grep -o '"check":"[^"]*"' | sed 's/^"check":"//; s/"$//' | sort || true)
-  want=$(printf '%s\n' "$SMOKE_OAUTH2_SKIPS" | sort)
-  n=$(printf '%s\n' "$SMOKE_OAUTH2_SKIPS" | grep -c .)
+  want=$(printf '%s\n%s\n' "$SMOKE_OAUTH2_SKIPS" "$SMOKE_LATER_SKIPS" | sort)
+  n=$(printf '%s\n%s\n' "$SMOKE_OAUTH2_SKIPS" "$SMOKE_LATER_SKIPS" | grep -c .)
   if [ "$summary" = "\"checks\":$((SMOKE_CHECKS + n)),\"passed\":$SMOKE_CHECKS,\"failed\":0,\"skipped\":$n" ] && [ "$skips" = "$want" ]; then
-    echo "ok $SMOKE_CHECKS passed, 0 failed, $n skipped (oauth2)"
+    echo "ok $SMOKE_CHECKS passed, 0 failed, $n skipped (oauth2, and the rows run later)"
   else
     echo "fail ${summary:-no summary}; skipped: $(printf '%s' "$skips" | tr '\n' ';')"
+  fi
+}
+
+# smoke_later_judge reads the later run's log: exactly the SMOKE_LATER_SKIPS
+# rows ran, by name, and every one passed.
+smoke_later_judge() {
+  local summary ran want n
+  summary=$(grep -o '"checks":[0-9]*,"passed":[0-9]*,"failed":[0-9]*,"skipped":[0-9]*' "$1" | tail -1 || true)
+  ran=$(grep '"smoke: OK"' "$1" | grep -o '"check":"[^"]*"' | sed 's/^"check":"//; s/"$//' | sort || true)
+  want=$(printf '%s\n' "$SMOKE_LATER_SKIPS" | sort)
+  n=$(printf '%s\n' "$SMOKE_LATER_SKIPS" | grep -c .)
+  if [ "$summary" = "\"checks\":$n,\"passed\":$n,\"failed\":0,\"skipped\":0" ] && [ "$ran" = "$want" ]; then
+    echo "ok $n passed"
+  else
+    echo "fail ${summary:-no summary}; passed: $(printf '%s' "$ran" | tr '\n' ';')"
   fi
 }
 
@@ -767,6 +786,23 @@ for spec in $JMAP_RANGES; do
   fi
 done
 kube delete job yarilo-loadtest-jmap --ignore-not-found > /dev/null
+
+echo "== smoketest rows run after the load"
+# The warden unblock row fails a login on purpose: here, after imaptest and the
+# JMAP load, its penalty cannot slow them, and the row clears it either way.
+dir=$(mktemp -d)
+cp "$REPO/hack/smoketest/run.sh" "$dir/"
+sed 's|^        - -backend-api-ca=/tls/ca.crt$|&\n        - -only=warden\n        - -warden-unblock|' "$REPO/hack/smoketest/job.yaml" > "$dir/job.yaml"
+if grep -q -- '^        - -warden-unblock$' "$dir/job.yaml"; then
+  NAMESPACE="$NS" bash "$dir/run.sh" "$TAG" > "$OUT/smoke-later.log" 2>&1 || true
+  judged=$(smoke_later_judge "$OUT/smoke-later.log")
+  case "$judged" in
+    ok*) verdict "smoketest rows run after the load" ok "${judged#ok }" ;;
+    *) verdict "smoketest rows run after the load" fail "${judged#fail }; $(grep '"smoke: FAIL"' "$OUT/smoke-later.log" | head -3 | cut -c1-300 | tr '\n' ' ')" ;;
+  esac
+else
+  verdict "smoketest rows run after the load" fail "hack/smoketest/job.yaml no longer carries the -backend-api-ca line the flags go after"
+fi
 
 echo "== aged mailboxes after an open"
 for spec in "${SDBOX_AGED:-}:sdbox" "${MAILDIR_AGED:-}:maildir"; do

@@ -18,6 +18,7 @@ func TestResolveBackendUser(t *testing.T) {
 		{"body wins over empty query", "/api/backend/quota/recalc", map[string]any{"user": "u3"}, "u3"},
 		{"no user (global)", "/api/backend/dict/foo/lookup", struct{ Key string }{"k"}, ""},
 		{"no user query", "/api/backend/who/count", map[string]any{}, ""},
+		{"warden unblock names a user but is not routed", "/api/backend/warden/unblock", wardenUnblockBody{User: "u4"}, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

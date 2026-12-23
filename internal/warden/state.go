@@ -28,6 +28,13 @@ type StateBackend interface {
 	// PenaltySweep drops entries older than the decay window. Memory-only; the
 	// Redis backend relies on key TTL and no-ops.
 	PenaltySweep(now time.Time)
+	// PenaltyClear removes ip's entry and returns the count it held, 0 when
+	// there was none: the admin unblock, which has to say what it cleared.
+	PenaltyClear(ip string) (int, error)
+	// ReconcileUser takes user's connection counters, per address and from
+	// every address, down to the user's live sessions now, as Maintain does
+	// for every counter on its sweep. Returns how many it took off.
+	ReconcileUser(user string) (int, error)
 
 	// SessionConnect registers a session and enforces the per-user@IP limit
 	// atomically. ok=false with err==nil means the limit is reached; err!=nil is
@@ -380,6 +387,24 @@ func (b *memoryBackend) PenaltyUpdate(ip string, count int) {
 	b.penalties[ip] = &penaltyEntry{count: count, lastUpdate: time.Now().UTC()}
 }
 
+func (b *memoryBackend) PenaltyClear(ip string) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	e, ok := b.penalties[ip]
+	if !ok {
+		return 0, nil
+	}
+	delete(b.penalties, ip)
+	if time.Since(e.lastUpdate) > b.decay {
+		return 0, nil
+	}
+	return e.count, nil
+}
+
+// ReconcileUser has nothing to take off: in memory a counter and its sessions
+// move together under one lock (see Dump).
+func (b *memoryBackend) ReconcileUser(string) (int, error) { return 0, nil }
+
 func (b *memoryBackend) PenaltySweep(now time.Time) {
 	cutoff := now.Add(-b.decay)
 	b.mu.Lock()
@@ -697,6 +722,62 @@ func (b *redisBackend) PenaltyUpdate(ip string, count int) {
 // PenaltySweep is a no-op: Redis key TTL evicts stale penalties.
 func (b *redisBackend) PenaltySweep(time.Time) {}
 
+func (b *redisBackend) PenaltyClear(ip string) (int, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), redisOpTimeout)
+	defer cancel()
+	v, err := b.rdb.GetDel(ctx, b.penaltyKey(ip)).Int()
+	switch {
+	case err == nil:
+		return v, nil
+	case errors.Is(err, redis.Nil):
+		return 0, nil
+	default:
+		return 0, redisErr("penalty_clear", fmt.Errorf("warden/redis: clear penalty %s: %w", ip, err))
+	}
+}
+
+func (b *redisBackend) ReconcileUser(user string) (int, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*redisOpTimeout)
+	defer cancel()
+	esc := globEscape(user)
+	total := 0
+	for _, scan := range []struct {
+		prefix, match string
+		perIP         bool
+	}{
+		{cntPrefix, "*/" + esc + "@*", true},
+		{userCntPrefix, "*/" + esc, false},
+	} {
+		it := b.rdb.Scan(ctx, 0, b.keyPrefix+scan.prefix+scan.match, scanCount).Iterator()
+		for key := range it.Vals(ctx) {
+			// The pattern's * can reach past the user's own "@", so the key is
+			// parsed and its user compared before it is touched.
+			leak, err := b.reconcileKey(ctx, key, scan.prefix, scan.perIP, user)
+			if err != nil {
+				return total, err
+			}
+			total += leak
+		}
+		if err := it.Err(); err != nil {
+			return total, redisErr("reconcile", fmt.Errorf("warden/redis: scan counters of %s: %w", user, err))
+		}
+	}
+	return total, nil
+}
+
+// globEscape quotes the characters SCAN MATCH reads as a pattern.
+func globEscape(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch r {
+		case '*', '?', '[', ']', '\\':
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 func (b *redisBackend) SessionConnect(id, user, ip, service string) (bool, error) {
 	return b.SessionConnectLimits(id, user, ip, service, UserLimits{})
 }
@@ -814,26 +895,35 @@ func (b *redisBackend) Maintain(time.Time) {
 func (b *redisBackend) reconcile(ctx context.Context, prefix string, perIP bool) {
 	it := b.rdb.Scan(ctx, 0, b.keyPrefix+prefix+"*", scanCount).Iterator()
 	for key := range it.Vals(ctx) {
-		id := strings.TrimPrefix(key, b.keyPrefix+prefix)
-		service, user := splitCounterID(id)
-		ip := ""
-		if perIP {
-			at := strings.LastIndexByte(user, '@')
-			if at < 0 {
-				continue
-			}
-			user, ip = user[:at], user[at+1:]
-		}
-		leak, err := reconcileScript.Run(ctx, b.rdb, []string{key, b.userKey(user)}, service, ip, b.keyPrefix+"sess:").Int()
-		if err != nil {
-			redisErrors.WithLabelValues("reconcile").Inc()
-			continue
-		}
-		if leak > 0 {
-			reconcileAdjustments.Inc()
-			slog.Info("warden: reconciled counter leak", "pod", podID, "key", id, "leak", leak)
-		}
+		_, _ = b.reconcileKey(ctx, key, prefix, perIP, "")
 	}
+}
+
+// reconcileKey takes one counter key down to its live sessions. With only set,
+// a key that is not that user's is left alone.
+func (b *redisBackend) reconcileKey(ctx context.Context, key, prefix string, perIP bool, only string) (int, error) {
+	id := strings.TrimPrefix(key, b.keyPrefix+prefix)
+	service, user := splitCounterID(id)
+	ip := ""
+	if perIP {
+		at := strings.LastIndexByte(user, '@')
+		if at < 0 {
+			return 0, nil
+		}
+		user, ip = user[:at], user[at+1:]
+	}
+	if only != "" && user != only {
+		return 0, nil
+	}
+	leak, err := reconcileScript.Run(ctx, b.rdb, []string{key, b.userKey(user)}, service, ip, b.keyPrefix+"sess:").Int()
+	if err != nil {
+		return 0, redisErr("reconcile", fmt.Errorf("warden/redis: reconcile %s: %w", id, err))
+	}
+	if leak > 0 {
+		reconcileAdjustments.Inc()
+		slog.Info("warden: reconciled counter leak", "pod", podID, "key", id, "leak", leak)
+	}
+	return leak, nil
 }
 
 // Emit PUBLISHes payload on the prefixed channel. Bounded by redisOpTimeout so a

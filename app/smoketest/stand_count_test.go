@@ -27,11 +27,12 @@ func TestTheAcceptancePinMatchesTheStandJob(t *testing.T) {
 	}
 	pin := regexp.MustCompile(`(?m)^SMOKE_CHECKS=(\d+)$`).FindStringSubmatch(string(src))
 	names := regexp.MustCompile(`(?ms)^SMOKE_OAUTH2_SKIPS='(.*?)'$`).FindStringSubmatch(string(src))
-	if pin == nil || names == nil {
-		t.Fatal("accept.sh lost SMOKE_CHECKS or SMOKE_OAUTH2_SKIPS")
+	later := regexp.MustCompile(`(?ms)^SMOKE_LATER_SKIPS='(.*?)'$`).FindStringSubmatch(string(src))
+	if pin == nil || names == nil || later == nil {
+		t.Fatal("accept.sh lost SMOKE_CHECKS, SMOKE_OAUTH2_SKIPS or SMOKE_LATER_SKIPS")
 	}
 	want, _ := strconv.Atoi(pin[1])
-	wantSkips := strings.Split(names[1], "\n")
+	wantSkips := append(strings.Split(names[1], "\n"), strings.Split(later[1], "\n")...)
 	slices.Sort(wantSkips)
 
 	// The flags are the package's globals: parse them in a child, so this

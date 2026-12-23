@@ -5,7 +5,7 @@
 // Protocol (TAB-delimited, LF-terminated):
 //
 //	Server → Client handshake:
-//	  VERSION\tyarilo-warden\t1\t6\n
+//	  VERSION\tyarilo-warden\t1\t9\n
 //	  DONE\n
 //
 //	Client commands:
@@ -20,6 +20,7 @@
 //	  PENALTY-LOOKUP\t{ip}\n               ← 1.6 (auth-penalty IP backoff)
 //	  PENALTY-UPDATE\t{ip}\t{count}\n      ← 1.6
 //	  DUMP\n                               ← 1.8 (admin/debug state snapshot)
+//	  UNBLOCK\t{ip}\t{user}\n              ← 1.9 (admin: clear a penalty, reconcile a user)
 //
 //	Server responses:
 //	  OK\t{id}\n
@@ -32,6 +33,8 @@
 //	  EVENT\t{channel}\t{payload}\n         ← server push to subscribers
 //	  CNT\t{user@ip}\t{counter}\t{live}\n   ← 1.8 DUMP: counter vs live tally (drift)
 //	  PEN\t{ip}\t{count}\t{ttl_secs}\n      ← 1.8 DUMP: penalty entry
+//	  UNBLOCKED\t{penalty}\t{counters}\n   ← 1.9 UNBLOCK: what it cleared
+//	  FAIL\t{reason}\n                     ← 1.9 UNBLOCK refused or failed
 //	  DONE\n
 //
 // WHO replies with one SESSION line per matching session, then DONE.
@@ -63,7 +66,7 @@ import (
 const (
 	protoName = "yarilo-warden"
 	majorVer  = 1
-	minorVer  = 8
+	minorVer  = 9
 )
 
 // DefaultPenaltyDecay is how long a penalty entry survives after its
@@ -286,6 +289,8 @@ func (s *Server) handleConn(conn net.Conn) {
 		case "PENALTY-UPDATE":
 			s.handlePenaltyUpdate(conn, fields)
 			observeRequest("PENALTY-UPDATE", "ok", start)
+		case "UNBLOCK":
+			observeRequest("UNBLOCK", s.handleUnblock(conn, fields), start)
 		case "SUBSCRIBE":
 			// takes over the conn for server pushes; blocks until it closes
 			s.handleSubscribe(conn, fields)
@@ -520,6 +525,42 @@ func (s *Server) handlePenaltyUpdate(conn net.Conn, fields []string) {
 	}
 	fmt.Fprintf(conn, "OK\n")
 }
+
+// handleUnblock processes: UNBLOCK\t{ip}\t{user}, either one empty but not
+// both. The address loses its penalty, the user's counters go down to the
+// user's live sessions. Replies UNBLOCKED\t{penalty}\t{counters}\n: the count
+// the penalty held and how many connections the counters lost, 0 for none.
+// FAIL\t{reason}\n for a malformed line or a state store that failed.
+func (s *Server) handleUnblock(conn net.Conn, fields []string) string {
+	if len(fields) != 3 || (fields[1] == "" && fields[2] == "") {
+		fmt.Fprintf(conn, "FAIL\tUNBLOCK needs an address, a user or both\n")
+		return "bad_request"
+	}
+	ip, user := fields[1], fields[2]
+	penalty, counters := 0, 0
+	if ip != "" {
+		n, err := s.state.PenaltyClear(ip)
+		if err != nil {
+			fmt.Fprintf(conn, "FAIL\t%s\n", oneLine(err.Error()))
+			return "error"
+		}
+		penalty = n
+	}
+	if user != "" {
+		n, err := s.state.ReconcileUser(user)
+		if err != nil {
+			fmt.Fprintf(conn, "FAIL\t%s\n", oneLine(err.Error()))
+			return "error"
+		}
+		counters = n
+	}
+	slog.Info("warden: unblocked", "pod", podID, "ip", ip, "user", user, "penalty", penalty, "counters", counters)
+	fmt.Fprintf(conn, "UNBLOCKED\t%d\t%d\n", penalty, counters)
+	return "ok"
+}
+
+// oneLine keeps a reason on the protocol's single line.
+func oneLine(s string) string { return strings.NewReplacer("\t", " ", "\n", " ", "\r", " ").Replace(s) }
 
 // handleEmit processes: EMIT\t{channel}\t{payload}\n
 // Best-effort at-most-once publish; OK means "published", not "received".

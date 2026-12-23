@@ -125,6 +125,10 @@ var (
 	flagRequireAllExcept = flag.String("require-all-except", "",
 		"comma-separated check areas -require-all does not demand (e.g. jmap), for deployments that do not run them")
 
+	// The row fails a login on purpose, which leaves a penalty on the run's
+	// address: a deployment runs it where no later row logs in from there.
+	flagWardenUnblock = flag.Bool("warden-unblock", false, "run the warden unblock row: one failed login as -imap-user, its penalty cleared through -backend-api")
+
 	flagFTSUser = flag.String("fts-user", "", "IMAP username for the full-text search check (enables it)")
 	flagFTSPass = flag.String("fts-pass", "", "password for -fts-user")
 	// One entry per storage driver: the index lives per user, but what the
@@ -353,6 +357,10 @@ func register() []check {
 	want("imap", *flagIMAPUser != "" && *flagBackendAPI != "", authTestCheck, "needs -imap-user and -backend-api", func() error {
 		return checkAuthTest(*flagIMAPUser, *flagIMAPPass)
 	})
+	want("warden", *flagWardenUnblock && *flagIMAPUser != "" && *flagBackendAPI != "", wardenUnblockCheck,
+		"needs -warden-unblock, -imap-user and -backend-api", func() error {
+			return checkWardenUnblock(*flagIMAPUser, *flagIMAPPass)
+		})
 	want("imap", *flagQuotaUser != "", "imap QUOTA (GETQUOTA)", "needs -quota-user", func() error {
 		return checkQuota(*flagQuotaUser, *flagQuotaPass)
 	})

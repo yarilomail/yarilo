@@ -118,6 +118,7 @@ SMOKE="/home/$CLIENT/yarilo-smoketest.accept"
 # Rows the host cannot run, by name: no admin API, no director, no OAuth2
 # provider, no ACL, no WebSocket ticket, no extra passdbs or quota account.
 # The welcome row needs the admin API; the "welcome" part below covers it.
+# The warden unblock row runs only when asked: it fails a login on purpose.
 HOST_SKIPS='smtp MX PROXY protocol
 smtp MX XCLIENT cap
 oauth2 imap AUTHENTICATE OAUTHBEARER (SASL-IR) + SELECT INBOX
@@ -142,7 +143,8 @@ imap message/expunge through the backend API removes the matched message and kee
 imap message/copy and message/move through the backend API land the matched messages and move only the moved one
 imap message/flags through the backend API sets a keyword IMAP then reads
 imap message/deduplicate through the backend API leaves one of two copies IMAP then reads
-imap auth/test through the backend API accepts the account password and refuses a wrong one'
+imap auth/test through the backend API accepts the account password and refuses a wrong one
+warden unblock clears the penalty a failed login left on this address'
 # Skipped only while FTS is off.
 NOFTS_SKIPS='consistency imap SEARCH <-> jmap Email/query over one term
 jmap Email/query over full-text search'
