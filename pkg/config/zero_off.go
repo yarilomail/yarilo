@@ -131,8 +131,6 @@ func requiredKeys(cfg *Config) []intKey {
 		{"warden_service.redis_op_timeout", &cfg.WardenService.RedisOpTimeout},
 		{"warden_service.redis_probe_timeout", &cfg.WardenService.RedisProbeTimeout},
 		{"warden_service.redis_scan_count", &cfg.WardenService.RedisScanCount},
-		{"warden_service.penalty_decay", &cfg.WardenService.PenaltyDecay},
-		{"warden_service.max_penalty", &cfg.WardenService.MaxPenalty},
 		{"warden_service.session_ttl", &cfg.WardenService.SessionTTL},
 		{"warden_service.sweep_interval", &cfg.WardenService.SweepInterval},
 		{"warden_service.subscriber_outbox", &cfg.WardenService.SubscriberOutbox},
@@ -269,6 +267,9 @@ func checkNumbers(cfg *Config) error {
 		}
 	}
 	if err := checkLockTimes(cfg); err != nil {
+		return err
+	}
+	if err := checkWardenTimes(cfg); err != nil {
 		return err
 	}
 	for path, v := range map[string]float64{"sieve.sieve_spamtest_max_value": cfg.Sieve.SpamMaxValue,

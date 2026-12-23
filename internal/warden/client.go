@@ -352,7 +352,7 @@ func (c *Conn) Lookup(user, service string) (int, error) {
 // exists or the entry has decayed past the penalty timeout.
 //
 // Used by yarilo-auth BEFORE running the passdb chain: the
-// returned count is passed to PenaltyToSecs and the caller sleeps
+// returned count is passed to PenaltyDelays and the caller sleeps
 // that long so a single attacker IP pays exponential cost per
 // failed attempt regardless of which auth pod they land on.
 func (c *Conn) PenaltyLookup(ip string) (int, error) {
@@ -376,7 +376,7 @@ func (c *Conn) PenaltyLookup(ip string) (int, error) {
 }
 
 // PenaltyUpdate sets the auth-penalty counter for the supplied
-// client IP. Count is clamped server-side to [0, max_penalty];
+// client IP. Count is clamped server-side to [0, len(auth.penalty.delays)];
 // count==0 deletes the entry (auth success resets backoff).
 // Callers use count+1 on every fail, count=0 on every success.
 func (c *Conn) PenaltyUpdate(ip string, count int) error {

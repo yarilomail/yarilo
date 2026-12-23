@@ -70,20 +70,19 @@ const (
 	minorVer  = 9
 )
 
-// PenaltyToSecs maps a penalty counter to the sleep applied before the
-// next auth attempt from that IP. 0 for a clean IP.
-func PenaltyToSecs(count int) int {
-	switch {
-	case count <= 0:
-		return 0
-	case count == 1:
-		return 2
-	case count == 2:
-		return 4
-	case count == 3:
-		return 8
-	default:
-		return 15
+// PenaltyDelays maps a penalty count to the seconds the next auth attempt from
+// that IP waits: auth.penalty.delays[count-1], the last one past the end, 0 for
+// a clean IP.
+func PenaltyDelays(delays []int) func(count int) int {
+	return func(count int) int {
+		switch {
+		case count <= 0 || len(delays) == 0:
+			return 0
+		case count > len(delays):
+			return delays[len(delays)-1]
+		default:
+			return delays[count-1]
+		}
 	}
 }
 
@@ -148,7 +147,7 @@ func WithConnLimits(l ConnLimits) ServerOption {
 // always returns OK).
 func NewServer(max int, opts ...ServerOption) *Server {
 	s := &Server{
-		tuning: TuningFrom(config.Defaults().WardenService),
+		tuning: TuningFrom(config.Defaults()),
 		limits: ConnLimits{Default: max},
 	}
 	for _, opt := range opts {
@@ -486,7 +485,7 @@ func (s *Server) handlePenaltyLookup(conn net.Conn, fields []string) {
 }
 
 // handlePenaltyUpdate processes: PENALTY-UPDATE\t{ip}\t{count}
-// Replies OK\n. Count is clamped to [0, max_penalty]; 0 deletes the entry.
+// Replies OK\n. Count is clamped to [0, len(auth.penalty.delays)]; 0 deletes the entry.
 func (s *Server) handlePenaltyUpdate(conn net.Conn, fields []string) {
 	if len(fields) < 3 {
 		fmt.Fprintf(conn, "OK\n")

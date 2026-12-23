@@ -192,7 +192,7 @@ func main() {
 		penaltyPool := warden.NewPool(cfg.WardenService.ClientAddr(), penaltyTLS, cfg.WardenService.Conns, warden.PoolOptionsFrom(cfg.WardenService))
 		defer penaltyPool.Close()
 		srvOpts = append(srvOpts,
-			protocol.WithPenalty(penaltyPool, warden.PenaltyToSecs),
+			protocol.WithPenalty(penaltyPool, warden.PenaltyDelays(cfg.Auth.Penalty.Delays)),
 		)
 		slog.Info("yarilo-auth penalty enabled", "warden", cfg.WardenService.ClientAddr())
 	}

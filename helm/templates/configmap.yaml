@@ -448,6 +448,7 @@ data:
         {{- end }}
       penalty:
         enabled: {{ .Values.components.auth.penalty.enabled | default false }}
+        delays: {{ toJson .Values.components.auth.penalty.delays }}
       policy:
         auth_policy_server_url: {{ .Values.components.auth.policy.url | default "" | quote }}
         auth_policy_server_api_header: {{ include "yarilo.authSecretValue" (dict "key" "components.auth.policy.api_header" "literal" .Values.components.auth.policy.api_header "ref" .Values.components.auth.policy.api_header_secret_ref "env" "YARILO_AUTH_POLICY_API_HEADER") }}
@@ -1085,8 +1086,6 @@ data:
       redis_op_timeout: {{ $wardenSvc.redis_op_timeout | int64 }}
       redis_probe_timeout: {{ $wardenSvc.redis_probe_timeout | int64 }}
       redis_scan_count: {{ $wardenSvc.redis_scan_count | int64 }}
-      penalty_decay: {{ $wardenSvc.penalty_decay | int64 }}
-      max_penalty: {{ $wardenSvc.max_penalty | int64 }}
       session_ttl: {{ $wardenSvc.session_ttl | int64 }}
       sweep_interval: {{ $wardenSvc.sweep_interval | int64 }}
       subscriber_outbox: {{ $wardenSvc.subscriber_outbox | int64 }}

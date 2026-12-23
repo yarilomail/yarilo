@@ -1146,13 +1146,16 @@ components:
     ## penalty - cross-pod IP-bound auth-fail backoff. OPT-IN.
     ## Every failed auth from a given client IP increments the
     ## counter in the warden service; subsequent attempts from that
-    ## IP sleep PenaltyToSecs(count) seconds before the chain runs
-    ## (exponential 0/2/4/8/15 cap). Successful auth resets the
-    ## counter to 0. Master-user flows are exempt.
+    ## IP sleep delays[count-1] seconds before the chain runs, the
+    ## last delay past the end. Successful auth resets the counter to
+    ## 0. Master-user flows are exempt.
     ##
     ## Requires the warden service to be reachable.
     penalty:
       enabled: false
+      ## delays - seconds per penalty count, rising or level. Their number
+      ## caps the count and their sum is how long the warden keeps an entry.
+      delays: [2, 4, 8, 15]
 
     ## token - one-time session token issued after successful passdb.
     ## The login pod forwards the token to the backend (XCLIENT TOKEN=);
@@ -1346,10 +1349,6 @@ components:
       redis_op_timeout: 3
       redis_probe_timeout: 2
       redis_scan_count: 256
-      ## penalty_decay - how long a per-IP auth-failure penalty lives after its
-      ## last update; max_penalty caps the counter.
-      penalty_decay: 29
-      max_penalty: 4
       ## session_ttl - how long a session lives without a heartbeat; login
       ## pods renew at a third of it. sweep_interval - how often stale
       ## sessions are reaped.

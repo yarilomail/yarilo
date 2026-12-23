@@ -70,7 +70,7 @@ func main() {
 	// Shared-state backend (#908): memory (default) or Redis. Redis lets penalty
 	// state survive a restart and be shared across replicas; readiness gates on it
 	// like locks. In this phase only penalties are Redis-backed.
-	tuning := warden.TuningFrom(cfg.WardenService)
+	tuning := warden.TuningFrom(cfg)
 	stateOpts := []warden.ServerOption{warden.WithTuning(tuning)}
 	var stateChecks []telemetry.Check
 	var closeState func()

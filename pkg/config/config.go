@@ -1318,8 +1318,6 @@ type WardenServiceConfig struct {
 	RedisOpTimeout    int `koanf:"redis_op_timeout"`
 	RedisProbeTimeout int `koanf:"redis_probe_timeout"`
 	RedisScanCount    int `koanf:"redis_scan_count"`
-	PenaltyDecay      int `koanf:"penalty_decay"`
-	MaxPenalty        int `koanf:"max_penalty"`
 	SessionTTL        int `koanf:"session_ttl"`
 	SweepInterval     int `koanf:"sweep_interval"`
 	SubscriberOutbox  int `koanf:"subscriber_outbox"`
@@ -2513,6 +2511,23 @@ type OAuth2LocalKey struct {
 type AuthPenaltyConfig struct {
 	// Enabled toggles the feature. Default false.
 	Enabled bool `koanf:"enabled"`
+	// Delays are the seconds a login waits at penalty count 1, 2, …; the last
+	// one holds past the end. Their number caps the count and their sum is how
+	// long a penalty entry lives.
+	Delays []int `koanf:"delays"`
+}
+
+// MaxCount is the highest penalty count: one per delay.
+func (c AuthPenaltyConfig) MaxCount() int { return len(c.Delays) }
+
+// Decay is how long a penalty entry lives after its last update: the sum of
+// the delays.
+func (c AuthPenaltyConfig) Decay() int {
+	sum := 0
+	for _, d := range c.Delays {
+		sum += d
+	}
+	return sum
 }
 
 // AuthTokenConfig configures the one-time session token that yarilo-auth
@@ -3566,13 +3581,12 @@ func Defaults() *Config {
 	c.WardenService.RedisOpTimeout = 3
 	c.WardenService.RedisProbeTimeout = 2
 	c.WardenService.RedisScanCount = 256
-	c.WardenService.PenaltyDecay = 29
-	c.WardenService.MaxPenalty = 4
 	c.WardenService.SessionTTL = 90
 	c.WardenService.SweepInterval = 15
 	c.WardenService.SubscriberOutbox = 64
 	c.WardenService.ClientDialTimeout = 5
 	c.WardenService.ClientAttempts = 2
+	c.Auth.Penalty.Delays = []int{2, 4, 8, 15}
 	c.Quota.StoragePercentage = 100
 	c.Quota.MessagePercentage = 100
 	c.Quota.WarningExecTimeout = 10
