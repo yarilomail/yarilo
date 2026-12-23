@@ -87,6 +87,11 @@ func junkCount(t *testing.T, dial func() *imapclient.Client) uint32 {
 // The session's end runs the rules once, after the logout was answered; a
 // process that is shutting down starts none.
 func TestASessionsEndRunsTheFolderRules(t *testing.T) {
+	// Registered before the server's TempDir, so it runs after the directory
+	// is gone: a session whose end is still on its way when the test returns
+	// sees the process stopping and runs nothing in a folder being removed
+	// (#2964).
+	t.Cleanup(autoexpunge.Resume)
 	dial := expungeServer(t)
 	counted := func() float64 {
 		return testutil.ToFloat64(autoexpunge.MetricForTest(autoexpunge.TriggerIMAP, "count"))
@@ -110,7 +115,6 @@ func TestASessionsEndRunsTheFolderRules(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	autoexpunge.StopOn(ctx)
-	t.Cleanup(autoexpunge.Resume)
 	cancel()
 	for !autoexpunge.Stopping() {
 		time.Sleep(time.Millisecond)
