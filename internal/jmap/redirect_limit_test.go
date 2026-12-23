@@ -27,8 +27,7 @@ func TestSieveRedirectLimit(t *testing.T) {
 		if string(got["maxNumberRedirects"]) != c.wantCap {
 			t.Errorf("max %d: maxNumberRedirects %s, want %s", c.max, got["maxNumberRedirects"], c.wantCap)
 		}
-		s := &Server{opts: Options{Sieve: o}}
-		serr := s.checkSieveContent([]byte(script))
+		serr := sieveRefusal(o.rules().CheckContent([]byte(script)))
 		if (serr != nil) != c.wantError || (serr != nil && serr.Type != jmapcore.SetErrInvalidSieve) {
 			t.Errorf("max %d: set error %+v, want error %v", c.max, serr, c.wantError)
 		}

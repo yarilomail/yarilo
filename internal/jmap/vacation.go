@@ -250,10 +250,7 @@ func (s *Server) vacationUpdate(ctx context.Context, h *userHandle, user string,
 		return &jmapcore.SetError{Type: jmapcore.SetErrForbidden, Description: vacationNoInclude}
 	}
 	src := vacationSieve(obj)
-	if serr := s.checkSieveContent(src); serr != nil {
-		return serr
-	}
-	if serr := s.sieveQuota(ctx, h, user, vacationScript, len(src)); serr != nil {
+	if serr := s.checkSieveWrite(ctx, h, user, vacationScript, src); serr != nil {
 		return serr
 	}
 	st := s.opts.Sieve.Store

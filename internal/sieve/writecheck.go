@@ -12,7 +12,8 @@ import (
 )
 
 // WriteRules are what a user script must pass before it is stored. ManageSieve
-// PUTSCRIPT and the backend API both call Check, so the two cannot drift.
+// PUTSCRIPT, the backend API and JMAP SieveScript/set all call Check, so they
+// cannot drift.
 type WriteRules struct {
 	Store        ScriptStore
 	Quota        Quota
@@ -65,14 +66,11 @@ func (e *CheckError) Error() string {
 	}
 }
 
-// Check runs the rules in order: name, reserved name, quota for the new size,
-// compile with the user's extensions, the extension check, the redirect count.
+// Check runs the rules in order: CheckName, quota for the new size, then
+// CheckContent.
 func (r WriteRules) Check(ctx context.Context, username, homeDir, name string, src []byte) error {
-	if !ValidScriptName(name) {
-		return &CheckError{Step: StepName}
-	}
-	if name == r.Store.DefaultScriptName() {
-		return &CheckError{Step: StepReserved}
+	if err := r.CheckName(name); err != nil {
+		return err
 	}
 	err := CheckQuota(ctx, r.Store, username, homeDir, name, len(src), r.Quota)
 	var qe *QuotaExceededError
@@ -82,6 +80,23 @@ func (r WriteRules) Check(ctx context.Context, username, homeDir, name string, s
 	case err != nil:
 		return err
 	}
+	return r.CheckContent(src)
+}
+
+// CheckName is the name rule and the reserved name; a rename runs it alone.
+func (r WriteRules) CheckName(name string) error {
+	if !ValidScriptName(name) {
+		return &CheckError{Step: StepName}
+	}
+	if name == r.Store.DefaultScriptName() {
+		return &CheckError{Step: StepReserved}
+	}
+	return nil
+}
+
+// CheckContent compiles with the user's extensions, then runs the extension
+// check and the redirect count; CHECKSCRIPT and validate run it alone.
+func (r WriteRules) CheckContent(src []byte) error {
 	compiled, err := gosieve.Load(bytes.NewReader(src), CompileOptions(r.Extensions))
 	if err != nil {
 		return &CheckError{Step: StepCompile, Text: strings.TrimSpace(err.Error())}

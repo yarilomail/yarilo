@@ -1,7 +1,6 @@
 package jmap
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -14,8 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
-
-	gosieve "github.com/foxcpp/go-sieve"
 
 	"github.com/yarilomail/yarilo/v2/internal/sieve"
 	"github.com/yarilomail/yarilo/v2/pkg/jmapcore"
@@ -215,11 +212,11 @@ func readSieveProps(raw json.RawMessage) (sieveProps, *jmapcore.SetError) {
 }
 
 func (s *Server) checkSieveName(v sieveView, name string) *jmapcore.SetError {
-	if len(name) > maxSieveNameOctets || !sieve.ValidScriptName(name) {
+	if len(name) > maxSieveNameOctets {
 		return invalidProp("name", "not a valid script name")
 	}
-	if name == s.opts.Sieve.Store.DefaultScriptName() {
-		return invalidProp("name", "the name is reserved")
+	if serr := sieveRefusal(s.opts.Sieve.rules().CheckName(name)); serr != nil {
+		return serr
 	}
 	if id, ok := v.ix.IDs[name]; ok {
 		return &jmapcore.SetError{Type: jmapcore.SetErrAlreadyExists, ExistingID: id}
@@ -246,39 +243,44 @@ func existingID(fresh sieve.ScriptIndex, err error, start sieve.ScriptIndex, use
 	return ""
 }
 
-// checkSieveContent applies RFC 9661 §2.2 with the parser and extension list
-// ManageSieve uses.
-func (s *Server) checkSieveContent(src []byte) *jmapcore.SetError {
-	if max := s.opts.Sieve.Quota.MaxSize; max > 0 && len(src) > max {
-		return &jmapcore.SetError{Type: jmapcore.SetErrTooLarge}
-	}
-	if len(src) == 0 || !utf8.Valid(src) {
-		return &jmapcore.SetError{Type: jmapcore.SetErrInvalidSieve, Description: "a script is UTF-8 of at least one character"}
-	}
-	compiled, err := gosieve.Load(bytes.NewReader(src), sieve.CompileOptions(s.opts.Sieve.Extensions))
-	if err != nil {
-		return &jmapcore.SetError{Type: jmapcore.SetErrInvalidSieve, Description: strings.TrimSpace(err.Error())}
-	}
-	if err := sieve.CheckExtensions(compiled, s.opts.Sieve.Extensions); err != nil {
-		return &jmapcore.SetError{Type: jmapcore.SetErrInvalidSieve, Description: err.Error()}
-	}
-	if err := sieve.CheckRedirects(src, s.opts.Sieve.MaxRedirects); err != nil {
-		return &jmapcore.SetError{Type: jmapcore.SetErrInvalidSieve, Description: err.Error()}
-	}
-	return nil
+// rules are the checks ManageSieve PUTSCRIPT runs on the same store.
+func (c *SieveScripts) rules() sieve.WriteRules {
+	return sieve.WriteRules{Store: c.Store, Quota: c.Quota, Extensions: c.Extensions, MaxRedirects: c.MaxRedirects}
 }
 
-// sieveQuota charges count and storage; checkSieveContent has judged the size.
-func (s *Server) sieveQuota(ctx context.Context, h *userHandle, user, name string, size int) *jmapcore.SetError {
-	err := sieve.CheckQuota(ctx, s.opts.Sieve.Store, user, h.info.Home, name, size, s.opts.Sieve.Quota)
-	var qe *sieve.QuotaExceededError
+func notUTF8() *jmapcore.SetError {
+	return &jmapcore.SetError{Type: jmapcore.SetErrInvalidSieve, Description: "a script is UTF-8 of at least one character"}
+}
+
+// checkSieveWrite is RFC 9661 §2.2 on top of the rules PUTSCRIPT applies.
+func (s *Server) checkSieveWrite(ctx context.Context, h *userHandle, user, name string, src []byte) *jmapcore.SetError {
+	if len(src) == 0 || !utf8.Valid(src) {
+		return notUTF8()
+	}
+	return sieveRefusal(s.opts.Sieve.rules().Check(ctx, user, h.info.Home, name, src))
+}
+
+// sieveRefusal is the SetError for a refusal of sieve.WriteRules.
+func sieveRefusal(err error) *jmapcore.SetError {
+	var ce *sieve.CheckError
 	switch {
 	case err == nil:
 		return nil
-	case errors.As(err, &qe):
-		return &jmapcore.SetError{Type: jmapcore.SetErrOverQuota, Description: qe.Error()}
+	case !errors.As(err, &ce):
+		return &jmapcore.SetError{Type: jmapcore.SetErrForbidden, Description: "the quota could not be checked"}
 	}
-	return &jmapcore.SetError{Type: jmapcore.SetErrForbidden, Description: "the quota could not be checked"}
+	switch ce.Step {
+	case sieve.StepName:
+		return invalidProp("name", "not a valid script name")
+	case sieve.StepReserved:
+		return invalidProp("name", "the name is reserved")
+	case sieve.StepQuota:
+		if ce.Quota.Kind == sieve.QuotaMaxSize {
+			return &jmapcore.SetError{Type: jmapcore.SetErrTooLarge}
+		}
+		return &jmapcore.SetError{Type: jmapcore.SetErrOverQuota, Description: ce.Quota.Error()}
+	}
+	return &jmapcore.SetError{Type: jmapcore.SetErrInvalidSieve, Description: ce.Text}
 }
 
 func (s *Server) sieveBlob(ctx context.Context, h *userHandle, user, blobID string) ([]byte, *jmapcore.SetError) {
@@ -382,9 +384,6 @@ func (s *Server) sieveCreate(ctx context.Context, h *userHandle, user string, v 
 	if serr != nil {
 		return nil, serr
 	}
-	if serr := s.checkSieveContent(src); serr != nil {
-		return nil, serr
-	}
 	out := map[string]any{"isActive": false, "blobId": scriptBlobID(src)}
 	name := ""
 	if p.Name != nil {
@@ -396,7 +395,7 @@ func (s *Server) sieveCreate(ctx context.Context, h *userHandle, user string, v 
 	if serr := s.checkSieveName(*v, name); serr != nil {
 		return nil, serr
 	}
-	if serr := s.sieveQuota(ctx, h, user, name, len(src)); serr != nil {
+	if serr := s.checkSieveWrite(ctx, h, user, name, src); serr != nil {
 		return nil, serr
 	}
 	st := s.opts.Sieve.Store
@@ -429,10 +428,7 @@ func (s *Server) sieveUpdate(ctx context.Context, h *userHandle, user string, v 
 		if src, serr = s.sieveBlob(ctx, h, user, *p.BlobID); serr != nil {
 			return nil, serr
 		}
-		if serr := s.checkSieveContent(src); serr != nil {
-			return nil, serr
-		}
-		if serr := s.sieveQuota(ctx, h, user, name, len(src)); serr != nil {
+		if serr := s.checkSieveWrite(ctx, h, user, name, src); serr != nil {
 			return nil, serr
 		}
 	}
@@ -609,9 +605,9 @@ func (s *Server) sieveValidate(ctx context.Context, h *userHandle, accountID str
 	if serr != nil {
 		return nil, &jmapcore.MethodError{Type: jmapcore.ErrInvalidArguments, Description: "no such blob: " + req.BlobID}
 	}
-	var verr *jmapcore.SetError
-	if e := s.checkSieveContent(src); e != nil && e.Type == jmapcore.SetErrInvalidSieve {
-		verr = e
+	verr := notUTF8()
+	if len(src) > 0 && utf8.Valid(src) {
+		verr = sieveRefusal(s.opts.Sieve.rules().CheckContent(src))
 	}
 	return map[string]any{"accountId": accountID, "error": verr}, nil
 }

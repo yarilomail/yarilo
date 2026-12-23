@@ -2,7 +2,6 @@ package managesieve
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,11 +9,8 @@ import (
 	"math"
 	"net"
 	"strconv"
-	"strings"
 	"unicode"
 	"unicode/utf8"
-
-	gosieve "github.com/foxcpp/go-sieve"
 
 	"github.com/yarilomail/yarilo/v2/internal/sieve"
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
@@ -333,17 +329,7 @@ func (s *session) handleCheckScript() {
 		return
 	}
 
-	compiled, err := gosieve.Load(bytes.NewReader(src), sieve.CompileOptions(s.allowedExtensions))
-	if err != nil {
-		_ = writeNO(s.w, "", fmt.Sprintf("Script error: %s", strings.TrimSpace(err.Error())))
-		return
-	}
-	if extErr := sieve.CheckExtensions(compiled, s.allowedExtensions); extErr != nil {
-		_ = writeNO(s.w, "FORBIDDEN", ucFirst(extErr.Error())+".")
-		return
-	}
-	if rErr := sieve.CheckRedirects(src, s.maxRedirects); rErr != nil {
-		_ = writeNO(s.w, "", "Script error: "+rErr.Error()+".")
+	if !s.answerRefusal("", s.writeRules().CheckContent(src)) {
 		return
 	}
 	_ = writeOK(s.w, "CHECKSCRIPT completed.")
@@ -363,7 +349,11 @@ func (s *session) writeRules() sieve.WriteRules {
 // writeAllowed runs writeRules and answers NO, with the RFC 5804 code, for a
 // script that breaks one.
 func (s *session) writeAllowed(ctx context.Context, name string, src []byte) bool {
-	err := s.writeRules().Check(ctx, s.username, s.homeDir, name, src)
+	return s.answerRefusal(name, s.writeRules().Check(ctx, s.username, s.homeDir, name, src))
+}
+
+// answerRefusal answers NO for a refused script and reports whether err was nil.
+func (s *session) answerRefusal(name string, err error) bool {
 	var ce *sieve.CheckError
 	switch {
 	case err == nil:

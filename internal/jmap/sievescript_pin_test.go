@@ -106,3 +106,11 @@ func TestSieveScriptValidateAnswersEachRule(t *testing.T) {
 		})
 	}
 }
+
+// A store failure under the quota check is forbidden, not a script refusal.
+func TestSieveRefusalOfAStoreFailure(t *testing.T) {
+	e := sieveRefusal(fmt.Errorf("sieve/quota: %w", context.DeadlineExceeded))
+	if e == nil || e.Type != "forbidden" || e.Description != "the quota could not be checked" {
+		t.Errorf("refusal = %+v, want forbidden \"the quota could not be checked\"", e)
+	}
+}
