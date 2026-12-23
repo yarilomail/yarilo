@@ -56,6 +56,13 @@ ipFamilies:
 {{- if ne .type "ClusterIP" }}
 externalTrafficPolicy: {{ .externalTrafficPolicy }}
 {{- end }}
+{{- with .externalIPs }}
+externalIPs:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- if and (eq .type "LoadBalancer") .loadBalancerClass }}
+loadBalancerClass: {{ .loadBalancerClass }}
+{{- end }}
 {{- end }}
 
 {{- define "yarilo.image" -}}
