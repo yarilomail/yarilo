@@ -167,6 +167,10 @@ JMAP_MIX="${JMAP_MIX:-read=40,changes=25,flag=15,move=10,import=5,destroy=5}"
 JMAP_DURATION="${JMAP_DURATION:-90}"
 JMAP_MAX_ERRORS_IN_ROW="${JMAP_MAX_ERRORS_IN_ROW:-10}"
 JMAP_JOB_GRACE="${JMAP_JOB_GRACE:-180}"
+# The operations each store's JMAP row must reach: JMAP_MIN_SHARE percent of
+# the mean of the three baseline runs in JMAP_BASELINE (docs-internal#540).
+JMAP_BASELINE="${JMAP_BASELINE:-d00001.test=3033 d00002.test=3072 d00003.test=3006}"
+JMAP_MIN_SHARE="${JMAP_MIN_SHARE:-90}"
 
 # store_sizes prints "<domain> files=<n> du_kb=<k>" for each type's domain: the
 # size the run's numbers belong to, at its start and at its end.
@@ -494,7 +498,7 @@ cross_check() {
 VALUES=(-f "$REPO/helm_values/values-sandbox.yaml")
 [ -n "${ACCEPT_VALUES:-}" ] && VALUES+=(-f "$ACCEPT_VALUES")
 echo "-- tooling: $(git -C "$REPO" log --oneline -1) tag=$TAG${ACCEPT_VALUES:+ values+=$ACCEPT_VALUES}"
-echo "-- jmap: $JMAP_RANGES fill=$JMAP_FILL clients=$JMAP_CLIENTS mix=$JMAP_MIX duration=${JMAP_DURATION}s max-errors-in-row=$JMAP_MAX_ERRORS_IN_ROW grace=${JMAP_JOB_GRACE}s"
+echo "-- jmap: $JMAP_RANGES fill=$JMAP_FILL clients=$JMAP_CLIENTS mix=$JMAP_MIX duration=${JMAP_DURATION}s max-errors-in-row=$JMAP_MAX_ERRORS_IN_ROW grace=${JMAP_JOB_GRACE}s baseline=$JMAP_BASELINE min-share=${JMAP_MIN_SHARE}%"
 
 echo "== deploy $(date -u +%FT%TZ)"
 . "$REPO/hack/stand/deploy.sh"
@@ -750,6 +754,33 @@ jmap_ops() {
        in_cmds && /^    "[^"]*": \{/ { op = $0; sub(/^    "/, "", op); sub(/": \{.*/, "", op) }
        in_cmds && /^      "count": / { n = $2; sub(/,$/, "", n); printf "%s%s=%s", sep, op, n; sep = " " }' "$1"
 }
+# jmap_floor reads the sum of "<operation>=<count>" pairs and says ok or low
+# against the store's baseline: "ok|low total=T baseline=B floor=F", or
+# "nobase" when JMAP_BASELINE names no number for the store.
+jmap_floor() {
+  local dom="$1" ops="$2"
+  awk -v dom="$dom" -v ops="$ops" -v base="$JMAP_BASELINE" -v share="$JMAP_MIN_SHARE" 'BEGIN {
+    n = split(ops, p, " "); t = 0
+    for (i = 1; i <= n; i++) { c = p[i]; sub(/.*=/, "", c); t += c }
+    m = split(base, b, " "); want = ""
+    for (i = 1; i <= m; i++) if (index(b[i], dom "=") == 1) { want = substr(b[i], length(dom) + 2) }
+    if (want !~ /^[0-9]+$/) { print "nobase total=" t; exit }
+    floor = int(want * share / 100 + 0.5)
+    printf "%s total=%d baseline=%d floor=%d\n", (t >= floor ? "ok" : "low"), t, want, floor
+  }'
+}
+# jmap_row decides a store's JMAP row from the job's result, its errors and
+# run time, and its operations: "ok <text>" or "fail <text>".
+jmap_row() {
+  local dom="$1" result="$2" errors="$3" ran="$4" ops="$5" floor
+  floor=$(jmap_floor "$dom" "$ops")
+  if [ "$result" = succeeded ] && [ "$errors" = 0 ] && [ -n "$ran" ] && [ "${floor%% *}" = ok ] &&
+     awk -v r="$ran" -v d="$JMAP_DURATION" 'BEGIN { exit !(r >= d) }'; then
+    echo "ok ${floor#ok }; ran ${ran}s, 0 errors; $ops"
+  else
+    echo "fail $floor; job $result, ran ${ran:-?}s of ${JMAP_DURATION}s, errors ${errors:-?}; $ops"
+  fi
+}
 for spec in $JMAP_RANGES; do
   IFS=: read -r dom from to <<< "$spec"
   name="JMAP load $dom"
@@ -778,11 +809,11 @@ for spec in $JMAP_RANGES; do
   ran=$(sed -n 's/^  "durationSeconds": \([0-9.]*\),$/\1/p' "$OUT/jmap-$dom.log" | tail -1)
   errors=$(sed -n 's/^  "errors": \([0-9]*\),$/\1/p' "$OUT/jmap-$dom.log" | tail -1)
   ops=$(jmap_ops "$OUT/jmap-$dom.log")
-  if [ "$result" = succeeded ] && [ "$errors" = 0 ] && [ -n "$ran" ] &&
-     awk -v r="$ran" -v d="$JMAP_DURATION" 'BEGIN { exit !(r >= d) }'; then
-    verdict "$name" ok "ran ${ran}s, 0 errors; $ops"
+  row=$(jmap_row "$dom" "$result" "$errors" "$ran" "$ops")
+  if [ "${row%% *}" = ok ]; then
+    verdict "$name" ok "${row#ok }"
   else
-    verdict "$name" fail "job $result, ran ${ran:-?}s of ${JMAP_DURATION}s, errors ${errors:-?}; $ops; $({ grep -m3 '"firstError"' "$OUT/jmap-$dom.log" || true; } | tr -s ' \n' ' ' | cut -c1-300)"
+    verdict "$name" fail "${row#fail }; $({ grep -m3 '"firstError"' "$OUT/jmap-$dom.log" || true; } | tr -s ' \n' ' ' | cut -c1-300)"
   fi
 done
 kube delete job yarilo-loadtest-jmap --ignore-not-found > /dev/null
