@@ -46,6 +46,15 @@ SKIPS=0
 
 kube() { kubectl -n "$NS" --request-timeout=60s "$@"; }
 
+# svc_addr is a client Service's address: the load balancer's, else the first
+# externalIPs entry of a Service the load balancer does not serve (#2971).
+svc_addr() {
+  local out lb ext
+  out=$(kube get svc "$1" -o jsonpath='{.status.loadBalancer.ingress[0].ip}{"|"}{.spec.externalIPs[0]}' || true)
+  case "$out" in *"|"*) lb=${out%%|*} ext=${out#*|} ;; *) lb="" ext="" ;; esac
+  printf '%s' "${lb:-$ext}"
+}
+
 # smoke_judge reads one smoketest log: every row passed but the oauth2 rows and
 # the rows the run makes later, which are skipped by name; any other skip
 # fails, however the counts add up.
@@ -632,13 +641,13 @@ echo "== mail between mailboxes"
 MAIL_HOST=$(kube get cm yarilo -o jsonpath='{.data.yarilo\.yaml}' | sed -n 's/.*jmap_base_url: *"https:\/\/\([^"/]*\)".*/\1/p' || true)
 MASTER_USER=$(kube get cm yarilo -o jsonpath='{.data.yarilo\.yaml}' | sed -n 's/.*submission_relay_master_user: *"\([^"]*\)".*/\1/p' || true)
 MASTER_PW=$(kube get secret yarilo-submission-relay -o jsonpath='{.data.password}' | base64 -d || true)
-SUBMISSION_IP=$(kube get svc yarilo-submission-login -o jsonpath='{.status.loadBalancer.ingress[0].ip}' || true)
-JMAP_IP=$(kube get svc yarilo-jmap-login -o jsonpath='{.status.loadBalancer.ingress[0].ip}' || true)
+SUBMISSION_IP=$(svc_addr yarilo-submission-login)
+JMAP_IP=$(svc_addr yarilo-jmap-login)
 mkdir -p "$OUT/cross"
 CROSS_OK=0 CROSS_BAD="" CROSS_SENT=""
 CROSS_START=$(date -u +%FT%TZ)
 if [ -z "$MAIL_HOST" ] || [ -z "$MASTER_USER" ] || [ -z "$MASTER_PW" ] || [ -z "$SUBMISSION_IP" ] || [ -z "$JMAP_IP" ]; then
-  verdict "mail between mailboxes reaches the relay as its sender" fail "host '$MAIL_HOST', master user '$MASTER_USER', master password $([ -n "$MASTER_PW" ] && echo set || echo missing), submission '$SUBMISSION_IP', jmap '$JMAP_IP'"
+  verdict "mail between mailboxes reaches the relay as its sender" fail "host '$MAIL_HOST', master user '$MASTER_USER', master password $([ -n "$MASTER_PW" ] && echo set || echo missing), submission '$SUBMISSION_IP' (yarilo-submission-login), jmap '$JMAP_IP' (yarilo-jmap-login)"
 else
   for spec in u1@d00001.test:u51@d00002.test:u101@d00003.test u51@d00002.test:u101@d00003.test:u1@d00001.test u101@d00003.test:u1@d00001.test:u51@d00002.test; do
     IFS=: read -r from to bcc <<< "$spec"
@@ -785,7 +794,7 @@ for spec in $JMAP_RANGES; do
   IFS=: read -r dom from to <<< "$spec"
   name="JMAP load $dom"
   if [ -z "$MAIL_HOST" ] || [ -z "$JMAP_IP" ]; then
-    verdict "$name" fail "mail host '$MAIL_HOST' or JMAP address '$JMAP_IP' not read"; continue
+    verdict "$name" fail "mail host '$MAIL_HOST' or JMAP address '$JMAP_IP' of yarilo-jmap-login not read"; continue
   fi
   fill_ranges "$spec" "$JMAP_FILL" "$OUT/fill-jmap.txt"
   jmap_manifest "$dom" "$from" "$to" > "$OUT/jmap-$dom.yaml"
