@@ -289,3 +289,27 @@ func TestTheClientGetsOnlyThePingsItAskedFor(t *testing.T) {
 		})
 	}
 }
+
+// The ping that reaches the client is the tick closest to its interval: a
+// tick a little late on a multiple of the proxy's ping does not pass early.
+func TestAPingPassesAtTheClientsInterval(t *testing.T) {
+	start := time.Unix(1000, 0)
+	for _, tc := range []struct {
+		name    string
+		client  time.Duration
+		elapsed time.Duration
+		want    bool
+	}{
+		{"first tick, a little late", 2 * time.Second, 1001 * time.Millisecond, false},
+		{"first tick, a little early", 2 * time.Second, 999 * time.Millisecond, false},
+		{"second tick, a little early", 2 * time.Second, 1999 * time.Millisecond, true},
+		{"second tick, a little late", 2 * time.Second, 2001 * time.Millisecond, true},
+		{"third tick of a 3 s client, early", 3 * time.Second, 2999 * time.Millisecond, true},
+		{"second tick of a 3 s client, late", 3 * time.Second, 2001 * time.Millisecond, false},
+	} {
+		p := &pings{client: tc.client, ask: time.Second, last: start}
+		if got := p.pass(start.Add(tc.elapsed)); got != tc.want {
+			t.Errorf("%s: pass after %v = %v, want %v", tc.name, tc.elapsed, got, tc.want)
+		}
+	}
+}

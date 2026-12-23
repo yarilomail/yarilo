@@ -36,8 +36,9 @@ func (p *pings) query(u *url.URL) string {
 	return u.Path + "?" + q.Encode()
 }
 
-// pass says whether a backend ping goes to the client: the next one would
-// come too late for the client's interval.
+// pass says whether a backend ping goes to the client: the one closest to the
+// client's interval since its last event. Half a tick of slack keeps a tick
+// that lands a little late on a multiple from passing a tick early.
 func (p *pings) pass(now time.Time) bool {
 	switch {
 	case p.client == 0:
@@ -45,7 +46,7 @@ func (p *pings) pass(now time.Time) bool {
 	case p.client == p.ask:
 		return true
 	}
-	return now.Sub(p.last)+p.ask > p.client
+	return now.Sub(p.last) >= p.client-p.ask/2
 }
 
 // pingEvent is a ping as the client asked for it.
