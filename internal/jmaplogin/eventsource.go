@@ -144,6 +144,11 @@ func relayEvents(body io.Reader, w io.Writer, rc *http.ResponseController) (last
 }
 
 func writeBackendError(w http.ResponseWriter, l leg, err error) {
+	// A client that went away ended the attempt; the backend did nothing wrong.
+	if l.r.Context().Err() != nil {
+		slog.Debug("jmap-login: client went away before the backend answered", "backend", l.backend, "user", l.username, "err", err)
+		return
+	}
 	slog.Warn("jmap-login: backend unreachable", "backend", l.backend, "user", l.username, "err", err)
 	jmapcore.WriteProblem(w, http.StatusBadGateway, "Backend unavailable")
 }

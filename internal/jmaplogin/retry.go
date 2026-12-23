@@ -94,7 +94,7 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		return reached, err
 	})
-	if err != nil && tries > 1 && !reached {
+	if err != nil && tries > 1 && !reached && req.Context().Err() == nil {
 		metricRetries.WithLabelValues("gave_up").Inc()
 	}
 	return resp, err
