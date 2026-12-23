@@ -154,6 +154,9 @@ type connState struct {
 	user string
 	// renewal keeps the session of user alive; nil while nothing is accounted.
 	renewal *warden.Renewal
+	// loggedAs is the user and address of the last login logged here, so a
+	// keep-alive request does not log it again.
+	loggedAs string
 	// conn is what a kick closes.
 	conn net.Conn
 }
@@ -307,6 +310,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 
 	var login Login
 	var err error
+	mech := "ticket"
 	if ticket := s.wsTicket(r); ticket != "" {
 		// A ticket was issued to an authenticated request and is checked
 		// here; the auth service has no part in it.
@@ -320,6 +324,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		login, err = s.authenticate(r, clientIP, peer, sessionOf(st))
+		mech = authMech(r)
 	}
 	username := login.User
 	if err != nil {
@@ -334,6 +339,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.logAuth(st, username, clientIP, peer, mech)
 	if err := s.account(st, login, clientIP); err != nil {
 		// The limit is the client's doing (RFC 6585 §4); 503 would tell
 		// monitoring the server is down, which only an unreachable warden is.
@@ -463,6 +469,29 @@ func (s *Server) account(st *connState, login Login, ip string) error {
 	st.user = username
 	st.ip = ip
 	return nil
+}
+
+// authMech is the request's Authorization scheme, lower case.
+func authMech(r *http.Request) string {
+	scheme, _, _ := parseAuthorization(r.Header.Get("Authorization"))
+	return strings.ToLower(scheme)
+}
+
+// logAuth logs a login as the other login proxies log theirs, once per
+// connection and user and client address.
+func (s *Server) logAuth(st *connState, user, ip, peer, mech string) {
+	if st != nil {
+		st.mu.Lock()
+		key := user + "\x00" + ip
+		seen := st.loggedAs == key
+		st.loggedAs = key
+		st.mu.Unlock()
+		if seen {
+			return
+		}
+	}
+	slog.Info("login: auth", "service", "jmap-login", "sid", sessionOf(st), "remote_ip", ip, "peer", peer,
+		"user", user, "mech", mech, "result", "ok")
 }
 
 // releaseConn drops the connection's warden accounting. A connection that never

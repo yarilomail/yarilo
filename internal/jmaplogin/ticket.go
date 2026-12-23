@@ -139,6 +139,7 @@ func (s *Server) handleTicket(w http.ResponseWriter, r *http.Request, st *connSt
 		jmapcore.WriteProblem(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
+	s.logAuth(st, username, clientIP, peer, authMech(r))
 	value, until := s.tickets.issue(login, clientIP)
 	slog.Debug("jmap-login: websocket ticket issued", "user", username, "ip", clientIP, "peer", peer, "session", sessionOf(st))
 	w.Header().Set("Content-Type", "application/json")
