@@ -130,7 +130,7 @@ func TestEveryRedisCallOfAWalkHasItsOwnOpTimeout(t *testing.T) {
 func TestPoolTriesACallClientAttemptsTimes(t *testing.T) {
 	for _, attempts := range []int{1, 2, 3} {
 		srv, addr := startTestServer(t, 0)
-		p := NewPool(addr, nil, 1, time.Second, attempts)
+		p := NewPool(addr, nil, 1, PoolOptions{DialTimeout: time.Second, Attempts: attempts, SessionTTL: time.Minute})
 		calls := 0
 		err := p.do(func(*Conn) error { calls++; return errors.New("broken") })
 		if err == nil || calls != attempts || srv.acceptCount() != attempts {

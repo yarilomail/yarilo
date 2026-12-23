@@ -19,6 +19,7 @@ import (
 
 	"github.com/yarilomail/yarilo/v2/internal/login"
 	"github.com/yarilomail/yarilo/v2/internal/telemetry"
+	"github.com/yarilomail/yarilo/v2/internal/warden"
 	"github.com/yarilomail/yarilo/v2/pkg/build"
 	"github.com/yarilomail/yarilo/v2/pkg/config"
 	"github.com/yarilomail/yarilo/v2/pkg/logging"
@@ -150,8 +151,7 @@ func main() {
 			WardenTLS:             intTLS,
 			WardenFailOpen:        cfg.WardenService.FailOpen,
 			WardenConns:           cfg.WardenService.Conns,
-			WardenDialTimeout:     time.Duration(cfg.WardenService.ClientDialTimeout) * time.Second,
-			WardenAttempts:        cfg.WardenService.ClientAttempts,
+			WardenClient:          warden.PoolOptionsFrom(cfg.WardenService),
 			DialRetries:           cfg.General.StartupDialRetries,
 			LookupHoldMax:         cfg.Login.LookupHoldMax,
 			SessionSyncInterval:   time.Duration(cfg.Login.SessionSyncInterval) * time.Second,
@@ -210,8 +210,7 @@ func main() {
 			WardenTLS:             intTLS,
 			WardenFailOpen:        cfg.WardenService.FailOpen,
 			WardenConns:           cfg.WardenService.Conns,
-			WardenDialTimeout:     time.Duration(cfg.WardenService.ClientDialTimeout) * time.Second,
-			WardenAttempts:        cfg.WardenService.ClientAttempts,
+			WardenClient:          warden.PoolOptionsFrom(cfg.WardenService),
 			DialRetries:           cfg.General.StartupDialRetries,
 			LookupHoldMax:         cfg.Login.LookupHoldMax,
 			SessionSyncInterval:   time.Duration(cfg.Login.SessionSyncInterval) * time.Second,

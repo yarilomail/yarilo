@@ -17,7 +17,7 @@ func TestPoolReusesConnectionsAcrossSessions(t *testing.T) {
 		size     = 2
 		sessions = 50
 	)
-	p := NewPool(addr, nil, size, time.Second, 2)
+	p := NewPool(addr, nil, size, PoolOptions{DialTimeout: time.Second, Attempts: 2, SessionTTL: time.Minute})
 	defer p.Close()
 
 	for i := range sessions {
@@ -38,7 +38,7 @@ func TestPoolReusesConnectionsAcrossSessions(t *testing.T) {
 
 func TestPoolConcurrentUseIsSafe(t *testing.T) {
 	srv, addr := startTestServer(t, 0)
-	p := NewPool(addr, nil, 3, time.Second, 2)
+	p := NewPool(addr, nil, 3, PoolOptions{DialTimeout: time.Second, Attempts: 2, SessionTTL: time.Minute})
 	defer p.Close()
 
 	const workers = 40
@@ -77,7 +77,7 @@ func TestPoolConcurrentUseIsSafe(t *testing.T) {
 // unchanged, never be mistaken for a transport failure and retried.
 func TestPoolPassesThroughTooManyConns(t *testing.T) {
 	_, addr := startTestServer(t, 1)
-	p := NewPool(addr, nil, 2, time.Second, 2)
+	p := NewPool(addr, nil, 2, PoolOptions{DialTimeout: time.Second, Attempts: 2, SessionTTL: time.Minute})
 	defer p.Close()
 
 	if err := p.Connect("s1", "u@d", "10.0.0.1", "imap"); err != nil {
@@ -94,7 +94,7 @@ func TestPoolPassesThroughTooManyConns(t *testing.T) {
 // is idempotent in its session id.
 func TestPoolRedialsAfterConnectionLoss(t *testing.T) {
 	srv, addr := startTestServer(t, 0)
-	p := NewPool(addr, nil, 1, time.Second, 2)
+	p := NewPool(addr, nil, 1, PoolOptions{DialTimeout: time.Second, Attempts: 2, SessionTTL: time.Minute})
 	defer p.Close()
 
 	if err := p.Connect("s1", "u@d", "10.0.0.1", "imap"); err != nil {
@@ -117,7 +117,7 @@ func TestPoolRedialsAfterConnectionLoss(t *testing.T) {
 
 func TestPoolClosedRejectsUse(t *testing.T) {
 	_, addr := startTestServer(t, 0)
-	p := NewPool(addr, nil, 1, time.Second, 2)
+	p := NewPool(addr, nil, 1, PoolOptions{DialTimeout: time.Second, Attempts: 2, SessionTTL: time.Minute})
 	p.Close()
 	p.Close() // idempotent
 
@@ -137,7 +137,7 @@ func TestNewPoolSizeDefaults(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			p := NewPool("127.0.0.1:1", nil, tc.size, time.Second, 2)
+			p := NewPool("127.0.0.1:1", nil, tc.size, PoolOptions{DialTimeout: time.Second, Attempts: 2, SessionTTL: time.Minute})
 			defer p.Close()
 			if got := p.Size(); got != tc.want {
 				t.Fatalf("Size() = %d, want %d", got, tc.want)
@@ -153,7 +153,7 @@ func TestNewPoolSizeDefaults(t *testing.T) {
 // tarpit.
 func TestPoolPenaltyRedialsAfterConnectionLoss(t *testing.T) {
 	srv, addr := startTestServer(t, 0)
-	p := NewPool(addr, nil, 1, time.Second, 2)
+	p := NewPool(addr, nil, 1, PoolOptions{DialTimeout: time.Second, Attempts: 2, SessionTTL: time.Minute})
 	defer p.Close()
 
 	if err := p.PenaltyUpdate("1.2.3.4", 3); err != nil {

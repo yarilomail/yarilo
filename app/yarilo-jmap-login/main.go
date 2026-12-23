@@ -81,7 +81,7 @@ func main() {
 
 	var wardenPool *warden.Pool
 	if addr := cfg.WardenService.Addr; addr != "" {
-		wardenPool = warden.NewPool(addr, intTLS, wardenConns(cfg), time.Duration(cfg.WardenService.ClientDialTimeout)*time.Second, cfg.WardenService.ClientAttempts)
+		wardenPool = warden.NewPool(addr, intTLS, wardenConns(cfg), warden.PoolOptionsFrom(cfg.WardenService))
 		defer wardenPool.Close()
 	}
 

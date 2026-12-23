@@ -10,6 +10,7 @@ import (
 	"time"
 
 	yauth "github.com/yarilomail/yarilo/v2/internal/auth/client"
+	"github.com/yarilomail/yarilo/v2/internal/warden"
 	"github.com/yarilomail/yarilo/v2/pkg/config"
 )
 
@@ -58,14 +59,13 @@ func TestPOP3QUITThroughTheLoginPodClosesTheConnection(t *testing.T) {
 	wardenAddr, _ := startWardenWithHandle(t)
 	s := &Server{
 		opts: testOpts(Options{
-			Protocol:          ProtocolPOP3,
-			AuthAddr:          startOKAuth(t),
-			AuthClient:        yauth.OptionsFrom(config.Defaults().AuthClient),
-			WardenAddr:        wardenAddr,
-			WardenDialTimeout: time.Second,
-			WardenAttempts:    2,
-			WardenConns:       4,
-			BackendAddr:       startQuittingPOP3Backend(t),
+			Protocol:     ProtocolPOP3,
+			AuthAddr:     startOKAuth(t),
+			AuthClient:   yauth.OptionsFrom(config.Defaults().AuthClient),
+			WardenAddr:   wardenAddr,
+			WardenClient: warden.PoolOptions{DialTimeout: time.Second, Attempts: 2, SessionTTL: time.Minute},
+			WardenConns:  4,
+			BackendAddr:  startQuittingPOP3Backend(t),
 		}),
 		sessions: make(map[string][]*liveSession),
 	}

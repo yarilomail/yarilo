@@ -39,8 +39,13 @@ func TestTheClientLearnsTheSessionTTLFromTheWarden(t *testing.T) {
 	if got := c.SessionTTL(); got != 1234*time.Millisecond {
 		t.Errorf("after a CONNECT: %v, want the warden's 1.234s", got)
 	}
-	p := NewPool(addr, nil, 1, time.Second, 2)
+	p := NewPool(addr, nil, 1, PoolOptions{DialTimeout: time.Second, Attempts: 2, SessionTTL: 7 * time.Second})
 	defer p.Close()
+	// Before any reply the configured TTL stands, so a session let in while
+	// the warden is unreachable is renewed.
+	if got := p.SessionTTL(); got != 7*time.Second {
+		t.Errorf("pool before a CONNECT: %v, want the configured 7s", got)
+	}
 	if err := p.Connect("s2", "u", "10.0.0.1", "imap"); err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +59,7 @@ func TestTheClientLearnsTheSessionTTLFromTheWarden(t *testing.T) {
 func TestARenewalRegistersALostSessionAgain(t *testing.T) {
 	const ttl = 300 * time.Millisecond
 	srv, addr := startRenewWarden(t, ttl)
-	p := NewPool(addr, nil, 1, time.Second, 2)
+	p := NewPool(addr, nil, 1, PoolOptions{DialTimeout: time.Second, Attempts: 2, SessionTTL: time.Minute})
 	defer p.Close()
 	connect := func() error { return p.Connect("s1", "u", "10.0.0.1", "imap") }
 	if err := connect(); err != nil {

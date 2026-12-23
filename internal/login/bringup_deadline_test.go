@@ -8,6 +8,7 @@ import (
 	"time"
 
 	yauth "github.com/yarilomail/yarilo/v2/internal/auth/client"
+	"github.com/yarilomail/yarilo/v2/internal/warden"
 	"github.com/yarilomail/yarilo/v2/pkg/config"
 )
 
@@ -51,8 +52,7 @@ func TestBackendBringupDeadlineDoesNotHang(t *testing.T) {
 			AuthAddr:            authAddr,
 			AuthClient:          yauth.OptionsFrom(config.Defaults().AuthClient),
 			WardenAddr:          wardenAddr,
-			WardenDialTimeout:   time.Second,
-			WardenAttempts:      2,
+			WardenClient:        warden.PoolOptions{DialTimeout: time.Second, Attempts: 2, SessionTTL: time.Minute},
 			WardenConns:         4,
 			BackendAddr:         silent,
 			ProxyTimeout:        300 * time.Millisecond,

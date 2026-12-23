@@ -6,6 +6,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/yarilomail/yarilo/v2/pkg/config"
 )
 
 // Pool is a fixed set of long-lived connections to yarilo-warden, each guarded
@@ -13,13 +15,11 @@ import (
 //
 // Sessions do NOT own a connection: every command carries the session id on the
 // wire and the server keeps no per-connection state, so a connection is freely
-// shared. Losing one redials in a few hundred ms, well within the 90s session
-// TTL. See internal/warden/shared_conn_test.go for the pinned invariants.
+// shared. Losing one redials in a few hundred ms, well within the session TTL. See internal/warden/shared_conn_test.go for the pinned invariants.
 type Pool struct {
-	addr     string
-	tlsCfg   *tls.Config
-	timeout  time.Duration
-	attempts int
+	addr   string
+	tlsCfg *tls.Config
+	opts   PoolOptions
 
 	conns []*pooledConn
 	next  atomic.Uint64
@@ -30,9 +30,32 @@ type Pool struct {
 	ttl atomic.Int64 // the session TTL in ms from the last CONNECT reply
 }
 
-// SessionTTL is the session TTL the warden named in its last CONNECT reply,
-// 0 before one.
-func (p *Pool) SessionTTL() time.Duration { return time.Duration(p.ttl.Load()) * time.Millisecond }
+// SessionTTL is the session TTL the warden named in its last CONNECT reply, or
+// the configured one before any reply, so a session let in while the warden is
+// unreachable is still renewed.
+func (p *Pool) SessionTTL() time.Duration {
+	if ms := p.ttl.Load(); ms > 0 {
+		return time.Duration(ms) * time.Millisecond
+	}
+	return p.opts.SessionTTL
+}
+
+// PoolOptions are warden_service.client_dial_timeout, client_attempts and
+// session_ttl.
+type PoolOptions struct {
+	DialTimeout time.Duration
+	Attempts    int
+	SessionTTL  time.Duration
+}
+
+// PoolOptionsFrom reads them from the warden_service section.
+func PoolOptionsFrom(c config.WardenServiceConfig) PoolOptions {
+	return PoolOptions{
+		DialTimeout: time.Duration(c.ClientDialTimeout) * time.Second,
+		Attempts:    c.ClientAttempts,
+		SessionTTL:  time.Duration(c.SessionTTL) * time.Second,
+	}
+}
 
 // pooledConn is one connection and the mutex serialising its round trips.
 type pooledConn struct {
@@ -42,9 +65,9 @@ type pooledConn struct {
 
 // NewPool creates a Pool of size connections against addr, dialled lazily on
 // first use so it can be built before yarilo-warden is reachable. A call is
-// tried attempts times, each after the first on a new connection.
-func NewPool(addr string, tlsCfg *tls.Config, size int, timeout time.Duration, attempts int) *Pool {
-	p := &Pool{addr: addr, tlsCfg: tlsCfg, timeout: timeout, attempts: attempts, conns: make([]*pooledConn, size)}
+// tried o.Attempts times, each after the first on a new connection.
+func NewPool(addr string, tlsCfg *tls.Config, size int, o PoolOptions) *Pool {
+	p := &Pool{addr: addr, tlsCfg: tlsCfg, opts: o, conns: make([]*pooledConn, size)}
 	for i := range p.conns {
 		p.conns[i] = &pooledConn{}
 	}
@@ -82,9 +105,9 @@ func (p *Pool) do(fn func(*Conn) error) error {
 	pc.mu.Lock()
 	defer pc.mu.Unlock()
 
-	for attempt := range p.attempts {
+	for attempt := range p.opts.Attempts {
 		if pc.c == nil {
-			c, err := Dial(p.addr, p.tlsCfg, p.timeout)
+			c, err := Dial(p.addr, p.tlsCfg, p.opts.DialTimeout)
 			if err != nil {
 				return err
 			}
@@ -97,7 +120,7 @@ func (p *Pool) do(fn func(*Conn) error) error {
 		// Transport failure: discard the connection and retry once on a fresh one.
 		pc.c.Close()
 		pc.c = nil
-		if attempt == p.attempts-1 {
+		if attempt == p.opts.Attempts-1 {
 			return err
 		}
 	}
