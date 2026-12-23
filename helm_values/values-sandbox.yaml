@@ -570,11 +570,9 @@ components:
       type: LoadBalancer
       annotations:
         metallb.universe.tf/loadBalancerIPs: "10.50.80.29"
-        metallb.universe.tf/allow-shared-ip: "yarilo-mail"
-      ## One address for all five client Services: MetalLB shares it only
-      ## under Cluster. The stand's traffic comes from the runner, so the
-      ## client address is not needed here.
-      externalTrafficPolicy: Cluster
+      ## Holds 10.50.80.29 in MetalLB; the other four client Services take the
+      ## same address through externalIPs. Local keeps the client address.
+      externalTrafficPolicy: Local
 
   ## JMAP login - HTTPS terminator on :8443, per-request proxy to the
   ## yarilo-jmap backend container (:10443). Until the backend PR lands,
@@ -595,13 +593,11 @@ components:
     backend_port: 10443
     service:
       type: LoadBalancer
-      annotations:
-        metallb.universe.tf/loadBalancerIPs: "10.50.80.29"
-        metallb.universe.tf/allow-shared-ip: "yarilo-mail"
-      ## One address for all five client Services: MetalLB shares it only
-      ## under Cluster. The stand's traffic comes from the runner, so the
-      ## client address is not needed here.
-      externalTrafficPolicy: Cluster
+      ## Out of MetalLB: the imap-login Service holds 10.50.80.29, this one
+      ## takes it through externalIPs. Local keeps the client address.
+      loadBalancerClass: yarilo.stand/none
+      externalIPs: ["10.50.80.29"]
+      externalTrafficPolicy: Local
 
   ## POP3 login - TLS terminator on :995 (POP3S) / :110 (STLS).
   ## Reuses yarilo-tls Secret from imapLogin.
@@ -634,13 +630,11 @@ components:
     backend_port: 10110
     service:
       type: LoadBalancer
-      annotations:
-        metallb.universe.tf/loadBalancerIPs: "10.50.80.29"
-        metallb.universe.tf/allow-shared-ip: "yarilo-mail"
-      ## One address for all five client Services: MetalLB shares it only
-      ## under Cluster. The stand's traffic comes from the runner, so the
-      ## client address is not needed here.
-      externalTrafficPolicy: Cluster
+      ## Out of MetalLB: the imap-login Service holds 10.50.80.29, this one
+      ## takes it through externalIPs. Local keeps the client address.
+      loadBalancerClass: yarilo.stand/none
+      externalIPs: ["10.50.80.29"]
+      externalTrafficPolicy: Local
 
   auth:
     # Two replicas on one shared cache (#2789): what the redis driver is for
@@ -848,13 +842,11 @@ components:
     ## certificate reach 587 too.
     service:
       type: LoadBalancer
-      annotations:
-        metallb.universe.tf/loadBalancerIPs: "10.50.80.29"
-        metallb.universe.tf/allow-shared-ip: "yarilo-mail"
-      ## One address for all five client Services: MetalLB shares it only
-      ## under Cluster. The stand's traffic comes from the runner, so the
-      ## client address is not needed here.
-      externalTrafficPolicy: Cluster
+      ## Out of MetalLB: the imap-login Service holds 10.50.80.29, this one
+      ## takes it through externalIPs. Local keeps the client address.
+      loadBalancerClass: yarilo.stand/none
+      externalIPs: ["10.50.80.29"]
+      externalTrafficPolicy: Local
 
   ## JMAP backend - one more container in the co-located pod, reached only by
   ## jmapLogin. internalTLS is on cluster-wide here, so the peer certificate is
@@ -888,13 +880,11 @@ components:
         enabled: true
     service:
       type: LoadBalancer
-      annotations:
-        metallb.universe.tf/loadBalancerIPs: "10.50.80.29"
-        metallb.universe.tf/allow-shared-ip: "yarilo-mail"
-      ## One address for all five client Services: MetalLB shares it only
-      ## under Cluster. The stand's traffic comes from the runner, so the
-      ## client address is not needed here.
-      externalTrafficPolicy: Cluster
+      ## Out of MetalLB: the imap-login Service holds 10.50.80.29, this one
+      ## takes it through externalIPs. Local keeps the client address.
+      loadBalancerClass: yarilo.stand/none
+      externalIPs: ["10.50.80.29"]
+      externalTrafficPolicy: Local
 
 ## NOTE (#878): there is deliberately NO top-level `resources:` block here.
 ## The chart has no `.Values.resources` - sizing is per-component only
