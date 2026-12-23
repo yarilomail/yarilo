@@ -230,6 +230,8 @@ func dispatchBackend(args []string) error {
 		return dispatchSubs(args[1:])
 	case "specialuse":
 		return dispatchSpecialUse(args[1:])
+	case "sieve":
+		return dispatchSieve(args[1:])
 	case "metadata":
 		return dispatchMetadata(args[1:])
 	case "acl":
@@ -251,7 +253,7 @@ func dispatchBackend(args []string) error {
 		// top-level shorthand.
 		return dispatchWarden(args[1:])
 	default:
-		return fmt.Errorf("unknown backend service %q - available: dict, folder, user, index, mdbox, subscriptions, specialuse, metadata, acl, who, sessions, quota, fts, crypt, warden, autoexpunge", args[0])
+		return fmt.Errorf("unknown backend service %q - available: dict, folder, user, index, mdbox, subscriptions, specialuse, sieve, metadata, acl, who, sessions, quota, fts, crypt, warden, autoexpunge", args[0])
 	}
 }
 
@@ -321,6 +323,7 @@ Services:
   mdbox         - mdbox map ops
   subscriptions - IMAP SUBSCRIBE state
   specialuse    - special-use annotations
+  sieve         - a user's Sieve scripts (list, get, put, delete, activate)
   metadata      - IMAP METADATA (RFC 5464)
   mailbox       - message retrieval and save (mailbox message get|save)
   welcome       - the welcome texts (welcome template list|get)

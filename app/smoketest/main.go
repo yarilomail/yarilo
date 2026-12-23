@@ -312,6 +312,10 @@ func register() []check {
 		})
 	want("lmtp-login", *flagLMTPLogin, "lmtp-login LHLO", "needs -lmtp-login", checkLMTPLogin)
 	want("managesieve", *flagManageSieve, "managesieve auth+CRUD", "needs -managesieve", checkManageSieve)
+	want("managesieve", *flagManageSieve && *flagManageSieveUser != "" && *flagBackendAPI != "", sieveAdminCheck,
+		"needs -managesieve, -managesieve-user and -backend-api", func() error {
+			return checkSieveAdmin(*flagManageSieveUser)
+		})
 	want("sieve", *flagSieve, "sieve plugins", "needs -sieve", checkSieve)
 	want("imap", *flagIMAPUser != "", "imap login", "needs -imap-user", func() error {
 		return checkIMAPLogin(*flagIMAPUser, *flagIMAPPass)

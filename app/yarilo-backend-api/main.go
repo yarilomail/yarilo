@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/yarilomail/yarilo/v2/internal/pop3"
+	"github.com/yarilomail/yarilo/v2/internal/sieve"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailops"
 	"github.com/yarilomail/yarilo/v2/internal/userstate/threads"
 	"github.com/yarilomail/yarilo/v2/internal/welcome"
@@ -249,6 +250,11 @@ func main() {
 		os.Exit(1)
 	}
 	defer closeSave()
+	sieveStore, err := backend.BuildScriptStore(cfg, locker)
+	if err != nil {
+		slog.Error("backend-api: sieve script store", "err", err)
+		os.Exit(1)
+	}
 	srv := backendapi.New(backendapi.Options{
 		Addr:               listen,
 		TLSConfig:          tlsCfg,
@@ -261,6 +267,7 @@ func main() {
 		NamespaceMailboxes: nsOverrides,
 		Namespaces:         cfg.Namespaces,
 		Locker:             locker,
+		Sieve:              sieve.RulesFrom(cfg.Sieve, sieveStore),
 		SpecialUseDefaults: cfg.Protocol.IMAP.SpecialUseDefaults,
 		MetadataDict:       dicts["metadata"],
 		QuotaDict:          dicts["quota"],
