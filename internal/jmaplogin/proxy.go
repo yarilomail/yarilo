@@ -41,8 +41,9 @@ var hopHeaders = []string{hdrForwarded, hdrSessionID, hdrProxyTTL,
 	"X-Forwarded-For", "X-Forwarded-Port", "X-Forwarded-Proto"}
 
 // stripClientIdentity removes everything the backend would otherwise read as
-// this proxy's word.
+// this proxy's word, and the client's credentials, which stay at the proxy.
 func stripClientIdentity(h http.Header) {
+	h.Del("Authorization")
 	for _, name := range hopHeaders {
 		h.Del(name)
 	}
