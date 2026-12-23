@@ -59,7 +59,7 @@ func postUnblock(t *testing.T, base, body string) (int, string) {
 // The address is read in any spelling and cleared in the one auth records;
 // the answer says what was cleared, and nothing left to clear is still a 200.
 func TestWardenUnblockClearsAndSaysWhat(t *testing.T) {
-	ts := httptest.NewServer(New(Options{WardenAddr: unblockWarden(t)}).Handler())
+	ts := httptest.NewServer(New(Options{WardenAddr: unblockWarden(t), WardenDialTimeout: time.Second}).Handler())
 	defer ts.Close()
 
 	for _, tc := range []struct {
@@ -86,11 +86,11 @@ func TestWardenUnblockClearsAndSaysWhat(t *testing.T) {
 // What the route refuses, and with which status, before or instead of
 // reaching warden.
 func TestWardenUnblockRefusals(t *testing.T) {
-	withWarden := httptest.NewServer(New(Options{WardenAddr: unblockWarden(t)}).Handler())
+	withWarden := httptest.NewServer(New(Options{WardenAddr: unblockWarden(t), WardenDialTimeout: time.Second}).Handler())
 	defer withWarden.Close()
 	without := httptest.NewServer(New(Options{}).Handler())
 	defer without.Close()
-	gone := httptest.NewServer(New(Options{WardenAddr: "127.0.0.1:1"}).Handler())
+	gone := httptest.NewServer(New(Options{WardenAddr: "127.0.0.1:1", WardenDialTimeout: time.Second}).Handler())
 	defer gone.Close()
 
 	for _, tc := range []struct {

@@ -202,13 +202,15 @@ func buildWardenLoginServerAuth(t *testing.T, wardenAddr, authAddr string) (logi
 	dirAddr := stubDirector(t, backendAddr)
 
 	srv := New(testOpts(Options{
-		Protocol:       ProtocolIMAP,
-		DirectorAddr:   dirAddr,
-		WardenAddr:     wardenAddr,
-		WardenConns:    4,
-		WardenFailOpen: false,
-		AuthAddr:       authAddr,
-		AuthClient:     yauth.OptionsFrom(config.Defaults().AuthClient),
+		Protocol:          ProtocolIMAP,
+		DirectorAddr:      dirAddr,
+		WardenAddr:        wardenAddr,
+		WardenDialTimeout: time.Second,
+		WardenAttempts:    2,
+		WardenConns:       4,
+		WardenFailOpen:    false,
+		AuthAddr:          authAddr,
+		AuthClient:        yauth.OptionsFrom(config.Defaults().AuthClient),
 	}))
 	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {

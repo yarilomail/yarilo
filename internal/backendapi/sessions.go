@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/yarilomail/yarilo/v2/internal/warden"
@@ -64,7 +63,7 @@ func (s *Server) handleWardenUnblock(w http.ResponseWriter, r *http.Request) {
 		apiError(w, "unblock: warden_addr not configured on backendapi", http.StatusServiceUnavailable)
 		return
 	}
-	ac, err := warden.Dial(s.opts.WardenAddr, s.opts.WardenTLS, defaultKickDialTimeout)
+	ac, err := warden.Dial(s.opts.WardenAddr, s.opts.WardenTLS, s.opts.WardenDialTimeout)
 	if err != nil {
 		apiError(w, "unblock: warden dial: "+err.Error(), http.StatusBadGateway)
 		return
@@ -86,7 +85,7 @@ func (s *Server) handleWardenDump(w http.ResponseWriter, _ *http.Request) {
 		apiError(w, "dump: warden_addr not configured on backendapi", http.StatusServiceUnavailable)
 		return
 	}
-	ac, err := warden.Dial(s.opts.WardenAddr, s.opts.WardenTLS, defaultKickDialTimeout)
+	ac, err := warden.Dial(s.opts.WardenAddr, s.opts.WardenTLS, s.opts.WardenDialTimeout)
 	if err != nil {
 		apiError(w, "dump: warden dial: "+err.Error(), http.StatusBadGateway)
 		return
@@ -121,10 +120,6 @@ type sessionsKickResponse struct {
 // kickChannels: default kick:<protocol> fan-out set.
 var kickChannels = []string{"imap", "pop3", "submission", "lmtp"}
 
-// defaultKickDialTimeout bounds the warden dial so an outage
-// cannot stall the HTTP request.
-const defaultKickDialTimeout = 5 * time.Second
-
 // handleSessionsKick EMITs the kick payload to each requested
 // channel. Fire-and-forget: the response means "emitted", not
 // "confirmed kicked".
@@ -147,7 +142,7 @@ func (s *Server) handleSessionsKick(w http.ResponseWriter, r *http.Request) {
 		targets = kickChannels
 	}
 
-	ac, err := warden.Dial(s.opts.WardenAddr, s.opts.WardenTLS, defaultKickDialTimeout)
+	ac, err := warden.Dial(s.opts.WardenAddr, s.opts.WardenTLS, s.opts.WardenDialTimeout)
 	if err != nil {
 		apiError(w, "kick: warden dial: "+err.Error(), http.StatusBadGateway)
 		return

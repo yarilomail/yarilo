@@ -19,12 +19,13 @@ func TestQUITThroughLMTPLoginClosesTheConnection(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			_, backendAddr := newStubBackend(t)
 			proxyAddr := startLMTPLogin(t, testOpts(Options{
-				Hostname:         "test.local",
-				BackendAddr:      backendAddr,
-				AuthMasterAddr:   startTestAuth(t),
-				AuthMasterClient: ymaster.SettingsFrom(config.Defaults().AuthClient),
-				WardenAddr:       startTestWarden(t),
-				ConcurrencyLimit: 5,
+				Hostname:          "test.local",
+				BackendAddr:       backendAddr,
+				AuthMasterAddr:    startTestAuth(t),
+				AuthMasterClient:  ymaster.SettingsFrom(config.Defaults().AuthClient),
+				WardenAddr:        startTestWarden(t),
+				WardenDialTimeout: time.Second,
+				ConcurrencyLimit:  5,
 			}))
 			mta := dialMTA(t, proxyAddr)
 			mta.lmtpHandshake(t)

@@ -16,9 +16,10 @@ import (
 // shared. Losing one redials in a few hundred ms, well within the 90s session
 // TTL. See internal/warden/shared_conn_test.go for the pinned invariants.
 type Pool struct {
-	addr    string
-	tlsCfg  *tls.Config
-	timeout time.Duration
+	addr     string
+	tlsCfg   *tls.Config
+	timeout  time.Duration
+	attempts int
 
 	conns []*pooledConn
 	next  atomic.Uint64
@@ -30,8 +31,8 @@ type Pool struct {
 }
 
 // SessionTTL is the session TTL the warden named in its last CONNECT reply,
-// or DefaultSessionTTL before one, or from a warden that names none.
-func (p *Pool) SessionTTL() time.Duration { return ttlOr(p.ttl.Load()) }
+// 0 before one.
+func (p *Pool) SessionTTL() time.Duration { return time.Duration(p.ttl.Load()) * time.Millisecond }
 
 // pooledConn is one connection and the mutex serialising its round trips.
 type pooledConn struct {
@@ -40,9 +41,10 @@ type pooledConn struct {
 }
 
 // NewPool creates a Pool of size connections against addr, dialled lazily on
-// first use so it can be built before yarilo-warden is reachable.
-func NewPool(addr string, tlsCfg *tls.Config, size int, timeout time.Duration) *Pool {
-	p := &Pool{addr: addr, tlsCfg: tlsCfg, timeout: timeout, conns: make([]*pooledConn, size)}
+// first use so it can be built before yarilo-warden is reachable. A call is
+// tried attempts times, each after the first on a new connection.
+func NewPool(addr string, tlsCfg *tls.Config, size int, timeout time.Duration, attempts int) *Pool {
+	p := &Pool{addr: addr, tlsCfg: tlsCfg, timeout: timeout, attempts: attempts, conns: make([]*pooledConn, size)}
 	for i := range p.conns {
 		p.conns[i] = &pooledConn{}
 	}
@@ -80,7 +82,7 @@ func (p *Pool) do(fn func(*Conn) error) error {
 	pc.mu.Lock()
 	defer pc.mu.Unlock()
 
-	for attempt := range 2 {
+	for attempt := range p.attempts {
 		if pc.c == nil {
 			c, err := Dial(p.addr, p.tlsCfg, p.timeout)
 			if err != nil {
@@ -95,11 +97,11 @@ func (p *Pool) do(fn func(*Conn) error) error {
 		// Transport failure: discard the connection and retry once on a fresh one.
 		pc.c.Close()
 		pc.c = nil
-		if attempt == 1 {
+		if attempt == p.attempts-1 {
 			return err
 		}
 	}
-	return nil
+	return errors.New("warden/pool: no attempts")
 }
 
 // Connect registers a session. Returns ErrTooManyConns when the server refuses

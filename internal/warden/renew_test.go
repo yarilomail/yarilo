@@ -30,8 +30,8 @@ func TestTheClientLearnsTheSessionTTLFromTheWarden(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	if got := c.SessionTTL(); got != DefaultSessionTTL {
-		t.Errorf("before a CONNECT: %v, want the default %v", got, DefaultSessionTTL)
+	if got := c.SessionTTL(); got != 0 {
+		t.Errorf("before a CONNECT: %v, want 0", got)
 	}
 	if err := c.Connect("s1", "u", "10.0.0.1", "imap"); err != nil {
 		t.Fatal(err)
@@ -39,7 +39,7 @@ func TestTheClientLearnsTheSessionTTLFromTheWarden(t *testing.T) {
 	if got := c.SessionTTL(); got != 1234*time.Millisecond {
 		t.Errorf("after a CONNECT: %v, want the warden's 1.234s", got)
 	}
-	p := NewPool(addr, nil, 1, time.Second)
+	p := NewPool(addr, nil, 1, time.Second, 2)
 	defer p.Close()
 	if err := p.Connect("s2", "u", "10.0.0.1", "imap"); err != nil {
 		t.Fatal(err)
@@ -54,7 +54,7 @@ func TestTheClientLearnsTheSessionTTLFromTheWarden(t *testing.T) {
 func TestARenewalRegistersALostSessionAgain(t *testing.T) {
 	const ttl = 300 * time.Millisecond
 	srv, addr := startRenewWarden(t, ttl)
-	p := NewPool(addr, nil, 1, time.Second)
+	p := NewPool(addr, nil, 1, time.Second, 2)
 	defer p.Close()
 	connect := func() error { return p.Connect("s1", "u", "10.0.0.1", "imap") }
 	if err := connect(); err != nil {

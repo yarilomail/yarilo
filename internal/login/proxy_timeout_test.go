@@ -114,6 +114,8 @@ func loginOnce(t *testing.T, authAddr, backend string, timeout time.Duration) (s
 			AuthAddr:            authAddr,
 			AuthClient:          authclient.OptionsFrom(config.Defaults().AuthClient),
 			WardenAddr:          wardenAddr,
+			WardenDialTimeout:   time.Second,
+			WardenAttempts:      2,
 			WardenConns:         4,
 			BackendAddr:         backend,
 			ProxyTimeout:        timeout,

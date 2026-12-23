@@ -24,15 +24,8 @@ type Conn struct {
 }
 
 // SessionTTL is the session TTL the warden named in its last CONNECT reply,
-// or DefaultSessionTTL before one, or from a warden that names none.
-func (c *Conn) SessionTTL() time.Duration { return ttlOr(c.ttl.Load()) }
-
-func ttlOr(ms int64) time.Duration {
-	if ms <= 0 {
-		return DefaultSessionTTL
-	}
-	return time.Duration(ms) * time.Millisecond
-}
+// 0 before one.
+func (c *Conn) SessionTTL() time.Duration { return time.Duration(c.ttl.Load()) * time.Millisecond }
 
 // Dial connects to the warden server, reads the version handshake, and returns
 // a ready Conn. tlsCfg may be nil for plain TCP.
@@ -42,9 +35,6 @@ func Dial(addr string, tlsCfg *tls.Config, timeout time.Duration) (*Conn, error)
 
 // DialContext is Dial that ctx can abandon, the greeting read included.
 func DialContext(ctx context.Context, addr string, tlsCfg *tls.Config, timeout time.Duration) (*Conn, error) {
-	if timeout == 0 {
-		timeout = 5 * time.Second
-	}
 	d := &net.Dialer{Timeout: timeout}
 	var raw net.Conn
 	var err error
@@ -386,7 +376,7 @@ func (c *Conn) PenaltyLookup(ip string) (int, error) {
 }
 
 // PenaltyUpdate sets the auth-penalty counter for the supplied
-// client IP. Count is clamped server-side to [0, MaxPenalty];
+// client IP. Count is clamped server-side to [0, max_penalty];
 // count==0 deletes the entry (auth success resets backoff).
 // Callers use count+1 on every fail, count=0 on every success.
 func (c *Conn) PenaltyUpdate(ip string, count int) error {

@@ -1082,6 +1082,16 @@ data:
       ## the warden records the folder for `who` and can refuse nothing -- so a
       ## full queue drops the oldest rather than holding the command.
       warden_service_event_queue_size: {{ $wardenSvc.event_queue_size | int64 }}
+      redis_op_timeout: {{ $wardenSvc.redis_op_timeout | int64 }}
+      redis_probe_timeout: {{ $wardenSvc.redis_probe_timeout | int64 }}
+      redis_scan_count: {{ $wardenSvc.redis_scan_count | int64 }}
+      penalty_decay: {{ $wardenSvc.penalty_decay | int64 }}
+      max_penalty: {{ $wardenSvc.max_penalty | int64 }}
+      session_ttl: {{ $wardenSvc.session_ttl | int64 }}
+      sweep_interval: {{ $wardenSvc.sweep_interval | int64 }}
+      subscriber_outbox: {{ $wardenSvc.subscriber_outbox | int64 }}
+      client_dial_timeout: {{ $wardenSvc.client_dial_timeout | int64 }}
+      client_attempts: {{ $wardenSvc.client_attempts | int64 }}
       state_backend: {{ $wardenSvc.state_backend | default "memory" | quote }}
       key_prefix: {{ $wardenSvc.key_prefix | default "yarilo:warden:" | quote }}
       channel_prefix: {{ $wardenSvc.channel_prefix | default "yarilo:warden:events:" | quote }}

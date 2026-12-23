@@ -1314,6 +1314,17 @@ type WardenServiceConfig struct {
 	// channels. Empty = defaults "yarilo:warden:" / "yarilo:warden:events:".
 	KeyPrefix     string `koanf:"key_prefix"`
 	ChannelPrefix string `koanf:"channel_prefix"`
+	// Seconds unless named otherwise; every one must be positive.
+	RedisOpTimeout    int `koanf:"redis_op_timeout"`
+	RedisProbeTimeout int `koanf:"redis_probe_timeout"`
+	RedisScanCount    int `koanf:"redis_scan_count"`
+	PenaltyDecay      int `koanf:"penalty_decay"`
+	MaxPenalty        int `koanf:"max_penalty"`
+	SessionTTL        int `koanf:"session_ttl"`
+	SweepInterval     int `koanf:"sweep_interval"`
+	SubscriberOutbox  int `koanf:"subscriber_outbox"`
+	ClientDialTimeout int `koanf:"client_dial_timeout"`
+	ClientAttempts    int `koanf:"client_attempts"`
 }
 
 // Socket is the permission a unix:/path listen address gets.
@@ -3552,6 +3563,16 @@ func Defaults() *Config {
 	c.LocksClient.WaitDeadlineMargin = 5
 	c.WardenService.Conns = 4
 	c.WardenService.EventQueueSize = 4096
+	c.WardenService.RedisOpTimeout = 3
+	c.WardenService.RedisProbeTimeout = 2
+	c.WardenService.RedisScanCount = 256
+	c.WardenService.PenaltyDecay = 29
+	c.WardenService.MaxPenalty = 4
+	c.WardenService.SessionTTL = 90
+	c.WardenService.SweepInterval = 15
+	c.WardenService.SubscriberOutbox = 64
+	c.WardenService.ClientDialTimeout = 5
+	c.WardenService.ClientAttempts = 2
 	c.Quota.StoragePercentage = 100
 	c.Quota.MessagePercentage = 100
 	c.Quota.WarningExecTimeout = 10

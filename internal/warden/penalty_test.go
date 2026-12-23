@@ -101,9 +101,11 @@ func TestServer_PenaltyUpdate_ZeroClearsEntry(t *testing.T) {
 }
 
 // TestServer_PenaltyUpdate_Clamps - out-of-range values clamp to
-// [0, MaxPenalty].
+// [0, max_penalty], the configured one and not the default.
 func TestServer_PenaltyUpdate_Clamps(t *testing.T) {
-	srv := NewServer(0)
+	tu := tuning(time.Minute, time.Minute)
+	tu.MaxPenalty = 3
+	srv := NewServer(0, WithTuning(tu))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	srvLn := listenLocal(t)
@@ -116,8 +118,8 @@ func TestServer_PenaltyUpdate_Clamps(t *testing.T) {
 
 	c.PenaltyUpdate("9.9.9.9", 999) //nolint:errcheck
 	n, _ := c.PenaltyLookup("9.9.9.9")
-	if n != MaxPenalty {
-		t.Errorf("clamp high: got %d, want %d", n, MaxPenalty)
+	if n != 3 {
+		t.Errorf("clamp high: got %d, want 3", n)
 	}
 
 	c.PenaltyUpdate("9.9.9.9", -5) //nolint:errcheck

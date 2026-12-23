@@ -58,12 +58,14 @@ func TestPOP3QUITThroughTheLoginPodClosesTheConnection(t *testing.T) {
 	wardenAddr, _ := startWardenWithHandle(t)
 	s := &Server{
 		opts: testOpts(Options{
-			Protocol:    ProtocolPOP3,
-			AuthAddr:    startOKAuth(t),
-			AuthClient:  yauth.OptionsFrom(config.Defaults().AuthClient),
-			WardenAddr:  wardenAddr,
-			WardenConns: 4,
-			BackendAddr: startQuittingPOP3Backend(t),
+			Protocol:          ProtocolPOP3,
+			AuthAddr:          startOKAuth(t),
+			AuthClient:        yauth.OptionsFrom(config.Defaults().AuthClient),
+			WardenAddr:        wardenAddr,
+			WardenDialTimeout: time.Second,
+			WardenAttempts:    2,
+			WardenConns:       4,
+			BackendAddr:       startQuittingPOP3Backend(t),
 		}),
 		sessions: make(map[string][]*liveSession),
 	}

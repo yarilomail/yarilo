@@ -138,6 +138,8 @@ func main() {
 		WardenTLS:             intTLS,
 		WardenFailOpen:        cfg.WardenService.FailOpen,
 		WardenConns:           cfg.WardenService.Conns,
+		WardenDialTimeout:     time.Duration(cfg.WardenService.ClientDialTimeout) * time.Second,
+		WardenAttempts:        cfg.WardenService.ClientAttempts,
 		DialRetries:           cfg.General.StartupDialRetries,
 		LookupHoldMax:         cfg.Login.LookupHoldMax,
 		SessionSyncInterval:   time.Duration(cfg.Login.SessionSyncInterval) * time.Second,

@@ -49,7 +49,8 @@ func startWardenForTest(t *testing.T) (string, context.CancelFunc) {
 func whoTestServer(t *testing.T, wardenAddr string) *httptest.Server {
 	t.Helper()
 	s := New(Options{
-		WardenAddr: wardenAddr,
+		WardenAddr:        wardenAddr,
+		WardenDialTimeout: time.Second,
 	})
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)

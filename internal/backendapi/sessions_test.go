@@ -53,7 +53,7 @@ func startKickWarden(t *testing.T) (string, <-chan string) {
 func TestKickEndpoint_EmitsBroadcast(t *testing.T) {
 	addr, ch := startKickWarden(t)
 
-	s := New(Options{WardenAddr: addr})
+	s := New(Options{WardenAddr: addr, WardenDialTimeout: time.Second})
 	ts := httptest.NewServer(s.Handler())
 	defer ts.Close()
 
@@ -79,7 +79,7 @@ func TestKickEndpoint_EmitsBroadcast(t *testing.T) {
 }
 
 func TestKickEndpoint_RejectsMissingSessionID(t *testing.T) {
-	s := New(Options{WardenAddr: "127.0.0.1:1"})
+	s := New(Options{WardenAddr: "127.0.0.1:1", WardenDialTimeout: time.Second})
 	ts := httptest.NewServer(s.Handler())
 	defer ts.Close()
 

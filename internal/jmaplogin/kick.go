@@ -23,10 +23,12 @@ const kickRetry = 2 * time.Second
 
 // Kicks are where kicks arrive from; an empty address leaves that source off.
 type Kicks struct {
-	WardenAddr   string
-	WardenTLS    *tls.Config
-	DirectorAddr string
-	DirectorTLS  *tls.Config
+	WardenAddr string
+	WardenTLS  *tls.Config
+	// WardenDialTimeout is warden_service.client_dial_timeout.
+	WardenDialTimeout time.Duration
+	DirectorAddr      string
+	DirectorTLS       *tls.Config
 	// DirectorDialTimeout bounds the dial to the director.
 	DirectorDialTimeout time.Duration
 	LocalIP             string
@@ -89,7 +91,7 @@ func (s *Server) WatchKicks(ctx context.Context, k Kicks) {
 
 func (s *Server) wardenKicks(ctx context.Context, k Kicks) {
 	for ctx.Err() == nil {
-		ac, err := warden.Dial(k.WardenAddr, k.WardenTLS, 5*time.Second)
+		ac, err := warden.Dial(k.WardenAddr, k.WardenTLS, k.WardenDialTimeout)
 		if err == nil {
 			var ch <-chan string
 			if ch, err = ac.Subscribe(ctx, kickChannel); err == nil {

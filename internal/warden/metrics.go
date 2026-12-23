@@ -124,7 +124,7 @@ var (
 		Namespace: "yarilo",
 		Subsystem: "warden",
 		Name:      "session_renewals_total",
-		Help:      "Session renewals a login proxy sent, by result: ok, reregistered, reregister_failed, error.",
+		Help:      "Session renewals a login proxy sent, by result: ok, reregistered, reregister_failed, error, no_ttl.",
 	}, []string{"result"})
 )
 

@@ -268,6 +268,7 @@ func main() {
 		QuotaCloneDicts:    cfg.Quota.CloneDicts,
 		WardenAddr:         cfg.WardenService.ClientAddr(),
 		WardenTLS:          wardenTLS,
+		WardenDialTimeout:  time.Duration(cfg.WardenService.ClientDialTimeout) * time.Second,
 		PodIP:              os.Getenv("POD_IP"),
 		Router:             router,
 		PeerTLS:            peerTLS,

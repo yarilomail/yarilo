@@ -51,6 +51,8 @@ func TestBackendBringupDeadlineDoesNotHang(t *testing.T) {
 			AuthAddr:            authAddr,
 			AuthClient:          yauth.OptionsFrom(config.Defaults().AuthClient),
 			WardenAddr:          wardenAddr,
+			WardenDialTimeout:   time.Second,
+			WardenAttempts:      2,
 			WardenConns:         4,
 			BackendAddr:         silent,
 			ProxyTimeout:        300 * time.Millisecond,

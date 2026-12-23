@@ -24,11 +24,11 @@ func unblockServer(t *testing.T, state StateBackend) *Conn {
 
 func unblockBackends() map[string]func(t *testing.T) StateBackend {
 	return map[string]func(t *testing.T) StateBackend{
-		"memory": func(*testing.T) StateBackend { return newMemoryBackend(time.Minute, time.Minute, ConnLimits{}) },
+		"memory": func(*testing.T) StateBackend { return newMemoryBackend(tuning(time.Minute, time.Minute), ConnLimits{}) },
 		"redis": func(t *testing.T) StateBackend {
 			rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
 			t.Cleanup(func() { rdb.Close() })
-			return NewRedisBackend(rdb, "t:", "t:events:", time.Minute, time.Minute, ConnLimits{})
+			return NewRedisBackend(rdb, "t:", "t:events:", tuning(time.Minute, time.Minute), ConnLimits{})
 		},
 	}
 }
@@ -79,7 +79,7 @@ func leak(t *testing.T, rdb *redis.Client, b StateBackend, id, user, ip string) 
 func TestUnblockReconcilesOnlyThatUsersCounters(t *testing.T) {
 	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
 	t.Cleanup(func() { rdb.Close() })
-	b := NewRedisBackend(rdb, "t:", "t:events:", time.Minute, time.Minute, ConnLimits{})
+	b := NewRedisBackend(rdb, "t:", "t:events:", tuning(time.Minute, time.Minute), ConnLimits{})
 	const user = "u[1]*@d00001.test"
 	leak(t, rdb, b, "s1", user, "192.0.2.1")
 	leak(t, rdb, b, "s2", user, "192.0.2.2")
@@ -127,7 +127,7 @@ func TestUnblockReconcilesOnlyThatUsersCounters(t *testing.T) {
 // In memory a counter and its sessions move together, so there is never a
 // leak to take off.
 func TestUnblockByUserInMemoryFindsNothing(t *testing.T) {
-	c := unblockServer(t, newMemoryBackend(time.Minute, time.Minute, ConnLimits{}))
+	c := unblockServer(t, newMemoryBackend(tuning(time.Minute, time.Minute), ConnLimits{}))
 	if err := c.Connect("s1", "u1@d00001.test", "192.0.2.1", "imap"); err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestUnblockByUserInMemoryFindsNothing(t *testing.T) {
 // A line with neither an address nor a user is refused, and the client
 // refuses an argument that would split the protocol line.
 func TestUnblockRefusesAnEmptyOrSplittingRequest(t *testing.T) {
-	c := unblockServer(t, newMemoryBackend(time.Minute, time.Minute, ConnLimits{}))
+	c := unblockServer(t, newMemoryBackend(tuning(time.Minute, time.Minute), ConnLimits{}))
 	if _, _, err := c.Unblock("", ""); err == nil || !strings.Contains(err.Error(), "needs an address") {
 		t.Errorf("empty unblock = %v, want the server's refusal", err)
 	}
@@ -160,7 +160,7 @@ func TestUnblockReportsAStoreFailure(t *testing.T) {
 	mr := miniredis.RunT(t)
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr(), MaxRetries: -1})
 	t.Cleanup(func() { rdb.Close() })
-	c := unblockServer(t, NewRedisBackend(rdb, "t:", "t:events:", time.Minute, time.Minute, ConnLimits{}))
+	c := unblockServer(t, NewRedisBackend(rdb, "t:", "t:events:", tuning(time.Minute, time.Minute), ConnLimits{}))
 	mr.Close()
 	for _, args := range [][2]string{{"192.0.2.1", ""}, {"", "u1@d00001.test"}} {
 		if _, _, err := c.Unblock(args[0], args[1]); err == nil {
@@ -174,7 +174,7 @@ func TestUnblockReportsAStoreFailure(t *testing.T) {
 func TestUnblockReportsACounterItCouldNotReconcile(t *testing.T) {
 	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
 	t.Cleanup(func() { rdb.Close() })
-	b := NewRedisBackend(rdb, "t:", "t:events:", time.Minute, time.Minute, ConnLimits{})
+	b := NewRedisBackend(rdb, "t:", "t:events:", tuning(time.Minute, time.Minute), ConnLimits{})
 	if err := rdb.HSet(context.Background(), "t:"+cntPrefix+"imap/u1@d00001.test@192.0.2.1", "x", "1").Err(); err != nil {
 		t.Fatal(err)
 	}

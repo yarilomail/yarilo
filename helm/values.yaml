@@ -1340,6 +1340,30 @@ components:
       ## rather than holding a command on the session's path (#1875).
       event_queue_size: 4096
 
+      ## Warden times are seconds; every value must be positive.
+      ## redis_op_timeout bounds each Redis call; redis_probe_timeout the
+      ## readiness ping; redis_scan_count is the COUNT hint of one SCAN step.
+      redis_op_timeout: 3
+      redis_probe_timeout: 2
+      redis_scan_count: 256
+      ## penalty_decay - how long a per-IP auth-failure penalty lives after its
+      ## last update; max_penalty caps the counter.
+      penalty_decay: 29
+      max_penalty: 4
+      ## session_ttl - how long a session lives without a heartbeat; login
+      ## pods renew at a third of it. sweep_interval - how often stale
+      ## sessions are reaped.
+      session_ttl: 90
+      sweep_interval: 15
+      ## subscriber_outbox - events pending for a slow subscriber before new
+      ## ones are dropped.
+      subscriber_outbox: 64
+      ## client_dial_timeout - a client's dial and greeting read;
+      ## client_attempts - tries of one call, each after the first on a new
+      ## connection.
+      client_dial_timeout: 5
+      client_attempts: 2
+
       ## state_backend (#908) - shared-state store.
       ##   "memory": in-process, single replica (replicas MUST stay 1).
       ##   "redis":  survives a restart and is shared across replicas; required

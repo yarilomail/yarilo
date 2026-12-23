@@ -110,10 +110,6 @@ type PenaltyStat struct {
 	TTLSecs int    `json:"ttl_secs"`
 }
 
-// subscriberOutboxSize bounds a subscriber's pending-event buffer; Emit drops
-// rather than blocking a publisher on a slow consumer.
-const subscriberOutboxSize = 64
-
 // penaltyEntry is the memory backend's per-IP auth-fail counter; swept when
 // lastUpdate is older than the decay window.
 type penaltyEntry struct {
@@ -125,6 +121,7 @@ type penaltyEntry struct {
 type memoryBackend struct {
 	decay      time.Duration
 	sessionTTL time.Duration
+	outbox     int // events pending for a slow subscriber; Emit drops past it
 	limits     ConnLimits
 
 	mu        sync.Mutex
@@ -180,10 +177,11 @@ func (l UserLimits) user() int {
 // protocolKey is the spelling a protocol is counted and stored under.
 func protocolKey(service string) string { return strings.ToLower(service) }
 
-func newMemoryBackend(decay, sessionTTL time.Duration, limits ConnLimits) *memoryBackend {
+func newMemoryBackend(t Tuning, limits ConnLimits) *memoryBackend {
 	return &memoryBackend{
-		decay:      decay,
-		sessionTTL: sessionTTL,
+		decay:      t.PenaltyDecay,
+		sessionTTL: t.SessionTTL,
+		outbox:     t.SubscriberOutbox,
 		limits:     limits,
 		limiters:   make(map[string]*connlimit.Limiter),
 		userLims:   make(map[string]*connlimit.Limiter),
@@ -433,7 +431,7 @@ func (b *memoryBackend) Emit(channel, payload string) error {
 // Subscribe registers an outbox on channel; ctx cancellation removes and
 // closes it.
 func (b *memoryBackend) Subscribe(ctx context.Context, channel string) (<-chan string, error) {
-	out := make(chan string, subscriberOutboxSize)
+	out := make(chan string, b.outbox)
 	b.subsMu.Lock()
 	b.subs[channel] = append(b.subs[channel], out)
 	b.subsMu.Unlock()
@@ -488,14 +486,6 @@ func (b *memoryBackend) Dump() (*StateDump, error) {
 
 func (b *memoryBackend) Close() error { return nil }
 
-// redisOpTimeout bounds every Redis operation so a down or blackholed Redis
-// fails fast instead of hanging a handler.
-const redisOpTimeout = 3 * time.Second
-
-// scanCount is the COUNT hint for SCAN (never KEYS), keeping iteration cheap
-// as sessions grow.
-const scanCount = 256
-
 // unixToTime parses a stored unix-seconds string; zero on any parse error.
 func unixToTime(s string) time.Time {
 	n, err := strconv.ParseInt(s, 10, 64)
@@ -512,15 +502,58 @@ type redisBackend struct {
 	channelPrefix string
 	penaltyTTL    time.Duration
 	sessionTTL    time.Duration
+	opTimeout     time.Duration // bounds every Redis call, a SCAN step included
+	scanCount     int64
+	outbox        int
 	limits        ConnLimits
 }
 
 // NewRedisBackend wraps a client as a Redis StateBackend. keyPrefix namespaces
-// every key and channelPrefix every Pub/Sub channel. penaltyTTL and sessionTTL
-// are enforced by Redis key expiry (sessionTTL renewed by heartbeat); limits
-// are the per-user@IP connection caps of each protocol.
-func NewRedisBackend(rdb redis.UniversalClient, keyPrefix, channelPrefix string, penaltyTTL, sessionTTL time.Duration, limits ConnLimits) StateBackend {
-	return &redisBackend{rdb: rdb, keyPrefix: keyPrefix, channelPrefix: channelPrefix, penaltyTTL: penaltyTTL, sessionTTL: sessionTTL, limits: limits}
+// every key and channelPrefix every Pub/Sub channel. The penalty decay and the
+// session TTL are Redis key expiry (the TTL renewed by heartbeat); limits are
+// the per-user@IP connection caps of each protocol.
+func NewRedisBackend(rdb redis.UniversalClient, keyPrefix, channelPrefix string, t Tuning, limits ConnLimits) StateBackend {
+	return &redisBackend{
+		rdb: rdb, keyPrefix: keyPrefix, channelPrefix: channelPrefix,
+		penaltyTTL: t.PenaltyDecay, sessionTTL: t.SessionTTL,
+		opTimeout: t.RedisOpTimeout, scanCount: int64(t.ScanCount), outbox: t.SubscriberOutbox,
+		limits: limits,
+	}
+}
+
+// op is the context of one Redis call.
+func (b *redisBackend) op() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), b.opTimeout)
+}
+
+// scan walks the keys matching match one SCAN step at a time, each step a
+// call of its own, and stops at the first error fn returns.
+func (b *redisBackend) scan(match string, fn func(key string) error) error {
+	var cursor uint64
+	for {
+		ctx, cancel := b.op()
+		keys, next, err := b.rdb.Scan(ctx, cursor, b.keyPrefix+match, b.scanCount).Result()
+		cancel()
+		if err != nil {
+			return err
+		}
+		for _, key := range keys {
+			if err := fn(key); err != nil {
+				return err
+			}
+		}
+		if next == 0 {
+			return nil
+		}
+		cursor = next
+	}
+}
+
+// call runs fn under the context of one Redis call.
+func (b *redisBackend) call(fn func(ctx context.Context) error) error {
+	ctx, cancel := b.op()
+	defer cancel()
+	return fn(ctx)
 }
 
 func (b *redisBackend) penaltyKey(ip string) string { return b.keyPrefix + "penalty:" + ip }
@@ -686,7 +719,7 @@ return leak
 `)
 
 func (b *redisBackend) PenaltyLookup(ip string) (int, string) {
-	ctx, cancel := context.WithTimeout(context.Background(), redisOpTimeout)
+	ctx, cancel := b.op()
 	defer cancel()
 	v, err := b.rdb.Get(ctx, b.penaltyKey(ip)).Int()
 	switch {
@@ -705,7 +738,7 @@ func (b *redisBackend) PenaltyLookup(ip string) (int, string) {
 }
 
 func (b *redisBackend) PenaltyUpdate(ip string, count int) {
-	ctx, cancel := context.WithTimeout(context.Background(), redisOpTimeout)
+	ctx, cancel := b.op()
 	defer cancel()
 	key := b.penaltyKey(ip)
 	if count <= 0 {
@@ -723,7 +756,7 @@ func (b *redisBackend) PenaltyUpdate(ip string, count int) {
 func (b *redisBackend) PenaltySweep(time.Time) {}
 
 func (b *redisBackend) PenaltyClear(ip string) (int, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), redisOpTimeout)
+	ctx, cancel := b.op()
 	defer cancel()
 	v, err := b.rdb.GetDel(ctx, b.penaltyKey(ip)).Int()
 	switch {
@@ -737,28 +770,28 @@ func (b *redisBackend) PenaltyClear(ip string) (int, error) {
 }
 
 func (b *redisBackend) ReconcileUser(user string) (int, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*redisOpTimeout)
-	defer cancel()
 	esc := globEscape(user)
 	total := 0
-	for _, scan := range []struct {
+	for _, sc := range []struct {
 		prefix, match string
 		perIP         bool
 	}{
 		{cntPrefix, "*/" + esc + "@*", true},
 		{userCntPrefix, "*/" + esc, false},
 	} {
-		it := b.rdb.Scan(ctx, 0, b.keyPrefix+scan.prefix+scan.match, scanCount).Iterator()
-		for key := range it.Vals(ctx) {
+		var keyErr error
+		err := b.scan(sc.prefix+sc.match, func(key string) error {
 			// The pattern's * can reach past the user's own "@", so the key is
 			// parsed and its user compared before it is touched.
-			leak, err := b.reconcileKey(ctx, key, scan.prefix, scan.perIP, user)
-			if err != nil {
-				return total, err
-			}
+			leak, err := b.reconcileKey(key, sc.prefix, sc.perIP, user)
 			total += leak
+			keyErr = err
+			return err
+		})
+		if keyErr != nil {
+			return total, keyErr
 		}
-		if err := it.Err(); err != nil {
+		if err != nil {
 			return total, redisErr("reconcile", fmt.Errorf("warden/redis: scan counters of %s: %w", user, err))
 		}
 	}
@@ -783,7 +816,7 @@ func (b *redisBackend) SessionConnect(id, user, ip, service string) (bool, error
 }
 
 func (b *redisBackend) SessionConnectLimits(id, user, ip, service string, l UserLimits) (bool, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), redisOpTimeout)
+	ctx, cancel := b.op()
 	defer cancel()
 	res, err := connectScript.Run(ctx, b.rdb,
 		[]string{b.cntKey(service, user, ip), b.sessKey(id), b.userKey(user), b.userCntKey(service, user)},
@@ -797,7 +830,7 @@ func (b *redisBackend) SessionConnectLimits(id, user, ip, service string, l User
 }
 
 func (b *redisBackend) SessionDisconnect(id, user, ip string) {
-	ctx, cancel := context.WithTimeout(context.Background(), redisOpTimeout)
+	ctx, cancel := b.op()
 	defer cancel()
 	if err := disconnectScript.Run(ctx, b.rdb, []string{b.sessKey(id), b.userKey(user)}, id, b.keyPrefix+cntPrefix, b.keyPrefix+userCntPrefix).Err(); err != nil {
 		redisErrors.WithLabelValues("disconnect").Inc()
@@ -807,7 +840,7 @@ func (b *redisBackend) SessionDisconnect(id, user, ip string) {
 func (b *redisBackend) SessionTTL() time.Duration { return b.sessionTTL }
 
 func (b *redisBackend) SessionTouch(id string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), redisOpTimeout)
+	ctx, cancel := b.op()
 	defer cancel()
 	res, err := touchScript.Run(ctx, b.rdb, []string{b.sessKey(id)}, b.sessionTTL.Milliseconds(), id, b.keyPrefix).Int()
 	if err != nil {
@@ -825,21 +858,22 @@ func (b *redisBackend) SessionSetBackend(id, backend string) bool {
 }
 
 func (b *redisBackend) setField(id, field, value string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), redisOpTimeout)
+	ctx, cancel := b.op()
 	defer cancel()
 	res, err := setFieldScript.Run(ctx, b.rdb, []string{b.sessKey(id)}, field, value).Int()
 	return err == nil && res == 1
 }
 
 func (b *redisBackend) SessionList() []*SessionInfo {
-	ctx, cancel := context.WithTimeout(context.Background(), redisOpTimeout)
-	defer cancel()
 	out := []*SessionInfo{}
-	iter := b.rdb.Scan(ctx, 0, b.keyPrefix+"sess:*", scanCount).Iterator()
-	for key := range iter.Vals(ctx) {
-		h, err := b.rdb.HGetAll(ctx, key).Result()
+	_ = b.scan("sess:*", func(key string) error {
+		var h map[string]string
+		err := b.call(func(ctx context.Context) (err error) {
+			h, err = b.rdb.HGetAll(ctx, key).Result()
+			return err
+		})
 		if err != nil || len(h) == 0 {
-			continue // raced with an expiry/DEL
+			return nil // raced with an expiry/DEL
 		}
 		out = append(out, &SessionInfo{
 			ID:          strings.TrimPrefix(key, b.keyPrefix+"sess:"),
@@ -850,13 +884,14 @@ func (b *redisBackend) SessionList() []*SessionInfo {
 			Backend:     h["backend"],
 			ConnectedAt: unixToTime(h["connected_at"]),
 		})
-	}
+		return nil
+	})
 	return out
 }
 
 // SessionLookupCount reads the user's index, never the whole keyspace (#2149).
 func (b *redisBackend) SessionLookupCount(user, service string) int {
-	ctx, cancel := context.WithTimeout(context.Background(), redisOpTimeout)
+	ctx, cancel := b.op()
 	defer cancel()
 	n, err := countScript.Run(ctx, b.rdb, []string{b.userKey(user)}, strings.ToLower(service)).Int()
 	if err != nil {
@@ -874,34 +909,31 @@ func (b *redisBackend) SessionCount() int { return len(b.SessionList()) }
 // reconcileScript, which counts and decrements in one step (#2817). Penalties
 // expire by TTL, so there is nothing to sweep for them.
 func (b *redisBackend) Maintain(time.Time) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*redisOpTimeout)
-	defer cancel()
-
 	// The cnt: counters from before #2457 have no TTL and nothing reads them.
-	oit := b.rdb.Scan(ctx, 0, b.keyPrefix+"cnt:*", scanCount).Iterator()
-	for key := range oit.Vals(ctx) {
-		if err := b.rdb.Del(ctx, key).Err(); err != nil {
+	_ = b.scan("cnt:*", func(key string) error {
+		if err := b.call(func(ctx context.Context) error { return b.rdb.Del(ctx, key).Err() }); err != nil {
 			redisErrors.WithLabelValues("reconcile").Inc()
 		}
-	}
+		return nil
+	})
 
-	b.reconcile(ctx, cntPrefix, true)
-	b.reconcile(ctx, userCntPrefix, false)
+	b.reconcile(cntPrefix, true)
+	b.reconcile(userCntPrefix, false)
 }
 
 // reconcile takes every counter under prefix down to its live sessions;
 // perIP says the counter is one address's (protocol/user@ip), not the user's
 // from every address (protocol/user).
-func (b *redisBackend) reconcile(ctx context.Context, prefix string, perIP bool) {
-	it := b.rdb.Scan(ctx, 0, b.keyPrefix+prefix+"*", scanCount).Iterator()
-	for key := range it.Vals(ctx) {
-		_, _ = b.reconcileKey(ctx, key, prefix, perIP, "")
-	}
+func (b *redisBackend) reconcile(prefix string, perIP bool) {
+	_ = b.scan(prefix+"*", func(key string) error {
+		_, _ = b.reconcileKey(key, prefix, perIP, "")
+		return nil
+	})
 }
 
 // reconcileKey takes one counter key down to its live sessions. With only set,
 // a key that is not that user's is left alone.
-func (b *redisBackend) reconcileKey(ctx context.Context, key, prefix string, perIP bool, only string) (int, error) {
+func (b *redisBackend) reconcileKey(key, prefix string, perIP bool, only string) (int, error) {
 	id := strings.TrimPrefix(key, b.keyPrefix+prefix)
 	service, user := splitCounterID(id)
 	ip := ""
@@ -915,7 +947,11 @@ func (b *redisBackend) reconcileKey(ctx context.Context, key, prefix string, per
 	if only != "" && user != only {
 		return 0, nil
 	}
-	leak, err := reconcileScript.Run(ctx, b.rdb, []string{key, b.userKey(user)}, service, ip, b.keyPrefix+"sess:").Int()
+	var leak int
+	err := b.call(func(ctx context.Context) (err error) {
+		leak, err = reconcileScript.Run(ctx, b.rdb, []string{key, b.userKey(user)}, service, ip, b.keyPrefix+"sess:").Int()
+		return err
+	})
 	if err != nil {
 		return 0, redisErr("reconcile", fmt.Errorf("warden/redis: reconcile %s: %w", id, err))
 	}
@@ -926,10 +962,10 @@ func (b *redisBackend) reconcileKey(ctx context.Context, key, prefix string, per
 	return leak, nil
 }
 
-// Emit PUBLISHes payload on the prefixed channel. Bounded by redisOpTimeout so a
+// Emit PUBLISHes payload on the prefixed channel. Bounded by redis_op_timeout so a
 // down Redis fails fast rather than stalling the publisher.
 func (b *redisBackend) Emit(channel, payload string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), redisOpTimeout)
+	ctx, cancel := b.op()
 	defer cancel()
 	if err := b.rdb.Publish(ctx, b.chanKey(channel), payload).Err(); err != nil {
 		return redisErr("publish", fmt.Errorf("warden/redis: publish %s: %w", channel, err))
@@ -946,13 +982,13 @@ func (b *redisBackend) Subscribe(ctx context.Context, channel string) (<-chan st
 	ps := b.rdb.Subscribe(ctx, b.chanKey(channel))
 	// Confirm the subscription is established so a dead Redis surfaces here
 	// rather than as silent non-delivery later.
-	rctx, cancel := context.WithTimeout(ctx, redisOpTimeout)
+	rctx, cancel := context.WithTimeout(ctx, b.opTimeout)
 	defer cancel()
 	if _, err := ps.Receive(rctx); err != nil {
 		_ = ps.Close()
 		return nil, redisErr("subscribe", fmt.Errorf("warden/redis: subscribe %s: %w", channel, err))
 	}
-	out := make(chan string, subscriberOutboxSize)
+	out := make(chan string, b.outbox)
 	go func() {
 		defer close(out)
 		defer func() { _ = ps.Close() }()
@@ -979,44 +1015,49 @@ func (b *redisBackend) Subscribe(ctx context.Context, channel string) (<-chan st
 // liveTally returns the live session count per counter, protocol and user@IP,
 // and per user of a protocol from every IP, scanned from the session hashes.
 // Shared by Maintain (reconcile) and Dump so both see the same view.
-func (b *redisBackend) liveTally(ctx context.Context) (perIP, perUser map[string]int) {
+func (b *redisBackend) liveTally() (perIP, perUser map[string]int) {
 	live, users := map[string]int{}, map[string]int{}
-	sit := b.rdb.Scan(ctx, 0, b.keyPrefix+"sess:*", scanCount).Iterator()
-	for key := range sit.Vals(ctx) {
-		h, err := b.rdb.HMGet(ctx, key, "user", "ip", "service").Result()
+	_ = b.scan("sess:*", func(key string) error {
+		var h []any
+		err := b.call(func(ctx context.Context) (err error) {
+			h, err = b.rdb.HMGet(ctx, key, "user", "ip", "service").Result()
+			return err
+		})
 		if err != nil || len(h) != 3 {
-			continue
+			return nil
 		}
 		u, ok0 := h[0].(string)
 		ipv, ok1 := h[1].(string)
 		if !ok0 || !ok1 {
-			continue // missing/expired field, or a non-string value
+			return nil // missing/expired field, or a non-string value
 		}
 		svc, _ := h[2].(string)
 		live[counterID(svc, u+"@"+ipv)]++
 		users[counterID(svc, u)]++
-	}
+		return nil
+	})
 	return live, users
 }
 
 func (b *redisBackend) Dump() (*StateDump, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*redisOpTimeout)
-	defer cancel()
-
-	live, _ := b.liveTally(ctx)
+	live, _ := b.liveTally()
 	seen := map[string]bool{}
 	counters := []CounterStat{}
-	cit := b.rdb.Scan(ctx, 0, b.keyPrefix+cntPrefix+"*", scanCount).Iterator()
-	for key := range cit.Vals(ctx) {
+	_ = b.scan(cntPrefix+"*", func(key string) error {
 		id := strings.TrimPrefix(key, b.keyPrefix+cntPrefix)
-		cur, err := b.rdb.Get(ctx, key).Int()
+		var cur int
+		err := b.call(func(ctx context.Context) (err error) {
+			cur, err = b.rdb.Get(ctx, key).Int()
+			return err
+		})
 		if err != nil {
-			continue // raced with an expiry/DEL
+			return nil // raced with an expiry/DEL
 		}
 		seen[id] = true
 		svc, userip := splitCounterID(id)
 		counters = append(counters, CounterStat{Service: svc, UserIP: userip, Counter: cur, Live: live[id]})
-	}
+		return nil
+	})
 	// A counter with live sessions but no counter (under-count) is also drift
 	// worth showing.
 	for id, n := range live {
@@ -1027,19 +1068,27 @@ func (b *redisBackend) Dump() (*StateDump, error) {
 	}
 
 	penalties := []PenaltyStat{}
-	pit := b.rdb.Scan(ctx, 0, b.keyPrefix+"penalty:*", scanCount).Iterator()
-	for key := range pit.Vals(ctx) {
+	_ = b.scan("penalty:*", func(key string) error {
 		ip := strings.TrimPrefix(key, b.keyPrefix+"penalty:")
-		cnt, err := b.rdb.Get(ctx, key).Int()
+		var cnt int
+		err := b.call(func(ctx context.Context) (err error) {
+			cnt, err = b.rdb.Get(ctx, key).Int()
+			return err
+		})
 		if err != nil {
-			continue
+			return nil
 		}
 		ttl := -1
-		if d, err := b.rdb.PTTL(ctx, key).Result(); err == nil && d > 0 {
+		var d time.Duration
+		if err := b.call(func(ctx context.Context) (err error) {
+			d, err = b.rdb.PTTL(ctx, key).Result()
+			return err
+		}); err == nil && d > 0 {
 			ttl = int(d.Seconds())
 		}
 		penalties = append(penalties, PenaltyStat{IP: ip, Count: cnt, TTLSecs: ttl})
-	}
+		return nil
+	})
 	return &StateDump{Counters: counters, Penalties: penalties}, nil
 }
 

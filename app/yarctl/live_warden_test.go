@@ -31,7 +31,7 @@ func TestWardenVerbsAgainstTheBackend(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	startLiveBackendWith(t, func(o *backendapi.Options) { o.WardenAddr = addr })
+	startLiveBackendWith(t, func(o *backendapi.Options) { o.WardenAddr, o.WardenDialTimeout = addr, time.Second })
 	var dump struct {
 		Counters []struct {
 			Service string `json:"service"`
@@ -91,7 +91,7 @@ func TestWardenUnblockAgainstTheBackend(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	startLiveBackendWith(t, func(o *backendapi.Options) { o.WardenAddr = addr })
+	startLiveBackendWith(t, func(o *backendapi.Options) { o.WardenAddr, o.WardenDialTimeout = addr, time.Second })
 	if out := mustYarctl(t, "warden", "unblock", "--ip", "192.0.2.7", "--user", liveUser); !strings.Contains(out, "192.0.2.7: penalty 3 cleared") {
 		t.Errorf("unblock as text:\n%s", out)
 	}

@@ -59,6 +59,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/config"
 	"github.com/yarilomail/yarilo/v2/pkg/lineio"
 	"github.com/yarilomail/yarilo/v2/pkg/sockaddr"
 )
@@ -68,13 +69,6 @@ const (
 	majorVer  = 1
 	minorVer  = 9
 )
-
-// DefaultPenaltyDecay is how long a penalty entry survives after its
-// last update. 2+4+8+15 = 29s: the worst-case backoff chain length.
-const DefaultPenaltyDecay = 29 * time.Second
-
-// MaxPenalty caps the per-IP backoff counter; PenaltyToSecs plateaus there.
-const MaxPenalty = 4
 
 // PenaltyToSecs maps a penalty counter to the sleep applied before the
 // next auth attempt from that IP. 0 for a clean IP.
@@ -92,13 +86,6 @@ func PenaltyToSecs(count int) int {
 		return 15
 	}
 }
-
-// DefaultSessionTTL is how long a session lives without a HEARTBEAT.
-// 90s budgets three missed 30s heartbeats before drop.
-const DefaultSessionTTL = 90 * time.Second
-
-// DefaultSweepInterval is how often stale sessions are reaped.
-const DefaultSweepInterval = 15 * time.Second
 
 // SessionInfo is one tracked client connection.
 type SessionInfo struct {
@@ -119,10 +106,8 @@ type SessionInfo struct {
 // Server is the yarilo-warden TCP server. It wraps a connlimit.Limiter and
 // exposes it over the wire protocol so multiple login pods can share state.
 type Server struct {
-	sessionTTL    time.Duration
-	sweepInterval time.Duration
-	penaltyDecay  time.Duration
-	limits        ConnLimits
+	tuning Tuning
+	limits ConnLimits
 
 	// state holds sessions, penalties and the kick bus, in memory or
 	// Redis; the Redis backend fans kicks out cross-replica via Pub/Sub.
@@ -132,19 +117,25 @@ type Server struct {
 // ServerOption configures a Server at construction time.
 type ServerOption func(*Server)
 
-// WithSessionTTL overrides DefaultSessionTTL.
+// WithTuning sets the times and sizes; without it the server takes the
+// warden_service defaults of config.Defaults().
+func WithTuning(t Tuning) ServerOption {
+	return func(s *Server) { s.tuning = t }
+}
+
+// WithSessionTTL overrides the tuning's session TTL.
 func WithSessionTTL(d time.Duration) ServerOption {
-	return func(s *Server) { s.sessionTTL = d }
+	return func(s *Server) { s.tuning.SessionTTL = d }
 }
 
-// WithSweepInterval overrides DefaultSweepInterval.
+// WithSweepInterval overrides the tuning's sweep interval.
 func WithSweepInterval(d time.Duration) ServerOption {
-	return func(s *Server) { s.sweepInterval = d }
+	return func(s *Server) { s.tuning.SweepInterval = d }
 }
 
-// WithPenaltyDecay overrides DefaultPenaltyDecay.
+// WithPenaltyDecay overrides the tuning's penalty decay.
 func WithPenaltyDecay(d time.Duration) ServerOption {
-	return func(s *Server) { s.penaltyDecay = d }
+	return func(s *Server) { s.tuning.PenaltyDecay = d }
 }
 
 // WithConnLimits gives each protocol its own per-user@IP limit (#2457).
@@ -157,17 +148,15 @@ func WithConnLimits(l ConnLimits) ServerOption {
 // always returns OK).
 func NewServer(max int, opts ...ServerOption) *Server {
 	s := &Server{
-		sessionTTL:    DefaultSessionTTL,
-		sweepInterval: DefaultSweepInterval,
-		penaltyDecay:  DefaultPenaltyDecay,
-		limits:        ConnLimits{Default: max},
+		tuning: TuningFrom(config.Defaults().WardenService),
+		limits: ConnLimits{Default: max},
 	}
 	for _, opt := range opts {
 		opt(s)
 	}
 	// build after options so decay/TTL/limit reflect them
 	if s.state == nil {
-		s.state = newMemoryBackend(s.penaltyDecay, s.sessionTTL, s.limits)
+		s.state = newMemoryBackend(s.tuning, s.limits)
 	}
 	return s
 }
@@ -471,7 +460,7 @@ func (s *Server) handleBackend(conn net.Conn, fields []string) {
 // sweepLoop periodically reaps sessions past their TTL, with the same
 // effect as a real DISCONNECT.
 func (s *Server) sweepLoop(ctx context.Context) {
-	t := time.NewTicker(s.sweepInterval)
+	t := time.NewTicker(s.tuning.SweepInterval)
 	defer t.Stop()
 	for {
 		select {
@@ -497,7 +486,7 @@ func (s *Server) handlePenaltyLookup(conn net.Conn, fields []string) {
 }
 
 // handlePenaltyUpdate processes: PENALTY-UPDATE\t{ip}\t{count}
-// Replies OK\n. Count is clamped to [0, MaxPenalty]; 0 deletes the entry.
+// Replies OK\n. Count is clamped to [0, max_penalty]; 0 deletes the entry.
 func (s *Server) handlePenaltyUpdate(conn net.Conn, fields []string) {
 	if len(fields) < 3 {
 		fmt.Fprintf(conn, "OK\n")
@@ -512,8 +501,8 @@ func (s *Server) handlePenaltyUpdate(conn net.Conn, fields []string) {
 	if count < 0 {
 		count = 0
 	}
-	if count > MaxPenalty {
-		count = MaxPenalty
+	if count > s.tuning.MaxPenalty {
+		count = s.tuning.MaxPenalty
 	}
 	s.state.PenaltyUpdate(ip, count)
 	if count > 0 {

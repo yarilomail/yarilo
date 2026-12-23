@@ -81,7 +81,7 @@ func main() {
 
 	var wardenPool *warden.Pool
 	if addr := cfg.WardenService.Addr; addr != "" {
-		wardenPool = warden.NewPool(addr, intTLS, wardenConns(cfg), 10*time.Second)
+		wardenPool = warden.NewPool(addr, intTLS, wardenConns(cfg), time.Duration(cfg.WardenService.ClientDialTimeout)*time.Second, cfg.WardenService.ClientAttempts)
 		defer wardenPool.Close()
 	}
 
@@ -149,7 +149,10 @@ func router(cfg *config.Config) jmaplogin.Router {
 // kicks names where kicks come from: warden for a session, and the director,
 // when routing through one, for a user.
 func kicks(cfg *config.Config, intTLS *tls.Config) jmaplogin.Kicks {
-	k := jmaplogin.Kicks{WardenAddr: cfg.WardenService.Addr, WardenTLS: intTLS, LocalIP: os.Getenv("POD_IP")}
+	k := jmaplogin.Kicks{
+		WardenAddr: cfg.WardenService.Addr, WardenTLS: intTLS, WardenDialTimeout: time.Duration(cfg.WardenService.ClientDialTimeout) * time.Second,
+		LocalIP: os.Getenv("POD_IP"),
+	}
 	if cfg.JMAPLoginService.BackendAddr == "" {
 		k.DirectorAddr = cfg.JMAPLoginService.DirectorAddr
 		k.DirectorTLS = intTLS
