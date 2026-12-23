@@ -2117,6 +2117,14 @@ type JMAPLoginServiceConfig struct {
 	// keeps being tried against the backend the director names, seconds; 0
 	// turns the retry off (docs-internal#550).
 	BackendRetryWindow int `koanf:"backend_retry_window"`
+	// BackendDialTimeout bounds a connection to a backend, the TLS handshake
+	// included, seconds: a crashed pod leaves an address nothing answers on.
+	BackendDialTimeout int `koanf:"backend_dial_timeout"`
+	// PushBackendPing is how often the backend leg of a push stream is asked
+	// for a sign of life, seconds; PushBackendSilence is how long it may stay
+	// silent before it is taken as lost and reconnected.
+	PushBackendPing    int `koanf:"push_backend_ping"`
+	PushBackendSilence int `koanf:"push_backend_silence"`
 	// PushReconnectWindow is how long an EventSource or WebSocket whose backend
 	// went away keeps being reconnected, seconds; 0 closes it at once.
 	PushReconnectWindow int `koanf:"push_reconnect_window"`
@@ -3542,7 +3550,10 @@ func Defaults() *Config {
 	c.JMAPLoginService.BackendIdleConnTimeout = 90
 	c.JMAPLoginService.BackendResponseHeaderTimeout = 60
 	c.JMAPLoginService.BackendIdleConns = 32
-	c.JMAPLoginService.BackendRetryWindow = 30
+	c.JMAPLoginService.BackendRetryWindow = 45
+	c.JMAPLoginService.BackendDialTimeout = 5
+	c.JMAPLoginService.PushBackendPing = 10
+	c.JMAPLoginService.PushBackendSilence = 25
 	c.JMAPLoginService.PushReconnectWindow = 120
 	c.JMAPLoginService.ShutdownPollMs = 20
 	c.JMAPLoginService.KickRetryMs = 2000

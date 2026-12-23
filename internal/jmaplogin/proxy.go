@@ -1,11 +1,14 @@
 package jmaplogin
 
 import (
+	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"strings"
+	"time"
 
 	"github.com/yarilomail/yarilo/v2/pkg/jmapcore"
 )
@@ -80,9 +83,12 @@ func newBackendProxy(opts Options) *backendProxy {
 		// what lets a failed attempt be repeated (retryTransport).
 		ExpectContinueTimeout: opts.Timing.BackendResponseHeaderTimeout,
 	}
+	dial := backendDialer{timeout: opts.Timing.BackendDialTimeout, tls: opts.BackendTLS}
+	tr.DialContext = dial.plain
 	if opts.BackendTLS != nil {
 		scheme = "https"
 		tr.TLSClientConfig = opts.BackendTLS
+		tr.DialTLSContext = dial.withTLS
 	}
 	return &backendProxy{scheme: scheme, localIP: opts.LocalIP, transport: tr, timing: opts.Timing,
 		router: opts.Router, password: opts.PasswordToBackend, maxSizeRequest: opts.MaxSizeRequest, clock: realClock{}}
@@ -153,4 +159,39 @@ func clientPort(r *http.Request) string {
 		return "0"
 	}
 	return port
+}
+
+// backendDialer bounds a connection to a backend, the TLS handshake included,
+// by one timeout: a crashed pod leaves an address nothing answers on, and the
+// retry starts only when an attempt fails.
+type backendDialer struct {
+	timeout time.Duration
+	tls     *tls.Config
+}
+
+func (d backendDialer) plain(ctx context.Context, network, addr string) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, d.timeout)
+	defer cancel()
+	return (&net.Dialer{}).DialContext(ctx, network, addr)
+}
+
+func (d backendDialer) withTLS(ctx context.Context, network, addr string) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, d.timeout)
+	defer cancel()
+	raw, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	cfg := d.tls.Clone()
+	if cfg.ServerName == "" {
+		if host, _, err := net.SplitHostPort(addr); err == nil {
+			cfg.ServerName = host
+		}
+	}
+	c := tls.Client(raw, cfg)
+	if err := c.HandshakeContext(ctx); err != nil {
+		_ = raw.Close()
+		return nil, err
+	}
+	return c, nil
 }

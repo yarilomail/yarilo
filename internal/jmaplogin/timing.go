@@ -16,12 +16,18 @@ type Timing struct {
 	BackendIdleConnTimeout       time.Duration
 	BackendResponseHeaderTimeout time.Duration
 	BackendIdleConns             int
+	BackendDialTimeout           time.Duration
 
 	// RetryPause is the wait between attempts after the second, which
 	// follows the first at once.
 	RetryWindow time.Duration
 	PushWindow  time.Duration
 	RetryPause  time.Duration
+
+	// PushBackendPing is how often a push stream's backend leg is asked for a
+	// sign of life; past PushBackendSilence without one it is taken as lost.
+	PushBackendPing    time.Duration
+	PushBackendSilence time.Duration
 
 	ShutdownTimeout time.Duration
 	ShutdownPoll    time.Duration
@@ -48,9 +54,12 @@ func TimingFrom(c *config.Config) Timing {
 		BackendIdleConnTimeout:       sec(j.BackendIdleConnTimeout),
 		BackendResponseHeaderTimeout: sec(j.BackendResponseHeaderTimeout),
 		BackendIdleConns:             j.BackendIdleConns,
+		BackendDialTimeout:           sec(j.BackendDialTimeout),
 		RetryWindow:                  sec(j.BackendRetryWindow),
 		PushWindow:                   sec(j.PushReconnectWindow),
 		RetryPause:                   sec(c.BackendRegister.ReadinessTouchInterval),
+		PushBackendPing:              sec(j.PushBackendPing),
+		PushBackendSilence:           sec(j.PushBackendSilence),
 		ShutdownTimeout:              sec(c.General.ShutdownTimeout),
 		ShutdownPoll:                 time.Duration(j.ShutdownPollMs) * time.Millisecond,
 		KickRetry:                    time.Duration(j.KickRetryMs) * time.Millisecond,

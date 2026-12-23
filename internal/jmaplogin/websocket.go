@@ -3,6 +3,7 @@ package jmaplogin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -176,10 +177,11 @@ func (ws *wsRelay) run(bc *websocket.Conn) {
 func (ws *wsRelay) leg(bc *websocket.Conn) *websocket.StatusCode {
 	ctx, cancel := context.WithCancel(ws.ctx)
 	defer cancel()
-	ended := make(chan error, 2)
+	ended := make(chan error, 3)
 	var wg sync.WaitGroup
 	wg.Go(func() { ended <- ws.writeBackend(ctx, bc) })
 	wg.Go(func() { ended <- ws.readBackend(ctx, bc) })
+	wg.Go(func() { ended <- ws.pingBackend(ctx, bc) })
 	var err error
 	select {
 	case <-ws.ctx.Done():
@@ -359,6 +361,7 @@ func (ws *wsRelay) redial() *websocket.Conn {
 	err := p.attempts(ws.ctx, p.timing.PushWindow, &ws.l, func(backend string) (bool, error) {
 		ws.l.backend = backend
 		c, _, err := p.dialWebSocket(ws.ctx, ws.r, ws.l) //nolint:bodyclose // the library owns the handshake response and nils its body
+		slog.Debug("jmap-login: push reconnect attempt", "kind", "websocket", "user", ws.l.username, "backend", backend, "err", err)
 		if err != nil {
 			return false, err
 		}
@@ -524,3 +527,28 @@ func unquote(raw []byte) string {
 	}
 	return v
 }
+
+// pingBackend asks the backend leg for a pong every push_backend_ping and ends
+// the leg when none comes within push_backend_silence: a pod that vanished
+// without a close leaves the leg open and silent.
+func (ws *wsRelay) pingBackend(ctx context.Context, bc *websocket.Conn) error {
+	t := time.NewTicker(ws.p.timing.PushBackendPing)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+		}
+		pctx, cancel := context.WithTimeout(ctx, ws.p.timing.PushBackendSilence)
+		err := bc.Ping(pctx)
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			metricPushBackendSilent.WithLabelValues("websocket").Inc()
+			slog.Debug("jmap-login: push backend leg silent, taken as lost", "kind", "websocket", "user", ws.l.username, "backend", ws.l.backend, "err", err)
+			return errBackendSilent
+		}
+	}
+}
+
+var errBackendSilent = errors.New("jmap-login: push backend leg silent")
