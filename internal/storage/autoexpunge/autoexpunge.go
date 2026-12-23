@@ -214,7 +214,7 @@ func (r *Runner) Run(ctx context.Context) Result {
 				locked = true
 			}
 			f := r.expunge(ctx, name, rule, t)
-			if f.Err != nil {
+			if f.Err != nil && !mailboxbase.FolderGone(mailboxbase.FolderGoneAutoexpunge, user, name, f.Err) {
 				slog.Warn("autoexpunge: folder not expunged", "user", user, "folder", name,
 					"trigger", r.Trigger, "expunged", f.Expunged(), "err", f.Err)
 			}
@@ -228,7 +228,10 @@ func (r *Runner) Run(ctx context.Context) Result {
 }
 
 func (r *Runner) failed(user, name string, err error) Folder {
-	slog.Warn("autoexpunge: folder not checked", "user", user, "folder", name, "trigger", r.Trigger, "err", err)
+	err = mailboxbase.GoneIfDeleted(r.Box, name, err)
+	if !mailboxbase.FolderGone(mailboxbase.FolderGoneAutoexpungeCheck, user, name, err) {
+		slog.Warn("autoexpunge: folder not checked", "user", user, "folder", name, "trigger", r.Trigger, "err", err)
+	}
 	return Folder{Name: name, Err: err}
 }
 

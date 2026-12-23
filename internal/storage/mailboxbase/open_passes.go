@@ -118,6 +118,15 @@ func SetTestNoIndexStamp() func() {
 	return func() { noIndexStamp = false }
 }
 
+// beforeAlign runs before an open checks the UID space. Test seam.
+var beforeAlign func(string)
+
+// SetBeforeAlignUIDSpace registers that hook and returns a function removing it.
+func SetBeforeAlignUIDSpace(fn func(string)) func() {
+	beforeAlign = fn
+	return func() { beforeAlign = nil }
+}
+
 // SetWalkedFolder registers the hook and returns a function removing it.
 func SetWalkedFolder(fn func(string)) func() {
 	walkedFolder = fn
@@ -169,9 +178,15 @@ func (b *Box) alignUIDSpace(folder string, f *mailbox.Folder) bool {
 	if !ok {
 		return false
 	}
+	if beforeAlign != nil {
+		beforeAlign(folder)
+	}
 	current, err := al.AlignUIDSpace(b.index, f.ID, folder)
 	if err != nil {
-		slog.Warn("mailbox/open: the UID space was not checked", "user", b.store.Username(), "folder", folder, "err", err)
+		err = GoneIfDeleted(b, folder, err)
+		if !FolderGone(FolderGoneAlignUIDSpace, b.store.Username(), folder, err) {
+			slog.Warn("mailbox/open: the UID space was not checked", "user", b.store.Username(), "folder", folder, "err", err)
+		}
 		return false
 	}
 	if current == 0 || current == f.UIDValidity {
@@ -310,8 +325,11 @@ func (b *Box) reconcile(folder string, f *mailbox.Folder) bool {
 	st, err := b.walk(ps, f, partial)
 	MetricReconcileSeconds.WithLabelValues(walkResult).Observe(time.Since(walked).Seconds())
 	if err != nil {
-		slog.Warn("mailbox/open: the reconcile did not finish",
-			"user", b.store.Username(), "folder", folder, "err", err)
+		err = GoneIfDeleted(b, folder, err)
+		if !FolderGone(FolderGoneReconcile, b.store.Username(), folder, err) {
+			slog.Warn("mailbox/open: the reconcile did not finish",
+				"user", b.store.Username(), "folder", folder, "err", err)
+		}
 		return false
 	}
 	if afterWalk != nil {

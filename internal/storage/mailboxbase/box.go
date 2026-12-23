@@ -406,8 +406,11 @@ func (b *Box) ExpungeMarked(f *mailbox.Folder, folder string, msgs []*mailbox.Me
 		return nil
 	})
 	if herr != nil {
-		slog.Error("mailbox/expunge: the folder could not be held, so nothing was removed",
-			"user", b.store.Username(), "folder", folder, "err", herr)
+		herr = GoneIfDeleted(b, folder, herr)
+		if !FolderGone(FolderGoneExpungeHold, b.store.Username(), folder, herr) {
+			slog.Error("mailbox/expunge: the folder could not be held, so nothing was removed",
+				"user", b.store.Username(), "folder", folder, "err", herr)
+		}
 		return nil, len(msgs), herr
 	}
 	return removed, failed, nil
@@ -430,8 +433,10 @@ func (b *Box) expungeEach(f *mailbox.Folder, folder string, msgs []*mailbox.Mess
 	// record that stays behind still names its body (#1693).
 	all, aerr := ReadMessages(b.index, f.ID, mailbox.SeqSet{})
 	if aerr != nil {
-		slog.Error("mailbox/expunge: the folder's records could not be read, so nothing was removed",
-			"user", b.store.Username(), "folder", folder, "err", aerr)
+		if !FolderGone(FolderGoneExpungeRead, b.store.Username(), folder, aerr) {
+			slog.Error("mailbox/expunge: the folder's records could not be read, so nothing was removed",
+				"user", b.store.Username(), "folder", folder, "err", aerr)
+		}
 		return nil, len(msgs)
 	}
 	refs := newBodyRefs(bodyNames(b.store, folder, all))
