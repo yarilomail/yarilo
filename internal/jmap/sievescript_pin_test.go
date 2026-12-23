@@ -79,3 +79,30 @@ func TestSieveScriptSetAnswersEachRule(t *testing.T) {
 		}
 	}
 }
+
+// SieveScript/validate reports invalidSieve with the description set gives.
+func TestSieveScriptValidateAnswersEachRule(t *testing.T) {
+	for _, c := range []struct {
+		name, script, desc string
+		exts               []string
+		noRedirect         bool
+	}{
+		{name: "UTF-8", script: "keep; # \xff\n", desc: "a script is UTF-8 of at least one character"},
+		{name: "empty", script: "", desc: "a script is UTF-8 of at least one character"},
+		{name: "compile", script: "if true {", desc: "reading command: expected a closing brace"},
+		{name: "extension", exts: []string{"fileinto"}, script: "require \"vacation\";\nkeep;\n", desc: "extension 'vacation' is not permitted"},
+		{name: "redirect", noRedirect: true, script: "redirect \"a@example.com\";\n", desc: "local policy prohibits the use of a redirect action"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, _, _ := sieveServer(t, sieve.Quota{}, c.exts...)
+			if c.noRedirect {
+				s.opts.Sieve.MaxRedirects = 0
+			}
+			out := sieveCall(t, s, "SieveScript/validate", `{"accountId":"`+testAccount+`","blobId":"`+uploadAs(t, s, testUser, c.script)+`"}`)
+			e, _ := out["error"].(map[string]any)
+			if e["type"] != "invalidSieve" || e["description"] != c.desc {
+				t.Errorf("validate = %v, want invalidSieve %q", out["error"], c.desc)
+			}
+		})
+	}
+}
