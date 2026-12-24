@@ -362,11 +362,38 @@ type submissionSetRequest struct {
 	OnSuccessDestroyEmail []string                   `json:"onSuccessDestroyEmail"`
 }
 
-// relayFailure is a temporary refusal before anything went, answered at the
-// method level so the client retries rather than taking it for forbidden.
+// relayFailure is a relay error before anything went, answered at the method
+// level rather than as a refusal of the one message.
 type relayFailure struct{ err error }
 
 func (e *relayFailure) Error() string { return e.err.Error() }
+
+// relayRetryLater gives the reply of a 4xx refusal (#2990). Any other error is
+// not retryable: the relay can have taken the message before the link failed.
+func relayRetryLater(err error) (string, bool) {
+	var se *goSmtp.SMTPError
+	if errors.As(err, &se) && se.Temporary() {
+		return relayReply(se), true
+	}
+	return "", false
+}
+
+// logRelayError: a 4xx is an answer of the relay, not a fault here, so it is
+// one Info line; storeFailure does not log it.
+func logRelayError(lazy *lazyStore, sent int, err error) {
+	if reply, ok := relayRetryLater(err); ok {
+		slog.Info("jmap: EmailSubmission relay refused for now", "user", lazy.user, "session", lazy.sessionID, "sent_before_it", sent, "reply", reply)
+		return
+	}
+	slog.Warn("jmap: EmailSubmission relay failed", "user", lazy.user, "session", lazy.sessionID, "sent_before_it", sent)
+}
+
+func relayReply(se *goSmtp.SMTPError) string {
+	if se.EnhancedCode[0] <= 0 {
+		return fmt.Sprintf("%d %s", se.Code, se.Message)
+	}
+	return fmt.Sprintf("%d %d.%d.%d %s", se.Code, se.EnhancedCode[0], se.EnhancedCode[1], se.EnhancedCode[2], se.Message)
+}
 
 // submissionSet implements EmailSubmission/set (RFC 8621 §7.5).
 func (s *Server) submissionSet(ctx context.Context, h *userHandle, lazy *lazyStore, accountID string, args json.RawMessage) (any, *jmapcore.MethodError) {
@@ -401,10 +428,15 @@ func (s *Server) submissionSet(ctx context.Context, h *userHandle, lazy *lazySto
 			}
 			if err != nil {
 				// Some already went: report them, and leave this and the rest unsent.
-				slog.Warn("jmap: EmailSubmission relay temporarily refused", "session", lazy.sessionID, "sent_before_it", len(created))
+				logRelayError(lazy, len(created), err)
 				merr := storeFailure("EmailSubmission/set relay", accountID, err)
+				serr := &jmapcore.SetError{Type: merr.Type, Description: "the relay failed; not sent"}
+				if _, ok := relayRetryLater(err); ok {
+					// rateLimit is the one SetError of RFC 8620 §5.3 that says "try again later".
+					serr = &jmapcore.SetError{Type: jmapcore.SetErrRateLimit, Description: merr.Description}
+				}
 				for _, rest := range cids[i:] {
-					resp.NotCreated[rest] = &jmapcore.SetError{Type: merr.Type, Description: "the relay refused for now; not sent, try again"}
+					resp.NotCreated[rest] = serr
 				}
 				break
 			}
@@ -455,7 +487,7 @@ func (s *Server) submissionSet(ctx context.Context, h *userHandle, lazy *lazySto
 	case err != nil:
 		return nil, storeFailure("EmailSubmission/set", accountID, err)
 	case temp != nil:
-		slog.Warn("jmap: EmailSubmission relay temporarily refused", "session", lazy.sessionID, "sent_before_it", 0)
+		logRelayError(lazy, 0, temp.err)
 		return nil, storeFailure("EmailSubmission/set relay", accountID, temp.err)
 	}
 	return s.submissionOnSuccess(ctx, h, accountID, &req, created, resp)
@@ -610,8 +642,7 @@ func (s *Server) submissionCreate(_ context.Context, h *userHandle, lazy *lazySt
 		var se *goSmtp.SMTPError
 		if errors.As(err, &se) && se.Code >= 500 {
 			slog.Info("jmap: EmailSubmission refused by the relay", "user", lazy.user, "session", lazy.sessionID, "err", err)
-			return none, &jmapcore.SetError{Type: jmapcore.SetErrForbiddenToSend,
-				Description: fmt.Sprintf("%d %d.%d.%d %s", se.Code, se.EnhancedCode[0], se.EnhancedCode[1], se.EnhancedCode[2], se.Message)}, nil
+			return none, &jmapcore.SetError{Type: jmapcore.SetErrForbiddenToSend, Description: relayReply(se)}, nil
 		}
 		return none, nil, err
 	}
