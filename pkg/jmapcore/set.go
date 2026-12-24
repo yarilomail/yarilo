@@ -82,6 +82,7 @@ const (
 	SetErrWillDestroy  = "willDestroy"
 	SetErrInvalidProps = "invalidProperties"
 	SetErrSingleton    = "singleton"
+	SetErrRateLimit    = "rateLimit"
 	// SetErrAlreadyExists, SetErrMailboxHasChild and SetErrMailboxHasEmail are
 	// RFC 8621 §2.5's for Mailbox/set.
 	SetErrAlreadyExists   = "alreadyExists"
