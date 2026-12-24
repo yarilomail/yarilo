@@ -15,7 +15,7 @@ func TestTimingTakesEachKeyInItsUnit(t *testing.T) {
 	j.BackendIdleConnTimeout, j.BackendResponseHeaderTimeout, j.BackendIdleConns = 4, 5, 6
 	j.BackendRetryWindow, j.PushReconnectWindow = 7, 8
 	j.ShutdownPollMs, j.KickRetryMs, j.CORSMaxAge = 9, 10, 11
-	j.BackendDialTimeout = 16
+	j.BackendDialTimeout, j.BackendUserTimeout = 16, 19
 	j.PushBackendPing, j.PushBackendSilence = 17, 18
 	c.BackendRegister.ReadinessTouchInterval = 12
 	c.General.ShutdownTimeout = 13
@@ -25,7 +25,7 @@ func TestTimingTakesEachKeyInItsUnit(t *testing.T) {
 	want := Timing{
 		ReadHeaderTimeout: 1 * s, Timeout: 2 * s, IdleTimeout: 3 * s,
 		BackendIdleConnTimeout: 4 * s, BackendResponseHeaderTimeout: 5 * s, BackendIdleConns: 6,
-		BackendDialTimeout: 16 * s, PushBackendPing: 17 * s, PushBackendSilence: 18 * s,
+		BackendDialTimeout: 16 * s, BackendUserTimeout: 19 * s, PushBackendPing: 17 * s, PushBackendSilence: 18 * s,
 		RetryWindow: 7 * s, PushWindow: 8 * s, RetryPause: 12 * s,
 		ShutdownTimeout: 13 * s, ShutdownPoll: 9 * ms,
 		KickRetry: 10 * ms, CORSMaxAge: 11 * s,

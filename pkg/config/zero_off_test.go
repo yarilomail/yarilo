@@ -26,7 +26,9 @@ func TestZeroTurnsTheSettingOff(t *testing.T) {
 	// 7 for each key, or the value probe names for a key bounded below 7.
 	probe := map[string]int{"auth_client.auth_client_pool_idle_timeout": 300,
 		// May not be below jmap_login_service.push_reconnect_window's default 120.
-		"protocol.jmap.jmap_websocket_timeout": 120}
+		"protocol.jmap.jmap_websocket_timeout": 120,
+		// Must exceed backend_dial_timeout 5 plus backend_user_timeout 20.
+		"jmap_login_service.backend_retry_window": 26}
 	keys := offKeys(&Config{})
 	if len(keys) < 65 {
 		t.Fatalf("only %d keys: the table lost rows", len(keys))
@@ -77,8 +79,10 @@ func TestARequiredKeyHasNoOff(t *testing.T) {
 		"director_service.peer_quit_write_deadline": 4,
 		// Must exceed warden_service.sweep_interval's default 15.
 		"warden_service.session_ttl": 91,
-		// Must exceed jmap_login_service.backend_retry_window's default 45.
-		"jmap_login_service.http_timeout": 46,
+		// Must exceed backend_retry_window's 45 and backend_response_header_timeout's 50.
+		"jmap_login_service.http_timeout": 51,
+		// Must exceed jmap_login_service.backend_user_timeout's default 20.
+		"jmap_login_service.backend_response_header_timeout": 21,
 		// Must exceed jmap_login_service.push_backend_ping's default 10.
 		"jmap_login_service.push_backend_silence": 11}
 	keys := requiredKeys(&Config{})

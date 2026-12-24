@@ -43,6 +43,7 @@ func offKeys(cfg *Config) []intKey {
 		{"auth_service.shutdown.session_grace_period", &cfg.AuthService.Shutdown.SessionGracePeriod},
 		{"jmap_login_service.backend_retry_window", &cfg.JMAPLoginService.BackendRetryWindow},
 		{"jmap_login_service.push_reconnect_window", &cfg.JMAPLoginService.PushReconnectWindow},
+		{"jmap_login_service.backend_user_timeout", &cfg.JMAPLoginService.BackendUserTimeout},
 		{"warden_service.shutdown.session_grace_period", &cfg.WardenService.Shutdown.SessionGracePeriod},
 		{"locks_service.shutdown.session_grace_period", &cfg.LocksService.Shutdown.SessionGracePeriod},
 		{"director_service.shutdown.session_grace_period", &d.Shutdown.SessionGracePeriod},

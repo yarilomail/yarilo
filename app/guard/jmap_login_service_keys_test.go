@@ -37,24 +37,25 @@ func TestJMAPLoginServiceKeysReachTheConfig(t *testing.T) {
     backend_dial_timeout: 9
     push_backend_ping: 8
     push_backend_silence: 23
+    backend_user_timeout: 6
 general:
   shutdown_timeout: 22
 `)
 	if err != nil {
 		t.Fatalf("helm template: %v\n%s", err, out)
 	}
-	want := [15]int{11, 72, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 9, 8, 23}
+	want := [16]int{11, 72, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 9, 8, 23, 6}
 	if got := jmapLoginKeys(loadRendered(t, out)); got != want {
 		t.Fatalf("set: %v, want %v", got, want)
 	}
 
-	// The two windows are off at 0; the rest are refused.
-	out, err = renderWith(t, on+"    backend_retry_window: 0\n    push_reconnect_window: 0\n")
+	// The two windows and the user timeout are off at 0; the rest are refused.
+	out, err = renderWith(t, on+"    backend_retry_window: 0\n    push_reconnect_window: 0\n    backend_user_timeout: 0\n")
 	if err != nil {
 		t.Fatalf("helm template: %v\n%s", err, out)
 	}
-	if got := loadRendered(t, out).JMAPLoginService; got.BackendRetryWindow != 0 || got.PushReconnectWindow != 0 {
-		t.Fatalf("windows 0 loaded as %d and %d", got.BackendRetryWindow, got.PushReconnectWindow)
+	if got := loadRendered(t, out).JMAPLoginService; got.BackendRetryWindow != 0 || got.PushReconnectWindow != 0 || got.BackendUserTimeout != 0 {
+		t.Fatalf("0 loaded as %d, %d and %d", got.BackendRetryWindow, got.PushReconnectWindow, got.BackendUserTimeout)
 	}
 	for _, key := range []string{"http_timeout", "backend_idle_conns", "kick_retry_ms", "cors_max_age", "backend_dial_timeout", "push_backend_ping", "push_backend_silence"} {
 		out, err = renderWith(t, on+"    "+key+": 0\n")
@@ -67,12 +68,12 @@ general:
 	}
 }
 
-func jmapLoginKeys(c *config.Config) [15]int {
+func jmapLoginKeys(c *config.Config) [16]int {
 	j := c.JMAPLoginService
-	return [15]int{
+	return [16]int{
 		j.HTTPReadHeaderTimeout, j.HTTPTimeout, j.HTTPIdleTimeout, j.BackendIdleConnTimeout,
 		j.BackendResponseHeaderTimeout, j.BackendIdleConns, j.BackendRetryWindow, j.PushReconnectWindow,
 		j.ShutdownPollMs, j.KickRetryMs, j.CORSMaxAge, c.General.ShutdownTimeout, j.BackendDialTimeout,
-		j.PushBackendPing, j.PushBackendSilence,
+		j.PushBackendPing, j.PushBackendSilence, j.BackendUserTimeout,
 	}
 }
