@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/yarilomail/yarilo/v2/pkg/jmapcore"
@@ -83,7 +84,7 @@ func newBackendProxy(opts Options) *backendProxy {
 		// what lets a failed attempt be repeated (retryTransport).
 		ExpectContinueTimeout: opts.Timing.BackendResponseHeaderTimeout,
 	}
-	dial := backendDialer{timeout: opts.Timing.BackendDialTimeout, tls: opts.BackendTLS}
+	dial := backendDialer{timeout: opts.Timing.BackendDialTimeout, userTimeout: opts.Timing.BackendUserTimeout, tls: opts.BackendTLS}
 	tr.DialContext = dial.plain
 	if opts.BackendTLS != nil {
 		scheme = "https"
@@ -165,20 +166,41 @@ func clientPort(r *http.Request) string {
 // by one timeout: a crashed pod leaves an address nothing answers on, and the
 // retry starts only when an attempt fails.
 type backendDialer struct {
-	timeout time.Duration
-	tls     *tls.Config
+	timeout     time.Duration
+	userTimeout time.Duration
+	tls         *tls.Config
+}
+
+// dialer bounds a backend that is gone or stops reading: unacknowledged or
+// untaken data past userTimeout drops the connection, and keepalive at the
+// same pace finds one gone while it is waited on (#2988).
+func (d backendDialer) dialer() *net.Dialer {
+	if d.userTimeout <= 0 {
+		return &net.Dialer{}
+	}
+	ut := d.userTimeout
+	return &net.Dialer{
+		KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: ut, Interval: ut},
+		Control: func(_, _ string, rc syscall.RawConn) error {
+			var serr error
+			if err := rc.Control(func(fd uintptr) { serr = setUserTimeout(fd, ut) }); err != nil {
+				return err
+			}
+			return serr
+		},
+	}
 }
 
 func (d backendDialer) plain(ctx context.Context, network, addr string) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, d.timeout)
 	defer cancel()
-	return (&net.Dialer{}).DialContext(ctx, network, addr)
+	return d.dialer().DialContext(ctx, network, addr)
 }
 
 func (d backendDialer) withTLS(ctx context.Context, network, addr string) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, d.timeout)
 	defer cancel()
-	raw, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+	raw, err := d.dialer().DialContext(ctx, network, addr)
 	if err != nil {
 		return nil, err
 	}

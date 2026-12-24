@@ -2120,6 +2120,10 @@ type JMAPLoginServiceConfig struct {
 	// BackendDialTimeout bounds a connection to a backend, the TLS handshake
 	// included, seconds: a crashed pod leaves an address nothing answers on.
 	BackendDialTimeout int `koanf:"backend_dial_timeout"`
+	// BackendUserTimeout is how long data to a backend may stay unacknowledged
+	// or untaken before the kernel drops the connection, seconds; it is also
+	// the keepalive idle and interval. 0 leaves the kernel's own (#2988).
+	BackendUserTimeout int `koanf:"backend_user_timeout"`
 	// PushBackendPing is how often the backend leg of a push stream is asked
 	// for a sign of life, seconds; PushBackendSilence is how long it may stay
 	// silent before it is taken as lost and reconnected.
@@ -3548,10 +3552,11 @@ func Defaults() *Config {
 	c.JMAPLoginService.HTTPTimeout = 60
 	c.JMAPLoginService.HTTPIdleTimeout = 120
 	c.JMAPLoginService.BackendIdleConnTimeout = 90
-	c.JMAPLoginService.BackendResponseHeaderTimeout = 60
+	c.JMAPLoginService.BackendResponseHeaderTimeout = 50
 	c.JMAPLoginService.BackendIdleConns = 32
 	c.JMAPLoginService.BackendRetryWindow = 45
 	c.JMAPLoginService.BackendDialTimeout = 5
+	c.JMAPLoginService.BackendUserTimeout = 20
 	c.JMAPLoginService.PushBackendPing = 10
 	c.JMAPLoginService.PushBackendSilence = 25
 	c.JMAPLoginService.PushReconnectWindow = 120

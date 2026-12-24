@@ -17,6 +17,9 @@ type Timing struct {
 	BackendResponseHeaderTimeout time.Duration
 	BackendIdleConns             int
 	BackendDialTimeout           time.Duration
+	// BackendUserTimeout bounds unacknowledged or untaken data on a backend
+	// connection and sets its keepalive; 0 leaves the kernel's own.
+	BackendUserTimeout time.Duration
 
 	// RetryPause is the wait between attempts after the second, which
 	// follows the first at once.
@@ -55,6 +58,7 @@ func TimingFrom(c *config.Config) Timing {
 		BackendResponseHeaderTimeout: sec(j.BackendResponseHeaderTimeout),
 		BackendIdleConns:             j.BackendIdleConns,
 		BackendDialTimeout:           sec(j.BackendDialTimeout),
+		BackendUserTimeout:           sec(j.BackendUserTimeout),
 		RetryWindow:                  sec(j.BackendRetryWindow),
 		PushWindow:                   sec(j.PushReconnectWindow),
 		RetryPause:                   sec(c.BackendRegister.ReadinessTouchInterval),

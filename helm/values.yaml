@@ -2555,9 +2555,10 @@ components:
     http_timeout: 60
     http_idle_timeout: 120
     ## Pool to the backends: seconds an idle connection is kept, seconds to
-    ## wait for a response's headers, idle connections kept to each backend.
+    ## wait for a response's headers (below http_timeout), idle connections
+    ## kept to each backend.
     backend_idle_conn_timeout: 90
-    backend_response_header_timeout: 60
+    backend_response_header_timeout: 50
     backend_idle_conns: 32
     ## A request that never reached its backend is tried again, at once and
     ## then every backend_register.readiness_touch_interval, for this many
@@ -2567,6 +2568,13 @@ components:
     ## a crashed pod leaves an address nothing answers on. Must stay below
     ## backend_retry_window.
     backend_dial_timeout: 5
+    ## Seconds data to a backend may stay unacknowledged or untaken before the
+    ## connection is dropped; also the keepalive idle and interval. A live
+    ## backend that reads nothing for longer loses the connection. Linux only
+    ## for the unacknowledged-data bound. Below backend_response_header_timeout,
+    ## twice it below http_timeout, and with backend_dial_timeout below
+    ## backend_retry_window. 0 leaves the kernel's own.
+    backend_user_timeout: 20
     ## Seconds between two asks for a sign of life on the backend leg of a push
     ## stream, and seconds of silence after which the leg is taken as lost and
     ## reconnected; the silence must be above the ping.

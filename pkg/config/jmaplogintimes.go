@@ -7,7 +7,20 @@ import "fmt"
 func checkJMAPLoginTimes(c *Config) error {
 	j := c.JMAPLoginService
 	directed := j.BackendAddr == "" && j.DirectorAddr != ""
+	ut := j.BackendUserTimeout
 	switch {
+	case j.BackendResponseHeaderTimeout >= j.HTTPTimeout:
+		return fmt.Errorf("config: jmap_login_service.backend_response_header_timeout %d must stay below jmap_login_service.http_timeout %d, or the 502 for a backend that did not answer comes after the client connection is closed",
+			j.BackendResponseHeaderTimeout, j.HTTPTimeout)
+	case ut > 0 && ut >= j.BackendResponseHeaderTimeout:
+		return fmt.Errorf("config: jmap_login_service.backend_user_timeout %d must stay below jmap_login_service.backend_response_header_timeout %d, or a gone backend is waited on until the header timeout",
+			ut, j.BackendResponseHeaderTimeout)
+	case ut > 0 && 2*ut >= j.HTTPTimeout:
+		return fmt.Errorf("config: twice jmap_login_service.backend_user_timeout %d must stay below jmap_login_service.http_timeout %d, or the 502 for a backend gone after taking a request comes after the client connection is closed",
+			ut, j.HTTPTimeout)
+	case ut > 0 && j.BackendRetryWindow > 0 && j.BackendDialTimeout+ut >= j.BackendRetryWindow:
+		return fmt.Errorf("config: jmap_login_service.backend_dial_timeout %d plus jmap_login_service.backend_user_timeout %d must stay below jmap_login_service.backend_retry_window %d, or a request on a connection to a gone backend has no retry left",
+			j.BackendDialTimeout, ut, j.BackendRetryWindow)
 	case j.BackendRetryWindow > 0 && j.BackendDialTimeout >= j.BackendRetryWindow:
 		return fmt.Errorf("config: jmap_login_service.backend_dial_timeout %d must stay below jmap_login_service.backend_retry_window %d, or one connect to a crashed pod uses up the window",
 			j.BackendDialTimeout, j.BackendRetryWindow)
