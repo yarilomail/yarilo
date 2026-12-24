@@ -59,8 +59,19 @@ func (s *Submission) Send(from string, rcpts []string, body io.Reader, clientIP 
 
 // send is one transaction on an open client whose connection w watches.
 func send(c *goSmtp.Client, w *watchConn, from string, rcpts []string, body io.Reader) error {
+	// go-smtp refuses these itself, before a write, with a plain error that
+	// would read as a broken link (#3001): they are final, so say so.
+	addrs := append([]string{from}, rcpts...)
+	for _, a := range addrs {
+		if strings.ContainsAny(a, "\r\n") {
+			return errAddressLine
+		}
+	}
 	var opts *goSmtp.MailOptions
-	if !allASCII(append([]string{from}, rcpts...)) {
+	if !allASCII(addrs) {
+		if ok, _ := c.Extension("SMTPUTF8"); !ok {
+			return errNoSMTPUTF8
+		}
 		opts = &goSmtp.MailOptions{UTF8: true}
 	}
 	if err := c.Mail(from, opts); err != nil {
@@ -85,6 +96,11 @@ func send(c *goSmtp.Client, w *watchConn, from string, rcpts []string, body io.R
 	}
 	return nil
 }
+
+var (
+	errAddressLine = &goSmtp.SMTPError{Code: 501, EnhancedCode: goSmtp.EnhancedCode{5, 1, 3}, Message: "An address contains CR or LF"}
+	errNoSMTPUTF8  = &goSmtp.SMTPError{Code: 553, EnhancedCode: goSmtp.EnhancedCode{5, 6, 7}, Message: "An address is not ASCII, and the relay does not support SMTPUTF8"}
+)
 
 // LinkError is a link to the relay that broke during Send, at a stage. The
 // SMTP reply it stands for is 451 4.4.0.
