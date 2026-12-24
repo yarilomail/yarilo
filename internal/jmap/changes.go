@@ -262,8 +262,7 @@ func storeFailure(what, accountID string, err error) *jmapcore.MethodError {
 	// Three names is the limit of this shape. If a fourth dependency needs
 	// recognising, give them a marker interface instead -- the same trigger
 	// recorded in ftsproto's refusal builder.
-	if reply, ok := relayRetryLater(err); ok {
-		slog.Warn("jmap: "+what+" refused for now", "account", accountID, "err", err)
+	if reply, ok := relayRetryLater(err); ok { // logged by the caller, with user and session
 		return &jmapcore.MethodError{Type: jmapcore.ErrServerUnavailable, Description: reply}
 	}
 	if errors.Is(err, locks.ErrUnavailable) ||

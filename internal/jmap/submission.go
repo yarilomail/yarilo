@@ -378,6 +378,16 @@ func relayRetryLater(err error) (string, bool) {
 	return "", false
 }
 
+// logRelayError: a 4xx is an answer of the relay, not a fault here, so it is
+// one Info line; storeFailure does not log it.
+func logRelayError(lazy *lazyStore, sent int, err error) {
+	if reply, ok := relayRetryLater(err); ok {
+		slog.Info("jmap: EmailSubmission relay refused for now", "user", lazy.user, "session", lazy.sessionID, "sent_before_it", sent, "reply", reply)
+		return
+	}
+	slog.Warn("jmap: EmailSubmission relay failed", "user", lazy.user, "session", lazy.sessionID, "sent_before_it", sent)
+}
+
 func relayReply(se *goSmtp.SMTPError) string {
 	if se.EnhancedCode[0] <= 0 {
 		return fmt.Sprintf("%d %s", se.Code, se.Message)
@@ -418,7 +428,7 @@ func (s *Server) submissionSet(ctx context.Context, h *userHandle, lazy *lazySto
 			}
 			if err != nil {
 				// Some already went: report them, and leave this and the rest unsent.
-				slog.Warn("jmap: EmailSubmission relay failed", "session", lazy.sessionID, "sent_before_it", len(created))
+				logRelayError(lazy, len(created), err)
 				merr := storeFailure("EmailSubmission/set relay", accountID, err)
 				serr := &jmapcore.SetError{Type: merr.Type, Description: "the relay failed; not sent"}
 				if _, ok := relayRetryLater(err); ok {
@@ -477,7 +487,7 @@ func (s *Server) submissionSet(ctx context.Context, h *userHandle, lazy *lazySto
 	case err != nil:
 		return nil, storeFailure("EmailSubmission/set", accountID, err)
 	case temp != nil:
-		slog.Warn("jmap: EmailSubmission relay failed", "session", lazy.sessionID, "sent_before_it", 0)
+		logRelayError(lazy, 0, temp.err)
 		return nil, storeFailure("EmailSubmission/set relay", accountID, temp.err)
 	}
 	return s.submissionOnSuccess(ctx, h, accountID, &req, created, resp)
