@@ -77,8 +77,10 @@ func TestARequiredKeyHasNoOff(t *testing.T) {
 		"director_service.peer_quit_write_deadline": 4,
 		// Must exceed warden_service.sweep_interval's default 15.
 		"warden_service.session_ttl": 91,
-		// Must exceed jmap_login_service.backend_retry_window's default 30.
-		"jmap_login_service.http_timeout": 31}
+		// Must exceed jmap_login_service.backend_retry_window's default 45.
+		"jmap_login_service.http_timeout": 46,
+		// Must exceed jmap_login_service.push_backend_ping's default 10.
+		"jmap_login_service.push_backend_silence": 11}
 	keys := requiredKeys(&Config{})
 	if len(keys) < 50 {
 		t.Fatalf("only %d keys: the table lost rows", len(keys))

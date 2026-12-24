@@ -1158,6 +1158,9 @@ data:
       backend_response_header_timeout: {{ .Values.components.jmapLogin.backend_response_header_timeout }}
       backend_idle_conns: {{ .Values.components.jmapLogin.backend_idle_conns }}
       backend_retry_window: {{ .Values.components.jmapLogin.backend_retry_window }}
+      backend_dial_timeout: {{ .Values.components.jmapLogin.backend_dial_timeout }}
+      push_backend_ping: {{ .Values.components.jmapLogin.push_backend_ping }}
+      push_backend_silence: {{ .Values.components.jmapLogin.push_backend_silence }}
       push_reconnect_window: {{ .Values.components.jmapLogin.push_reconnect_window }}
       shutdown_poll_ms: {{ .Values.components.jmapLogin.shutdown_poll_ms }}
       kick_retry_ms: {{ .Values.components.jmapLogin.kick_retry_ms }}

@@ -2562,7 +2562,16 @@ components:
     ## A request that never reached its backend is tried again, at once and
     ## then every backend_register.readiness_touch_interval, for this many
     ## seconds; below http_timeout. 0 turns the retry off.
-    backend_retry_window: 30
+    backend_retry_window: 45
+    ## Seconds a connection to a backend, the TLS handshake included, may take;
+    ## a crashed pod leaves an address nothing answers on. Must stay below
+    ## backend_retry_window.
+    backend_dial_timeout: 5
+    ## Seconds between two asks for a sign of life on the backend leg of a push
+    ## stream, and seconds of silence after which the leg is taken as lost and
+    ## reconnected; the silence must be above the ping.
+    push_backend_ping: 10
+    push_backend_silence: 25
     ## An EventSource or WebSocket whose backend went away is reconnected on
     ## the same clock for this many seconds; at most jmap_websocket_timeout.
     ## 0 closes it at once. Never under storage.mail_crypt user_key: password.

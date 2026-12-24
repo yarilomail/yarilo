@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/yarilomail/yarilo/v2/pkg/jmapcore"
 )
@@ -15,7 +16,8 @@ import (
 // serveEventSource relays a push stream whole event by whole event and reopens
 // it with Last-Event-ID when the backend ends it (docs-internal#550, §1 b).
 func (p *backendProxy) serveEventSource(w http.ResponseWriter, r *http.Request, l leg) {
-	req, err := p.eventSourceRequest(r.Context(), r, l, r.Header.Get("Last-Event-ID"))
+	pg := newPings(r.URL, p.timing.PushBackendPing)
+	req, err := p.eventSourceRequest(r.Context(), r, l, r.Header.Get("Last-Event-ID"), pg)
 	if err != nil {
 		writeBackendError(w, l, err)
 		return
@@ -40,10 +42,15 @@ func (p *backendProxy) serveEventSource(w http.ResponseWriter, r *http.Request, 
 	lastID := r.Header.Get("Last-Event-ID")
 	closeAfterState := r.URL.Query().Get("closeafter") == "state"
 	for {
-		id, clientGone := relayEvents(resp.Body, w, rc)
-		_ = resp.Body.Close()
+		body := newSilentBody(resp.Body, p.timing.PushBackendSilence)
+		id, clientGone := relayEvents(body, w, rc, pg)
+		_ = body.Close()
 		if id != "" {
 			lastID = id
+		}
+		if body.silent.Load() {
+			metricPushBackendSilent.WithLabelValues("eventsource").Inc()
+			slog.Debug("jmap-login: push backend leg silent, taken as lost", "kind", "eventsource", "user", l.username, "backend", l.backend)
 		}
 		switch {
 		case clientGone || r.Context().Err() != nil:
@@ -58,7 +65,7 @@ func (p *backendProxy) serveEventSource(w http.ResponseWriter, r *http.Request, 
 			metricPushReconnects.WithLabelValues("eventsource", "not_tried").Inc()
 			return
 		}
-		resp = p.reopenEventSource(r, &l, lastID)
+		resp = p.reopenEventSource(r, &l, lastID, pg) //nolint:bodyclose // closed through silentBody at the top of the loop
 		if resp == nil {
 			metricPushReconnects.WithLabelValues("eventsource", "gave_up").Inc()
 			slog.Info("jmap-login: push stream closed, no backend within the window", "kind", "eventsource", "user", l.username)
@@ -70,25 +77,28 @@ func (p *backendProxy) serveEventSource(w http.ResponseWriter, r *http.Request, 
 
 // reopenEventSource opens the stream on the backend the director names now,
 // on the retry clock, for up to the push window; nil when none answered.
-func (p *backendProxy) reopenEventSource(r *http.Request, l *leg, lastID string) *http.Response {
+func (p *backendProxy) reopenEventSource(r *http.Request, l *leg, lastID string, pg *pings) *http.Response {
 	var resp *http.Response
 	if addr, err := p.router.Backend(l.username, l.sessionID); err == nil {
 		l.backend = addr
 	}
 	err := p.attempts(r.Context(), p.timing.PushWindow, l, func(backend string) (bool, error) {
 		l.backend = backend
-		req, err := p.eventSourceRequest(r.Context(), r, *l, lastID)
+		req, err := p.eventSourceRequest(r.Context(), r, *l, lastID, pg)
 		if err != nil {
 			return true, err
 		}
 		out, err := p.transport.RoundTrip(req)
 		if err != nil {
+			slog.Debug("jmap-login: push reconnect attempt", "kind", "eventsource", "user", l.username, "backend", backend, "err", err)
 			return false, err
 		}
 		if out.StatusCode != http.StatusOK {
 			_ = out.Body.Close()
+			slog.Debug("jmap-login: push reconnect attempt", "kind", "eventsource", "user", l.username, "backend", backend, "status", out.StatusCode)
 			return false, errors.New("jmap-login: push stream reopen: " + out.Status)
 		}
+		slog.Debug("jmap-login: push reconnect attempt", "kind", "eventsource", "user", l.username, "backend", backend, "status", out.StatusCode)
 		resp = out
 		return true, nil
 	})
@@ -98,8 +108,8 @@ func (p *backendProxy) reopenEventSource(r *http.Request, l *leg, lastID string)
 	return resp
 }
 
-func (p *backendProxy) eventSourceRequest(ctx context.Context, r *http.Request, l leg, lastID string) (*http.Request, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.scheme+"://"+l.backend+r.URL.RequestURI(), nil)
+func (p *backendProxy) eventSourceRequest(ctx context.Context, r *http.Request, l leg, lastID string, pg *pings) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.scheme+"://"+l.backend+pg.query(r.URL), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -114,29 +124,44 @@ func (p *backendProxy) eventSourceRequest(ctx context.Context, r *http.Request, 
 
 // relayEvents returns the id of the last whole event passed and whether the
 // client went away; an event cut by the end is dropped, the reopen resends it.
-func relayEvents(body io.Reader, w io.Writer, rc *http.ResponseController) (lastID string, clientGone bool) {
+// Pings pass only as the client asked for them.
+func relayEvents(body io.Reader, w io.Writer, rc *http.ResponseController, pg *pings) (lastID string, clientGone bool) {
 	br := bufio.NewReader(body)
 	var ev strings.Builder
-	id := ""
+	id, ping := "", false
 	for {
 		line, err := br.ReadString('\n')
 		if err != nil {
 			return lastID, false
 		}
 		ev.WriteString(line)
-		if v, ok := strings.CutPrefix(strings.TrimRight(line, "\r\n"), "id:"); ok {
+		field := strings.TrimRight(line, "\r\n")
+		if v, ok := strings.CutPrefix(field, "id:"); ok {
 			id = strings.TrimSpace(v)
 		}
-		if strings.TrimRight(line, "\r\n") != "" {
+		if v, ok := strings.CutPrefix(field, "event:"); ok {
+			ping = strings.TrimSpace(v) == "ping"
+		}
+		if field != "" {
 			continue
 		}
-		if _, err := io.WriteString(w, ev.String()); err != nil {
+		out := ev.String()
+		ev.Reset()
+		if ping {
+			ping = false
+			now := time.Now()
+			if !pg.pass(now) {
+				continue
+			}
+			out = pg.pingEvent()
+		}
+		if _, err := io.WriteString(w, out); err != nil {
 			return lastID, true
 		}
 		if err := rc.Flush(); err != nil {
 			return lastID, true
 		}
-		ev.Reset()
+		pg.last = time.Now()
 		if id != "" {
 			lastID = id
 		}

@@ -34,13 +34,16 @@ func TestJMAPLoginServiceKeysReachTheConfig(t *testing.T) {
     shutdown_poll_ms: 19
     kick_retry_ms: 20
     cors_max_age: 21
+    backend_dial_timeout: 9
+    push_backend_ping: 8
+    push_backend_silence: 23
 general:
   shutdown_timeout: 22
 `)
 	if err != nil {
 		t.Fatalf("helm template: %v\n%s", err, out)
 	}
-	want := [12]int{11, 72, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22}
+	want := [15]int{11, 72, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 9, 8, 23}
 	if got := jmapLoginKeys(loadRendered(t, out)); got != want {
 		t.Fatalf("set: %v, want %v", got, want)
 	}
@@ -53,7 +56,7 @@ general:
 	if got := loadRendered(t, out).JMAPLoginService; got.BackendRetryWindow != 0 || got.PushReconnectWindow != 0 {
 		t.Fatalf("windows 0 loaded as %d and %d", got.BackendRetryWindow, got.PushReconnectWindow)
 	}
-	for _, key := range []string{"http_timeout", "backend_idle_conns", "kick_retry_ms", "cors_max_age"} {
+	for _, key := range []string{"http_timeout", "backend_idle_conns", "kick_retry_ms", "cors_max_age", "backend_dial_timeout", "push_backend_ping", "push_backend_silence"} {
 		out, err = renderWith(t, on+"    "+key+": 0\n")
 		if err != nil {
 			t.Fatalf("helm template: %v\n%s", err, out)
@@ -64,11 +67,12 @@ general:
 	}
 }
 
-func jmapLoginKeys(c *config.Config) [12]int {
+func jmapLoginKeys(c *config.Config) [15]int {
 	j := c.JMAPLoginService
-	return [12]int{
+	return [15]int{
 		j.HTTPReadHeaderTimeout, j.HTTPTimeout, j.HTTPIdleTimeout, j.BackendIdleConnTimeout,
 		j.BackendResponseHeaderTimeout, j.BackendIdleConns, j.BackendRetryWindow, j.PushReconnectWindow,
-		j.ShutdownPollMs, j.KickRetryMs, j.CORSMaxAge, c.General.ShutdownTimeout,
+		j.ShutdownPollMs, j.KickRetryMs, j.CORSMaxAge, c.General.ShutdownTimeout, j.BackendDialTimeout,
+		j.PushBackendPing, j.PushBackendSilence,
 	}
 }

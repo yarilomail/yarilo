@@ -18,4 +18,8 @@ var (
 		Name: "yarilo_jmap_login_push_reconnects_total",
 		Help: "Push streams whose backend went away, by kind and result.",
 	}, []string{"kind", "result"})
+	metricPushBackendSilent = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "yarilo_jmap_login_push_backend_silent_total",
+		Help: "Push backend legs taken as lost after push_backend_silence without a sign of life, by kind.",
+	}, []string{"kind"})
 )
