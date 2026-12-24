@@ -1,11 +1,13 @@
-// tcpdead measures how long the Linux kernel keeps a TCP connection to a peer
-// that went silent, for each case and socket setup in its table (yarilo#2988).
-// It runs in a throwaway container with its own network namespace
-// (hack/stand/tcp-dead.sh): every DROP rule it adds is on the container's lo.
+// Command tcpdead measures how long the Linux kernel keeps a TCP connection
+// to a peer that went silent, for each case and socket setup in its table
+// (yarilo#2988). It runs in a throwaway container with its own network
+// namespace (hack/stand/tcp-dead.sh): every DROP rule it adds is on the
+// container's lo.
 package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -40,16 +42,50 @@ var cases = []kase{
 	{"C", "GET on a pooled connection after the peer went silent"},
 }
 
+// env is what a probe needs from the host: silencing a port, and the check
+// that the silence took.
+type env struct {
+	silence      func(ctx context.Context, port int) error
+	checkTimeout time.Duration
+	dialCheck    func(ctx context.Context, addr string) error
+}
+
 // dropOnLo makes the peer on port silent both ways. Only the loopback
 // interface of this network namespace is touched.
-func dropOnLo(port int) error {
+func dropOnLo(ctx context.Context, port int) error {
 	p := fmt.Sprint(port)
 	for _, dir := range []string{"--dport", "--sport"} {
-		if out, err := exec.Command("iptables", "-A", "INPUT", "-i", "lo", "-p", "tcp", dir, p, "-j", "DROP").CombinedOutput(); err != nil {
-			return fmt.Errorf("iptables %s %s: %w: %s", dir, p, err, out)
+		if out, err := exec.CommandContext(ctx, "iptables", "-A", "INPUT", "-i", "lo", "-p", "tcp", dir, p, "-j", "DROP").CombinedOutput(); err != nil {
+			return fmt.Errorf("iptables %s %s: %w: %s", dir, p, err, strings.TrimSpace(string(out)))
 		}
 	}
 	return nil
+}
+
+func dialAndClose(ctx context.Context, addr string) error {
+	c, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return err
+	}
+	return c.Close()
+}
+
+// silent silences port and proves it: a new connection to it must time out.
+func (e env) silent(ctx context.Context, port int, addr string) error {
+	if err := e.silence(ctx, port); err != nil {
+		return err
+	}
+	cctx, cancel := context.WithTimeout(ctx, e.checkTimeout)
+	defer cancel()
+	err := e.dialCheck(cctx, addr)
+	if err == nil {
+		return fmt.Errorf("the DROP rule did not take: a new connection to %s was accepted", addr)
+	}
+	var ne net.Error
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()) {
+		return nil
+	}
+	return fmt.Errorf("the DROP rule did not take: a new connection to %s ended with %w, not a timeout", addr, err)
 }
 
 // serve answers "ping" with "pong" and reads anything else without answering.
@@ -74,7 +110,7 @@ func serve(ln net.Listener) {
 	}
 }
 
-func dial(addr string, s setup) (net.Conn, error) {
+func dial(ctx context.Context, addr string, s setup) (net.Conn, error) {
 	d := net.Dialer{KeepAliveConfig: s.keepalive}
 	if !s.keepalive.Enable {
 		d.KeepAlive = -1
@@ -83,67 +119,73 @@ func dial(addr string, s setup) (net.Conn, error) {
 		ms := int(s.userTimeout / time.Millisecond)
 		d.Control = func(_, _ string, rc syscall.RawConn) error {
 			var serr error
-			if err := rc.Control(func(fd uintptr) {
-				serr = setUserTimeout(fd, ms)
-			}); err != nil {
+			if err := rc.Control(func(fd uintptr) { serr = setUserTimeout(fd, ms) }); err != nil {
 				return err
 			}
 			return serr
 		}
 	}
-	return d.Dial("tcp", addr)
+	return d.DialContext(ctx, "tcp", addr)
 }
 
-// result is one row: closed with err after took, or not closed within the limit.
+// result is one row: a failed setup, closed with err after took, or not
+// closed within the limit.
 type result struct {
-	closed bool
-	took   time.Duration
-	err    error
+	setupErr error
+	closed   bool
+	took     time.Duration
+	err      error
 }
 
 func (r result) String(limit time.Duration) string {
-	if !r.closed {
+	switch {
+	case r.setupErr != nil:
+		return "setup failed: " + r.setupErr.Error()
+	case !r.closed:
 		return fmt.Sprintf("not closed within %d s", int(limit/time.Second))
 	}
 	return fmt.Sprintf("closed after %.1f s: %v", r.took.Seconds(), r.err)
 }
 
+func failed(err error) result { return result{setupErr: err} }
+
 // probe runs one case: one answered exchange makes the connection a pooled
 // one, then the peer goes silent and the next read waits for the kernel.
-func probe(port int, k kase, s setup, limit time.Duration, silence func(int) error) result {
-	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+func probe(ctx context.Context, port int, k kase, s setup, limit time.Duration, e env) result {
+	ln, err := new(net.ListenConfig).Listen(ctx, "tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
-		return result{closed: true, err: fmt.Errorf("setup: %w", err)}
+		return failed(err)
 	}
 	defer ln.Close()
 	go serve(ln)
-	c, err := dial(ln.Addr().String(), s)
+	addr := ln.Addr().String()
+	c, err := dial(ctx, addr, s)
 	if err != nil {
-		return result{closed: true, err: fmt.Errorf("setup: %w", err)}
+		return failed(err)
 	}
 	defer c.Close()
 	r := bufio.NewReader(c)
 	if _, err := io.WriteString(c, "ping\n"); err != nil {
-		return result{closed: true, err: fmt.Errorf("setup: %w", err)}
+		return failed(err)
 	}
 	if _, err := r.ReadString('\n'); err != nil {
-		return result{closed: true, err: fmt.Errorf("setup: %w", err)}
+		return failed(err)
 	}
 	var start time.Time
 	switch k.key {
 	case "A":
 		if _, err := io.WriteString(c, "POST /jmap/api HTTP/1.1\r\n\r\nbody\n"); err != nil {
-			return result{closed: true, err: fmt.Errorf("setup: %w", err)}
+			return failed(err)
 		}
 		time.Sleep(500 * time.Millisecond) // acknowledged and read by the peer
-		if err := silence(port); err != nil {
-			return result{closed: true, err: fmt.Errorf("setup: %w", err)}
+		if err := e.silent(ctx, port, addr); err != nil {
+			return failed(err)
 		}
 		start = time.Now()
 	default:
 		time.Sleep(2 * time.Second) // idle in the pool
-		if err := silence(port); err != nil {
-			return result{closed: true, err: fmt.Errorf("setup: %w", err)}
+		if err := e.silent(ctx, port, addr); err != nil {
+			return failed(err)
 		}
 		req := "POST /jmap/api HTTP/1.1\r\nExpect: 100-continue\r\n\r\n"
 		if k.key == "C" {
@@ -163,28 +205,6 @@ func probe(port int, k kase, s setup, limit time.Duration, silence func(int) err
 	return result{closed: true, took: time.Since(start), err: err}
 }
 
-func main() {
-	runLimit := flag.Duration("run-limit", 240*time.Second, "how long one case waits for the kernel to close the connection")
-	totalLimit := flag.Duration("total-limit", 300*time.Second, "how long the whole run may take; rows not done by then print as not closed")
-	flag.Parse()
-	if *totalLimit < *runLimit+5*time.Second {
-		fmt.Fprintf(os.Stderr, "tcpdead: -total-limit %v must be at least -run-limit %v plus 5 s of setup\n", *totalLimit, *runLimit)
-		os.Exit(2)
-	}
-	kernel, _ := exec.Command("uname", "-sr").Output()
-	fmt.Printf("kernel: %s", kernel)
-	for _, f := range []string{"tcp_retries2", "tcp_keepalive_time", "tcp_keepalive_intvl", "tcp_keepalive_probes"} {
-		b, err := os.ReadFile("/proc/sys/net/ipv4/" + f)
-		v := strings.TrimSpace(string(b))
-		if err != nil {
-			v = "unread: " + err.Error()
-		}
-		fmt.Printf("%s=%s\n", f, v)
-	}
-	fmt.Printf("run-limit=%v total-limit=%v\n\n", *runLimit, *totalLimit)
-	fmt.Print(table(run(*runLimit, *totalLimit, dropOnLo), *runLimit))
-}
-
 type cell struct {
 	k   kase
 	s   setup
@@ -193,7 +213,7 @@ type cell struct {
 
 // run probes every case with every setup at once; a cell not done by the
 // total limit stays not closed.
-func run(runLimit, totalLimit time.Duration, silence func(int) error) []cell {
+func run(ctx context.Context, runLimit, totalLimit time.Duration, e env) []cell {
 	var mu sync.Mutex
 	cells := make([]cell, 0, len(cases)*len(setups))
 	for _, k := range cases {
@@ -204,7 +224,7 @@ func run(runLimit, totalLimit time.Duration, silence func(int) error) []cell {
 	var wg sync.WaitGroup
 	for i := range cells {
 		wg.Go(func() {
-			r := probe(18000+i, cells[i].k, cells[i].s, runLimit, silence)
+			r := probe(ctx, 18000+i, cells[i].k, cells[i].s, runLimit, e)
 			mu.Lock()
 			cells[i].res = r
 			mu.Unlock()
@@ -228,4 +248,43 @@ func table(cells []cell, limit time.Duration) string {
 		fmt.Fprintf(&b, "| %s: %s | %s | %s |\n", c.k.key, c.k.name, c.s.name, c.res.String(limit))
 	}
 	return b.String()
+}
+
+func setupFailures(cells []cell) int {
+	n := 0
+	for _, c := range cells {
+		if c.res.setupErr != nil {
+			n++
+		}
+	}
+	return n
+}
+
+func main() {
+	runLimit := flag.Duration("run-limit", 240*time.Second, "how long one case waits for the kernel to close the connection")
+	totalLimit := flag.Duration("total-limit", 300*time.Second, "how long the whole run may take; rows not done by then print as not closed")
+	checkTimeout := flag.Duration("check-timeout", 2*time.Second, "how long the new connection that proves a DROP rule took may wait")
+	flag.Parse()
+	if *totalLimit < *runLimit+5*time.Second {
+		fmt.Fprintf(os.Stderr, "tcpdead: -total-limit %v must be at least -run-limit %v plus 5 s of setup\n", *totalLimit, *runLimit)
+		os.Exit(2)
+	}
+	ctx := context.Background()
+	kernel, _ := exec.CommandContext(ctx, "uname", "-sr").Output()
+	fmt.Printf("kernel: %s", kernel)
+	for _, f := range []string{"tcp_retries2", "tcp_keepalive_time", "tcp_keepalive_intvl", "tcp_keepalive_probes"} {
+		b, err := os.ReadFile("/proc/sys/net/ipv4/" + f)
+		v := strings.TrimSpace(string(b))
+		if err != nil {
+			v = "unread: " + err.Error()
+		}
+		fmt.Printf("%s=%s\n", f, v)
+	}
+	fmt.Printf("run-limit=%v total-limit=%v check-timeout=%v\n\n", *runLimit, *totalLimit, *checkTimeout)
+	cells := run(ctx, *runLimit, *totalLimit, env{silence: dropOnLo, checkTimeout: *checkTimeout, dialCheck: dialAndClose})
+	fmt.Print(table(cells, *runLimit))
+	if n := setupFailures(cells); n > 0 {
+		fmt.Printf("\n%d rows with a failed setup\n", n)
+		os.Exit(1)
+	}
 }

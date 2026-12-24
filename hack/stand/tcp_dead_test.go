@@ -32,10 +32,11 @@ func TestTheKernelMeasurementStaysInItsContainer(t *testing.T) {
 		`TCPDEAD_IMAGE="${TCPDEAD_IMAGE:-` + alpine + `}"`,
 		`docker run --rm --cap-add=NET_ADMIN --cap-add=NET_RAW \`,
 		`-v "$OUT/tcpdead:/tcpdead:ro" "$TCPDEAD_IMAGE"`,
-		`CGO_ENABLED=0 GOOS=linux go build`,
+		`(cd "$REPO" && CGO_ENABLED=0 GOOS=linux go build -trimpath -o "$OUT/tcpdead" ./hack/stand/tcpdead)`,
+		`TCPDEAD_CHECK_TIMEOUT="${TCPDEAD_CHECK_TIMEOUT:-2s}"`,
 		`TCPDEAD_RUN_LIMIT="${TCPDEAD_RUN_LIMIT:-240s}"`,
 		`TCPDEAD_TOTAL_LIMIT="${TCPDEAD_TOTAL_LIMIT:-300s}"`,
-		`-run-limit=$TCPDEAD_RUN_LIMIT -total-limit=$TCPDEAD_TOTAL_LIMIT`,
+		`-run-limit=$TCPDEAD_RUN_LIMIT -total-limit=$TCPDEAD_TOTAL_LIMIT -check-timeout=$TCPDEAD_CHECK_TIMEOUT`,
 	} {
 		if !strings.Contains(src, want) {
 			t.Errorf("tcp-dead.sh lacks %q", want)
@@ -46,10 +47,10 @@ func TestTheKernelMeasurementStaysInItsContainer(t *testing.T) {
 			t.Errorf("tcp-dead.sh has %q", bad)
 		}
 	}
-	if got := strings.Count(string(tool), `exec.Command("iptables"`); got != 1 {
+	if got := strings.Count(string(tool), `"iptables"`); got != 1 {
 		t.Errorf("tcpdead runs iptables in %d places, want 1", got)
 	}
-	if !strings.Contains(string(tool), `exec.Command("iptables", "-A", "INPUT", "-i", "lo", "-p", "tcp", dir, p, "-j", "DROP")`) {
+	if !strings.Contains(string(tool), `exec.CommandContext(ctx, "iptables", "-A", "INPUT", "-i", "lo", "-p", "tcp", dir, p, "-j", "DROP")`) {
 		t.Error("tcpdead's DROP rule does not name lo")
 	}
 }

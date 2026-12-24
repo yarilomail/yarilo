@@ -488,11 +488,12 @@ the DROP rules go on its `lo`. On the runner, which has docker; not on the stand
 |:---|:---|:---|
 | `TCPDEAD_RUN_LIMIT` | `240s` | how long one case waits for the kernel to close |
 | `TCPDEAD_TOTAL_LIMIT` | `300s` | how long the whole run may take |
+| `TCPDEAD_CHECK_TIMEOUT` | `2s` | after each DROP rule a new connection to the port must time out within this, or the row is a setup failure |
 | `TCPDEAD_IMAGE` | the project's `alpine` tag | the container image |
 
 It prints the kernel, `tcp_retries2` and `tcp_keepalive_*`, and one row per
 case and socket setup: closed after how long and with which error, or not
-closed within the run limit. The cases: a request the peer acknowledged and
+closed within the run limit, or `setup failed: …`; any setup failure exits 1. The cases: a request the peer acknowledged and
 never answered; a POST with `Expect: 100-continue` on a pooled connection
 after the peer went silent; a GET on one. The setups: Go's default keepalive
 (15/15/9, what jmap-login's backend connections have today), keepalive 5/2/3,
