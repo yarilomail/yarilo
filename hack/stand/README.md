@@ -439,6 +439,36 @@ One run on one image, never alongside a window arm; bash 5, so the runner.
 It prints `push_latency` (count, lost, p50, p99 and max in milliseconds). A
 lost event fails the run. The stand-runs row takes p99 under 1 s as its bar.
 
+## Backend restart under JMAP push
+
+```
+KUBECONFIG=~/.kube/sbox.yaml SURV_DELETE=force bash hack/stand/survival-jmap.sh ~/windows/<name>
+```
+
+The JMAP job of `hack/loadtest/jmap-job.yaml` runs on one store's accounts
+with EventSource and WebSocket clients, and the backend pod the director pins
+the first account to is deleted `SURV_RESTART_AT` seconds in. It runs on the
+image that is deployed: deploy with `stand_deploy` first. One run on one
+image; bash 5, so the runner.
+
+| knob | default | what it changes |
+|:---|:---|:---|
+| `SURV_DELETE` | `graceful` | `graceful`: the pod gets SIGTERM and its grace; `force`: deleted with no grace |
+| `SURV_RESTART_AT` | 30 | seconds into the run the pod is deleted |
+| `SURV_RANGE` | `d00001.test:21:25` | the store and accounts, as one `JMAP_RANGES` entry of accept.sh |
+| `SURV_DURATION` | 90 | seconds of load |
+| `SURV_PUSH_EVENTSOURCE`, `SURV_PUSH_WEBSOCKET` | 4, 4 | push streams held for the run |
+| `SURV_PUSH_PING` | `10s` | the ping the push clients ask for |
+
+It prints the job's rows (count, errors, max ms; `push <kind> tail` is the
+time since each stream's last event when the run ended), jmap-login's
+`push_backend_silent_total`, `push_reconnects_total` and
+`request_retries_total` before and after, when the new pod was Ready, and the
+directors' answers for the account. It exits 1 when the job does not succeed,
+a stream has no tail row, or a tail row has an error. `push <kind> gap` errors
+right after a forced delete are expected: the proxy notices a silent backend
+after `push_backend_silence`, longer than two pings.
+
 ## The thread merge
 
 ```
