@@ -173,3 +173,38 @@ func TestSendAsksForSMTPUTF8OnlyForANonASCIIAddress(t *testing.T) {
 		t.Errorf("SMTPUTF8 per send = %v, want [false true]", seen.utf8)
 	}
 }
+
+// What go-smtp's client refuses before a write is final, not a broken link:
+// a non-ASCII address with a relay without SMTPUTF8 (relaytest offers none),
+// and an address with CR or LF (#3001).
+func TestSendRefusesWhatTheClientCannotSend(t *testing.T) {
+	cases := []struct {
+		name     string
+		from     string
+		rcpt     string
+		wantCode int
+		wantEnh  goSmtp.EnhancedCode
+	}{
+		{"a non-ASCII recipient", "u@d.test", "жук@e.test", 553, goSmtp.EnhancedCode{5, 6, 7}},
+		{"a non-ASCII sender", "жук@d.test", "x@e.test", 553, goSmtp.EnhancedCode{5, 6, 7}},
+		{"CR in the sender", "u\r@d.test", "x@e.test", 501, goSmtp.EnhancedCode{5, 1, 3}},
+		{"LF in a recipient", "u@d.test", "x\n@e.test", 501, goSmtp.EnhancedCode{5, 1, 3}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := relaytest.Start(t, relaytest.None)
+			err := New(relayCfg(r), "mx.test").Send(c.from, []string{c.rcpt}, strings.NewReader("Subject: x\r\n\r\nx\r\n"), nil, "u@d.test", "sid1")
+			var link *LinkError
+			if errors.As(err, &link) {
+				t.Fatalf("Send = %v, a broken link; want a final refusal", err)
+			}
+			se, ok := err.(*goSmtp.SMTPError) //nolint:errorlint // the reply as it is
+			if !ok || se.Code != c.wantCode || se.EnhancedCode != c.wantEnh {
+				t.Errorf("Send = %#v, want %d %v", err, c.wantCode, c.wantEnh)
+			}
+			if r.Queued() != 0 {
+				t.Errorf("queued %d, want 0", r.Queued())
+			}
+		})
+	}
+}

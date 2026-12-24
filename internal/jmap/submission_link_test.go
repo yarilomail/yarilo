@@ -94,3 +94,41 @@ func linkStage(t *testing.T, buf *bytes.Buffer) string {
 	}
 	return stages[0]
 }
+
+// Through the real relay client and a relay without SMTPUTF8: a non-ASCII
+// recipient is final, forbiddenToSend with 553 5.6.7, and not a broken link. A
+// recipient with CR or LF never reaches the client: invalidRecipients (#3001).
+func TestEmailSubmissionRefusalsBeforeTheRelayAreFinal(t *testing.T) {
+	cases := []struct {
+		name, raw, extra, wantType, wantDesc string
+	}{
+		{"a non-ASCII recipient", "From: <u1@example.com>\r\nTo: <жук@ext.test>\r\nSubject: hello\r\n\r\nb\r\n", "",
+			"forbiddenToSend", "553 5.6.7 An address is not ASCII, and the relay does not support SMTPUTF8"},
+		{"LF in a recipient", draftHeaders + "\r\nb\r\n", `,"envelope":{"mailFrom":{"email":"u1@example.com"},"rcptTo":[{"email":"x\n@ext.test"}]}`,
+			"invalidRecipients", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := relaytest.Start(t, relaytest.None)
+			s, emailID, _ := submissionServer(t, c.raw, &fakeRelay{}, Submission{})
+			s.opts.Submission.Sender = proxy.New(config.RelayConfig{Host: r.Host, Port: r.Port, SSL: "no", ConnectTimeout: 5, CommandTimeout: 5}, "mx.test")
+
+			var buf bytes.Buffer
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+			_, out := callAs(t, s, testUser, "EmailSubmission/set", createSubmission(identityID(testUser), emailID, c.extra))
+			slog.SetDefault(prev)
+
+			e := entry(out, "notCreated", "c1")
+			if e["type"] != c.wantType || c.wantDesc != "" && e["description"] != c.wantDesc {
+				t.Fatalf("notCreated c1 = %v, want %s %q", e, c.wantType, c.wantDesc)
+			}
+			if strings.Contains(buf.String(), "relay link broke") {
+				t.Errorf("logged as a broken link:\n%s", buf.String())
+			}
+			if r.Queued() != 0 {
+				t.Errorf("queued %d, want 0", r.Queued())
+			}
+		})
+	}
+}
