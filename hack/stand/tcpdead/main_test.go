@@ -3,6 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
+	"os"
+	"regexp"
 	"runtime"
 	"strings"
 	"syscall"
@@ -63,9 +67,37 @@ func TestEveryCellPrints(t *testing.T) {
 			if !strings.Contains(row, want) {
 				t.Errorf("%s: row lacks %q: %s", tc.name, want, row)
 			}
+			if !regexp.MustCompile(`\| [0-9]+\.[0-9] s \|$`).MatchString(row) {
+				t.Errorf("%s: row has no Ran column: %s", tc.name, row)
+			}
 		}
 		if got := setupFailures(cells); (got > unsupported) != tc.failures {
 			t.Errorf("%s: %d setup failures (%d of them unsupported here), want failures %v", tc.name, got, unsupported, tc.failures)
+		}
+	}
+}
+
+// Only the probe's own read deadline is not closed. A read the kernel ends
+// with ETIMEDOUT is a net.Error whose Timeout() is true as well, and it is a
+// close: tcpdead-1 printed every such row as not closed.
+func TestOnlyTheReadDeadlineIsNotClosed(t *testing.T) {
+	limit := 240 * time.Second
+	for _, tc := range []struct {
+		name   string
+		err    error
+		closed bool
+		want   string
+	}{
+		{"our deadline", &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}, false, "not closed within 240 s"},
+		{"ETIMEDOUT from the kernel", &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ETIMEDOUT)}, true, "closed after 10.0 s: read tcp: read: " + syscall.ETIMEDOUT.Error()},
+		{"EOF", io.EOF, true, "closed after 10.0 s: EOF"},
+	} {
+		r := outcome(tc.err, 10*time.Second)
+		if r.closed != tc.closed {
+			t.Errorf("%s: closed %v, want %v", tc.name, r.closed, tc.closed)
+		}
+		if got := r.String(limit); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 		}
 	}
 }

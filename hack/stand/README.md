@@ -493,7 +493,10 @@ the DROP rules go on its `lo`. On the runner, which has docker; not on the stand
 
 It prints the kernel, `tcp_retries2` and `tcp_keepalive_*`, and one row per
 case and socket setup: closed after how long and with which error, or not
-closed within the run limit, or `setup failed: …`; any setup failure exits 1. The cases: a request the peer acknowledged and
+closed within the run limit, or `setup failed: …`; any setup failure exits 1.
+Only the read deadline of the run limit is "not closed"; any other error,
+`ETIMEDOUT` from the kernel included, is a close. Every row also prints how
+long it ran. The cases: a request the peer acknowledged and
 never answered; a POST with `Expect: 100-continue` on a pooled connection
 after the peer went silent; a GET on one. The setups: Go's default keepalive
 (15/15/9, what jmap-login's backend connections have today), keepalive 5/2/3,

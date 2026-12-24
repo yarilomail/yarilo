@@ -129,7 +129,7 @@ func dial(ctx context.Context, addr string, s setup) (net.Conn, error) {
 }
 
 // result is one row: a failed setup, closed with err after took, or not
-// closed within the limit.
+// closed within the limit. took runs from the silence to the end of the wait.
 type result struct {
 	setupErr error
 	closed   bool
@@ -198,17 +198,24 @@ func probe(ctx context.Context, port int, k kase, s setup, limit time.Duration, 
 	}
 	_ = c.SetReadDeadline(start.Add(limit))
 	_, err = r.ReadString('\n')
-	var ne net.Error
-	if errors.As(err, &ne) && ne.Timeout() {
-		return result{}
+	return outcome(err, time.Since(start))
+}
+
+// outcome reads the end of the wait: only our own read deadline means not
+// closed. ETIMEDOUT from the kernel is a net.Error with Timeout() true too,
+// and it is a close.
+func outcome(err error, took time.Duration) result {
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		return result{took: took}
 	}
-	return result{closed: true, took: time.Since(start), err: err}
+	return result{closed: true, took: took, err: err}
 }
 
 type cell struct {
 	k   kase
 	s   setup
 	res result
+	ran time.Duration
 }
 
 // run probes every case with every setup at once; a cell not done by the
@@ -222,11 +229,12 @@ func run(ctx context.Context, runLimit, totalLimit time.Duration, e env) []cell 
 		}
 	}
 	var wg sync.WaitGroup
+	start := time.Now()
 	for i := range cells {
 		wg.Go(func() {
 			r := probe(ctx, 18000+i, cells[i].k, cells[i].s, runLimit, e)
 			mu.Lock()
-			cells[i].res = r
+			cells[i].res, cells[i].ran = r, time.Since(start)
 			mu.Unlock()
 		})
 	}
@@ -238,14 +246,20 @@ func run(ctx context.Context, runLimit, totalLimit time.Duration, e env) []cell 
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	return append([]cell(nil), cells...)
+	out := append([]cell(nil), cells...)
+	for i := range out {
+		if out[i].ran == 0 {
+			out[i].ran = time.Since(start)
+		}
+	}
+	return out
 }
 
 func table(cells []cell, limit time.Duration) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "| Case | Setup | Result |\n|:--|:--|:--|\n")
+	fmt.Fprintf(&b, "| Case | Setup | Result | Ran |\n|:--|:--|:--|--:|\n")
 	for _, c := range cells {
-		fmt.Fprintf(&b, "| %s: %s | %s | %s |\n", c.k.key, c.k.name, c.s.name, c.res.String(limit))
+		fmt.Fprintf(&b, "| %s: %s | %s | %s | %.1f s |\n", c.k.key, c.k.name, c.s.name, c.res.String(limit), c.ran.Seconds())
 	}
 	return b.String()
 }
