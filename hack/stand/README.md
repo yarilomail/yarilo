@@ -471,6 +471,34 @@ row has an error. Request errors do not change the exit status. `push <kind> gap
 right after a forced delete are expected: the proxy notices a silent backend
 after `push_backend_silence`, longer than two pings.
 
+## A silent peer and the kernel
+
+```
+bash hack/stand/tcp-dead.sh ~/windows/<name>
+```
+
+How long the Linux kernel keeps a TCP connection to a peer that went silent,
+every packet dropped both ways, as a pod gone without FIN or RST. It builds
+`hack/stand/tcpdead` as a static binary and runs it once in a throwaway
+`alpine` container of the project's tag, with `NET_ADMIN` and `NET_RAW` only and
+the binary mounted read-only. The container has its own network namespace;
+the DROP rules go on its `lo`. On the runner, which has docker; not on the stand.
+
+| knob | default | what it changes |
+|:---|:---|:---|
+| `TCPDEAD_RUN_LIMIT` | `240s` | how long one case waits for the kernel to close |
+| `TCPDEAD_TOTAL_LIMIT` | `300s` | how long the whole run may take |
+| `TCPDEAD_IMAGE` | the project's `alpine` tag | the container image |
+
+It prints the kernel, `tcp_retries2` and `tcp_keepalive_*`, and one row per
+case and socket setup: closed after how long and with which error, or not
+closed within the run limit. The cases: a request the peer acknowledged and
+never answered; a POST with `Expect: 100-continue` on a pooled connection
+after the peer went silent; a GET on one. The setups: Go's default keepalive
+(15/15/9, what jmap-login's backend connections have today), keepalive 5/2/3,
+`TCP_USER_TIMEOUT` 10 s with Go's keepalive, and `TCP_USER_TIMEOUT` 10 s
+without keepalive.
+
 ## The thread merge
 
 ```
