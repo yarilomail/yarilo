@@ -107,7 +107,7 @@ tag_exists() {
   tok=$(curl -fsS "https://ghcr.io/token?scope=repository:${IMAGE_REPO}:pull&service=ghcr.io" |
     sed 's/.*"token":"\([^"]*\)".*/\1/') || return 2
   [ -n "$tok" ] || return 2
-  code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $tok" \
+  code=$(printf 'Authorization: Bearer %s\n' "$tok" | curl -s -o /dev/null -w '%{http_code}' -H @- \
     -H "Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.docker.distribution.manifest.v2+json" \
     "https://ghcr.io/v2/${IMAGE_REPO}/manifests/$1") || return 2
   case "$code" in 200) return 0;; 404) return 1;; *) return 2;; esac
@@ -117,7 +117,7 @@ last_built_tag() {
   local tok
   tok=$(curl -fsS "https://ghcr.io/token?scope=repository:${IMAGE_REPO}:pull&service=ghcr.io" |
     sed 's/.*"token":"\([^"]*\)".*/\1/') || return 1
-  curl -fsS -H "Authorization: Bearer $tok" "https://ghcr.io/v2/${IMAGE_REPO}/tags/list?n=1000" |
+  printf 'Authorization: Bearer %s\n' "$tok" | curl -fsS -H @- "https://ghcr.io/v2/${IMAGE_REPO}/tags/list?n=1000" |
     tr ',' '\n' | grep -o '[0-9]\+\.[0-9]\+\.[0-9]\+-dev\.[0-9]\+' | sort -t. -k4 -n | tail -1
 }
 
