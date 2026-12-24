@@ -32,6 +32,7 @@ var setups = []setup{
 	{"keepalive 5/2/3", net.KeepAliveConfig{Enable: true, Idle: 5 * time.Second, Interval: 2 * time.Second, Count: 3}, 0},
 	{"user timeout 10s + keepalive 15/15/9", net.KeepAliveConfig{Enable: true, Idle: 15 * time.Second, Interval: 15 * time.Second, Count: 9}, 10 * time.Second},
 	{"user timeout 10s, keepalive off", net.KeepAliveConfig{Enable: false, Idle: -1, Interval: -1, Count: -1}, 10 * time.Second},
+	{"user timeout 10s + keepalive 10/10/9", net.KeepAliveConfig{Enable: true, Idle: 10 * time.Second, Interval: 10 * time.Second, Count: 9}, 10 * time.Second},
 }
 
 type kase struct{ key, name string }
@@ -40,6 +41,7 @@ var cases = []kase{
 	{"A", "request acknowledged, no answer"},
 	{"B", "POST on a pooled connection after the peer went silent"},
 	{"C", "GET on a pooled connection after the peer went silent"},
+	{"D", "peer alive, holds the connection and reads nothing; the client writes past the buffers"},
 }
 
 // env is what a probe needs from the host: silencing a port, and the check
@@ -86,6 +88,42 @@ func (e env) silent(ctx context.Context, port int, addr string) error {
 		return nil
 	}
 	return fmt.Errorf("the DROP rule did not take: a new connection to %s ended with %w, not a timeout", addr, err)
+}
+
+// hold accepts and keeps every connection without reading from it: a live
+// backend that is too slow to take the request.
+func hold(ln net.Listener) {
+	var held []net.Conn
+	defer func() {
+		for _, c := range held {
+			_ = c.Close()
+		}
+	}()
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		held = append(held, c)
+	}
+}
+
+// fill writes until the kernel refuses more or the run limit ends the write:
+// the peer's receive buffer and our send buffer fill and the window closes.
+// It reports how much it wrote and when the last write went through.
+func fill(c net.Conn, start time.Time, limit time.Duration) (int64, time.Duration, error) {
+	_ = c.SetWriteDeadline(start.Add(limit))
+	buf := make([]byte, 64<<10)
+	var n int64
+	var last time.Duration
+	for {
+		w, err := c.Write(buf)
+		n += int64(w)
+		if err != nil {
+			return n, last, err
+		}
+		last = time.Since(start)
+	}
 }
 
 // serve answers "ping" with "pong" and reads anything else without answering.
@@ -135,6 +173,10 @@ type result struct {
 	closed   bool
 	took     time.Duration
 	err      error
+	// wrote is what case D got into the kernel before the end, and stalled
+	// when its last write went through.
+	wrote   int64
+	stalled time.Duration
 }
 
 func (r result) String(limit time.Duration) string {
@@ -142,9 +184,16 @@ func (r result) String(limit time.Duration) string {
 	case r.setupErr != nil:
 		return "setup failed: " + r.setupErr.Error()
 	case !r.closed:
-		return fmt.Sprintf("not closed within %d s", int(limit/time.Second))
+		return fmt.Sprintf("not closed within %d s%s", int(limit/time.Second), r.wroteNote())
 	}
-	return fmt.Sprintf("closed after %.1f s: %v", r.took.Seconds(), r.err)
+	return fmt.Sprintf("closed after %.1f s: %v%s", r.took.Seconds(), r.err, r.wroteNote())
+}
+
+func (r result) wroteNote() string {
+	if r.wrote == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" (wrote %d KiB, the last write at %.1f s)", r.wrote>>10, r.stalled.Seconds())
 }
 
 func failed(err error) result { return result{setupErr: err} }
@@ -157,8 +206,21 @@ func probe(ctx context.Context, port int, k kase, s setup, limit time.Duration, 
 		return failed(err)
 	}
 	defer ln.Close()
-	go serve(ln)
 	addr := ln.Addr().String()
+	if k.key == "D" {
+		go hold(ln)
+		c, err := dial(ctx, addr, s)
+		if err != nil {
+			return failed(err)
+		}
+		defer c.Close()
+		start := time.Now()
+		n, last, err := fill(c, start, limit)
+		r := outcome(err, time.Since(start))
+		r.wrote, r.stalled = n, last
+		return r
+	}
+	go serve(ln)
 	c, err := dial(ctx, addr, s)
 	if err != nil {
 		return failed(err)

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -60,6 +61,10 @@ func TestEveryCellPrints(t *testing.T) {
 		unsupported := 0
 		for _, row := range rows {
 			want := tc.want
+			if strings.HasPrefix(row, "| D:") {
+				// D's peer is alive and never silenced: it ends at the run limit here.
+				want = fmt.Sprintf("not closed within %d s", int(tc.run/time.Second))
+			}
 			if runtime.GOOS != "linux" && strings.Contains(row, "user timeout") {
 				want = "TCP_USER_TIMEOUT: not supported on " + runtime.GOOS
 				unsupported++
@@ -99,5 +104,37 @@ func TestOnlyTheReadDeadlineIsNotClosed(t *testing.T) {
 		if got := r.String(limit); got != tc.want {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+// Case D needs no silence: the peer takes the connection and reads nothing, and
+// the client's writes fill the buffers until the write deadline. Without a
+// bound on untransmitted data it is not closed, and the row says how much went
+// into the kernel.
+func TestALivePeerThatReadsNothingFillsTheBuffers(t *testing.T) {
+	never := env{silence: func(context.Context, int) error {
+		t.Error("case D silenced its peer")
+		return nil
+	}}
+	d := cases[len(cases)-1]
+	if d.key != "D" {
+		t.Fatalf("the last case is %s, want D", d.key)
+	}
+	start := time.Now()
+	r := probe(t.Context(), 18100, d, setups[0], time.Second, never)
+	if took := time.Since(start); took > 3*time.Second {
+		t.Errorf("took %v, want about the 1 s limit", took)
+	}
+	if r.closed || r.setupErr != nil {
+		t.Fatalf("closed %v setup %v err %v, want not closed", r.closed, r.setupErr, r.err)
+	}
+	if r.wrote < 64<<10 {
+		t.Errorf("wrote %d bytes, want the buffers filled", r.wrote)
+	}
+	if r.stalled > 800*time.Millisecond {
+		t.Errorf("the last write went through at %v of a 1 s limit: the window did not close", r.stalled)
+	}
+	if got := r.String(time.Second); !strings.HasPrefix(got, "not closed within 1 s (wrote ") {
+		t.Errorf("row %q", got)
 	}
 }
