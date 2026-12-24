@@ -27,6 +27,11 @@ scenarios.
   to be scheduled and to be Ready; both go into the run's row. A StatefulSet
   stops a pod before it starts its successor, so a few seconds a pod are the
   design; time pending is a wait for CPU.
+- A backend pod the rollout left on an older revision and not Ready is
+  deleted, and the step waits for its replacement: an `OrderedReady`
+  StatefulSet never replaces such a pod (#2129). The run's log gets a
+  `-- replaced <pod>` line. The step then passes only when the backends and
+  every Deployment settle and no pod is stale, even though helm's wait failed.
 
 ## A red run
 

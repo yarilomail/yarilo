@@ -32,6 +32,9 @@ case "$*" in
   *"debug node/"*) echo "Creating debugging pod node-debugger-node-1-abcde with container debugger on node node-1." ;;
   *"logs node-debugger-"*) cat "$(dirname "$0")/invocation" 2>/dev/null || echo 0123456789abcdef0123456789abcdef ;;
   *"component=backend -o json") echo '{"items":[{"metadata":{"name":"yarilo-backend-0","creationTimestamp":"2026-11-19T19:00:00Z"},"status":{"conditions":[{"type":"PodScheduled","lastTransitionTime":"2026-11-19T19:00:14Z"},{"type":"Ready","lastTransitionTime":"2026-11-19T19:00:25Z"}]}}]}' ;;
+  *"updateRevision"*) echo rev-new ;;
+  *"controller-revision-hash"*) cat "$(dirname "$0")/pods" 2>/dev/null || echo "yarilo-backend-0 rev-new True" ;;
+  *"delete pod yarilo-backend-"*) rm -f "$(dirname "$0")/pods" ;;
   *"status.phase"*) echo Succeeded ;;
   *"spec.replicas"*) echo 1 ;;
   *'type=="Ready"'*) echo True ;;
