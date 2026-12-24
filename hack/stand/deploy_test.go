@@ -102,11 +102,11 @@ func TestTheRolloutStepStopsOnAPendingRelease(t *testing.T) {
 }
 
 // Each caller hands the step the chart it deployed before: the arm its
-// $CHART, the acceptance run and the window's restore this checkout's.
+// $CHART, the acceptance run its $CHART, the window's restore this checkout's.
 func TestEveryRolloutHandsTheStepItsChart(t *testing.T) {
 	for file, want := range map[string]string{
 		"ab-arm.sh":           `stand_deploy "$OUT/deploy-$ARM" "$TAG" "$CHART/helm"`,
-		"accept.sh":           `stand_deploy "$OUT" "$TAG" "$REPO/helm"`,
+		"accept.sh":           `stand_deploy "$OUT" "$TAG" "$CHART/helm"`,
 		"mailcrypt-window.sh": `stand_deploy "$OUT/deploy-restore" "$TAG" "$REPO/helm"`,
 	} {
 		raw, err := os.ReadFile(file)

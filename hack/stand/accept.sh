@@ -504,14 +504,34 @@ cross_check() {
   CROSS_OK=$((CROSS_OK + 1))
 }
 
-VALUES=(-f "$REPO/helm_values/values-sandbox.yaml")
-[ -n "${ACCEPT_VALUES:-}" ] && VALUES+=(-f "$ACCEPT_VALUES")
+# accept_chart sets CHART, the checkout whose helm/ and helm_values/ the run
+# deploys: ACCEPT_CHART, else this one, so an older image runs with its own chart.
+accept_chart() {
+  local dirty
+  CHART="${ACCEPT_CHART:-$REPO}"
+  if [ "$CHART" != "$REPO" ]; then
+    dirty=$(git -C "$CHART" status --porcelain 2>&1) || {
+      echo "accept: ACCEPT_CHART=$CHART is not a checkout: $dirty" >&2
+      return 1
+    }
+    if [ -n "$dirty" ]; then
+      echo "accept: the chart checkout at $CHART is not clean, so the run would deploy a chart nobody reviewed:" >&2
+      printf '%s\n' "$dirty" >&2
+      return 1
+    fi
+  fi
+  echo "-- chart: $(git -C "$CHART" log --oneline -1) ($CHART) tag=$TAG"
+}
+
 echo "-- tooling: $(git -C "$REPO" log --oneline -1) tag=$TAG${ACCEPT_VALUES:+ values+=$ACCEPT_VALUES}"
+accept_chart || exit 1
+VALUES=(-f "$CHART/helm_values/values-sandbox.yaml")
+[ -n "${ACCEPT_VALUES:-}" ] && VALUES+=(-f "$ACCEPT_VALUES")
 echo "-- jmap: $JMAP_RANGES fill=$JMAP_FILL clients=$JMAP_CLIENTS mix=$JMAP_MIX duration=${JMAP_DURATION}s max-errors-in-row=$JMAP_MAX_ERRORS_IN_ROW grace=${JMAP_JOB_GRACE}s baseline=$JMAP_BASELINE min-share=${JMAP_MIN_SHARE}%"
 
 echo "== deploy $(date -u +%FT%TZ)"
 . "$REPO/hack/stand/deploy.sh"
-stand_deploy "$OUT" "$TAG" "$REPO/helm" "${VALUES[@]}" || { echo "accept: the deploy did not settle ($OUT/deploy.txt)" >&2; exit 1; }
+stand_deploy "$OUT" "$TAG" "$CHART/helm" "${VALUES[@]}" || { echo "accept: the deploy did not settle ($OUT/deploy.txt)" >&2; exit 1; }
 settle >> "$OUT/deploy.txt" 2>&1
 START=$(date -u +%FT%TZ)
 pod_state > "$OUT/pods-start.txt"
