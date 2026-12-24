@@ -378,9 +378,23 @@ func relayRetryLater(err error) (string, bool) {
 	return "", false
 }
 
+// relayLink is a link to the relay that broke during the send (*proxy.LinkError).
+type relayLink interface {
+	Stage() string
+	MayHaveSent() bool
+}
+
+// mayHaveSent is final, not "try again": a resend can deliver the message twice (#2998).
+const mayHaveSent = "the link to the relay broke after the message went to it, so it may have been sent; check before you send it again"
+
 // logRelayError: a 4xx is an answer of the relay, not a fault here, so it is
-// one Info line; storeFailure does not log it.
+// one Info line; storeFailure does not log it. A broken link is Warn.
 func logRelayError(lazy *lazyStore, sent int, err error) {
+	var link relayLink
+	if errors.As(err, &link) {
+		slog.Warn("jmap: EmailSubmission relay link broke", "user", lazy.user, "session", lazy.sessionID, "sent_before_it", sent, "stage", link.Stage())
+		return
+	}
 	if reply, ok := relayRetryLater(err); ok {
 		slog.Info("jmap: EmailSubmission relay refused for now", "user", lazy.user, "session", lazy.sessionID, "sent_before_it", sent, "reply", reply)
 		return
@@ -639,6 +653,11 @@ func (s *Server) submissionCreate(_ context.Context, h *userHandle, lazy *lazySt
 		rcpts = append(rcpts, r.Email)
 	}
 	if err := s.opts.Submission.Sender.Send(env.MailFrom.Email, rcpts, bytes.NewReader(out), net.ParseIP(lazy.clientIP), lazy.user, lazy.sessionID); err != nil {
+		var link relayLink
+		if errors.As(err, &link) && link.MayHaveSent() {
+			slog.Warn("jmap: EmailSubmission relay link broke after the message", "user", lazy.user, "session", lazy.sessionID, "stage", link.Stage())
+			return none, &jmapcore.SetError{Type: jmapcore.SetErrForbiddenToSend, Description: mayHaveSent}, nil
+		}
 		var se *goSmtp.SMTPError
 		if errors.As(err, &se) && se.Code >= 500 {
 			slog.Info("jmap: EmailSubmission refused by the relay", "user", lazy.user, "session", lazy.sessionID, "err", err)

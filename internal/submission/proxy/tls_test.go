@@ -91,7 +91,7 @@ func TestRelayIsVerifiedAgainstTheNamedCA(t *testing.T) {
 				}
 			}
 			// The handshake runs on the first exchange after STARTTLS: Send's Hello.
-			c2, err := New(cfg, "mx.test").dial()
+			c2, _, err := New(cfg, "mx.test").dial()
 			if err == nil {
 				err = c2.Hello("mx.test")
 				c2.Close()
