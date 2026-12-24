@@ -94,7 +94,7 @@ jobs:
               echo "image=true" >> "$GITHUB_OUTPUT"
             fi
             TREE=$(git rev-parse "${GITHUB_SHA}^{tree}")
-            HIT=$(curl -fsS -H "Authorization: Bearer ${GH_TOKEN}" \
+            HIT=$(printf 'Authorization: Bearer %s\n' "${GH_TOKEN}" | curl -fsS -H @- \
               "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/artifacts?name=gated-tree-${TREE}&per_page=20" |
               jq -r '[.artifacts[] | select(.expired | not)][0].workflow_run.id // empty') || HIT=""
             if [ -n "${HIT}" ]; then

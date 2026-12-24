@@ -19,8 +19,8 @@ fi
 
 # ghcr answers a manifest request that does not accept an index with 404.
 ACCEPT='application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json'
-CODE=$(curl -s -o /dev/null -w '%{http_code}' \
-  -H "Authorization: Bearer ${TOKEN}" -H "Accept: ${ACCEPT}" \
+CODE=$(printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -o /dev/null -w '%{http_code}' \
+  -H @- -H "Accept: ${ACCEPT}" \
   "https://ghcr.io/v2/${IMAGE}/manifests/${TAG}")
 
 case "$CODE" in
