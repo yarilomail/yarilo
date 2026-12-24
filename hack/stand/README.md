@@ -498,10 +498,12 @@ Only the read deadline of the run limit is "not closed"; any other error,
 `ETIMEDOUT` from the kernel included, is a close. Every row also prints how
 long it ran. The cases: a request the peer acknowledged and
 never answered; a POST with `Expect: 100-continue` on a pooled connection
-after the peer went silent; a GET on one. The setups: Go's default keepalive
+after the peer went silent; a GET on one; and D, a live peer that keeps the
+connection and reads nothing while the client writes past the buffers (no DROP
+rule; the row says how much was written and when the last write went through). The setups: Go's default keepalive
 (15/15/9, what jmap-login's backend connections have today), keepalive 5/2/3,
-`TCP_USER_TIMEOUT` 10 s with Go's keepalive, and `TCP_USER_TIMEOUT` 10 s
-without keepalive.
+`TCP_USER_TIMEOUT` 10 s with Go's keepalive, `TCP_USER_TIMEOUT` 10 s
+without keepalive, and `TCP_USER_TIMEOUT` 10 s with keepalive 10/10/9.
 
 ## The thread merge
 
