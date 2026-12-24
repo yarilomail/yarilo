@@ -464,8 +464,10 @@ It prints the job's rows (count, errors, max ms; `push <kind> tail` is the
 time since each stream's last event when the run ended), jmap-login's
 `push_backend_silent_total`, `push_reconnects_total` and
 `request_retries_total` before and after, when the new pod was Ready, and the
-directors' answers for the account. It exits 1 when the job does not succeed,
-a stream has no tail row, or a tail row has an error. `push <kind> gap` errors
+directors' answers for the account, and the request rows' errors on a line of
+their own. The verdict reads the rows, not the job's status: it exits 1 when
+the job hung or ended without a summary, a stream has no tail row, or a tail
+row has an error. Request errors do not change the exit status. `push <kind> gap` errors
 right after a forced delete are expected: the proxy notices a silent backend
 after `push_backend_silence`, longer than two pings.
 

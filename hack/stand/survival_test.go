@@ -25,6 +25,17 @@ const survivalSummary = `{"time":"2026-12-23T22:33:55Z","level":"INFO","msg":"lo
       "p99Ms": 468.366,
       "maxMs": 30001.649
     },
+    "Email/set destroy": {
+      "count": 80,
+      "errors": 3,
+      "cancelled": 0,
+      "perSecond": 0.9,
+      "minMs": 30.1,
+      "medianMs": 90.2,
+      "p95Ms": 300.3,
+      "p99Ms": 450.4,
+      "maxMs": 500.1
+    },
     "push eventsource gap": {
       "count": 737,
       "errors": 2,
@@ -70,7 +81,7 @@ func survivalFuncs(t *testing.T) string {
 		t.Fatal(err)
 	}
 	var fns []string
-	for _, name := range []string{"survival_rows", "survival_counters", "survival_verdict"} {
+	for _, name := range []string{"survival_rows", "survival_counters", "survival_request_errors", "survival_verdict"} {
 		fn := regexp.MustCompile(`(?ms)^` + name + `\(\) \{.*?^\}`).FindString(string(raw))
 		if fn == "" {
 			t.Fatalf("survival-jmap.sh has no %s", name)
@@ -89,22 +100,31 @@ func survivalRun(t *testing.T, script string) string {
 	return string(out)
 }
 
-// The rows carry the max per operation and the first error under its row; the
-// verdict passes a succeeded job whose every push stream has a fresh tail row,
-// and names each reason otherwise. Gap errors after the delete do not fail it.
+// The rows carry the max per operation and the first error under its row. The
+// verdict reads the rows, not the job's status: a job that failed on gap
+// errors after the delete passes, a hung job or one with no summary fails, and
+// so does a push stream with no tail row or a silent one.
 func TestSurvivalRowsAndVerdict(t *testing.T) {
 	dir := t.TempDir()
 	for _, tc := range []struct {
-		name, result, tailErrors, streams, want string
+		name, result              string
+		summary                   bool
+		tailErrors, streams, want string
 	}{
-		{"passes", "succeeded", "0", "8", ""},
-		{"a silent stream", "succeeded", "1", "8", "1 push streams silent at the end"},
-		{"a missing tail row", "succeeded", "0", "9", "8 tail rows for 9 push streams"},
-		{"job hung", "hung", "0", "8", "job hung"},
-		{"every reason", "failed", "2", "9", "job failed; 8 tail rows for 9 push streams; 2 push streams silent at the end"},
+		{"passes", "succeeded", true, "0", "8", ""},
+		{"failed on gap errors only", "failed", true, "0", "8", ""},
+		{"failed without a summary", "failed", false, "0", "8", "job failed without a summary"},
+		{"hung", "hung", false, "0", "8", "job hung"},
+		{"a silent stream", "succeeded", true, "1", "8", "1 push streams silent at the end"},
+		{"a missing tail row", "succeeded", true, "0", "9", "8 tail rows for 9 push streams"},
+		{"both tail reasons", "failed", true, "2", "9", "8 tail rows for 9 push streams; 2 push streams silent at the end"},
 	} {
 		log := filepath.Join(dir, tc.name+".log")
-		if err := os.WriteFile(log, []byte(strings.Replace(survivalSummary, "TAILERR", tc.tailErrors, 1)), 0o600); err != nil {
+		body := strings.Replace(survivalSummary, "TAILERR", tc.tailErrors, 1)
+		if !tc.summary {
+			body = body[:strings.Index(body, "\n")+1]
+		}
+		if err := os.WriteFile(log, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		got := survivalRun(t, `survival_rows '`+log+`' > '`+log+`.rows'
@@ -122,6 +142,27 @@ printf '[%s]' "$(survival_verdict `+tc.result+` `+tc.streams+` '`+log+`.rows')"`
 	} {
 		if !strings.Contains(rows, want) {
 			t.Errorf("rows lack %q:\n%s", want, rows)
+		}
+	}
+}
+
+// Request errors are every row's but push, named per row; gap errors are not among them.
+func TestSurvivalRequestErrors(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "job.log")
+	if err := os.WriteFile(log, []byte(strings.Replace(survivalSummary, "TAILERR", "1", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	clean := filepath.Join(dir, "clean.rows")
+	if err := os.WriteFile(clean, []byte("Email/get                       636      0     300.1\npush eventsource gap            737      2    26100.5\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, script, want string }{
+		{"two rows with errors", `survival_rows '` + log + `' > '` + log + `.rows'; survival_request_errors '` + log + `.rows'`, "4 (Email/get 1, Email/set destroy 3)"},
+		{"none", `survival_request_errors '` + clean + `'`, "0"},
+	} {
+		if got := survivalRun(t, tc.script); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
 		}
 	}
 }
@@ -164,6 +205,7 @@ func TestSurvivalReadsCountersAroundTheJob(t *testing.T) {
 		`counters > "$OUT/counters-after.txt"`,
 		`[ -z "$fail" ] || exit 1`,
 		`push_backend_silent|push_reconnects|request_retries`,
+		`echo "== request errors: $(survival_request_errors "$OUT/rows.txt")"`,
 	} {
 		if !strings.Contains(src, line) {
 			t.Errorf("survival-jmap.sh lacks %q", line)

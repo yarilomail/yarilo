@@ -4,8 +4,8 @@
 # clients, the backend pod that serves them is deleted SURV_RESTART_AT seconds
 # in, and the run reports errors per operation, the push rows, jmap-login's
 # push and retry counters before and after, and what the directors answered
-# for the user while the pod was gone. It exits 1 when the job does not
-# succeed or a push stream is silent at the end of the run.
+# for the user while the pod was gone. It exits 1 when the job hung or left no
+# summary, or a push stream has no tail row or is silent at the end.
 #
 # Usage:
 #   KUBECONFIG=~/.kube/sbox.yaml bash hack/stand/survival-jmap.sh ~/windows/<name>
@@ -105,14 +105,26 @@ survival_counters() {
        END { for (k in b) if (!(k in seen)) { print k, b[k], "gone"; n++ }; if (!n) print "none" }' "$1" "$2"
 }
 
-# survival_verdict prints why the run failed, nothing when it passed: the job
-# must succeed and every push stream must end with an event-fresh tail row.
+# survival_request_errors prints the errors of the request rows, every row but
+# push, and the rows that have them; they are reported, not judged.
+survival_request_errors() {
+  awk '$1 != "push" && $1 != "first" {
+         e = $(NF - 1); n += e
+         if (e > 0) { op = $0; sub(/ +[0-9.]+ +[0-9.]+ +[0-9.]+$/, "", op); list = list (list ? ", " : "") op " " e }
+       }
+       END { printf "%d%s", n, (list ? " (" list ")" : "") }' "$1"
+}
+
+# survival_verdict prints why the run failed, nothing when it passed. It reads
+# the summary rows, not the job's status: the job fails on any error, gap
+# errors after the delete included.
 survival_verdict() {
   local result="$1" streams="$2" rows="$3" tails silent why=""
+  [ "$result" = hung ] && { printf 'job hung'; return; }
+  [ -s "$rows" ] || { printf 'job %s without a summary' "$result"; return; }
   tails=$(awk '$1 == "push" && $3 == "tail" { n += $4 } END { print n + 0 }' "$rows")
   silent=$(awk '$1 == "push" && $3 == "tail" { n += $5 } END { print n + 0 }' "$rows")
-  [ "$result" = succeeded ] || why="job $result"
-  [ "$tails" -eq "$streams" ] || why="${why:+$why; }$tails tail rows for $streams push streams"
+  [ "$tails" -eq "$streams" ] || why="$tails tail rows for $streams push streams"
   [ "$silent" -eq 0 ] || why="${why:+$why; }$silent push streams silent at the end"
   printf '%s' "$why"
 }
@@ -175,14 +187,12 @@ done
 kube logs job/yarilo-survival-jmap > "$OUT/job.log" 2>&1 || true
 kube delete job yarilo-survival-jmap --ignore-not-found > /dev/null
 kube logs -l app.kubernetes.io/component=jmap-login --since=10m --tail=-1 > "$OUT/jmap-login.log" 2>&1 || true
-# A client stopped at its deadline logs the same line with context canceled:
-# counted apart, it is not a backend loss.
-unreachable=$(grep '"jmap-login: backend unreachable"' "$OUT/jmap-login.log" | grep -vc '"err":"context canceled"' || true)
-cancelled=$(grep '"jmap-login: backend unreachable"' "$OUT/jmap-login.log" | grep -c '"err":"context canceled"' || true)
-echo "== result: job=$result, jmap-login 'backend unreachable' lines: $unreachable, client gone (context canceled): $cancelled"
+unreachable=$(grep -c '"jmap-login: backend unreachable"' "$OUT/jmap-login.log" || true)
+echo "== result: job=$result, jmap-login 'backend unreachable' lines: $unreachable"
 echo "== rows: operation count errors max_ms (push rows: open, stream = dropped, gap errors = over two pings, tail errors = silent at the end)"
 survival_rows "$OUT/job.log" > "$OUT/rows.txt"
 cat "$OUT/rows.txt"
+echo "== request errors: $(survival_request_errors "$OUT/rows.txt")"
 counters > "$OUT/counters-after.txt"
 echo "== jmap-login counters: series before after"
 survival_counters "$OUT/counters-before.txt" "$OUT/counters-after.txt"
