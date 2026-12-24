@@ -77,7 +77,6 @@ stand_deploy() {
   return "$rc"
 }
 
-# stand_lmtp_gomaxprocs makes GOMAXPROCS in the yarilo-lmtp container what
 # stand_stale_backends prints "<pod> <revision> <update-revision>" for each
 # backend pod a rollout left on an older revision and not Ready: an OrderedReady
 # StatefulSet never replaces such a pod (#2129).
@@ -107,6 +106,7 @@ stand_replace_stale() {
   STAND_REPLACED=1
 }
 
+# stand_lmtp_gomaxprocs makes GOMAXPROCS in the yarilo-lmtp container what
 # STAND_LMTP_GOMAXPROCS asks: set to it, or absent when it is empty. kubectl set
 # env writes onto the live object, and helm upgrade keeps what it did not
 # render, so an upgrade alone does not take it away. The spec as it stands
