@@ -43,6 +43,9 @@ case "$SURV_DELETE" in
   *) echo "FAIL SURV_DELETE '$SURV_DELETE': graceful or force"; exit 1 ;;
 esac
 SURV_JOB_GRACE="${SURV_JOB_GRACE:-180}"
+# The load clients' own timeout, seconds: above backend_retry_window, so a
+# retried request is answered or refused by the proxy, not cut by the client.
+SURV_CLIENT_TIMEOUT="${SURV_CLIENT_TIMEOUT:-75}"
 
 kube() { kubectl -n "$NS" --request-timeout=60s "$@"; }
 
@@ -65,7 +68,7 @@ exec > >(tee "$OUT/survival.log") 2>&1
 IFS=: read -r dom from to <<< "$SURV_RANGE"
 user="u${from}@${dom}"
 echo "-- tooling: $(git -C "$REPO" log --oneline -1) image=$(kube get pod yarilo-backend-0 -o jsonpath='{.spec.containers[0].image}')"
-echo "-- survival: range=$SURV_RANGE clients=$SURV_CLIENTS mix=$SURV_MIX fill=$SURV_FILL duration=${SURV_DURATION}s push=es:$SURV_PUSH_EVENTSOURCE,ws:$SURV_PUSH_WEBSOCKET ping=$SURV_PUSH_PING restart_at=${SURV_RESTART_AT}s delete=$SURV_DELETE"
+echo "-- survival: range=$SURV_RANGE clients=$SURV_CLIENTS mix=$SURV_MIX fill=$SURV_FILL duration=${SURV_DURATION}s push=es:$SURV_PUSH_EVENTSOURCE,ws:$SURV_PUSH_WEBSOCKET ping=$SURV_PUSH_PING restart_at=${SURV_RESTART_AT}s delete=$SURV_DELETE client_timeout=${SURV_CLIENT_TIMEOUT}s"
 
 MAIL_HOST=$(kube get cm yarilo -o jsonpath='{.data.yarilo\.yaml}' | sed -n 's/.*jmap_base_url: *"https:\/\/\([^"/]*\)".*/\1/p' || true)
 JMAP_IP=$(svc_addr yarilo-jmap-login)
@@ -105,6 +108,18 @@ survival_counters() {
        END { for (k in b) if (!(k in seen)) { print k, b[k], "gone"; n++ }; if (!n) print "none" }' "$1" "$2"
 }
 
+# survival_window prints backend_retry_window from a rendered yarilo.yaml on stdin.
+survival_window() {
+  sed -n 's/^ *backend_retry_window: *\([0-9][0-9]*\).*/\1/p' | head -1
+}
+
+# survival_replies prints the time and the error of each 502 jmap-login gave,
+# one per "backend unreachable" line of its log.
+survival_replies() {
+  grep '"jmap-login: backend unreachable"' "$1" |
+    sed -n 's/.*"time":"\([^"]*\)".*"err":"\([^"]*\)".*/\1 \2/p' || true
+}
+
 # survival_request_errors prints the errors of the request rows, every row but
 # push, and the rows that have them; they are reported, not judged.
 survival_request_errors() {
@@ -129,15 +144,19 @@ survival_verdict() {
   printf '%s' "$why"
 }
 
+WINDOW=$(kube get cm yarilo -o jsonpath='{.data.yarilo\.yaml}' | survival_window || true)
+[ -n "$WINDOW" ] || { echo "FAIL jmap_login_service.backend_retry_window not read from ConfigMap yarilo"; exit 1; }
+[ "$SURV_CLIENT_TIMEOUT" -gt "$WINDOW" ] || { echo "FAIL SURV_CLIENT_TIMEOUT $SURV_CLIENT_TIMEOUT must be above backend_retry_window $WINDOW"; exit 1; }
+
 sed -e "/- -max-errors-in-row=/d" \
     -e "s|- -users=.*|- -users=u${from}@${dom}:$((to - from + 1))|" \
     -e "s|- -concurrency=.*|- -concurrency=$SURV_CLIENTS|" \
     -e "s|- -duration=.*|- -duration=${SURV_DURATION}s|" \
-    -e "s|- -interval=.*|- -interval=0\n        - -json\n        - -profile=$SURV_MIX\n        - -msgs=$SURV_FILL\n        - -max-errors-in-row=$SURV_MAX_ERRORS_IN_ROW\n        - -push-eventsource=$SURV_PUSH_EVENTSOURCE\n        - -push-websocket=$SURV_PUSH_WEBSOCKET\n        - -push-ping=$SURV_PUSH_PING|" \
+    -e "s|- -interval=.*|- -interval=0\n        - -json\n        - -profile=$SURV_MIX\n        - -msgs=$SURV_FILL\n        - -max-errors-in-row=$SURV_MAX_ERRORS_IN_ROW\n        - -push-eventsource=$SURV_PUSH_EVENTSOURCE\n        - -push-websocket=$SURV_PUSH_WEBSOCKET\n        - -push-ping=$SURV_PUSH_PING\n        - -timeout=${SURV_CLIENT_TIMEOUT}s|" \
     -e "s|^      restartPolicy: Never|      restartPolicy: Never\n      hostAliases:\n      - ip: \"$JMAP_IP\"\n        hostnames: [\"$MAIL_HOST\"]|" \
     -e "s|name: yarilo-loadtest-jmap|name: yarilo-survival-jmap|" \
     "$REPO/hack/loadtest/jmap-job.yaml" > "$OUT/job.yaml"
-for want in "-push-eventsource=$SURV_PUSH_EVENTSOURCE" "-push-websocket=$SURV_PUSH_WEBSOCKET" "-users=u${from}@${dom}:" "name: yarilo-survival-jmap" "hostnames: [\"$MAIL_HOST\"]"; do
+for want in "-timeout=${SURV_CLIENT_TIMEOUT}s" "-push-eventsource=$SURV_PUSH_EVENTSOURCE" "-push-websocket=$SURV_PUSH_WEBSOCKET" "-users=u${from}@${dom}:" "name: yarilo-survival-jmap" "hostnames: [\"$MAIL_HOST\"]"; do
   grep -qF -- "$want" "$OUT/job.yaml" || { echo "FAIL '$want' not in the rendered job: hack/loadtest/jmap-job.yaml changed shape"; exit 1; }
 done
 
@@ -167,7 +186,8 @@ done
 echo "-- restarting $user's pod $pod"
 left=$(( SURV_RESTART_AT - ($(date +%s) - start) ))
 [ "$left" -gt 0 ] && sleep "$left"
-echo "-- deleting $pod at $(date -u +%FT%TZ), $(( $(date +%s) - start )) s in"
+deleted=$(date -u +%FT%TZ)
+echo "-- deleting $pod at $deleted, $(( $(date +%s) - start )) s in"
 kube delete pod "$pod" "${DELETE_ARGS[@]}" > /dev/null 2>&1
 # What the directors answer for the user, once a second, until the run ends.
 end=$(( start + SURV_DURATION ))
@@ -189,6 +209,8 @@ kube delete job yarilo-survival-jmap --ignore-not-found > /dev/null
 kube logs -l app.kubernetes.io/component=jmap-login --since=10m --tail=-1 > "$OUT/jmap-login.log" 2>&1 || true
 unreachable=$(grep -c '"jmap-login: backend unreachable"' "$OUT/jmap-login.log" || true)
 echo "== result: job=$result, jmap-login 'backend unreachable' lines: $unreachable"
+echo "== jmap-login 502 replies: time error (the pod was deleted at $deleted)"
+survival_replies "$OUT/jmap-login.log"
 echo "== rows: operation count errors max_ms (push rows: open, stream = dropped, gap errors = over two pings, tail errors = silent at the end)"
 survival_rows "$OUT/job.log" > "$OUT/rows.txt"
 cat "$OUT/rows.txt"

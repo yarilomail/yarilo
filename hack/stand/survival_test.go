@@ -81,7 +81,7 @@ func survivalFuncs(t *testing.T) string {
 		t.Fatal(err)
 	}
 	var fns []string
-	for _, name := range []string{"survival_rows", "survival_counters", "survival_request_errors", "survival_verdict"} {
+	for _, name := range []string{"survival_rows", "survival_counters", "survival_request_errors", "survival_verdict", "survival_window", "survival_replies"} {
 		fn := regexp.MustCompile(`(?ms)^` + name + `\(\) \{.*?^\}`).FindString(string(raw))
 		if fn == "" {
 			t.Fatalf("survival-jmap.sh has no %s", name)
@@ -206,9 +206,51 @@ func TestSurvivalReadsCountersAroundTheJob(t *testing.T) {
 		`[ -z "$fail" ] || exit 1`,
 		`push_backend_silent|push_reconnects|request_retries`,
 		`echo "== request errors: $(survival_request_errors "$OUT/rows.txt")"`,
+		`- -timeout=${SURV_CLIENT_TIMEOUT}s|`,
+		`for want in "-timeout=${SURV_CLIENT_TIMEOUT}s"`,
+		`[ "$SURV_CLIENT_TIMEOUT" -gt "$WINDOW" ] || { echo "FAIL SURV_CLIENT_TIMEOUT`,
+		`SURV_CLIENT_TIMEOUT="${SURV_CLIENT_TIMEOUT:-75}"`,
+		`survival_replies "$OUT/jmap-login.log"`,
 	} {
 		if !strings.Contains(src, line) {
 			t.Errorf("survival-jmap.sh lacks %q", line)
 		}
+	}
+}
+
+// The retry window is read from the rendered yarilo.yaml, the first match;
+// none prints nothing, and the run fails on it.
+func TestSurvivalReadsTheRetryWindow(t *testing.T) {
+	for _, tc := range []struct{ name, yaml, want string }{
+		{"set", "jmap_login_service:\n  backend_dial_timeout: 5\n  backend_retry_window: 45\n  backend_user_timeout: 20\n", "45"},
+		{"absent", "jmap_login_service:\n  backend_dial_timeout: 5\n", ""},
+	} {
+		if got := survivalRun(t, "printf '%s' '"+tc.yaml+"' | survival_window"); strings.TrimSpace(got) != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// Each 502 jmap-login gave prints with its time and error, other lines not.
+func TestSurvivalPrintsTheReplies(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "jmap-login.log")
+	body := `{"time":"2026-12-24T11:00:01.5Z","level":"INFO","msg":"login: auth","user":"u21@d00001.test"}
+{"time":"2026-12-24T11:00:21.2Z","level":"WARN","msg":"jmap-login: backend unreachable","backend":"10.1.114.18:8443","user":"u21@d00001.test","err":"read tcp 10.1.114.2:40000->10.1.114.18:8443: read: connection timed out"}
+{"time":"2026-12-24T11:00:31.9Z","level":"WARN","msg":"jmap-login: backend unreachable","backend":"10.1.114.18:8443","user":"u22@d00001.test","err":"net/http: timeout awaiting response headers"}
+`
+	if err := os.WriteFile(log, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := "2026-12-24T11:00:21.2Z read tcp 10.1.114.2:40000->10.1.114.18:8443: read: connection timed out\n" +
+		"2026-12-24T11:00:31.9Z net/http: timeout awaiting response headers\n"
+	if got := survivalRun(t, "survival_replies '"+log+"'"); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	empty := filepath.Join(t.TempDir(), "none.log")
+	if err := os.WriteFile(empty, []byte(`{"msg":"login: auth"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := survivalRun(t, "survival_replies '"+empty+"'"); got != "" {
+		t.Errorf("no 502: got %q", got)
 	}
 }
