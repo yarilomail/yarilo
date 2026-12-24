@@ -23,6 +23,8 @@
 #    containerd started again in between, the round is void: ROUND-VOID is
 #    written beside it and the step that closes it fails. Every script that
 #    deploys calls stand_round_end after its last round.
+# 6. A backend pod left on an older revision and not Ready is replaced
+#    (stand_replace_stale), with a "-- replaced" line.
 #
 # Expects NS and a kube() function (kubectl in the namespace); helm takes KCFG,
 # else KUBECONFIG.
@@ -54,8 +56,13 @@ stand_deploy() {
   # Its first write comes after its trap: an upgrade that ends before then
   # would stop a watcher that leaves nothing behind.
   for i in $(seq 1 100); do [ -s "$out/backend-downtime.txt" ] && break; sleep 0.1; done
-  helm --kubeconfig="${KCFG:-$KUBECONFIG}" upgrade yarilo "$chart" -n "$NS" "$@" --set image.tag="$tag" --wait --timeout 10m > "$out/deploy.txt" 2>&1 || rc=1
-  kube rollout status sts/yarilo-backend --timeout=280s >> "$out/deploy.txt" 2>&1 || rc=1
+  local settled=1
+  helm --kubeconfig="${KCFG:-$KUBECONFIG}" upgrade yarilo "$chart" -n "$NS" "$@" --set image.tag="$tag" --wait --timeout 10m > "$out/deploy.txt" 2>&1 || settled=0
+  kube rollout status sts/yarilo-backend --timeout=280s >> "$out/deploy.txt" 2>&1 || settled=0
+  # helm's wait cannot pass over a stale pod; once it is replaced and all settled, the step has.
+  STAND_REPLACED=
+  stand_replace_stale "$out" || rc=1
+  [ "$settled" = 1 ] || [ -n "$STAND_REPLACED" ] || rc=1
   stand_lmtp_gomaxprocs "$out" || rc=1
   kill "$watcher" 2>/dev/null
   wait "$watcher" 2>/dev/null
@@ -71,6 +78,35 @@ stand_deploy() {
 }
 
 # stand_lmtp_gomaxprocs makes GOMAXPROCS in the yarilo-lmtp container what
+# stand_stale_backends prints "<pod> <revision> <update-revision>" for each
+# backend pod a rollout left on an older revision and not Ready: an OrderedReady
+# StatefulSet never replaces such a pod (#2129).
+stand_stale_backends() {
+  local want pods
+  want=$(kube get sts yarilo-backend -o jsonpath='{.status.updateRevision}') || return 1
+  [ -n "$want" ] || { echo "stand_deploy: the backend StatefulSet names no update revision" >&2; return 1; }
+  pods=$(kube get pods -l app.kubernetes.io/component=backend -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.metadata.labels.controller-revision-hash}{" "}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}') || return 1
+  awk -v want="$want" 'NF && $2 != want && $3 != "True" {print $1, $2, want}' <<< "$pods"
+}
+
+# stand_replace_stale deletes each stale backend pod and waits for its
+# replacement; it succeeds when the backends and every Deployment settle then.
+# With none stale it changes nothing.
+stand_replace_stale() {
+  local out="$1" stale pod rev want
+  stale=$(stand_stale_backends) || return 1
+  [ -n "$stale" ] || return 0
+  while read -r pod rev want; do
+    echo "-- replaced $pod: the rollout left it on revision $rev and not Ready, the StatefulSet is at $want"
+    kube delete pod "$pod" --wait=false >> "$out/deploy.txt" 2>&1 || return 1
+  done <<< "$stale"
+  kube rollout status sts/yarilo-backend --timeout=280s >> "$out/deploy.txt" 2>&1 || return 1
+  kube wait --for=condition=Available deployment --all --timeout=280s >> "$out/deploy.txt" 2>&1 || return 1
+  stale=$(stand_stale_backends) || return 1
+  [ -z "$stale" ] || { echo "stand_deploy: still stale after the replacement: $stale" >&2; return 1; }
+  STAND_REPLACED=1
+}
+
 # STAND_LMTP_GOMAXPROCS asks: set to it, or absent when it is empty. kubectl set
 # env writes onto the live object, and helm upgrade keeps what it did not
 # render, so an upgrade alone does not take it away. The spec as it stands

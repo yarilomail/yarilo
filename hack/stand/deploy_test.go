@@ -32,6 +32,9 @@ case "$*" in
   *"debug node/"*) echo "Creating debugging pod node-debugger-node-1-abcde with container debugger on node node-1." ;;
   *"logs node-debugger-"*) cat "$(dirname "$0")/invocation" 2>/dev/null || echo 0123456789abcdef0123456789abcdef ;;
   *"component=backend -o json") echo '{"items":[{"metadata":{"name":"yarilo-backend-0","creationTimestamp":"2026-11-19T19:00:00Z"},"status":{"conditions":[{"type":"PodScheduled","lastTransitionTime":"2026-11-19T19:00:14Z"},{"type":"Ready","lastTransitionTime":"2026-11-19T19:00:25Z"}]}}]}' ;;
+  *"updateRevision"*) echo rev-new ;;
+  *"controller-revision-hash"*) cat "$(dirname "$0")/pods" 2>/dev/null || echo "yarilo-backend-0 rev-new True" ;;
+  *"delete pod yarilo-backend-"*) rm -f "$(dirname "$0")/pods" ;;
   *"status.phase"*) echo Succeeded ;;
   *"spec.replicas"*) echo 1 ;;
   *'type=="Ready"'*) echo True ;;
@@ -102,11 +105,11 @@ func TestTheRolloutStepStopsOnAPendingRelease(t *testing.T) {
 }
 
 // Each caller hands the step the chart it deployed before: the arm its
-// $CHART, the acceptance run and the window's restore this checkout's.
+// $CHART, the acceptance run its $CHART, the window's restore this checkout's.
 func TestEveryRolloutHandsTheStepItsChart(t *testing.T) {
 	for file, want := range map[string]string{
 		"ab-arm.sh":           `stand_deploy "$OUT/deploy-$ARM" "$TAG" "$CHART/helm"`,
-		"accept.sh":           `stand_deploy "$OUT" "$TAG" "$REPO/helm"`,
+		"accept.sh":           `stand_deploy "$OUT" "$TAG" "$CHART/helm"`,
 		"mailcrypt-window.sh": `stand_deploy "$OUT/deploy-restore" "$TAG" "$REPO/helm"`,
 	} {
 		raw, err := os.ReadFile(file)

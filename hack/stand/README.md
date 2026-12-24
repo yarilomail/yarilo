@@ -27,6 +27,11 @@ scenarios.
   to be scheduled and to be Ready; both go into the run's row. A StatefulSet
   stops a pod before it starts its successor, so a few seconds a pod are the
   design; time pending is a wait for CPU.
+- A backend pod the rollout left on an older revision and not Ready is
+  deleted, and the step waits for its replacement: an `OrderedReady`
+  StatefulSet never replaces such a pod (#2129). The run's log gets a
+  `-- replaced <pod>` line. The step then passes only when the backends and
+  every Deployment settle and no pod is stale, even though helm's wait failed.
 
 ## A red run
 
@@ -296,6 +301,13 @@ KUBECONFIG=~/.kube/sbox.yaml bash hack/stand/accept.sh <image-tag> <out-dir>
 `ACCEPT_VALUES=<file>` adds one values file on top of `values-sandbox.yaml`,
 for a run that compares one stand setting with another. The tooling line of
 the run names it.
+
+`ACCEPT_CHART=<checkout>` deploys that checkout's `helm/` and
+`helm_values/` instead of this one's, as `YARILO_ARM_CHART` does for an arm:
+an image older than a chart key does not start with the newer chart
+(`config: unknown key(s)`). The checkout must be clean. The run prints the
+chart's commit and the image tag before the deploy. Without it nothing
+changes.
 
 What a rollout after a merge must pass, judged and written as `PASS`/`FAIL`/`SKIP`
 lines in `<out-dir>/verdict.txt`; the script exits 1 when any fails. `SKIP` is a
