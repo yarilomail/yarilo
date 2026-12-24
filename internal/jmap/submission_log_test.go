@@ -27,8 +27,8 @@ func TestEmailSubmissionRelayErrorLogLines(t *testing.T) {
 	}{
 		{"4xx before any send", tempfail, 0, "INFO", "jmap: EmailSubmission relay refused for now", "451 4.4.0 Failed to connect", 1},
 		{"4xx after a send", tempfail, 1, "INFO", "jmap: EmailSubmission relay refused for now", "451 4.4.0 Failed to connect", 1},
-		{"broken link before any send", fmt.Errorf("dial: i/o timeout"), 0, "WARN", "jmap: EmailSubmission relay failed", "", 2},
-		{"broken link after a send", fmt.Errorf("dial: i/o timeout"), 1, "WARN", "jmap: EmailSubmission relay failed", "", 2},
+		{"a sender error before any send", fmt.Errorf("dial: i/o timeout"), 0, "WARN", "jmap: EmailSubmission sender failed", "", 2},
+		{"a sender error after a send", fmt.Errorf("dial: i/o timeout"), 1, "WARN", "jmap: EmailSubmission sender failed", "", 1},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -51,7 +51,7 @@ func TestEmailSubmissionRelayErrorLogLines(t *testing.T) {
 				if json.Unmarshal(sc.Bytes(), &rec) != nil {
 					continue
 				}
-				if msg, _ := rec["msg"].(string); strings.Contains(msg, "relay") {
+				if msg, _ := rec["msg"].(string); strings.Contains(msg, "relay") || strings.Contains(msg, "sender failed") {
 					relay = append(relay, rec)
 				}
 			}
