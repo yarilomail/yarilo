@@ -1,9 +1,11 @@
 package jmap
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -254,7 +256,7 @@ func TestEmailSubmissionRelayRefusals(t *testing.T) {
 		{"a final refusal is forbiddenToSend", &goSmtp.SMTPError{Code: 550, EnhancedCode: goSmtp.EnhancedCode{5, 7, 1}, Message: "Sender address rejected"}, "forbiddenToSend", "", "550 5.7.1 Sender address rejected", 0},
 		{"a temporary refusal is serverUnavailable", &goSmtp.SMTPError{Code: 451, EnhancedCode: goSmtp.EnhancedCode{4, 4, 0}, Message: "Failed to connect"}, "", "serverUnavailable", "451 4.4.0 Failed to connect", 0},
 		{"a temporary refusal with no enhanced code", &goSmtp.SMTPError{Code: 421, Message: "Try later"}, "", "serverUnavailable", "421 Try later", 0},
-		{"a transport error is serverFail", fmt.Errorf("dial: i/o timeout"), "", "serverFail", "", 0},
+		{"an error that is not an SMTP reply may have sent", fmt.Errorf("dial: i/o timeout"), "forbiddenToSend", "", mayHaveSent, 0},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -289,7 +291,7 @@ func TestEmailSubmissionRelayErrorAfterASend(t *testing.T) {
 		wantDesc string
 	}{
 		{"a temporary refusal is rateLimit", &goSmtp.SMTPError{Code: 451, EnhancedCode: goSmtp.EnhancedCode{4, 4, 0}, Message: "Failed to connect"}, "rateLimit", "451 4.4.0 Failed to connect"},
-		{"a transport error is serverFail", fmt.Errorf("dial: i/o timeout"), "serverFail", "the relay failed; not sent"},
+		{"an error that is not an SMTP reply may have sent", fmt.Errorf("dial: i/o timeout"), "forbiddenToSend", mayHaveSent},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -462,5 +464,52 @@ func TestEmailSubmissionRecordsEmit(t *testing.T) {
 		if got := l.emitted(want) - before; got != st.want {
 			t.Errorf("%s emitted %d, want %d", st.name, got, st.want)
 		}
+	}
+}
+
+// The identities are read once, before any send: when they cannot be read the
+// call fails at the method level and nothing goes to the relay. A call with no
+// create does not read them (#2996).
+func TestEmailSubmissionUnreadableIdentitiesFailTheCall(t *testing.T) {
+	cases := []struct {
+		name     string
+		args     func(emailID string) string
+		wantName string
+	}{
+		{"a create", func(emailID string) string { return createSubmission(identityID(testUser), emailID, "") }, "error"},
+		{"only a destroy", func(string) string {
+			return `{"accountId":"` + testAccount + `","destroy":["ES1"]}`
+		}, "EmailSubmission/set"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			relay := &fakeRelay{}
+			s, emailID, home := submissionServer(t, draftHeaders+"\r\nb\r\n", relay, Submission{})
+			root := mailbox.ControlRoot(&mailbox.UserInfo{Username: testUser, Home: home, Separator: "/"})
+			if err := os.MkdirAll(root, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, identitiesFile), []byte("{not json"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var buf bytes.Buffer
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+			name, out := callAs(t, s, testUser, "EmailSubmission/set", c.args(emailID))
+			slog.SetDefault(prev)
+			if name != c.wantName {
+				t.Fatalf("answered %s %v, want %s", name, out, c.wantName)
+			}
+			if name == "error" && out["type"] != "serverFail" {
+				t.Errorf("error %v, want serverFail", out)
+			}
+			logged := buf.String()
+			if want := name == "error"; strings.Contains(logged, `"jmap: EmailSubmission/set identities failed"`) != want || strings.Contains(logged, "relay") {
+				t.Errorf("log %s, want the identities line %v and no relay line", logged, want)
+			}
+			if n := len(relay.all()); n != 0 {
+				t.Errorf("relay sends = %d, want 0", n)
+			}
+		})
 	}
 }
