@@ -459,13 +459,15 @@ image; bash 5, so the runner.
 | `SURV_DURATION` | 90 | seconds of load |
 | `SURV_PUSH_EVENTSOURCE`, `SURV_PUSH_WEBSOCKET` | 4, 4 | push streams held for the run |
 | `SURV_PUSH_PING` | `10s` | the ping the push clients ask for |
+| `SURV_CLIENT_TIMEOUT` | 75 | the load clients' own timeout, seconds; the run refuses a value not above `jmap_login_service.backend_retry_window` read from ConfigMap `yarilo` |
 
 It prints the job's rows (count, errors, max ms; `push <kind> tail` is the
 time since each stream's last event when the run ended), jmap-login's
 `push_backend_silent_total`, `push_reconnects_total` and
 `request_retries_total` before and after, when the new pod was Ready, and the
-directors' answers for the account, and the request rows' errors on a line of
-their own. The verdict reads the rows, not the job's status: it exits 1 when
+directors' answers for the account, the request rows' errors on a line of
+their own, and each 502 jmap-login gave (its `backend unreachable` lines) with
+its time and error. The verdict reads the rows, not the job's status: it exits 1 when
 the job hung or ended without a summary, a stream has no tail row, or a tail
 row has an error. Request errors do not change the exit status. `push <kind> gap` errors
 right after a forced delete are expected: the proxy notices a silent backend
