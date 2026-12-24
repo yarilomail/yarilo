@@ -177,11 +177,27 @@ func (ws *wsRelay) run(bc *websocket.Conn) {
 func (ws *wsRelay) leg(bc *websocket.Conn) *websocket.StatusCode {
 	ctx, cancel := context.WithCancel(ws.ctx)
 	defer cancel()
-	ended := make(chan error, 3)
+	ended := make(chan error, 4)
+	// The leg is lost push_backend_silence after its last sign of life: a
+	// message or a pong from the backend.
+	silent := make(chan struct{})
+	var once sync.Once
+	life := time.AfterFunc(ws.p.timing.PushBackendSilence, func() { once.Do(func() { close(silent) }) })
+	defer life.Stop()
+	touch := func() { life.Reset(ws.p.timing.PushBackendSilence) }
 	var wg sync.WaitGroup
 	wg.Go(func() { ended <- ws.writeBackend(ctx, bc) })
-	wg.Go(func() { ended <- ws.readBackend(ctx, bc) })
-	wg.Go(func() { ended <- ws.pingBackend(ctx, bc) })
+	wg.Go(func() { ended <- ws.readBackend(ctx, bc, touch) })
+	wg.Go(func() { ws.pingBackend(ctx, bc, touch) })
+	wg.Go(func() {
+		select {
+		case <-ctx.Done():
+		case <-silent:
+			metricPushBackendSilent.WithLabelValues("websocket").Inc()
+			slog.Debug("jmap-login: push backend leg silent, taken as lost", "kind", "websocket", "user", ws.l.username, "backend", ws.l.backend)
+			ended <- errBackendSilent
+		}
+	})
 	var err error
 	select {
 	case <-ws.ctx.Done():
@@ -223,12 +239,13 @@ func (ws *wsRelay) writeBackend(ctx context.Context, bc *websocket.Conn) error {
 
 // readBackend streams each backend message to the client as it arrives, and
 // reads its top-level fields on the way.
-func (ws *wsRelay) readBackend(ctx context.Context, bc *websocket.Conn) error {
+func (ws *wsRelay) readBackend(ctx context.Context, bc *websocket.Conn, touch func()) error {
 	for {
 		typ, rd, err := bc.Reader(ctx)
 		if err != nil {
 			return err
 		}
+		touch()
 		wr, err := ws.client.Writer(ws.ctx, typ)
 		if err != nil {
 			ws.cancel()
@@ -528,26 +545,23 @@ func unquote(raw []byte) string {
 	return v
 }
 
-// pingBackend asks the backend leg for a pong every push_backend_ping and ends
-// the leg when none comes within push_backend_silence: a pod that vanished
-// without a close leaves the leg open and silent.
-func (ws *wsRelay) pingBackend(ctx context.Context, bc *websocket.Conn) error {
+// pingBackend asks the backend leg for a pong every push_backend_ping, and a
+// pong counts as a sign of life. A failed ping decides nothing: a leg the
+// backend closed is ended by its read side, with the backend's close status.
+func (ws *wsRelay) pingBackend(ctx context.Context, bc *websocket.Conn, touch func()) {
 	t := time.NewTicker(ws.p.timing.PushBackendPing)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			return nil
+			return
 		case <-t.C:
 		}
-		pctx, cancel := context.WithTimeout(ctx, ws.p.timing.PushBackendSilence)
-		err := bc.Ping(pctx)
-		cancel()
-		if err != nil && ctx.Err() == nil {
-			metricPushBackendSilent.WithLabelValues("websocket").Inc()
-			slog.Debug("jmap-login: push backend leg silent, taken as lost", "kind", "websocket", "user", ws.l.username, "backend", ws.l.backend, "err", err)
-			return errBackendSilent
+		if err := bc.Ping(ctx); err != nil {
+			<-ctx.Done()
+			return
 		}
+		touch()
 	}
 }
 

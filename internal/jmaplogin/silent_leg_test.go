@@ -313,3 +313,121 @@ func TestAPingPassesAtTheClientsInterval(t *testing.T) {
 		}
 	}
 }
+
+// A WebSocket leg is lost push_backend_silence after its last sign of life,
+// not a ping period later: killed right after a pong, the next backend gets
+// its leg within the silence and the redial.
+func TestAWebSocketLegIsLostAtTheSilenceAfterItsLastPong(t *testing.T) {
+	wa := newWSBackend(t, "p1")
+	a := newBlackhole(t, wa.addr)
+	b := newWSBackend(t, "p2")
+	rt := &seqRouter{addrs: []string{a.addr(), b.addr}}
+	tm := pushTiming(3 * time.Second)
+	tm.PushBackendPing, tm.PushBackendSilence = 250*time.Millisecond, 300*time.Millisecond
+	_, base := startServer(t, Options{Router: rt, Timing: tm})
+	c := openUpgrade(t, base, nil)
+	wsSend(t, c, request("r1", "c1"))
+	_ = wsRead(t, c)
+	// An idle leg lives on its pongs: no message for over two silences.
+	time.Sleep(2 * tm.PushBackendSilence)
+	if b.legCount() != 0 {
+		t.Fatal("an idle leg that answers its pings was taken as lost")
+	}
+	for len(a.pongs) > 0 {
+		<-a.pongs
+	}
+	select {
+	case <-a.pongs:
+	case <-time.After(2 * time.Second):
+		t.Fatal("no pong seen from the backend")
+	}
+	a.kill()
+	killed := time.Now()
+	if !eventually(func() bool { return b.legCount() == 1 }) {
+		t.Fatal("no leg to the next backend")
+	}
+	if took := time.Since(killed); took > tm.PushBackendSilence+150*time.Millisecond {
+		t.Errorf("the next leg came %v after the last pong, want within the %v silence", took, tm.PushBackendSilence)
+	}
+}
+
+// A backend that closes its leg while a ping waits for its pong ended the leg;
+// it was not silent, so the silent counter stays as it was.
+func TestALegClosedDuringAPingIsNotCountedSilent(t *testing.T) {
+	closing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{wsSubprotocol}})
+		if err != nil {
+			return
+		}
+		_, raw, err := c.Read(r.Context())
+		if err != nil {
+			return
+		}
+		_ = c.Write(r.Context(), websocket.MessageText, raw)
+		// Not reading leaves the proxy's pings without a pong; then the
+		// connection goes, with no close frame.
+		time.Sleep(300 * time.Millisecond)
+		_ = c.CloseNow()
+	}))
+	t.Cleanup(closing.Close)
+	b := newWSBackend(t, "p2")
+	rt := &seqRouter{addrs: []string{closing.Listener.Addr().String(), b.addr}}
+	tm := pushTiming(3 * time.Second)
+	tm.PushBackendPing, tm.PushBackendSilence = 50*time.Millisecond, 2*time.Second
+	_, base := startServer(t, Options{Router: rt, Timing: tm})
+	silent := counterDelta(metricPushBackendSilent, "", "websocket")
+	c := openUpgrade(t, base, nil)
+	wsSend(t, c, request("r1", "c1"))
+	_ = wsRead(t, c)
+	if !eventually(func() bool { return b.legCount() == 1 }) {
+		t.Fatal("no leg to the next backend after the close")
+	}
+	if d := silent(); d != 0 {
+		t.Errorf("silent legs counted %v for a leg the backend closed, want 0", d)
+	}
+}
+
+// A backend that keeps sending but answers no ping is alive: its messages are
+// a sign of life, so the leg is neither counted silent nor torn down.
+func TestALegThatKeepsSendingIsNotSilentWithoutPongs(t *testing.T) {
+	var legs atomic.Int32
+	talking := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{wsSubprotocol}})
+		if err != nil {
+			return
+		}
+		defer c.CloseNow() //nolint:errcheck
+		legs.Add(1)
+		// Never reading means no pong is ever sent.
+		for i := 0; ; i++ {
+			msg := fmt.Sprintf(`{"@type":"StateChange","changed":{},"pushState":"s%d"}`, i)
+			if c.Write(r.Context(), websocket.MessageText, []byte(msg)) != nil {
+				return
+			}
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+	}))
+	t.Cleanup(talking.Close)
+	tm := pushTiming(3 * time.Second)
+	tm.PushBackendPing, tm.PushBackendSilence = 50*time.Millisecond, 300*time.Millisecond
+	_, base := startServer(t, Options{Router: &seqRouter{addrs: []string{talking.Listener.Addr().String()}}, Timing: tm})
+	silent := counterDelta(metricPushBackendSilent, "", "websocket")
+	c := openUpgrade(t, base, nil)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	for {
+		if _, _, err := c.Read(ctx); err != nil {
+			break
+		}
+	}
+	if d := silent(); d != 0 {
+		t.Errorf("silent legs counted %v on a backend that kept sending", d)
+	}
+	if n := legs.Load(); n != 1 {
+		t.Errorf("%d legs in a second, want the first kept", n)
+	}
+}

@@ -33,7 +33,7 @@ func newPings(r *url.URL, backendPing time.Duration) *pings {
 func (p *pings) query(u *url.URL) string {
 	q := u.Query()
 	q.Set("ping", strconv.Itoa(int(p.ask/time.Second)))
-	return u.Path + "?" + q.Encode()
+	return u.EscapedPath() + "?" + q.Encode()
 }
 
 // pass says whether a backend ping goes to the client: the one closest to the

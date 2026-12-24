@@ -18,6 +18,8 @@ type blackhole struct {
 	dead atomic.Bool
 	mu   sync.Mutex
 	held []net.Conn
+	// pongs gets a signal for every WebSocket pong frame the backend sends.
+	pongs chan struct{}
 }
 
 func newBlackhole(t *testing.T, target string) *blackhole {
@@ -26,7 +28,7 @@ func newBlackhole(t *testing.T, target string) *blackhole {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := &blackhole{ln: ln}
+	b := &blackhole{ln: ln, pongs: make(chan struct{}, 64)}
 	t.Cleanup(func() {
 		_ = ln.Close()
 		b.mu.Lock()
@@ -52,8 +54,8 @@ func newBlackhole(t *testing.T, target string) *blackhole {
 				continue
 			}
 			b.hold(up)
-			go b.pipe(up, c)
-			go b.pipe(c, up)
+			go b.pipe(up, c, false)
+			go b.pipe(c, up, true)
 		}
 	}()
 	return b
@@ -65,17 +67,25 @@ func (b *blackhole) hold(c net.Conn) {
 	b.mu.Unlock()
 }
 
-// pipe copies src to dst while the backend lives and drops it after.
-func (b *blackhole) pipe(dst, src net.Conn) {
+// pipe copies src to dst while the backend lives and drops it after. From the
+// backend, an unmasked pong frame (0x8A) is signalled on pongs.
+func (b *blackhole) pipe(dst, src net.Conn, fromBackend bool) {
 	buf := make([]byte, 32<<10)
 	for {
 		n, err := src.Read(buf)
 		if err != nil {
 			return
 		}
-		if !b.dead.Load() {
-			if _, err := dst.Write(buf[:n]); err != nil {
-				return
+		if b.dead.Load() {
+			continue
+		}
+		if _, err := dst.Write(buf[:n]); err != nil {
+			return
+		}
+		if fromBackend && n > 0 && buf[0] == 0x8A {
+			select {
+			case b.pongs <- struct{}{}:
+			default:
 			}
 		}
 	}
