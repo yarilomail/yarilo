@@ -220,12 +220,12 @@ func New(cfg *config.Config) (*Server, error) {
 		return nil, fmt.Errorf("backend: namespace mailboxes: %w", err)
 	}
 
-	// One relay per process: the mechanism list travels in its handshake, so a
-	// client per session would make that the commonest request (#1733).
+	// One relay per process, as the mechanism list travels in its handshake (#1733);
+	// the startup wait keeps a container starting while auth rolls from exiting (#3016).
 	if authAddr == "" {
 		return nil, fmt.Errorf("backend: %w", authrelay.ErrNoAuthService)
 	}
-	authRelay, err := authrelay.Dial(authAddr, authTLS, authrelay.OptionsFrom(cfg.AuthClient))
+	authRelay, err := authrelay.DialWaiting(context.Background(), authAddr, authTLS, cfg.AuthService.StartupWait(), authrelay.OptionsFrom(cfg.AuthClient))
 	if err != nil {
 		return nil, fmt.Errorf("backend: auth relay: %w", err)
 	}
