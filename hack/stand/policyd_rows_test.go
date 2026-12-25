@@ -106,3 +106,28 @@ func TestASubmitTranscriptHoldsNoClientLine(t *testing.T) {
 		}
 	}
 }
+
+// A probe the spam policy filed into Junk still counts as landed, and the
+// folder is named; nowhere after the minute is a failure.
+func TestTheReceiveProbeLandsInInboxOrJunk(t *testing.T) {
+	fn := acceptFunc(t, "pd_landed")
+	for _, tc := range []struct {
+		name, folder, want string
+	}{
+		{"in INBOX", "INBOX", "INBOX\n"},
+		{"filed into Junk", "Junk", "Junk\n"},
+		{"nowhere", "none", "missing\n"},
+	} {
+		out := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(out, "policyd"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		fake := `OUT=` + out + ` PASSWORD=x
+sleep() { :; }
+imap_session() { case "$1" in *"SELECT ` + tc.folder + `\r\n"*) echo '* ESEARCH (TAG "c") UID ALL 7' ;; *) echo 'c OK' ;; esac; }
+`
+		if got := runAcceptFunc(t, fake+fn, `pd_landed u40@d00001.test xpd-1 || echo missing`); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

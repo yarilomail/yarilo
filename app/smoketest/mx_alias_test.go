@@ -113,9 +113,9 @@ func TestTheAliasProbeIsAddressedToTheAlias(t *testing.T) {
 	}
 }
 
-// Only one probe in INBOX passes; one in Junk fails naming Junk, and none or
-// two fail as well.
-func TestTheAliasProbeMustBeInTheInbox(t *testing.T) {
+// One probe in INBOX or in Junk passes: spam policy may file it into Junk.
+// None, or two in one folder, fails.
+func TestTheAliasProbeIsFoundInItsMailbox(t *testing.T) {
 	old := *flagTimeout
 	*flagTimeout = 50 * time.Millisecond
 	t.Cleanup(func() { *flagTimeout = old })
@@ -125,17 +125,17 @@ func TestTheAliasProbeMustBeInTheInbox(t *testing.T) {
 		wantErr string
 	}{
 		{"in INBOX", map[string]int{"INBOX": 1}, ""},
-		{"in Junk", map[string]int{"Junk": 1}, "is in Junk"},
-		{"nowhere", map[string]int{}, "never reached the INBOX"},
+		{"in Junk", map[string]int{"Junk": 1}, ""},
+		{"nowhere", map[string]int{}, "never became visible"},
 		{"twice in INBOX", map[string]int{"INBOX": 2}, "2 messages in INBOX"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			err := aliasProbeInInbox(folderServer(t, row.probes), "xalias-test")
+			err := aliasProbeInMailbox(folderServer(t, row.probes), "xalias-test")
 			if row.wantErr == "" && err != nil {
-				t.Fatalf("aliasProbeInInbox: %v", err)
+				t.Fatalf("aliasProbeInMailbox: %v", err)
 			}
 			if row.wantErr != "" && (err == nil || !strings.Contains(err.Error(), row.wantErr)) {
-				t.Fatalf("aliasProbeInInbox = %v, want an error with %q", err, row.wantErr)
+				t.Fatalf("aliasProbeInMailbox = %v, want an error with %q", err, row.wantErr)
 			}
 		})
 	}

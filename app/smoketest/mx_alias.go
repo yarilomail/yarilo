@@ -2,11 +2,10 @@ package main
 
 import (
 	"fmt"
-	"time"
 )
 
 // checkSMTPMXAlias sends one message to -alias-rcpt through the MX and finds
-// it in the INBOX of -alias-user, the mailbox the alias delivers to.
+// it in -alias-user, the mailbox the alias delivers to.
 func checkSMTPMXAlias() error {
 	marker := "xalias-" + uniqueID()
 	if err := mxAliasSend(marker); err != nil {
@@ -20,7 +19,7 @@ func checkSMTPMXAlias() error {
 	if err := c.login(*flagAliasUser, *flagAliasPass); err != nil {
 		return fmt.Errorf("alias: login %q: %w", *flagAliasUser, err)
 	}
-	return aliasProbeInInbox(c, marker)
+	return aliasProbeInMailbox(c, marker)
 }
 
 // mxAliasSend goes through the PROXY port as an outside client, so the
@@ -34,36 +33,20 @@ func mxAliasSend(marker string) error {
 	return mxSendProbe(conn, "alias", *flagAliasRcpt, marker)
 }
 
-// aliasProbeInInbox waits for the one marked message in INBOX and removes it.
-// A probe in Junk is a failure that names Junk: the row is about INBOX.
-func aliasProbeInInbox(c *imapClient, marker string) error {
-	deadline := time.Now().Add(*flagTimeout * 3)
-	for {
-		if _, err := c.selectFolder("INBOX"); err != nil {
-			return fmt.Errorf("alias: select INBOX: %w", err)
-		}
-		uids, err := c.uidSearch("HEADER SUBJECT " + marker)
-		if err != nil {
-			return fmt.Errorf("alias: uid search INBOX: %w", err)
-		}
-		switch {
-		case len(uids) == 1:
-			if err := c.deleteUIDs(uids); err != nil {
-				return fmt.Errorf("alias: remove the probe: %w", err)
-			}
-			return nil
-		case len(uids) > 1:
-			return fmt.Errorf("alias: %d messages in INBOX carry the marker %s", len(uids), marker)
-		}
-		if time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(500 * time.Millisecond)
+// aliasProbeInMailbox finds the one marked message in INBOX or Junk, as
+// findProbe does, and removes it: spam policy files a probe from an address
+// without reverse DNS into Junk (docs-internal#559).
+func aliasProbeInMailbox(c *imapClient, marker string) error {
+	_, folder, err := findProbe(c, marker)
+	if err != nil {
+		return fmt.Errorf("alias: the probe to %s in %s: %w", *flagAliasRcpt, *flagAliasUser, err)
 	}
-	if _, err := c.selectFolder("Junk"); err == nil {
-		if uids, err := c.uidSearch("HEADER SUBJECT " + marker); err == nil && len(uids) > 0 {
-			return fmt.Errorf("alias: the probe to %s is in Junk of %s, not in INBOX (marker %s)", *flagAliasRcpt, *flagAliasUser, marker)
-		}
+	uids, err := c.uidSearch("HEADER SUBJECT " + marker)
+	if err != nil {
+		return fmt.Errorf("alias: uid search %s: %w", folder, err)
 	}
-	return fmt.Errorf("alias: the probe to %s never reached the INBOX of %s (marker %s)", *flagAliasRcpt, *flagAliasUser, marker)
+	if err := c.deleteUIDs(uids); err != nil {
+		return fmt.Errorf("alias: remove the probe from %s: %w", folder, err)
+	}
+	return nil
 }

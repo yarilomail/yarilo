@@ -568,6 +568,25 @@ rcpt_reply() {
   esac
 }
 
+# pd_landed waits up to a minute for the marked message in INBOX or Junk of
+# the user, prints the folder and expunges it there: spam policy files a probe
+# from an address without reverse DNS into Junk (docs-internal#559).
+pd_landed() {
+  local user="$1" marker="$2" out f waited=0
+  while :; do
+    for f in INBOX Junk; do
+      out=$(imap_session "a LOGIN $user $PASSWORD\r\nb SELECT $f\r\nc UID SEARCH RETURN (SAVE ALL) HEADER SUBJECT $marker\r\ne UID STORE \$ +FLAGS.SILENT (\\\\Deleted)\r\nf UID EXPUNGE \$\r\ng LOGOUT\r\n")
+      echo "$out" >> "$OUT/policyd/$marker.imap"
+      if grep -q '^\* ESEARCH (TAG "c") UID ALL' <<< "$out"; then
+        echo "$f"
+        return 0
+      fi
+    done
+    [ "$waited" -ge 60 ] && return 1
+    sleep 3; waited=$((waited + 3))
+  done
+}
+
 # accept_chart sets CHART, the checkout whose helm/ and helm_values/ the run
 # deploys: ACCEPT_CHART, else this one, so an older image runs with its own chart.
 accept_chart() {
@@ -800,7 +819,7 @@ fi
 [ -z "$pd_bad" ] && verdict "policyd: a send over the limit of $PD_SEND_USER is refused" ok "3 sent, the 4th: $pd_refused" ||
   verdict "policyd: a send over the limit of $PD_SEND_USER is refused" fail "$pd_bad"
 
-pd_bad=""
+pd_bad="" pd_folder=""
 if ! pd reset --user "$PD_RCV_USER" --receive > "$OUT/policyd/reset-receive.txt" 2>&1; then
   pd_bad="reset of $PD_RCV_USER: $(tr '\n' ' ' < "$OUT/policyd/reset-receive.txt" | cut -c1-200)"
 else
@@ -809,11 +828,11 @@ else
   mx_probe "$PD_ALIAS" "$m" "$OUT/policyd/$m.smtp"
   reply=$(rcpt_reply "$OUT/policyd/$m.smtp")
   after=$(pd status --user "$PD_RCV_USER" -O json | pd_used receive || echo ?)
-  case "$reply" in 250\ *) delivered "$PD_RCV_USER" "$m" > /dev/null || pd_bad+="the message to $PD_ALIAS did not reach $PD_RCV_USER in 60 s; " ;;
+  case "$reply" in 250\ *) pd_folder=$(pd_landed "$PD_RCV_USER" "$m") || pd_bad+="the message to $PD_ALIAS did not reach $PD_RCV_USER in 60 s; " ;;
     *) pd_bad+="RCPT $PD_ALIAS answered '$reply'; " ;; esac
   [ "$before" != "?" ] && [ "$after" = $((before + 1)) ] || pd_bad+="$PD_RCV_USER receive used $before before, $after after; "
 fi
-[ -z "$pd_bad" ] && verdict "policyd: a message to $PD_ALIAS counts on $PD_RCV_USER" ok "receive used $before -> $after" ||
+[ -z "$pd_bad" ] && verdict "policyd: a message to $PD_ALIAS counts on $PD_RCV_USER" ok "receive used $before -> $after, the letter in ${pd_folder:-?}" ||
   verdict "policyd: a message to $PD_ALIAS counts on $PD_RCV_USER" fail "$pd_bad"
 
 pd_bad=""
@@ -824,14 +843,14 @@ else
     m=$(pd_marker "receive-$i")
     mx_probe "$PD_RCV_USER" "$m" "$OUT/policyd/$m.smtp"
     reply=$(rcpt_reply "$OUT/policyd/$m.smtp")
-    case "$reply" in 250\ *) delivered "$PD_RCV_USER" "$m" > /dev/null || pd_bad+="receive $i did not reach $PD_RCV_USER in 60 s; " ;;
+    case "$reply" in 250\ *) pd_landed "$PD_RCV_USER" "$m" > /dev/null || pd_bad+="receive $i did not reach $PD_RCV_USER in 60 s; " ;;
       *) pd_bad+="receive $i of 3: RCPT answered '$reply'; " ;; esac
   done
   m=$(pd_marker receive-4)
   mx_probe "$PD_RCV_USER" "$m" "$OUT/policyd/$m.smtp"
   pd_refused=$(rcpt_reply "$OUT/policyd/$m.smtp")
   case "$pd_refused" in 450\ 4.7.1*) ;;
-    250\ *) pd_bad+="the 4th receive was accepted ($m); "; delivered "$PD_RCV_USER" "$m" > /dev/null || true ;;
+    250\ *) pd_bad+="the 4th receive was accepted ($m); "; pd_landed "$PD_RCV_USER" "$m" > /dev/null || true ;;
     *) pd_bad+="the 4th receive got '$pd_refused', want 450 4.7.1; " ;; esac
 fi
 [ -z "$pd_bad" ] && verdict "policyd: a receive over the limit of $PD_RCV_USER at relay-mx is refused" ok "3 received, the 4th: $pd_refused" ||
@@ -849,7 +868,7 @@ pd reset --user "$PD_RCV_USER" --receive >> "$OUT/policyd/reset-receive.txt" 2>&
 m=$(pd_marker receive-after-reset)
 mx_probe "$PD_RCV_USER" "$m" "$OUT/policyd/$m.smtp"
 reply=$(rcpt_reply "$OUT/policyd/$m.smtp")
-case "$reply" in 250\ *) delivered "$PD_RCV_USER" "$m" > /dev/null || pd_bad+="the receive after reset did not reach $PD_RCV_USER in 60 s; " ;;
+case "$reply" in 250\ *) pd_landed "$PD_RCV_USER" "$m" > /dev/null || pd_bad+="the receive after reset did not reach $PD_RCV_USER in 60 s; " ;;
   *) pd_bad+="the receive after reset: RCPT answered '$reply'; " ;; esac
 [ -z "$pd_bad" ] && verdict "policyd: reset frees the mailbox" ok "$PD_SEND_USER sends and $PD_RCV_USER receives again" ||
   verdict "policyd: reset frees the mailbox" fail "$pd_bad"

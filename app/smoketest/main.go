@@ -58,7 +58,7 @@ var (
 	flagSMTPSubSend        = flag.Bool("smtp-sub-send", false, "send one message through submission and its relay, and find it in -imap-user's INBOX")
 	flagProxyProtocol      = flag.Bool("proxy-protocol", false, "send HAProxy PROXY header before SMTP banner")
 	flagXClient            = flag.Bool("xclient", false, "check that MX port advertises XCLIENT in EHLO")
-	flagAliasRcpt          = flag.String("alias-rcpt", "", "an alias address: one message to it through the PROXY port of the MX must reach the INBOX of -alias-user")
+	flagAliasRcpt          = flag.String("alias-rcpt", "", "an alias address: one message to it through the PROXY port of the MX must reach the mailbox -alias-user")
 	flagAliasUser          = flag.String("alias-user", "", "the mailbox -alias-rcpt delivers to, as an IMAP login")
 	flagAliasPass          = flag.String("alias-pass", "", "password of -alias-user")
 	flagPOP3S              = flag.Bool("pop3s", false, "check POP3S greeting and CAPA")
@@ -308,7 +308,7 @@ func register() []check {
 		"needs -smtp-sub-send and -imap-user", checkSMTPSubmissionSend)
 	want("smtp", *flagProxyProtocol, "smtp MX PROXY protocol", "needs -proxy-protocol", checkSMTPProxyProtocol)
 	want("smtp", *flagXClient, "smtp MX XCLIENT cap", "needs -xclient", checkSMTPXClient)
-	want("smtp", *flagProxyProtocol && *flagAliasRcpt != "" && *flagAliasUser != "", "smtp MX a message to an alias reaches the INBOX of its mailbox",
+	want("smtp", *flagProxyProtocol && *flagAliasRcpt != "" && *flagAliasUser != "", "smtp MX a message to an alias reaches its mailbox",
 		"needs -proxy-protocol, -alias-rcpt and -alias-user", checkSMTPMXAlias)
 	want("pop3s", *flagPOP3S, "pop3s CAPA", "needs -pop3s", checkPOP3S)
 	want("pop3", *flagPOP3User != "", "pop3 maildrop cycle (STAT/LIST/RETR/UIDL/DELE)",

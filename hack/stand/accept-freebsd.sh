@@ -122,7 +122,7 @@ SMOKE="/home/$CLIENT/yarilo-smoketest.accept"
 # The warden unblock row runs only when asked: it fails a login on purpose.
 HOST_SKIPS='smtp MX PROXY protocol
 smtp MX XCLIENT cap
-smtp MX a message to an alias reaches the INBOX of its mailbox
+smtp MX a message to an alias reaches its mailbox
 oauth2 imap AUTHENTICATE OAUTHBEARER (SASL-IR) + SELECT INBOX
 oauth2 pop3 AUTH OAUTHBEARER + STAT
 oauth2 submission AUTH OAUTHBEARER + MAIL FROM
