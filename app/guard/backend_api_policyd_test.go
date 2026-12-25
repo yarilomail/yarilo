@@ -83,6 +83,11 @@ func TestThePolicydValuesReachTheBackendAPIContainers(t *testing.T) {
 			policydEnv{url: "https://p:12342", hasURL: true}},
 		{"the Secret only", []string{"--set", "components.backendAPI.policyd.tokenSecret=s"},
 			policydEnv{tokenSecret: "s", hasToken: true}},
+		// Without the admin role the other containers carry the backend admin env too.
+		{"internal TLS off", []string{"--set", "internalTLS.enabled=false",
+			"--set", "components.backendAPI.policyd.url=https://p:12342",
+			"--set", "components.backendAPI.policyd.tokenSecret=s"},
+			policydEnv{url: "https://p:12342", tokenSecret: "s", hasURL: true, hasToken: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
