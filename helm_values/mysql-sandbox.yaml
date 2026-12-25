@@ -128,6 +128,7 @@ data:
         name          VARCHAR(255) NOT NULL,
         send_limit    INT UNSIGNED     NULL,
         receive_limit INT UNSIGNED     NULL,
+        send_blocked  TINYINT(1)   NOT NULL DEFAULT 0,
         PRIMARY KEY (name)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     INSERT IGNORE INTO policyd_limits (name, send_limit, receive_limit) VALUES ('u40@d00001.test', NULL, 3);
@@ -142,7 +143,12 @@ data:
     if [ "$has" != 1 ]; then
       echo "ALTER TABLE mailbox ADD COLUMN limits_enabled TINYINT(1) NOT NULL DEFAULT 1;" | policyd_sql
     fi
-    echo "02-policyd: table policyd_limits, column mailbox.limits_enabled, test rows u40, limit40, u41, u42 and limit42 @d00001.test (u40 and u42 alias to themselves)"
+    has=$(echo "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'yarilo' AND TABLE_NAME = 'policyd_limits' AND COLUMN_NAME = 'send_blocked';" | policyd_sql)
+    if [ "$has" != 1 ]; then
+      echo "ALTER TABLE policyd_limits ADD COLUMN send_blocked TINYINT(1) NOT NULL DEFAULT 0;" | policyd_sql
+    fi
+    echo "INSERT IGNORE INTO policyd_limits (name, send_limit, receive_limit, send_blocked) VALUES ('u43@d00001.test', NULL, NULL, 1);" | policyd_sql
+    echo "02-policyd: table policyd_limits, columns mailbox.limits_enabled and policyd_limits.send_blocked, test rows u40, limit40, u41, u42, limit42 and u43 @d00001.test (u40 and u42 alias to themselves, u43 may not send)"
 
     # Sourced by the entrypoint, a missing Secret skips the user and the pod
     # starts; run by hand, it fails.
