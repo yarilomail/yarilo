@@ -19,7 +19,7 @@ import (
 func TestAnACLHoldPastItsTTLKeepsTheSecondWriterOut(t *testing.T) {
 	locktimestest.With(t, func(lt *locktimes.Times) { lt.MailTTL, lt.MailWait = 300*time.Millisecond, 5*time.Second })
 
-	dial := lockstest.Server(t)
+	dial := lockstest.WarmServer(t)
 	home := t.TempDir()
 	first := New(home, "", "maildir", "/", "", "u", locks.Owner("u", "s1"), Policy{}, dial())
 	second := New(home, "", "maildir", "/", "", "u", locks.Owner("u", "s2"), Policy{}, dial())

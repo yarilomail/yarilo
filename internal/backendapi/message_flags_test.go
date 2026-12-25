@@ -224,9 +224,9 @@ func TestMessageFlagsHoldsTheFolderPastTheLockTTL(t *testing.T) {
 		t.Run(driver, func(t *testing.T) {
 			locktimestest.With(t, func(lt *locktimes.Times) { lt.MailTTL = 300 * time.Millisecond })
 			ttl := locktimes.Get().MailTTL
-			cf := newCreateFixture(t, driver, lockstest.Server(t)())
+			cf := newCreateFixture(t, driver, lockstest.WarmServer(t)())
 			if driver == "sdbox" {
-				cf.mb = dboxv2.New(dboxv2.WithLocker(lockstest.Server(t)()))
+				cf.mb = dboxv2.New(dboxv2.WithLocker(lockstest.WarmServer(t)()))
 			}
 			f := fillExpungeFixture(t, newSaveFixtureOn(t, cf, nil))
 			held := make(chan struct{})

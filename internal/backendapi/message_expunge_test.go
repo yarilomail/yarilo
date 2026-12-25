@@ -267,10 +267,10 @@ func TestMessageExpungeHoldsTheFolderPastTheLockTTL(t *testing.T) {
 func expungeHoldsPastTTL(t *testing.T, driver string) {
 	locktimestest.With(t, func(lt *locktimes.Times) { lt.MailTTL = 300 * time.Millisecond })
 	ttl := locktimes.Get().MailTTL
-	cf := newCreateFixture(t, driver, lockstest.Server(t)())
+	cf := newCreateFixture(t, driver, lockstest.WarmServer(t)())
 	if driver == "sdbox" {
 		// As the backend wires it: the folder hold is the lock service's.
-		cf.mb = dboxv2.New(dboxv2.WithLocker(lockstest.Server(t)()))
+		cf.mb = dboxv2.New(dboxv2.WithLocker(lockstest.WarmServer(t)()))
 	}
 	f := fillExpungeFixture(t, newSaveFixtureOn(t, cf, nil))
 	for _, subject := range []string{"purge", "purge", "other"} {
