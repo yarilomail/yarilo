@@ -11,13 +11,21 @@
 # a run that measures one stand setting against another; it is printed with
 # the tooling line so the run says what it ran on.
 #
-# Runs on the runner, like a window. Exits 1 when any criterion fails; a SKIP
-# (a criterion that cannot run yet) is counted apart and does not.
+# Runs on the runner, like a window. Exits 1 when any criterion fails, 2 without
+# kubectl in PATH; a SKIP (a criterion that cannot run yet) is counted apart
+# and does not.
 
 set -Eeuo pipefail
 # A command that prints nothing must not end the run without a word: two runs
 # died that way inside uid_pairs.
 trap 'rc=$?; echo "accept: line $LINENO: $BASH_COMMAND exited $rc" >&2' ERR
+
+# Without kubectl the first read is the password, and its error names the
+# Secret, not the missing tool (docs-internal#559).
+if ! command -v kubectl > /dev/null; then
+  echo "accept: kubectl is not in PATH ($PATH); on the runner it is ~/bin/kubectl, add it with PATH=\$HOME/bin:\$PATH" >&2
+  exit 2
+fi
 
 TAG="${1:?image tag}"
 OUT="${2:?output directory}"

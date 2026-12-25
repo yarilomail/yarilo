@@ -312,6 +312,10 @@ changes.
 `MX_PROBE_IMAGE` (`alpine:3.25`) is the image of the pod that sends the
 letters of the policyd rows to relay-mx.
 
+Without `kubectl` in `PATH` the script stops at once with exit 2 and says
+so; on the runner `kubectl` is `~/bin/kubectl`, which a non-login ssh shell
+does not have in `PATH`.
+
 What a rollout after a merge must pass, judged and written as `PASS`/`FAIL`/`SKIP`
 lines in `<out-dir>/verdict.txt`; the script exits 1 when any fails. `SKIP` is a
 criterion that cannot run yet, with its reason, counted apart. On the
