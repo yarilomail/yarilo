@@ -41,8 +41,8 @@ func printPolicydUsage() {
 	fmt.Println(`yarctl policyd <command>
 
 Commands:
-  status --user A                      - limits, used and state of A in the current hour
-  reset --user A [--send] [--receive]  - delete A's counter of the current hour, one direction or both
+  status --user A                      - limits, used and state of A in the current window
+  reset --user A [--send] [--receive]  - delete A's counter of the current window, one direction or both
   stats                                - the counters of this policyd pod since its start
 
 Flags: --policyd-url (env: YARILO_POLICYD_URL), --policyd-token (env: YARILO_POLICYD_TOKEN),
@@ -123,7 +123,7 @@ func optInt(v *int64) string {
 	return strconv.FormatInt(*v, 10)
 }
 
-// freeAgain is the end of the hour of a limited direction, with the minutes
+// freeAgain is the end of the window of a limited direction, with the minutes
 // left rounded up.
 func freeAgain(at *time.Time, now time.Time) string {
 	if at == nil {
@@ -167,7 +167,7 @@ func cmdPolicydReset(w io.Writer, args []string) error {
 	for _, d := range res.Deleted {
 		result := "deleted"
 		if !d.Existed {
-			result = "no counter this hour"
+			result = "no counter in the window"
 		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\n", d.Direction, d.Key, result)
 	}
