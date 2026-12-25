@@ -160,8 +160,18 @@ func TestThePolicydScriptOfTheStandDatabase(t *testing.T) {
 				t.Errorf("no policyd_limits table on stdin:\n%s", stdin)
 			}
 			// The catch-all of d00001.test takes the mail of a mailbox with no row to itself.
-			if !strings.Contains(stdin, "VALUES ('u40@d00001.test', 'u40@d00001.test', 'd00001.test', 1)") {
-				t.Errorf("no alias row u40@d00001.test to itself on stdin:\n%s", stdin)
+			for _, row := range []string{
+				"policyd_limits (name, send_limit, receive_limit) VALUES ('u40@d00001.test', NULL, 3)",
+				"alias (address, goto, domain, active) VALUES ('limit40@d00001.test', 'u40@d00001.test', 'd00001.test', 1)",
+				"alias (address, goto, domain, active) VALUES ('u40@d00001.test', 'u40@d00001.test', 'd00001.test', 1)",
+				"policyd_limits (name, send_limit, receive_limit) VALUES ('u41@d00001.test', 3, NULL)",
+				"policyd_limits (name, send_limit, receive_limit) VALUES ('u42@d00001.test', NULL, 100)",
+				"alias (address, goto, domain, active) VALUES ('limit42@d00001.test', 'u42@d00001.test', 'd00001.test', 1)",
+				"alias (address, goto, domain, active) VALUES ('u42@d00001.test', 'u42@d00001.test', 'd00001.test', 1)",
+			} {
+				if !strings.Contains(stdin, "INSERT IGNORE INTO "+row+";") {
+					t.Errorf("no row %s on stdin:\n%s", row, stdin)
+				}
 			}
 		})
 	}
