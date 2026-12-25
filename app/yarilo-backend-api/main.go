@@ -340,10 +340,7 @@ func openDicts(specs map[string]config.DictConfig) map[string]dict.Dict {
 
 func buildLocksClient(cfg *config.Config) (locks.Locker, error) {
 	lc := cfg.LocksClient
-	// The deadline has to cover the startup wait as well as one dial: a 10s
-	// context would cancel the wait at 10s and report a timeout instead of the
-	// service still being absent.
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second+lc.StartupWait())
+	ctx, cancel := context.WithTimeout(context.Background(), lc.StartupDeadline())
 	defer cancel()
 	switch lc.Mode {
 	case "":

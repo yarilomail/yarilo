@@ -1556,6 +1556,9 @@ components:
       ## Seconds a waiting lock request keeps its connection open past its wait
       ## limit, for the answer the service sends at the limit. Must be positive.
       wait_deadline_margin: 5
+      ## Seconds the first connection may take after startup_wait ends; the
+      ## startup deadline is startup_wait + dial_timeout. Must be positive.
+      dial_timeout: 10
 
     ## startupProbe waits for Redis (remote mode) to accept a TCP connection before
     ## this pod takes traffic, replacing the wait-redis init container (#903). Safe

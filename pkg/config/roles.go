@@ -247,6 +247,9 @@ func (lc LocksClientConfig) Check(required bool) error {
 	default:
 		return fmt.Errorf("locks_client: unknown mode %q (want remote | embedded | \"\")", lc.Mode)
 	}
+	if lc.Mode != "" && lc.DialTimeoutSeconds <= 0 {
+		return fmt.Errorf("locks_client.locks_client_dial_timeout must be positive, got %d", lc.DialTimeoutSeconds)
+	}
 	return nil
 }
 

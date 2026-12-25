@@ -1512,6 +1512,9 @@ type LocksClientConfig struct {
 	// WaitDeadlineMargin, seconds: how long past its wait limit a waiting
 	// lock request keeps its connection open for the answer. Must be positive.
 	WaitDeadlineMargin int `koanf:"locks_client_wait_deadline_margin"`
+	// DialTimeoutSeconds: how long the first connection may take after the
+	// startup wait ends. Must be positive (#3018).
+	DialTimeoutSeconds int `koanf:"locks_client_dial_timeout"`
 }
 
 // StartupWait is how long a process waits at startup for auth to answer; 0
@@ -1524,6 +1527,12 @@ func (c AuthServiceConfig) StartupWait() time.Duration {
 // does not wait.
 func (c LocksClientConfig) StartupWait() time.Duration {
 	return time.Duration(c.StartupWaitSeconds) * time.Second
+}
+
+// StartupDeadline bounds the whole first connection to yarilo-locks: the
+// startup wait plus one dial after it.
+func (c LocksClientConfig) StartupDeadline() time.Duration {
+	return c.StartupWait() + time.Duration(c.DialTimeoutSeconds)*time.Second
 }
 
 // FTSConfig configures full-text search: the engine selection, the
@@ -3636,6 +3645,7 @@ func Defaults() *Config {
 	c.DictService.SocketMode = "0660"
 	c.LocksClient.WaitPoolSize = 64
 	c.LocksClient.WaitDeadlineMargin = 5
+	c.LocksClient.DialTimeoutSeconds = 10
 	c.WardenService.Conns = 4
 	c.WardenService.EventQueueSize = 4096
 	c.WardenService.RedisOpTimeout = 3

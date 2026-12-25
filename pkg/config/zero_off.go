@@ -245,6 +245,7 @@ func requiredKeys(cfg *Config) []intKey {
 		{"dict_service.dict_max_conns", &cfg.DictService.DictMaxConns},
 		{"locks_client.locks_client_wait_pool_size", &cfg.LocksClient.WaitPoolSize},
 		{"locks_client.locks_client_wait_deadline_margin", &cfg.LocksClient.WaitDeadlineMargin},
+		{"locks_client.locks_client_dial_timeout", &cfg.LocksClient.DialTimeoutSeconds},
 		{"warden_service.conns", &cfg.WardenService.Conns},
 		{"warden_service.warden_service_event_queue_size", &cfg.WardenService.EventQueueSize},
 		{"quota.quota_storage_percentage", &cfg.Quota.StoragePercentage},
