@@ -155,12 +155,22 @@ func TestThePolicydScriptOfTheStandDatabase(t *testing.T) {
 			}
 			for _, alter := range []string{
 				"ALTER TABLE mailbox ADD COLUMN limits_enabled",
-				"ALTER TABLE mailbox ADD COLUMN disabled_services VARCHAR(255) NOT NULL DEFAULT ''",
+				"ALTER TABLE mailbox ADD COLUMN imap_enabled TINYINT(1) NOT NULL DEFAULT 1",
+				"ALTER TABLE mailbox ADD COLUMN pop3_enabled TINYINT(1) NOT NULL DEFAULT 1",
+				"ALTER TABLE mailbox ADD COLUMN sieve_enabled TINYINT(1) NOT NULL DEFAULT 1",
+				"ALTER TABLE mailbox ADD COLUMN submission_enabled TINYINT(1) NOT NULL DEFAULT 1",
+				"ALTER TABLE mailbox ADD COLUMN smtp_enabled TINYINT(1) NOT NULL DEFAULT 1",
+				"ALTER TABLE mailbox ADD COLUMN jmap_enabled TINYINT(1) NOT NULL DEFAULT 1",
+				"ALTER TABLE mailbox ADD COLUMN lmtp_enabled TINYINT(1) NOT NULL DEFAULT 1",
 				"ALTER TABLE policyd_limits ADD COLUMN send_blocked",
 			} {
 				if got := strings.Contains(stdin, alter); got != c.wantAlter {
 					t.Errorf("%s = %v, want %v", alter, got, c.wantAlter)
 				}
+			}
+			// disabled_services was the stand's first form of the rule; a database that has it loses it.
+			if got := strings.Contains(stdin, "ALTER TABLE mailbox DROP COLUMN disabled_services;"); got != (c.has == "1") {
+				t.Errorf("disabled_services dropped = %v, want %v", got, c.has == "1")
 			}
 			if !strings.Contains(stdin, "CREATE TABLE IF NOT EXISTS policyd_limits") {
 				t.Errorf("no policyd_limits table on stdin:\n%s", stdin)
