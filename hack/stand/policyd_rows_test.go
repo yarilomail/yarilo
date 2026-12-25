@@ -31,26 +31,6 @@ func runAcceptFunc(t *testing.T, fn, call string) string {
 	return string(out)
 }
 
-// The rows wait for the next hour only when it would come inside them: the
-// counters are per clock hour.
-func TestThePolicydRowsWaitOnlyForAnHourInsideThem(t *testing.T) {
-	fn := acceptFunc(t, "pd_hour_wait")
-	for _, tc := range []struct {
-		name, now, margin, want string
-	}{
-		{"start of the hour", "1767225600", "300", "0\n"},
-		{"room left", "1767226000", "300", "0\n"},
-		{"exactly the margin left", "1767228900", "300", "0\n"},
-		{"less than the margin left", "1767229000", "300", "205\n"},
-		{"last second", "1767229199", "300", "6\n"},
-		{"no margin", "1767229199", "0", "0\n"},
-	} {
-		if got := runAcceptFunc(t, fn, "pd_hour_wait "+tc.now+" "+tc.margin); got != tc.want {
-			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
-		}
-	}
-}
-
 // The reply to RCPT TO is the fourth final reply; a continuation line is not
 // a reply, and a transcript without the greeting gives none.
 func TestTheRcptReplyOfAnMXProbe(t *testing.T) {

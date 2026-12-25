@@ -514,14 +514,6 @@ pd_used() {
   python3 -I -c 'import json, sys; print(json.load(sys.stdin)[sys.argv[1]]["used"])' "$1"
 }
 
-# pd_hour_wait prints how long to wait before rows that last up to <margin>
-# seconds: the counters are per clock hour, so a new hour inside the rows
-# starts them at 0; with room left it prints 0.
-pd_hour_wait() {
-  local left=$((3600 - $1 % 3600))
-  if [ "$left" -lt "$2" ]; then echo $((left + 5)); else echo 0; fi
-}
-
 # pd_submit sends one message through submission as login with curl -v, so the
 # transcript keeps the server's reply lines, enhanced codes included; the
 # client's lines, AUTH among them, are left out.
@@ -767,18 +759,11 @@ fi
 
 echo "== policyd limits"
 # The send limit of u41 at relay-mta, the receive limit of u40 at relay-mx, a
-# message to limit40 counted on u40, and reset (docs-internal#559). The rows
-# start with each counter reset and wait for the next hour only when it
-# would come inside them.
-POLICYD_ROWS_MARGIN="${POLICYD_ROWS_MARGIN:-300}"
+# message to limit40 counted on u40, and reset (docs-internal#559); each row
+# starts with its counter reset.
 MX_PROBE_IMAGE="${MX_PROBE_IMAGE:-alpine:3.25}"
 PD_SEND_USER=u41@d00001.test PD_RCV_USER=u40@d00001.test PD_ALIAS=limit40@d00001.test PD_TO=u2@d00001.test
 mkdir -p "$OUT/policyd"
-wait_s=$(pd_hour_wait "$(date -u +%s)" "$POLICYD_ROWS_MARGIN")
-if [ "$wait_s" != 0 ]; then
-  echo "policyd: the hour ends inside the rows, waiting ${wait_s}s"
-  sleep "$wait_s"
-fi
 pd_marker() { echo "xpd-$1-$(date +%s%N | sha256sum | cut -c1-8)"; }
 
 pd_bad=""

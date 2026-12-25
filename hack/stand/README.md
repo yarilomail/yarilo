@@ -309,10 +309,8 @@ an image older than a chart key does not start with the newer chart
 chart's commit and the image tag before the deploy. Without it nothing
 changes.
 
-`POLICYD_ROWS_MARGIN=<seconds>` (300) is how long the policyd rows may last:
-with less of the clock hour left, they wait for the next hour, as the
-counters of policyd start again at 0 then. `MX_PROBE_IMAGE` (`alpine:3.25`)
-is the image of the pod that sends their letters to relay-mx.
+`MX_PROBE_IMAGE` (`alpine:3.25`) is the image of the pod that sends the
+letters of the policyd rows to relay-mx.
 
 What a rollout after a merge must pass, judged and written as `PASS`/`FAIL`/`SKIP`
 lines in `<out-dir>/verdict.txt`; the script exits 1 when any fails. `SKIP` is a
