@@ -27,6 +27,9 @@ var (
 	routeFlag       string // "auto" | "true" | "false"
 	routeByUser     bool   // resolved: route per-user backend ops via director LOOKUP
 
+	policydURL   string
+	policydToken string
+
 	// Internal-mTLS client config for the director/backend-api HTTP hops:
 	// client cert/key, the CA that signed the server cert, and the ServerName
 	// to verify against (the internal cert SAN, e.g. "yarilo-internal"), since
@@ -47,6 +50,8 @@ func registerGlobalFlags() {
 	flag.StringVar(&apiToken, "token", envOr("YARILO_ADMIN_TOKEN", envOr("DIRECTOR_API_TOKEN", "")), "Director API bearer token")
 	flag.StringVar(&backendAPIURL, "backend-url", envOr("YARILO_BACKEND_API_URL", "http://localhost:9105"), "yarilo-backend-api base URL (used by 'backend ...' subcommands)")
 	flag.StringVar(&backendAPIToken, "backend-token", envOr("YARILO_BACKEND_API_TOKEN", envOr("BACKEND_API_TOKEN", "")), "yarilo-backend-api bearer token")
+	flag.StringVar(&policydURL, "policyd-url", envOr("YARILO_POLICYD_URL", "https://localhost:12342"), "yarilo-policyd admin port base URL (used by 'policyd ...' subcommands)")
+	flag.StringVar(&policydToken, "policyd-token", envOr("YARILO_POLICYD_TOKEN", ""), "yarilo-policyd admin bearer token")
 	flag.IntVar(&backendAPIPort, "backend-port", envOrInt("YARILO_BACKEND_API_PORT", 9105), "backend-api port on the resolved pod (per-user routing, #792)")
 	flag.StringVar(&routeFlag, "route-by-user", envOr("YARILO_ADMIN_ROUTE_BY_USER", "auto"), "Route per-user backend ops to the user's pod via a director LOOKUP: auto (on when a director URL is configured) | true | false (escape hatch: talk to --backend-url directly)")
 	flag.StringVar(&tlsCert, "tls-cert", envOr("YARILO_ADMIN_TLS_CERT", ""), "internal mTLS client cert for the director / backend-api HTTP endpoints (#954)")
@@ -75,24 +80,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	// YARILO_API_URL / YARILO_API_TOKEN override plane-specific vars when set.
-	// They are injected by the Helm chart so every pod is pre-configured.
-	if v := os.Getenv("YARILO_API_URL"); v != "" {
-		switch os.Getenv("YARILO_ADMIN_TYPE") {
-		case "backend":
-			backendAPIURL = v
-		case "director":
-			apiURL = v
-		}
-	}
-	if v := os.Getenv("YARILO_API_TOKEN"); v != "" {
-		switch os.Getenv("YARILO_ADMIN_TYPE") {
-		case "backend":
-			backendAPIToken = v
-		case "director":
-			apiToken = v
-		}
-	}
+	applyPlaneEnv()
 
 	// Resolve per-user routing. "auto" turns routing on when a director URL was
 	// explicitly configured (env or --url flag), the co-located topology. A bare
@@ -135,6 +123,31 @@ func main() {
 	}
 }
 
+// applyPlaneEnv lets YARILO_API_URL / YARILO_API_TOKEN, which the chart sets in
+// every pod, override the URL and token of the plane YARILO_ADMIN_TYPE names.
+func applyPlaneEnv() {
+	if v := os.Getenv("YARILO_API_URL"); v != "" {
+		switch os.Getenv("YARILO_ADMIN_TYPE") {
+		case "backend":
+			backendAPIURL = v
+		case "director":
+			apiURL = v
+		case "policyd":
+			policydURL = v
+		}
+	}
+	if v := os.Getenv("YARILO_API_TOKEN"); v != "" {
+		switch os.Getenv("YARILO_ADMIN_TYPE") {
+		case "backend":
+			backendAPIToken = v
+		case "director":
+			apiToken = v
+		case "policyd":
+			policydToken = v
+		}
+	}
+}
+
 func dispatch(args []string) error {
 	// `wait` is a plane-independent dependency probe (used as a k8s startupProbe),
 	// not an admin operation. Recognise it BEFORE YARILO_ADMIN_TYPE routes the
@@ -146,6 +159,11 @@ func dispatch(args []string) error {
 	// Local, like wait: reads the configuration file, calls no service.
 	if len(args) > 0 && args[0] == "config" {
 		return dispatchConfig(args[1:], os.Stdout, os.Stderr)
+	}
+	// policyd is another service, not this container's plane: the admin
+	// certificate it accepts is in the backend-api container.
+	if len(args) > 0 && args[0] == "policyd" {
+		return dispatchPolicyd(args[1:])
 	}
 
 	// When YARILO_ADMIN_TYPE is set the plane is implicit: first arg is the
@@ -179,8 +197,10 @@ func dispatch(args []string) error {
 			return dispatchDirector(args)
 		case "auth":
 			return dispatchAuth(args)
+		case "policyd":
+			return dispatchPolicyd(args)
 		default:
-			return fmt.Errorf("unknown YARILO_ADMIN_TYPE %q - valid values: backend, director, auth", adminType)
+			return fmt.Errorf("unknown YARILO_ADMIN_TYPE %q - valid values: backend, director, auth, policyd", adminType)
 		}
 	}
 
@@ -193,6 +213,8 @@ func dispatch(args []string) error {
 		return dispatchBackend(args[1:])
 	case "auth":
 		return dispatchAuth(args[1:])
+	case "policyd":
+		return dispatchPolicyd(args[1:])
 	case "user":
 		// Shorthand: yarctl user <cmd> always hits the backend plane.
 		return dispatchUser(args[1:])
@@ -200,7 +222,7 @@ func dispatch(args []string) error {
 		// Shorthand: yarctl warden <cmd> introspects via the backend plane.
 		return dispatchWarden(args[1:])
 	default:
-		return fmt.Errorf("unknown plane %q - available: director, backend, auth, wait\n(tip: set YARILO_ADMIN_TYPE=backend to skip the plane prefix)", args[0])
+		return fmt.Errorf("unknown plane %q - available: director, backend, auth, policyd, wait\n(tip: set YARILO_ADMIN_TYPE=backend to skip the plane prefix)", args[0])
 	}
 }
 
@@ -273,6 +295,8 @@ Usage:
 			printBackendUsage()
 		case "director":
 			fmt.Println("Run 'yarctl status|dump|map|backends|users|ring' directly.")
+		case "policyd":
+			printPolicydUsage()
 		}
 		return
 	}
@@ -288,6 +312,8 @@ Global flags:
   --token          Director API bearer token (env: YARILO_ADMIN_TOKEN)
   --backend-url    Backend API base URL (env: YARILO_BACKEND_API_URL, default: http://localhost:9105)
   --backend-token  Backend API bearer token (env: YARILO_BACKEND_API_TOKEN)
+  --policyd-url    yarilo-policyd admin URL (env: YARILO_POLICYD_URL, default: https://localhost:12342)
+  --policyd-token  yarilo-policyd admin bearer token (env: YARILO_POLICYD_TOKEN)
   --tls-ca         CA for the director/backend-api server cert; enables HTTPS/mTLS (env: YARILO_ADMIN_TLS_CA)
   --tls-cert       Internal mTLS client cert (env: YARILO_ADMIN_TLS_CERT)
   --tls-key        Internal mTLS client key (env: YARILO_ADMIN_TLS_KEY)
@@ -297,6 +323,7 @@ Planes:
   director  - manage the yarilo-director cluster (ring, backends, users, peers)
   backend   - manage a backend's storage state (dict, acl, quota, folder, user, ...)
   auth      - query yarilo-auth userdb/passdb
+  policyd   - limits, used and state of a mailbox, counter reset, counters (yarilo-policyd)
 
 Shorthand (no plane prefix):
   user      - alias for 'backend user'
@@ -305,7 +332,7 @@ Shorthand (no plane prefix):
   fts       - search index status, rescan and optimize, via the backend plane
   wait      - block until the given URLs answer (init containers, scripts)
 
-Tip: set YARILO_ADMIN_TYPE=backend|director|auth to skip the plane prefix entirely.
+Tip: set YARILO_ADMIN_TYPE=backend|director|auth|policyd to skip the plane prefix entirely.
 
 Run 'yarctl <plane>' with no command for that plane's usage.`)
 }
