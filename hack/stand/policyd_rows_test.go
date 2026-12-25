@@ -105,3 +105,24 @@ func TestTheUsedCounterOfAPolicydStatus(t *testing.T) {
 		}
 	}
 }
+
+// pd_submit keeps the server's replies and curl's status lines, never the
+// client's lines (AUTH carries the password), and returns curl's exit.
+func TestASubmitTranscriptHoldsNoClientLine(t *testing.T) {
+	fn := acceptFunc(t, "pd_submit")
+	for _, tc := range []struct {
+		name, curl, wantRC string
+	}{
+		{"sent", "0", "rc=0"},
+		{"refused", "55", "rc=55"},
+	} {
+		out := t.TempDir()
+		fake := `curl_as() { printf '* Connected\n> EHLO x\n< 250-mail\n> AUTH PLAIN AHUxAHNlY3JldA==\n< 235 2.7.0 ok\n> RCPT TO:<u2@d00001.test>\n< 450 4.7.1 limit\n' >&2; return ` + tc.curl + `; }`
+		call := "PASSWORD=p MAIL_HOST=h SUBMISSION_IP=i OUT=" + out + "; mkdir -p $OUT/policyd; set +e; pd_submit u41@d00001.test u2@d00001.test m1; echo rc=$?; cat $OUT/policyd/m1.smtp"
+		got := runAcceptFunc(t, fake+"\n"+fn, call)
+		want := tc.wantRC + "\n* Connected\n< 250-mail\n< 235 2.7.0 ok\n< 450 4.7.1 limit\n"
+		if got != want {
+			t.Errorf("%s: %q, want %q", tc.name, got, want)
+		}
+	}
+}

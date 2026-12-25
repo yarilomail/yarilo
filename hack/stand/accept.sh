@@ -523,13 +523,15 @@ pd_hour_wait() {
 }
 
 # pd_submit sends one message through submission as login with curl -v, so the
-# transcript keeps the server's reply lines, enhanced codes included.
+# transcript keeps the server's reply lines, enhanced codes included; the
+# client's lines, AUTH among them, are left out.
 pd_submit() {
   local login="$1" to="$2" marker="$3"
   printf 'From: <%s>\r\nTo: <%s>\r\nSubject: %s\r\nMessage-ID: <%s@accept.invalid>\r\n\r\npolicyd check\r\n' \
     "$login" "$to" "$marker" "$marker" > "$OUT/policyd/$marker.eml"
   curl_as "$login:$PASSWORD" -v --ssl-reqd --resolve "$MAIL_HOST:587:$SUBMISSION_IP" "smtp://$MAIL_HOST:587" \
-    --mail-from "$login" --mail-rcpt "$to" --upload-file "$OUT/policyd/$marker.eml" > "$OUT/policyd/$marker.smtp" 2>&1
+    --mail-from "$login" --mail-rcpt "$to" --upload-file "$OUT/policyd/$marker.eml" 2>&1 |
+    { grep -a -E '^(<|\*) ' || true; } > "$OUT/policyd/$marker.smtp"
 }
 
 # submit_refusal prints the first 4xx or 5xx reply of a curl -v transcript.
