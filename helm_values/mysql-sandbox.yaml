@@ -72,8 +72,12 @@ data:
         allow_nets        TEXT                    NULL,
         nologin           TINYINT(1)          NOT NULL DEFAULT 0,
         imap_enabled      TINYINT(1)          NOT NULL DEFAULT 1,
+        pop3_enabled      TINYINT(1)          NOT NULL DEFAULT 1,
+        sieve_enabled     TINYINT(1)          NOT NULL DEFAULT 1,
+        submission_enabled TINYINT(1)         NOT NULL DEFAULT 1,
+        smtp_enabled      TINYINT(1)          NOT NULL DEFAULT 1,
+        jmap_enabled      TINYINT(1)          NOT NULL DEFAULT 1,
         lmtp_enabled      TINYINT(1)          NOT NULL DEFAULT 1,
-        disabled_services VARCHAR(255)        NOT NULL DEFAULT '',
         created           DATETIME            NOT NULL DEFAULT CURRENT_TIMESTAMP,
         modified          DATETIME            NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
         password_modified DATETIME            NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -143,16 +147,23 @@ data:
     if [ "$has" != 1 ]; then
       echo "ALTER TABLE mailbox ADD COLUMN limits_enabled TINYINT(1) NOT NULL DEFAULT 1;" | policyd_sql
     fi
+    # One column per login service and lmtp, read by the stand's queries (#2227).
+    for col in imap_enabled pop3_enabled sieve_enabled submission_enabled smtp_enabled jmap_enabled lmtp_enabled; do
+      has=$(echo "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'yarilo' AND TABLE_NAME = 'mailbox' AND COLUMN_NAME = '$col';" | policyd_sql)
+      if [ "$has" != 1 ]; then
+        echo "ALTER TABLE mailbox ADD COLUMN $col TINYINT(1) NOT NULL DEFAULT 1;" | policyd_sql
+      fi
+    done
     has=$(echo "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'yarilo' AND TABLE_NAME = 'mailbox' AND COLUMN_NAME = 'disabled_services';" | policyd_sql)
-    if [ "$has" != 1 ]; then
-      echo "ALTER TABLE mailbox ADD COLUMN disabled_services VARCHAR(255) NOT NULL DEFAULT '';" | policyd_sql
+    if [ "$has" = 1 ]; then
+      echo "ALTER TABLE mailbox DROP COLUMN disabled_services;" | policyd_sql
     fi
     has=$(echo "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'yarilo' AND TABLE_NAME = 'policyd_limits' AND COLUMN_NAME = 'send_blocked';" | policyd_sql)
     if [ "$has" != 1 ]; then
       echo "ALTER TABLE policyd_limits ADD COLUMN send_blocked TINYINT(1) NOT NULL DEFAULT 0;" | policyd_sql
     fi
     echo "INSERT IGNORE INTO policyd_limits (name, send_limit, receive_limit, send_blocked) VALUES ('u43@d00001.test', NULL, NULL, 1);" | policyd_sql
-    echo "02-policyd: table policyd_limits, columns mailbox.limits_enabled, mailbox.disabled_services and policyd_limits.send_blocked, test rows u40, limit40, u41, u42, limit42 and u43 @d00001.test (u40 and u42 alias to themselves, u43 may not send)"
+    echo "02-policyd: table policyd_limits, columns mailbox.limits_enabled, mailbox.<service>_enabled and policyd_limits.send_blocked, test rows u40, limit40, u41, u42, limit42 and u43 @d00001.test (u40 and u42 alias to themselves, u43 may not send)"
 
     # Sourced by the entrypoint, a missing Secret skips the user and the pod
     # starts; run by hand, it fails.

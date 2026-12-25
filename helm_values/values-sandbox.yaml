@@ -674,13 +674,14 @@ components:
         ## on its probe account only. The column must exist before this query.
         ## The per-protocol rule (#2227): IMAP off per row in the password query,
         ## delivery off per row in the user query; the seed's probes exercise both.
-        ## disabled_services turns off any service a login names, smtp (Postfix) too.
+        ## One column per login service; smtp is Postfix, sieve is ManageSieve.
         password_query: |
           SELECT password, active AS enabled, allow_nets, nologin
           FROM mailbox
           WHERE username = %u
-            AND CASE %s WHEN 'imap' THEN imap_enabled ELSE 1 END = 1
-            AND FIND_IN_SET(%s, disabled_services) = 0
+            AND CASE %s WHEN 'imap' THEN imap_enabled WHEN 'pop3' THEN pop3_enabled
+                        WHEN 'sieve' THEN sieve_enabled WHEN 'submission' THEN submission_enabled
+                        WHEN 'smtp' THEN smtp_enabled WHEN 'jmap' THEN jmap_enabled ELSE 1 END = 1
         user_query: |
           SELECT CONCAT(home, mpath) AS home,
                  CONCAT(mbtype, ':~/', maildir,
