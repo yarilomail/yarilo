@@ -533,13 +533,16 @@ submit_refusal() {
 
 # mx_probe sends one letter to relay-mx as an outside client: port 10025 with a
 # PROXY header naming 203.0.113.7 (RFC 5737), from a pod the NetworkPolicy of
-# relay-mx lets in (job-name=smoketest); its side stays open until QUIT is
-# answered. The transcript goes to <out>.
+# relay-mx lets in (job-name=smoketest). Each command waits for the reply to
+# the one before: relay-mx refuses a DATA sent ahead of the RCPT reply
+# (docs-internal#559). The transcript goes to <out>.
 mx_probe() {
   local rcpt="$1" marker="$2" out="$3" from="proxy-probe@${1#*@}" script
-  script="{ sleep 1; printf 'PROXY TCP4 203.0.113.7 0.0.0.0 12345 10025\r\n'; sleep 1; printf 'EHLO accept.invalid\r\n'
-  sleep 1; printf 'MAIL FROM:<$from>\r\n'; sleep 1; printf 'RCPT TO:<$rcpt>\r\n'; sleep 1; printf 'DATA\r\n'
-  sleep 1; printf 'Subject: $marker\r\nFrom: <$from>\r\nTo: <$rcpt>\r\n\r\n$marker\r\n.\r\n'; sleep 2; printf 'QUIT\r\n'
+  script="w() { i=0; while n=\$(grep -c '^[0-9][0-9][0-9] ' /tmp/replies 2>/dev/null); [ \"\${n:-0}\" -lt \$1 ] && [ \$i -lt 100 ]; do sleep 0.2; i=\$((i + 1)); done; }
+  : > /tmp/replies
+  { printf 'PROXY TCP4 203.0.113.7 0.0.0.0 12345 10025\r\n'; w 1; printf 'EHLO accept.invalid\r\n'; w 2
+  printf 'MAIL FROM:<$from>\r\n'; w 3; printf 'RCPT TO:<$rcpt>\r\n'; w 4; printf 'DATA\r\n'; w 5
+  printf 'Subject: $marker\r\nFrom: <$from>\r\nTo: <$rcpt>\r\n\r\n$marker\r\n.\r\n'; w 6; printf 'QUIT\r\n'
   i=0; while [ \$i -lt 20 ] && ! grep -q '^221 ' /tmp/replies; do sleep 1; i=\$((i + 1)); done
   } | nc -w 20 relay-mx.$RELAY_NS 10025 > /tmp/replies || true; cat /tmp/replies"
   kube run "mx-probe-$(date +%s%N | cut -c1-13)" --rm -i --restart=Never --quiet --labels=job-name=smoketest \
