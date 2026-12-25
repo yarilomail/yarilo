@@ -52,9 +52,9 @@ func TestNoStandScriptClosesItsSideBeforeTheAnswer(t *testing.T) {
 			if strings.HasPrefix(l, "#") || !strings.Contains(l, "nc ") {
 				continue
 			}
-			// The in-pod storm holds its input open in a loop until LOGOUT is
-			// answered; the loop sits on the line before the nc.
-			if i > 0 && strings.Contains(lines[i-1], "grep -q '^c '") {
+			// The in-pod storm and accept.sh's mx_probe hold their input open in
+			// a loop until LOGOUT or QUIT is answered, on the line before the nc.
+			if i > 0 && (strings.Contains(lines[i-1], "grep -q '^c '") || strings.Contains(lines[i-1], "grep -q '^221 '")) {
 				continue
 			}
 			if closes.MatchString(l) {
