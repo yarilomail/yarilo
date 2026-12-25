@@ -153,7 +153,11 @@ func TestThePolicydScriptOfTheStandDatabase(t *testing.T) {
 			if got := strings.Contains(stdin, `IDENTIFIED BY 'pol''pw\\7'`); got != c.wantUser {
 				t.Errorf("user SQL on stdin = %v, want %v:\n%s", got, c.wantUser, stdin)
 			}
-			for _, alter := range []string{"ALTER TABLE mailbox ADD COLUMN limits_enabled", "ALTER TABLE policyd_limits ADD COLUMN send_blocked"} {
+			for _, alter := range []string{
+				"ALTER TABLE mailbox ADD COLUMN limits_enabled",
+				"ALTER TABLE mailbox ADD COLUMN disabled_services VARCHAR(255) NOT NULL DEFAULT ''",
+				"ALTER TABLE policyd_limits ADD COLUMN send_blocked",
+			} {
 				if got := strings.Contains(stdin, alter); got != c.wantAlter {
 					t.Errorf("%s = %v, want %v", alter, got, c.wantAlter)
 				}
