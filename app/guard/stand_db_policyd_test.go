@@ -159,6 +159,10 @@ func TestThePolicydScriptOfTheStandDatabase(t *testing.T) {
 			if !strings.Contains(stdin, "CREATE TABLE IF NOT EXISTS policyd_limits") {
 				t.Errorf("no policyd_limits table on stdin:\n%s", stdin)
 			}
+			// The catch-all of d00001.test takes the mail of a mailbox with no row to itself.
+			if !strings.Contains(stdin, "VALUES ('u40@d00001.test', 'u40@d00001.test', 'd00001.test', 1)") {
+				t.Errorf("no alias row u40@d00001.test to itself on stdin:\n%s", stdin)
+			}
 		})
 	}
 }
