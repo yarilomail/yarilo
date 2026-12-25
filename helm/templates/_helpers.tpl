@@ -332,6 +332,24 @@ Include in any component that reads passdb/userdb from SQL.
 {{- define "yarilo.backendAPITokenSecret" -}}
 {{- default (printf "%s-backend-api-token" (include "yarilo.fullname" .)) .Values.components.backendAPI.token_secret -}}
 {{- end }}
+{{/* yarctl policyd in yarilo-backend-api only: the container with the admin certificate. */}}
+{{- define "yarilo.adminPolicydEnv" -}}
+{{- with .Values.components.backendAPI.policyd }}
+{{- if .url }}
+- name: YARILO_POLICYD_URL
+  value: {{ .url | quote }}
+{{- end }}
+{{- if .tokenSecret }}
+- name: YARILO_POLICYD_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ .tokenSecret }}
+      key: token
+      {{- /* The stand copies it from the namespace of policyd: a pod starts before the copy. */}}
+      optional: true
+{{- end }}
+{{- end }}
+{{- end }}
 {{/*
 yarilo.adminBackendEnv for a container that does not mount the admin
 certificate: when the admin role is issued, backend-api takes no other one,

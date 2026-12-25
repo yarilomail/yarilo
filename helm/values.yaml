@@ -1452,6 +1452,12 @@ components:
     ## YARILO_BACKEND_API_TOKEN env or --backend-token flag.
     token_secret: ""
 
+    ## yarctl policyd in this container: the admin port of yarilo-policyd and a
+    ## Secret with key "token"; empty leaves YARILO_POLICYD_URL / _TOKEN unset.
+    policyd:
+      url: ""
+      tokenSecret: ""
+
     ## CIDR allow-list for callers. Empty = allow any IP (token
     ## auth still applies). Set to your operator subnet for
     ## defence-in-depth.

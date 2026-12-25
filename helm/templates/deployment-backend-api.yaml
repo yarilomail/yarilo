@@ -48,6 +48,7 @@ spec:
                 fieldRef:
                   fieldPath: status.podIP
             {{- include "yarilo.adminBackendEnv" . | nindent 12 }}
+            {{- include "yarilo.adminPolicydEnv" . | nindent 12 }}
             {{- if .Values.components.director.enabled }}
             {{- include "yarilo.adminDirectorEnv" . | nindent 12 }}
             {{- end }}
