@@ -29,7 +29,7 @@ func openLocked(t *testing.T, home string, l locks.Locker) *userMailbox {
 // it ends: the hold is renewed (#2835).
 func TestAFolderHoldPastItsTTLKeepsTheSecondWriterOut(t *testing.T) {
 	shortFolderLock(t)
-	dial := lockstest.Server(t)
+	dial := lockstest.WarmServer(t)
 	home := t.TempDir()
 	p1, p2 := openLocked(t, home, dial()), openLocked(t, home, dial())
 	var mu sync.Mutex

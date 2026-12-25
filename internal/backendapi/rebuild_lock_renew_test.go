@@ -20,7 +20,7 @@ import (
 func TestARebuildHeldPastItsTTLKeepsTheSecondWriterOut(t *testing.T) {
 	locktimestest.With(t, func(lt *locktimes.Times) { lt.IndexRebuildTTL = 300 * time.Millisecond })
 	t.Cleanup(func() { rebuildHeld = func() {} })
-	dial := lockstest.Server(t)
+	dial := lockstest.WarmServer(t)
 	ts, root := storageTestServer(t, func(o *Options) { o.Locker = dial() })
 	const user = "alice@example.com"
 	uc, err := newAdminUserContext(t, ts, root, user)
