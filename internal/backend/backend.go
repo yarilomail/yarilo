@@ -1351,10 +1351,7 @@ func buildLocksClient(cfg *config.Config) (locks.Locker, error) {
 	if err := lc.Check(false); err != nil {
 		return nil, err
 	}
-	// The deadline covers the startup wait as well as one dial: a 10s context
-	// would cancel a 30s wait and report a timeout instead of the service
-	// still being absent.
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second+lc.StartupWait())
+	ctx, cancel := context.WithTimeout(context.Background(), lc.StartupDeadline())
 	defer cancel()
 	switch lc.Mode {
 	case "":
@@ -1423,7 +1420,7 @@ func BuildFTS(cfg *config.Config) (ftsproto.Client, *language.MultiChain, error)
 	if err != nil {
 		return nil, nil, err
 	}
-	return ftsproto.NewPool(fc.Addr, tlsCfg, fc.MaxConns, 10*time.Second), chain, nil
+	return ftsproto.NewPool(fc.Addr, tlsCfg, fc.MaxConns, fc.DialTimeout()), chain, nil
 }
 
 // QuotaServices builds the quota_warning runner and the quota_clone mirror

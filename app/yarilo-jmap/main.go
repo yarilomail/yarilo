@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 	"github.com/yarilomail/yarilo/v2/internal/backend"
 	"github.com/yarilomail/yarilo/v2/internal/fts/language"
 	"github.com/yarilomail/yarilo/v2/internal/jmap"
@@ -312,7 +313,7 @@ func buildStorage(cfg *config.Config, intTLS *tls.Config) (*jmap.Storage, error)
 			return backend.BuildMailboxByDriver(driver, cfg.Storage, locker)
 		},
 		Index:              file.New(idxOpts...),
-		ResolveUser:        userResolver(cfg.JMAPService.AuthMasterAddr, resolver, authPool),
+		ResolveUser:        userResolver(cfg.JMAPService.AuthMasterAddr, resolver, authPool.Userdb, time.Duration(cfg.AuthClient.RequestTimeout)*time.Second),
 		Locker:             locker,
 		SpecialUseDefaults: cfg.Protocol.IMAP.SpecialUseDefaults,
 		Mailboxes:          cfg.PersonalAutoMailboxes(),
@@ -324,16 +325,16 @@ func buildStorage(cfg *config.Config, intTLS *tls.Config) (*jmap.Storage, error)
 // userResolver prefers the yarilo-auth master userdb, which carries the
 // per-user storage identity (home, mail location, INDEX= overrides). Without an
 // address it falls back to the resolver's template defaults.
-func userResolver(masterAddr string, resolver *mailbox.Resolver, pool *authclient.Pool) func(string) (*mailbox.UserInfo, error) {
+func userResolver(masterAddr string, resolver *mailbox.Resolver, userdb func(context.Context, string) (*protocol.UserInfo, error), timeout time.Duration) func(string) (*mailbox.UserInfo, error) {
 	if masterAddr == "" {
 		return func(u string) (*mailbox.UserInfo, error) {
 			return resolver.UserInfo(u, "")
 		}
 	}
 	return func(u string) (*mailbox.UserInfo, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
-		ui, err := pool.Userdb(ctx, u)
+		ui, err := userdb(ctx, u)
 		if err != nil {
 			return nil, fmt.Errorf("jmap: userdb %s: %w", u, err)
 		}
@@ -346,10 +347,7 @@ func userResolver(masterAddr string, resolver *mailbox.Resolver, pool *authclien
 
 func buildLocker(cfg *config.Config, intTLS *tls.Config) (locks.Locker, error) {
 	lc := cfg.LocksClient
-	// The deadline has to cover the startup wait as well as one dial: a 10s
-	// context would cancel the wait at 10s and report a timeout instead of the
-	// service still being absent.
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second+lc.StartupWait())
+	ctx, cancel := context.WithTimeout(context.Background(), lc.StartupDeadline())
 	defer cancel()
 	switch lc.Mode {
 	case "":

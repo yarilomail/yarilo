@@ -1556,6 +1556,9 @@ components:
       ## Seconds a waiting lock request keeps its connection open past its wait
       ## limit, for the answer the service sends at the limit. Must be positive.
       wait_deadline_margin: 5
+      ## Seconds the first connection may take after startup_wait ends; the
+      ## startup deadline is startup_wait + dial_timeout. Must be positive.
+      dial_timeout: 10
 
     ## startupProbe waits for Redis (remote mode) to accept a TCP connection before
     ## this pod takes traffic, replacing the wait-redis init container (#903). Safe
@@ -3394,6 +3397,9 @@ fts:
   ## not per deployment: yarilo-jmap opens its own pool of this size for
   ## Email/query in addition to the session backend's.
   fts_max_conns: 4
+  ## Seconds one connection to yarilo-fts may take, and how long a call waits
+  ## for a free connection in the pool. Must be positive.
+  fts_dial_timeout: 10
   ## Mailboxes yarilo-fts indexes at once. The engine holds one mutex per user,
   ## so this parallelises across users, not across one user's mailboxes - a
   ## second worker on the same user would wait inside the engine while other

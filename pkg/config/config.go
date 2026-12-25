@@ -1512,6 +1512,9 @@ type LocksClientConfig struct {
 	// WaitDeadlineMargin, seconds: how long past its wait limit a waiting
 	// lock request keeps its connection open for the answer. Must be positive.
 	WaitDeadlineMargin int `koanf:"locks_client_wait_deadline_margin"`
+	// DialTimeoutSeconds: how long the first connection may take after the
+	// startup wait ends. Must be positive (#3018).
+	DialTimeoutSeconds int `koanf:"locks_client_dial_timeout"`
 }
 
 // StartupWait is how long a process waits at startup for auth to answer; 0
@@ -1524,6 +1527,17 @@ func (c AuthServiceConfig) StartupWait() time.Duration {
 // does not wait.
 func (c LocksClientConfig) StartupWait() time.Duration {
 	return time.Duration(c.StartupWaitSeconds) * time.Second
+}
+
+// StartupDeadline bounds the whole first connection to yarilo-locks: the
+// startup wait plus one dial after it.
+func (c LocksClientConfig) StartupDeadline() time.Duration {
+	return c.StartupWait() + time.Duration(c.DialTimeoutSeconds)*time.Second
+}
+
+// DialTimeout is fts_dial_timeout as a duration.
+func (c FTSConfig) DialTimeout() time.Duration {
+	return time.Duration(c.DialTimeoutSeconds) * time.Second
 }
 
 // FTSConfig configures full-text search: the engine selection, the
@@ -1569,6 +1583,9 @@ type FTSConfig struct {
 	// folders is queued, not parallel, until this is above one. Connections are
 	// opened on demand. Default 4.
 	MaxConns int `koanf:"fts_max_conns"`
+	// DialTimeoutSeconds bounds one connection to yarilo-fts and the wait for
+	// a free one in the pool. Must be positive (#3020).
+	DialTimeoutSeconds int `koanf:"fts_dial_timeout"`
 	// IndexWorkers is how many mailboxes yarilo-fts indexes at once. The engine
 	// holds one mutex per user, so raising this parallelises across users, not
 	// across one user's mailboxes: a second worker on the same user would wait
@@ -3636,6 +3653,7 @@ func Defaults() *Config {
 	c.DictService.SocketMode = "0660"
 	c.LocksClient.WaitPoolSize = 64
 	c.LocksClient.WaitDeadlineMargin = 5
+	c.LocksClient.DialTimeoutSeconds = 10
 	c.WardenService.Conns = 4
 	c.WardenService.EventQueueSize = 4096
 	c.WardenService.RedisOpTimeout = 3
@@ -3651,6 +3669,7 @@ func Defaults() *Config {
 	c.Quota.MessagePercentage = 100
 	c.Quota.WarningExecTimeout = 10
 	c.FTS.MaxConns = 4
+	c.FTS.DialTimeoutSeconds = 10
 	c.FTS.PrefetchDepth = 1
 	c.FTS.IndexWorkers = 1
 	c.FTS.CommitLimit = 500

@@ -103,6 +103,7 @@ func FailoverOptions(opt *redis.Options, s Sentinel) *redis.FailoverOptions {
 // Client returns a client on opt's address, or, with Sentinels named, one that
 // follows them to the master. Each mode is one case here (#2505).
 func Client(opt *redis.Options, s Sentinel) redis.UniversalClient {
+	libLogOnce.Do(func() { redis.SetLogger(libLog{}) })
 	switch {
 	case len(s.Addrs) > 0:
 		return redis.NewFailoverClient(FailoverOptions(opt, s))
