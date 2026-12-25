@@ -116,12 +116,13 @@ PASS=$(sed -n 1p "$SECRETS")
 SMOKE="/home/$CLIENT/yarilo-smoketest.accept"
 
 # Rows the host cannot run, by name: no admin API, no director, no OAuth2
-# provider, no ACL, no WebSocket ticket, no extra passdbs or quota account.
+# provider, no ACL, no WebSocket ticket, no extra passdbs, quota or alias account.
 # The welcome row needs the admin API; the "welcome" part below covers it.
 # The sieve admin row needs the admin API as well.
 # The warden unblock row runs only when asked: it fails a login on purpose.
 HOST_SKIPS='smtp MX PROXY protocol
 smtp MX XCLIENT cap
+smtp MX a message to an alias reaches the INBOX of its mailbox
 oauth2 imap AUTHENTICATE OAUTHBEARER (SASL-IR) + SELECT INBOX
 oauth2 pop3 AUTH OAUTHBEARER + STAT
 oauth2 submission AUTH OAUTHBEARER + MAIL FROM

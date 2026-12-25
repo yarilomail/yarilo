@@ -120,6 +120,9 @@ spec:
         - -xclient-port=10024
         - -proxy-protocol
         - -proxy-protocol-port=10025
+        - -alias-rcpt=limit42@d00001.test
+        - -alias-user=u42@d00001.test
+        - -alias-pass=$(SANDBOX_PASSWORD)
         - -scram-user=scram@d00001.test
         - -scram-pass=$(SANDBOX_PASSWORD)
         - -quota-over-user=over@d00001.test

@@ -309,6 +309,11 @@ an image older than a chart key does not start with the newer chart
 chart's commit and the image tag before the deploy. Without it nothing
 changes.
 
+`POLICYD_ROWS_MARGIN=<seconds>` (300) is how long the policyd rows may last:
+with less of the clock hour left, they wait for the next hour, as the
+counters of policyd start again at 0 then. `MX_PROBE_IMAGE` (`alpine:3.25`)
+is the image of the pod that sends their letters to relay-mx.
+
 What a rollout after a merge must pass, judged and written as `PASS`/`FAIL`/`SKIP`
 lines in `<out-dir>/verdict.txt`; the script exits 1 when any fails. `SKIP` is a
 criterion that cannot run yet, with its reason, counted apart. On the
@@ -322,6 +327,10 @@ issue it verifies.
 | disk = index on maildir and sdbox | file count against `yarctl backend folder info` |
 | mail between mailboxes reaches the relay as its sender | from the runner with `curl`: u1→u51, u51→u101, u101→u1 over SMTP 587 and over JMAP (`Email/set` and `EmailSubmission/set` with `"emailId":"#d"` in one request, a Bcc to the third user), each with its own password, then u1→u51 over both logged in as `u1@d00001.test*<submission_relay_master_user>`; every copy must reach INBOX without a Bcc header and is expunged, and relay-mta's `sasl_username` lines since the first send must be exactly the senders, never the master user (#2273). The master password is read from Secret `yarilo-submission-relay` and given to `curl` on stdin, never as an argument; sent messages and replies are in `<out-dir>/cross/` |
 | SRS domain is the forwarder's seal domain | relay-postsrsd's `SRS_DOMAIN` equals arc-milter's `SEAL_DOMAIN`: bounces of forwarded mail come back through the one, the forwarded copy is sealed with the other. DKIM does not sign a forward (dkim-milter#42). SKIP while `yarilo-relay` has no relay-fwd-out |
+| policyd: a send over the limit of u41@d00001.test is refused | `yarctl policyd reset --send` for u41 (`send_limit` 3), then four messages from u41 to u2 over SMTP 587 with `curl -v`: the first three reach u2's INBOX and are expunged, the fourth gets `450 4.7.1` from relay-mta through submission. Transcripts in `<out-dir>/policyd/` |
+| policyd: a message to limit40@d00001.test counts on u40@d00001.test | `reset --receive` for u40, then one letter to `limit40` (an alias of u40) to relay-mx `:10025` with a PROXY header for 203.0.113.7, from a pod with the label `job-name=smoketest`; the receive counter of u40 in `yarctl policyd status -O json` after the letter is the one before plus 1, and the letter reaches u40's INBOX |
+| policyd: a receive over the limit of u40@d00001.test at relay-mx is refused | `reset --receive` for u40 (`receive_limit` 3), then four letters to u40 the same way: the first three get `250` and reach u40's INBOX, the fourth gets `450 4.7.1` at RCPT TO |
+| policyd: reset frees the mailbox | after `reset --send` u41 sends one message again, after `reset --receive` u40 receives one letter again |
 | spam into Junk, clean mail into INBOX | two messages to u2 by LMTP, one carrying `X-Spam: Yes`; waits up to 60 s for the first in Junk and the second in INBOX, then neither may be in the other folder; the stand's `spam-junk` global Sieve script does the filing |
 | imaptest 0 errors, 0 stalled lines, per type | `hack/imaptest/job.yaml`, one type at a time |
 | an aged sdbox and maildir mailbox survive an open | the run makes the account: `u149@d00003.test` and `u98@d00002.test`, emptied, 30 messages delivered, one open, the message files set two days back (mtime, as the #2172 sweep judged; the stand keeps no old account after a window); 20+ such files, counted right before and after an IMAP SELECT; a preparation that did not take fails the row with its reason |

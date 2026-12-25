@@ -31,7 +31,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PASSWORD="$(sandbox_password)"
 # What one smoketest run passes; it moves with every check added to the binary,
 # and app/smoketest holds it to the checks the stand job registers.
-SMOKE_CHECKS=70
+SMOKE_CHECKS=71
 # The only rows a run skips: they need the OAuth2 overlay, which acceptance runs without (#2231).
 SMOKE_OAUTH2_SKIPS='oauth2 imap AUTHENTICATE OAUTHBEARER (SASL-IR) + SELECT INBOX
 oauth2 pop3 AUTH OAUTHBEARER + STAT
@@ -504,6 +504,65 @@ cross_check() {
   CROSS_OK=$((CROSS_OK + 1))
 }
 
+# pd runs yarctl policyd in the container with the admin certificate; the
+# chart gives it the URL and the token of the admin port (#3009).
+pd() { kube exec yarilo-backend-0 -c yarilo-backend-api -- yarctl policyd "$@"; }
+
+# pd_used reads, from `yarctl policyd status -O json` on stdin, what policyd
+# counts this hour in one direction (send or receive).
+pd_used() {
+  python3 -I -c 'import json, sys; print(json.load(sys.stdin)[sys.argv[1]]["used"])' "$1"
+}
+
+# pd_hour_wait prints how long to wait before rows that last up to <margin>
+# seconds: the counters are per clock hour, so a new hour inside the rows
+# starts them at 0; with room left it prints 0.
+pd_hour_wait() {
+  local left=$((3600 - $1 % 3600))
+  if [ "$left" -lt "$2" ]; then echo $((left + 5)); else echo 0; fi
+}
+
+# pd_submit sends one message through submission as login with curl -v, so the
+# transcript keeps the server's reply lines, enhanced codes included.
+pd_submit() {
+  local login="$1" to="$2" marker="$3"
+  printf 'From: <%s>\r\nTo: <%s>\r\nSubject: %s\r\nMessage-ID: <%s@accept.invalid>\r\n\r\npolicyd check\r\n' \
+    "$login" "$to" "$marker" "$marker" > "$OUT/policyd/$marker.eml"
+  curl_as "$login:$PASSWORD" -v --ssl-reqd --resolve "$MAIL_HOST:587:$SUBMISSION_IP" "smtp://$MAIL_HOST:587" \
+    --mail-from "$login" --mail-rcpt "$to" --upload-file "$OUT/policyd/$marker.eml" > "$OUT/policyd/$marker.smtp" 2>&1
+}
+
+# submit_refusal prints the first 4xx or 5xx reply of a curl -v transcript.
+submit_refusal() {
+  tr -d '\r' < "$1" | sed -n 's/^< \([45][0-9][0-9][ -].*\)/\1/p' | head -1
+}
+
+# mx_probe sends one letter to relay-mx as an outside client: port 10025 with a
+# PROXY header naming 203.0.113.7 (RFC 5737), from a pod the NetworkPolicy of
+# relay-mx lets in (job-name=smoketest); its side stays open until QUIT is
+# answered. The transcript goes to <out>.
+mx_probe() {
+  local rcpt="$1" marker="$2" out="$3" from="proxy-probe@${1#*@}" script
+  script="{ sleep 1; printf 'PROXY TCP4 203.0.113.7 0.0.0.0 12345 10025\r\n'; sleep 1; printf 'EHLO accept.invalid\r\n'
+  sleep 1; printf 'MAIL FROM:<$from>\r\n'; sleep 1; printf 'RCPT TO:<$rcpt>\r\n'; sleep 1; printf 'DATA\r\n'
+  sleep 1; printf 'Subject: $marker\r\nFrom: <$from>\r\nTo: <$rcpt>\r\n\r\n$marker\r\n.\r\n'; sleep 2; printf 'QUIT\r\n'
+  i=0; while [ \$i -lt 20 ] && ! grep -q '^221 ' /tmp/replies; do sleep 1; i=\$((i + 1)); done
+  } | nc -w 20 relay-mx.$RELAY_NS 10025 > /tmp/replies || true; cat /tmp/replies"
+  kube run "mx-probe-$(date +%s%N | cut -c1-13)" --rm -i --restart=Never --quiet --labels=job-name=smoketest \
+    --image="$MX_PROBE_IMAGE" --command -- sh -c "$script" < /dev/null > "$out" 2>&1 || true
+}
+
+# rcpt_reply prints the final reply to RCPT TO of an mx_probe transcript: the
+# fourth final reply, after the greeting, EHLO and MAIL; "none" without the greeting.
+rcpt_reply() {
+  local finals
+  finals=$(tr -d '\r' < "$1" | grep -E '^[0-9]{3} ' || true)
+  case "$(printf '%s\n' "$finals" | sed -n 1p)" in
+    220\ *) printf '%s\n' "$finals" | sed -n 4p ;;
+    *) echo none ;;
+  esac
+}
+
 # accept_chart sets CHART, the checkout whose helm/ and helm_values/ the run
 # deploys: ACCEPT_CHART, else this one, so an older image runs with its own chart.
 accept_chart() {
@@ -703,6 +762,99 @@ else
     *) verdict "SRS domain is the forwarder's seal domain" fail "${judged#fail }" ;;
   esac
 fi
+
+echo "== policyd limits"
+# The send limit of u41 at relay-mta, the receive limit of u40 at relay-mx, a
+# message to limit40 counted on u40, and reset (docs-internal#559). The rows
+# start with each counter reset and wait for the next hour only when it
+# would come inside them.
+POLICYD_ROWS_MARGIN="${POLICYD_ROWS_MARGIN:-300}"
+MX_PROBE_IMAGE="${MX_PROBE_IMAGE:-alpine:3.25}"
+PD_SEND_USER=u41@d00001.test PD_RCV_USER=u40@d00001.test PD_ALIAS=limit40@d00001.test PD_TO=u2@d00001.test
+mkdir -p "$OUT/policyd"
+wait_s=$(pd_hour_wait "$(date -u +%s)" "$POLICYD_ROWS_MARGIN")
+if [ "$wait_s" != 0 ]; then
+  echo "policyd: the hour ends inside the rows, waiting ${wait_s}s"
+  sleep "$wait_s"
+fi
+pd_marker() { echo "xpd-$1-$(date +%s%N | sha256sum | cut -c1-8)"; }
+
+pd_bad=""
+if ! pd reset --user "$PD_SEND_USER" --send > "$OUT/policyd/reset-send.txt" 2>&1; then
+  pd_bad="reset of $PD_SEND_USER: $(tr '\n' ' ' < "$OUT/policyd/reset-send.txt" | cut -c1-200)"
+else
+  for i in 1 2 3; do
+    m=$(pd_marker "send-$i")
+    if ! pd_submit "$PD_SEND_USER" "$PD_TO" "$m"; then
+      pd_bad+="send $i of 3 refused: $(submit_refusal "$OUT/policyd/$m.smtp"); "
+    elif ! delivered "$PD_TO" "$m" > /dev/null; then
+      pd_bad+="send $i did not reach $PD_TO in 60 s; "
+    fi
+  done
+  m=$(pd_marker send-4)
+  if pd_submit "$PD_SEND_USER" "$PD_TO" "$m"; then
+    pd_bad+="the 4th send was accepted ($m); "
+    delivered "$PD_TO" "$m" > /dev/null || true
+  fi
+  pd_refused=$(submit_refusal "$OUT/policyd/$m.smtp")
+  case "$pd_refused" in 450\ 4.7.1*) ;; *) pd_bad+="the 4th send got '${pd_refused:-no refusal}', want 450 4.7.1; " ;; esac
+fi
+[ -z "$pd_bad" ] && verdict "policyd: a send over the limit of $PD_SEND_USER is refused" ok "3 sent, the 4th: $pd_refused" ||
+  verdict "policyd: a send over the limit of $PD_SEND_USER is refused" fail "$pd_bad"
+
+pd_bad=""
+if ! pd reset --user "$PD_RCV_USER" --receive > "$OUT/policyd/reset-receive.txt" 2>&1; then
+  pd_bad="reset of $PD_RCV_USER: $(tr '\n' ' ' < "$OUT/policyd/reset-receive.txt" | cut -c1-200)"
+else
+  before=$(pd status --user "$PD_RCV_USER" -O json | pd_used receive || echo ?)
+  m=$(pd_marker alias)
+  mx_probe "$PD_ALIAS" "$m" "$OUT/policyd/$m.smtp"
+  reply=$(rcpt_reply "$OUT/policyd/$m.smtp")
+  after=$(pd status --user "$PD_RCV_USER" -O json | pd_used receive || echo ?)
+  case "$reply" in 250\ *) delivered "$PD_RCV_USER" "$m" > /dev/null || pd_bad+="the message to $PD_ALIAS did not reach $PD_RCV_USER in 60 s; " ;;
+    *) pd_bad+="RCPT $PD_ALIAS answered '$reply'; " ;; esac
+  [ "$before" != "?" ] && [ "$after" = $((before + 1)) ] || pd_bad+="$PD_RCV_USER receive used $before before, $after after; "
+fi
+[ -z "$pd_bad" ] && verdict "policyd: a message to $PD_ALIAS counts on $PD_RCV_USER" ok "receive used $before -> $after" ||
+  verdict "policyd: a message to $PD_ALIAS counts on $PD_RCV_USER" fail "$pd_bad"
+
+pd_bad=""
+if ! pd reset --user "$PD_RCV_USER" --receive >> "$OUT/policyd/reset-receive.txt" 2>&1; then
+  pd_bad="reset of $PD_RCV_USER: $(tail -3 "$OUT/policyd/reset-receive.txt" | tr '\n' ' ' | cut -c1-200)"
+else
+  for i in 1 2 3; do
+    m=$(pd_marker "receive-$i")
+    mx_probe "$PD_RCV_USER" "$m" "$OUT/policyd/$m.smtp"
+    reply=$(rcpt_reply "$OUT/policyd/$m.smtp")
+    case "$reply" in 250\ *) delivered "$PD_RCV_USER" "$m" > /dev/null || pd_bad+="receive $i did not reach $PD_RCV_USER in 60 s; " ;;
+      *) pd_bad+="receive $i of 3: RCPT answered '$reply'; " ;; esac
+  done
+  m=$(pd_marker receive-4)
+  mx_probe "$PD_RCV_USER" "$m" "$OUT/policyd/$m.smtp"
+  pd_refused=$(rcpt_reply "$OUT/policyd/$m.smtp")
+  case "$pd_refused" in 450\ 4.7.1*) ;;
+    250\ *) pd_bad+="the 4th receive was accepted ($m); "; delivered "$PD_RCV_USER" "$m" > /dev/null || true ;;
+    *) pd_bad+="the 4th receive got '$pd_refused', want 450 4.7.1; " ;; esac
+fi
+[ -z "$pd_bad" ] && verdict "policyd: a receive over the limit of $PD_RCV_USER at relay-mx is refused" ok "3 received, the 4th: $pd_refused" ||
+  verdict "policyd: a receive over the limit of $PD_RCV_USER at relay-mx is refused" fail "$pd_bad"
+
+pd_bad=""
+pd reset --user "$PD_SEND_USER" --send >> "$OUT/policyd/reset-send.txt" 2>&1 || pd_bad+="reset of $PD_SEND_USER failed; "
+m=$(pd_marker send-after-reset)
+if pd_submit "$PD_SEND_USER" "$PD_TO" "$m"; then
+  delivered "$PD_TO" "$m" > /dev/null || pd_bad+="the send after reset did not reach $PD_TO in 60 s; "
+else
+  pd_bad+="the send after reset got '$(submit_refusal "$OUT/policyd/$m.smtp")'; "
+fi
+pd reset --user "$PD_RCV_USER" --receive >> "$OUT/policyd/reset-receive.txt" 2>&1 || pd_bad+="reset of $PD_RCV_USER failed; "
+m=$(pd_marker receive-after-reset)
+mx_probe "$PD_RCV_USER" "$m" "$OUT/policyd/$m.smtp"
+reply=$(rcpt_reply "$OUT/policyd/$m.smtp")
+case "$reply" in 250\ *) delivered "$PD_RCV_USER" "$m" > /dev/null || pd_bad+="the receive after reset did not reach $PD_RCV_USER in 60 s; " ;;
+  *) pd_bad+="the receive after reset: RCPT answered '$reply'; " ;; esac
+[ -z "$pd_bad" ] && verdict "policyd: reset frees the mailbox" ok "$PD_SEND_USER sends and $PD_RCV_USER receives again" ||
+  verdict "policyd: reset frees the mailbox" fail "$pd_bad"
 
 echo "== spam into Junk"
 # The stand's spam-junk global script runs before every user's: a message the
