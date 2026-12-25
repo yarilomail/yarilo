@@ -503,6 +503,12 @@ components:
     ## stopped serving pods/log while staying Ready. Both complete normally at
     ## two.
     replicas: 2
+  backendAPI:
+    # yarctl policyd from the backend-api container; the token Secret is a copy
+    # of policyd-policyd-api-token (yarilo-relay) made by the stand Secrets script.
+    policyd:
+      url: "https://policyd.yarilo-relay.svc:12342"
+      tokenSecret: policyd-admin-token
   warden:
     # #908 PR4: singleton lifted. Redis-backed state (penalties + sessions + kick
     # bus) is shared across replicas, so the sandbox runs 2 to exercise the

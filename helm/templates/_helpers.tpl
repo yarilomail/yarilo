@@ -375,6 +375,21 @@ yarilo-backend-api (#2806).
     secretKeyRef:
       name: {{ $tokenSecret }}
       key: token
+{{- with .Values.components.backendAPI.policyd }}
+{{- if .url }}
+- name: YARILO_POLICYD_URL
+  value: {{ .url | quote }}
+{{- end }}
+{{- if .tokenSecret }}
+- name: YARILO_POLICYD_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ .tokenSecret }}
+      key: token
+      {{- /* The stand copies it from the namespace of policyd: a pod starts before the copy. */}}
+      optional: true
+{{- end }}
+{{- end }}
 {{- if $btls }}
   {{- /* yarctl dials backend-api over mTLS: present the client cert, trust the
          internal CA, and verify against the pinned SAN (the URL host is
