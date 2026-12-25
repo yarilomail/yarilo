@@ -153,8 +153,14 @@ func TestThePolicydScriptOfTheStandDatabase(t *testing.T) {
 			if got := strings.Contains(stdin, `IDENTIFIED BY 'pol''pw\\7'`); got != c.wantUser {
 				t.Errorf("user SQL on stdin = %v, want %v:\n%s", got, c.wantUser, stdin)
 			}
-			if got := strings.Contains(stdin, "ALTER TABLE mailbox ADD COLUMN limits_enabled"); got != c.wantAlter {
-				t.Errorf("column added = %v, want %v", got, c.wantAlter)
+			for _, alter := range []string{
+				"ALTER TABLE mailbox ADD COLUMN limits_enabled",
+				"ALTER TABLE mailbox ADD COLUMN disabled_services VARCHAR(255) NOT NULL DEFAULT ''",
+				"ALTER TABLE policyd_limits ADD COLUMN send_blocked",
+			} {
+				if got := strings.Contains(stdin, alter); got != c.wantAlter {
+					t.Errorf("%s = %v, want %v", alter, got, c.wantAlter)
+				}
 			}
 			if !strings.Contains(stdin, "CREATE TABLE IF NOT EXISTS policyd_limits") {
 				t.Errorf("no policyd_limits table on stdin:\n%s", stdin)
@@ -168,6 +174,7 @@ func TestThePolicydScriptOfTheStandDatabase(t *testing.T) {
 				"policyd_limits (name, send_limit, receive_limit) VALUES ('u42@d00001.test', NULL, 100)",
 				"alias (address, goto, domain, active) VALUES ('limit42@d00001.test', 'u42@d00001.test', 'd00001.test', 1)",
 				"alias (address, goto, domain, active) VALUES ('u42@d00001.test', 'u42@d00001.test', 'd00001.test', 1)",
+				"policyd_limits (name, send_limit, receive_limit, send_blocked) VALUES ('u43@d00001.test', NULL, NULL, 1)",
 			} {
 				if !strings.Contains(stdin, "INSERT IGNORE INTO "+row+";") {
 					t.Errorf("no row %s on stdin:\n%s", row, stdin)
