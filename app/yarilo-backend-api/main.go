@@ -206,7 +206,7 @@ func main() {
 				os.Exit(1)
 			}
 		}
-		ftsClient = ftsproto.NewPool(cfg.FTS.Addr, ftsTLS, cfg.FTS.MaxConns, 10*time.Second)
+		ftsClient = ftsproto.NewPool(cfg.FTS.Addr, ftsTLS, cfg.FTS.MaxConns, cfg.FTS.DialTimeout())
 		defer ftsClient.Close() //nolint:errcheck
 		if ftsChain, err = ftsquery.NewChain(cfg.FTS); err != nil {
 			slog.Error("backend-api: fts language chain", "err", err)

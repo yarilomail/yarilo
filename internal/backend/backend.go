@@ -1420,7 +1420,7 @@ func BuildFTS(cfg *config.Config) (ftsproto.Client, *language.MultiChain, error)
 	if err != nil {
 		return nil, nil, err
 	}
-	return ftsproto.NewPool(fc.Addr, tlsCfg, fc.MaxConns, 10*time.Second), chain, nil
+	return ftsproto.NewPool(fc.Addr, tlsCfg, fc.MaxConns, fc.DialTimeout()), chain, nil
 }
 
 // QuotaServices builds the quota_warning runner and the quota_clone mirror

@@ -252,6 +252,7 @@ func requiredKeys(cfg *Config) []intKey {
 		{"quota.quota_message_percentage", &cfg.Quota.MessagePercentage},
 		{"quota.quota_warning_exec_timeout", &cfg.Quota.WarningExecTimeout},
 		{"fts.fts_max_conns", &cfg.FTS.MaxConns},
+		{"fts.fts_dial_timeout", &cfg.FTS.DialTimeoutSeconds},
 		{"fts.fts_prefetch_depth", &cfg.FTS.PrefetchDepth},
 		{"fts.fts_index_workers", &cfg.FTS.IndexWorkers},
 		{"fts.fts_commit_limit", &cfg.FTS.CommitLimit},

@@ -1535,6 +1535,11 @@ func (c LocksClientConfig) StartupDeadline() time.Duration {
 	return c.StartupWait() + time.Duration(c.DialTimeoutSeconds)*time.Second
 }
 
+// DialTimeout is fts_dial_timeout as a duration.
+func (c FTSConfig) DialTimeout() time.Duration {
+	return time.Duration(c.DialTimeoutSeconds) * time.Second
+}
+
 // FTSConfig configures full-text search: the engine selection, the
 // yarilo-fts service topology and the indexing/search behaviour. The engine
 // is required when enabled - startup fails fast on a missing or unknown name
@@ -1578,6 +1583,9 @@ type FTSConfig struct {
 	// folders is queued, not parallel, until this is above one. Connections are
 	// opened on demand. Default 4.
 	MaxConns int `koanf:"fts_max_conns"`
+	// DialTimeoutSeconds bounds one connection to yarilo-fts and the wait for
+	// a free one in the pool. Must be positive (#3020).
+	DialTimeoutSeconds int `koanf:"fts_dial_timeout"`
 	// IndexWorkers is how many mailboxes yarilo-fts indexes at once. The engine
 	// holds one mutex per user, so raising this parallelises across users, not
 	// across one user's mailboxes: a second worker on the same user would wait
@@ -3661,6 +3669,7 @@ func Defaults() *Config {
 	c.Quota.MessagePercentage = 100
 	c.Quota.WarningExecTimeout = 10
 	c.FTS.MaxConns = 4
+	c.FTS.DialTimeoutSeconds = 10
 	c.FTS.PrefetchDepth = 1
 	c.FTS.IndexWorkers = 1
 	c.FTS.CommitLimit = 500

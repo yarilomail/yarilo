@@ -687,6 +687,7 @@ data:
 
     fts:
       fts_max_conns: {{ $.Values.fts.fts_max_conns }}
+      fts_dial_timeout: {{ $.Values.fts.fts_dial_timeout | int64 }}
       fts_index_lock_ttl: {{ $.Values.fts.fts_index_lock_ttl | int64 }}
       fts_index_lock_wait: {{ $.Values.fts.fts_index_lock_wait | int64 }}
       fts_index_workers: {{ $.Values.fts.fts_index_workers }}
