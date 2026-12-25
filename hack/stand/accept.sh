@@ -517,7 +517,7 @@ cross_check() {
 pd() { kube exec yarilo-backend-0 -c yarilo-backend-api -- yarctl policyd "$@"; }
 
 # pd_used reads, from `yarctl policyd status -O json` on stdin, what policyd
-# counts this hour in one direction (send or receive).
+# counts in the current window in one direction (send or receive).
 pd_used() {
   python3 -I -c 'import json, sys; print(json.load(sys.stdin)[sys.argv[1]]["used"])' "$1"
 }
@@ -543,9 +543,10 @@ submit_refusal() {
 # PROXY header naming 203.0.113.7 (RFC 5737), from a pod the NetworkPolicy of
 # relay-mx lets in (job-name=smoketest). Each command waits for the reply to
 # the one before: relay-mx refuses a DATA sent ahead of the RCPT reply
-# (docs-internal#559). The transcript goes to <out>.
+# (docs-internal#559). The transcript, read from the pod's log, goes to <out>.
 mx_probe() {
-  local rcpt="$1" marker="$2" out="$3" from="proxy-probe@${1#*@}" script
+  local rcpt="$1" marker="$2" out="$3" from="proxy-probe@${1#*@}" script pod phase="" waited=0
+  pod="mx-probe-$(date +%s%N | cut -c1-13)"
   script="w() { i=0; while n=\$(grep -c '^[0-9][0-9][0-9] ' /tmp/replies 2>/dev/null); [ \"\${n:-0}\" -lt \$1 ] && [ \$i -lt 100 ]; do sleep 0.2; i=\$((i + 1)); done; }
   : > /tmp/replies
   { printf 'PROXY TCP4 203.0.113.7 0.0.0.0 12345 10025\r\n'; w 1; printf 'EHLO accept.invalid\r\n'; w 2
@@ -553,8 +554,17 @@ mx_probe() {
   printf 'Subject: $marker\r\nFrom: <$from>\r\nTo: <$rcpt>\r\n\r\n$marker\r\n.\r\n'; w 6; printf 'QUIT\r\n'
   i=0; while [ \$i -lt 20 ] && ! grep -q '^221 ' /tmp/replies; do sleep 1; i=\$((i + 1)); done
   } | nc -w 20 relay-mx.$RELAY_NS 10025 > /tmp/replies || true; cat /tmp/replies"
-  kube run "mx-probe-$(date +%s%N | cut -c1-13)" --rm -i --restart=Never --quiet --labels=job-name=smoketest \
-    --image="$MX_PROBE_IMAGE" --command -- sh -c "$script" < /dev/null > "$out" 2>&1 || true
+  # Not attached: a pod that ends before the attach would leave no transcript.
+  if kube run "$pod" --restart=Never --quiet --labels=job-name=smoketest \
+    --image="$MX_PROBE_IMAGE" --command -- sh -c "$script" > "$out" 2>&1; then
+    while phase=$(kube get pod "$pod" -o jsonpath='{.status.phase}' 2> /dev/null || true)
+      [ "$phase" != Succeeded ] && [ "$phase" != Failed ] && [ "$waited" -lt "$MX_PROBE_WAIT" ]; do
+      sleep 2; waited=$((waited + 2))
+    done
+    kube logs "$pod" > "$out" 2>&1 || true
+    [ "$phase" = Succeeded ] || [ "$phase" = Failed ] || echo "mx_probe: pod $pod still '${phase:-unknown}' after ${waited}s" >> "$out"
+  fi
+  kube delete pod "$pod" --ignore-not-found --wait=false > /dev/null 2>&1 || true
 }
 
 # rcpt_reply prints the final reply to RCPT TO of an mx_probe transcript: the
@@ -792,6 +802,8 @@ echo "== policyd limits"
 # message to limit40 counted on u40, and reset (docs-internal#559); each row
 # starts with its counter reset.
 MX_PROBE_IMAGE="${MX_PROBE_IMAGE:-alpine:3.25}"
+# How long mx_probe waits for its pod to end; the letter itself takes seconds.
+MX_PROBE_WAIT="${MX_PROBE_WAIT:-120}"
 PD_SEND_USER=u41@d00001.test PD_RCV_USER=u40@d00001.test PD_ALIAS=limit40@d00001.test PD_TO=u2@d00001.test
 mkdir -p "$OUT/policyd"
 pd_marker() { echo "xpd-$1-$(date +%s%N | sha256sum | cut -c1-8)"; }

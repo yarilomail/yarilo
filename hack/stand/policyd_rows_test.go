@@ -131,3 +131,46 @@ imap_session() { case "$1" in *"SELECT ` + tc.folder + `\r\n"*) echo '* ESEARCH 
 		}
 	}
 }
+
+// The transcript comes from the pod's log, so a pod that ended before any
+// attach still gives it; the pod is deleted whatever the run did.
+func TestTheMXProbeReadsTheLogOfItsPod(t *testing.T) {
+	fn := acceptFunc(t, "mx_probe")
+	for _, tc := range []struct {
+		name, run, phase, want string
+	}{
+		{"ended before the attach", "ok", "Succeeded", "220 relay-mx ESMTP\n221 Bye\n"},
+		{"run refused", "fail", "", "error: refused\n"},
+		{"never ended", "ok", "Pending", "220 relay-mx ESMTP\n221 Bye\nmx_probe: pod mx-probe-1000000000000 still 'Pending' after 4s\n"},
+	} {
+		dir := t.TempDir()
+		out, calls := filepath.Join(dir, "t.smtp"), filepath.Join(dir, "calls")
+		fake := `MX_PROBE_IMAGE=alpine MX_PROBE_WAIT=4 RELAY_NS=yarilo-relay
+sleep() { :; }
+date() { echo 1000000000000; }
+kube() {
+  echo "$1" >> ` + calls + `
+  case "$1" in
+    run) [ ` + tc.run + ` = ok ] || { echo 'error: refused'; return 1; } ;;
+    get) echo ` + tc.phase + ` ;;
+    logs) printf '220 relay-mx ESMTP\n221 Bye\n' ;;
+  esac
+}
+`
+		runAcceptFunc(t, fake+fn, "mx_probe u40@d00001.test xpd-1 "+out)
+		got, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != tc.want {
+			t.Errorf("%s: transcript %q, want %q", tc.name, got, tc.want)
+		}
+		seen, err := os.ReadFile(calls)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !regexp.MustCompile(`(?m)^delete$`).Match(seen) {
+			t.Errorf("%s: the pod was not deleted; calls %q", tc.name, seen)
+		}
+	}
+}

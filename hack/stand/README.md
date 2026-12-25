@@ -310,7 +310,9 @@ chart's commit and the image tag before the deploy. Without it nothing
 changes.
 
 `MX_PROBE_IMAGE` (`alpine:3.25`) is the image of the pod that sends the
-letters of the policyd rows to relay-mx.
+letters of the policyd rows to relay-mx. The script does not attach to the
+pod: it waits up to `MX_PROBE_WAIT` seconds (120) for the pod to end, reads
+the transcript from its log and deletes the pod.
 
 Without `kubectl` in `PATH` the script stops at once with exit 2 and says
 so; on the runner `kubectl` is `~/bin/kubectl`, which a non-login ssh shell
