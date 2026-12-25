@@ -132,12 +132,16 @@ data:
     INSERT IGNORE INTO policyd_limits (name, send_limit, receive_limit) VALUES ('u40@d00001.test', NULL, 3);
     INSERT IGNORE INTO alias (address, goto, domain, active) VALUES ('limit40@d00001.test', 'u40@d00001.test', 'd00001.test', 1);
     INSERT IGNORE INTO alias (address, goto, domain, active) VALUES ('u40@d00001.test', 'u40@d00001.test', 'd00001.test', 1);
+    INSERT IGNORE INTO policyd_limits (name, send_limit, receive_limit) VALUES ('u41@d00001.test', 3, NULL);
+    INSERT IGNORE INTO policyd_limits (name, send_limit, receive_limit) VALUES ('u42@d00001.test', NULL, 100);
+    INSERT IGNORE INTO alias (address, goto, domain, active) VALUES ('limit42@d00001.test', 'u42@d00001.test', 'd00001.test', 1);
+    INSERT IGNORE INTO alias (address, goto, domain, active) VALUES ('u42@d00001.test', 'u42@d00001.test', 'd00001.test', 1);
     SQL
     has=$(echo "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'yarilo' AND TABLE_NAME = 'mailbox' AND COLUMN_NAME = 'limits_enabled';" | policyd_sql)
     if [ "$has" != 1 ]; then
       echo "ALTER TABLE mailbox ADD COLUMN limits_enabled TINYINT(1) NOT NULL DEFAULT 1;" | policyd_sql
     fi
-    echo "02-policyd: table policyd_limits, column mailbox.limits_enabled, test rows u40@d00001.test (alias to itself) and limit40@d00001.test"
+    echo "02-policyd: table policyd_limits, column mailbox.limits_enabled, test rows u40, limit40, u41, u42 and limit42 @d00001.test (u40 and u42 alias to themselves)"
 
     # Sourced by the entrypoint, a missing Secret skips the user and the pod
     # starts; run by hand, it fails.
