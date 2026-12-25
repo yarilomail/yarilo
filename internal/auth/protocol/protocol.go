@@ -1303,6 +1303,7 @@ func (s *Server) handleAuth(conn net.Conn, live *exchanges, fields []string, cpi
 	mech := fields[2]
 
 	var service, resp, ripAttr, lipAttr, sessionID, cbind string
+	respSet := false
 	cc := clientConn{mechanism: mech, cpid: cpid}
 	for _, f := range fields[3:] {
 		if cc.parseField(f) {
@@ -1312,7 +1313,7 @@ func (s *Server) handleAuth(conn net.Conn, live *exchanges, fields []string, cpi
 		case strings.HasPrefix(f, "service="):
 			service = strings.TrimPrefix(f, "service=")
 		case strings.HasPrefix(f, "resp="):
-			resp = strings.TrimPrefix(f, "resp=")
+			resp, respSet = strings.TrimPrefix(f, "resp="), true
 		case strings.HasPrefix(f, "rip="):
 			ripAttr = strings.TrimPrefix(f, "rip=")
 		case strings.HasPrefix(f, "lip="):
@@ -1343,6 +1344,10 @@ func (s *Server) handleAuth(conn net.Conn, live *exchanges, fields []string, cpi
 		return s.beginOAuth(conn, live, id, mech, service, resp, remoteIP, lipAttr, sessionID, cc)
 	}
 	_ = service
+	// No initial response: the credentials come in the next lines (RFC 4954 §4).
+	if !respSet && (mech == MechPlain || mech == MechLogin) {
+		return s.beginPassword(conn, live, id, mech, service, ripAttr, lipAttr, sessionID, cc)
+	}
 	// The initial response is base64 on the wire: raw, a TAB or LF in a
 	// password would end the field or the line.
 	decoded, derr := base64.StdEncoding.DecodeString(resp)

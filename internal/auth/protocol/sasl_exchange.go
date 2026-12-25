@@ -54,6 +54,10 @@ type saslExchange struct {
 	// sent and only the client's acknowledgement is awaited.
 	oauthDB      OAuth2Passdb
 	oauthRefused bool
+	// password is a PLAIN or LOGIN login whose credentials follow the AUTH
+	// line; loginUser is the name a LOGIN client sent first.
+	password  bool
+	loginUser *string
 }
 
 // SASLExchangeTTL bounds an unfinished conversation. The relay's connection is
@@ -276,6 +280,9 @@ func (s *Server) handleContinue(conn net.Conn, live *exchanges, fields []string)
 		fmt.Fprintf(conn, "FAIL\t%s\treason=bad-credentials\n", id)
 		return "bad_request"
 	}
+	if x.password {
+		return s.continuePassword(conn, live, id, x, response)
+	}
 	if x.oauthDB != nil {
 		return s.continueOAuth(conn, live, id, x, response)
 	}
@@ -353,4 +360,48 @@ func (s *Server) advanceSCRAM(conn net.Conn, live *exchanges, id string, x *sasl
 		x.policy.logAttrs()...)...)
 	s.policyReport(x.policyRequest(), true, false)
 	return "ok"
+}
+
+// beginPassword opens a PLAIN or LOGIN login sent without an initial
+// response: PLAIN gets an empty challenge, LOGIN is asked for the name.
+func (s *Server) beginPassword(conn net.Conn, live *exchanges, id, mech, service, rip, lip, session string, cc clientConn) string {
+	live.put(id, &saslExchange{mech: mech, service: service, rip: rip, lip: lip, session: session, client: cc, password: true})
+	var challenge []byte
+	if mech == MechLogin {
+		challenge = []byte("Username:")
+	}
+	writeContinue(conn, id, challenge)
+	return "cont"
+}
+
+// continuePassword takes the credentials of a login beginPassword opened and
+// judges them as a login that brought them on the AUTH line.
+func (s *Server) continuePassword(conn net.Conn, live *exchanges, id string, x *saslExchange, response []byte) string {
+	if x.mech == MechLogin && x.loginUser == nil {
+		name := string(response)
+		x.loginUser = &name
+		writeContinue(conn, id, []byte("Password:"))
+		return "cont"
+	}
+	live.drop(id)
+	var authzid, authid, password string
+	if x.mech == MechLogin {
+		authid, password = *x.loginUser, string(response)
+	} else {
+		var ok bool
+		if authzid, authid, password, ok = parsePlain(MechPlain, string(response)); !ok {
+			slog.Debug("auth: bad SASL response format", "id", id, "mech", x.mech)
+			fmt.Fprintf(conn, "FAIL\t%s\treason=bad-credentials\n", id)
+			return "bad_request"
+		}
+	}
+	if strings.ContainsRune(authid+password, 0) {
+		fmt.Fprintf(conn, "FAIL\t%s\treason=bad-credentials\n", id)
+		return "bad_request"
+	}
+	remoteIP := x.rip
+	if remoteIP == "" {
+		remoteIP = connRemoteIP(conn)
+	}
+	return s.authenticatePassword(conn, id, x.service, remoteIP, x.lip, x.session, x.client, authzid, authid, password, false, plainReject)
 }
