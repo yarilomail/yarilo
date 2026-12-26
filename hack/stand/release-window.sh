@@ -96,8 +96,9 @@ run_arm B "$TAG" "$REPO"; store B
 run_arm A2 "$REL" "$A"; store A2
 p "rollback: not run; the last release is not meant to read a store the cut wrote (#2685)"
 p "back to $TAG"
+back_rc=0
 mkdir -p "$W/deploy-back"
-stand_deploy "$W/deploy-back" "$TAG" "$REPO/helm" -f "$REPO/helm_values/values-sandbox.yaml" > "$W/back.txt" 2>&1 || p "back FAILED"
+stand_deploy "$W/deploy-back" "$TAG" "$REPO/helm" -f "$REPO/helm_values/values-sandbox.yaml" > "$W/back.txt" 2>&1 || { p "back FAILED"; back_rc=1; }
 for d in $(kube get pods -o name | grep director | grep -v ring); do
   kube exec "$d" -- yarctl -O json director ring status > "$W/ring-${d#pod/}.json" 2>&1
   p "ring status at ${d#pod/}: rc=$? saved ring-${d#pod/}.json"
@@ -105,3 +106,6 @@ done
 p "valkey master at the end=$(master) (start $M0)"
 stand_round_end || p "round void: containerd restarted"
 p "done"
+# The window's numbers are taken by now; a stand not back on the cut is still
+# a red step for the chain that runs next (#3023).
+exit "$back_rc"
