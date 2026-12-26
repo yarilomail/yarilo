@@ -24,6 +24,7 @@ import (
 
 	authclient "github.com/yarilomail/yarilo/v2/internal/auth/client"
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
+	"github.com/yarilomail/yarilo/v2/internal/backendsock"
 	"github.com/yarilomail/yarilo/v2/internal/cluster/proto"
 	"github.com/yarilomail/yarilo/v2/internal/loginproto"
 	"github.com/yarilomail/yarilo/v2/internal/warden"
@@ -166,6 +167,20 @@ type Options struct {
 	// ProxyTimeout bounds reaching a backend and bringing the session up there,
 	// re-routes included; a userdb proxy_timeout overrides it. 0 = 30s.
 	ProxyTimeout time.Duration
+
+	// BackendUserTimeout bounds a backend that is gone or stops reading on
+	// the leg to it (login.backend_user_timeout); 0 leaves the kernel's own.
+	BackendUserTimeout time.Duration
+	// BackendResumeWindow is how long an IMAP session whose backend leg broke
+	// is kept while it is resumed elsewhere (login.backend_resume_window); 0
+	// ends the session at the break.
+	BackendResumeWindow time.Duration
+	// ResumeHeldCommands bounds the commands held while a resume waits
+	// (login.resume_held_commands).
+	ResumeHeldCommands int
+	// ResumePace is the pause between two resume attempts, and the bound of
+	// one (backend_register.readiness_touch_interval).
+	ResumePace time.Duration
 
 	// HAProxy enables PROXY protocol v1/v2 header reading from trusted upstreams.
 	HAProxy        bool
@@ -1235,7 +1250,7 @@ func (s *Server) openBackendSession(pre *preamble, authResult *authclient.AuthRe
 // dialBackendWithReroute reports a dead backend and re-LOOKUPs once. The same
 // address back means the ring has not dropped it yet, so it stops (#782).
 func (s *Server) dialBackendWithReroute(username, tag, addr string, deadline time.Time, log *slog.Logger) (net.Conn, string, error) {
-	conn, err := dialBackendFn(addr, s.opts.BackendTLS, shareOf(deadline, maxBackendReroutes+1))
+	conn, err := dialBackendFn(addr, s.opts.BackendTLS, shareOf(deadline, maxBackendReroutes+1), s.opts.BackendUserTimeout)
 	if err == nil {
 		return conn, addr, nil
 	}
@@ -1254,7 +1269,7 @@ func (s *Server) dialBackendWithReroute(username, tag, addr string, deadline tim
 			return nil, addr, fmt.Errorf("re-lookup returned the same unreachable backend %s", addr)
 		}
 		addr = newAddr
-		conn, err = dialBackendFn(addr, s.opts.BackendTLS, shareOf(deadline, maxBackendReroutes-attempt))
+		conn, err = dialBackendFn(addr, s.opts.BackendTLS, shareOf(deadline, maxBackendReroutes-attempt), s.opts.BackendUserTimeout)
 		if err == nil {
 			return conn, addr, nil
 		}
@@ -1647,8 +1662,11 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-func dialBackend(addr string, tlsCfg *tls.Config, deadline time.Time) (net.Conn, error) {
-	d := &net.Dialer{Deadline: deadline}
+// dialBackend dials a backend by deadline; userTimeout bounds a backend that
+// is gone or stops reading on the leg that results (login.backend_user_timeout).
+func dialBackend(addr string, tlsCfg *tls.Config, deadline time.Time, userTimeout time.Duration) (net.Conn, error) {
+	d := backendsock.Dialer(userTimeout)
+	d.Deadline = deadline
 	if tlsCfg != nil {
 		conn, err := (&tls.Dialer{NetDialer: d, Config: tlsCfg}).DialContext(context.Background(), "tcp", addr)
 		if err != nil {

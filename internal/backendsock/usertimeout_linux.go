@@ -1,4 +1,4 @@
-package jmaplogin
+package backendsock
 
 import (
 	"time"

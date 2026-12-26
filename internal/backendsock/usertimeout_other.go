@@ -1,6 +1,6 @@
 //go:build !linux
 
-package jmaplogin
+package backendsock
 
 import "time"
 

@@ -8,9 +8,9 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"strings"
-	"syscall"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/internal/backendsock"
 	"github.com/yarilomail/yarilo/v2/pkg/jmapcore"
 )
 
@@ -171,25 +171,8 @@ type backendDialer struct {
 	tls         *tls.Config
 }
 
-// dialer bounds a backend that is gone or stops reading: unacknowledged or
-// untaken data past userTimeout drops the connection, and keepalive at the
-// same pace finds one gone while it is waited on (#2988).
-func (d backendDialer) dialer() *net.Dialer {
-	if d.userTimeout <= 0 {
-		return &net.Dialer{}
-	}
-	ut := d.userTimeout
-	return &net.Dialer{
-		KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: ut, Interval: ut},
-		Control: func(_, _ string, rc syscall.RawConn) error {
-			var serr error
-			if err := rc.Control(func(fd uintptr) { serr = setUserTimeout(fd, ut) }); err != nil {
-				return err
-			}
-			return serr
-		},
-	}
-}
+// dialer bounds a backend that is gone or stops reading (#2988).
+func (d backendDialer) dialer() *net.Dialer { return backendsock.Dialer(d.userTimeout) }
 
 func (d backendDialer) plain(ctx context.Context, network, addr string) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, d.timeout)

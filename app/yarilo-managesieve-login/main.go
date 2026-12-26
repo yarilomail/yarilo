@@ -147,6 +147,7 @@ func main() {
 		TransientRetryBackoff: time.Duration(cfg.Login.TransientRetryBackoffMs) * time.Millisecond,
 		TransientReloginCap:   cfg.Login.TransientReloginCap,
 		ProxyTimeout:          time.Duration(cfg.Login.LoginProxyTimeout) * time.Second,
+		BackendUserTimeout:    time.Duration(cfg.Login.BackendUserTimeout) * time.Second,
 		LookupHoldBackoff:     time.Duration(cfg.Login.LookupHoldBackoffMs) * time.Millisecond,
 		HAProxy:               cfg.Services.ManageSieveLogin.HAProxy || cfg.ManageSieveLoginService.HAProxy,
 		HAProxyTimeout:        haproxyTimeout,

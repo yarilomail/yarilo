@@ -158,6 +158,7 @@ func main() {
 			TransientRetryBackoff: time.Duration(cfg.Login.TransientRetryBackoffMs) * time.Millisecond,
 			TransientReloginCap:   cfg.Login.TransientReloginCap,
 			ProxyTimeout:          time.Duration(cfg.Login.LoginProxyTimeout) * time.Second,
+			BackendUserTimeout:    time.Duration(cfg.Login.BackendUserTimeout) * time.Second,
 			LookupHoldBackoff:     time.Duration(cfg.Login.LookupHoldBackoffMs) * time.Millisecond,
 			HAProxy:               svcs.SubmissionsLogin.HAProxy,
 			HAProxyTimeout:        haproxyTimeout,
@@ -225,6 +226,7 @@ func main() {
 			TransientRetryBackoff: time.Duration(cfg.Login.TransientRetryBackoffMs) * time.Millisecond,
 			TransientReloginCap:   cfg.Login.TransientReloginCap,
 			ProxyTimeout:          time.Duration(cfg.Login.LoginProxyTimeout) * time.Second,
+			BackendUserTimeout:    time.Duration(cfg.Login.BackendUserTimeout) * time.Second,
 
 			SubmissionMaxMessageBytes: cfg.Protocol.Submission.MaxMsgSize,
 			SubmissionMaxRecipients:   cfg.Protocol.Submission.MaxRecipients,

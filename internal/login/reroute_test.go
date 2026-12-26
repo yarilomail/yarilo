@@ -142,12 +142,12 @@ func blackholing(t *testing.T, dead string) {
 	t.Helper()
 	real := dialBackendFn
 	t.Cleanup(func() { dialBackendFn = real })
-	dialBackendFn = func(addr string, tlsCfg *tls.Config, deadline time.Time) (net.Conn, error) {
+	dialBackendFn = func(addr string, tlsCfg *tls.Config, deadline time.Time, _ time.Duration) (net.Conn, error) {
 		if addr == dead {
 			time.Sleep(time.Until(deadline))
 			return nil, fmt.Errorf("dial %s: i/o timeout", addr)
 		}
-		return real(addr, tlsCfg, deadline)
+		return real(addr, tlsCfg, deadline, 0)
 	}
 }
 
@@ -193,11 +193,11 @@ func TestReroute_AFailedRerouteNamesTheNewAddress(t *testing.T) {
 	dead, rerouted := "10.255.255.1:10143", "10.255.255.2:10143"
 	blackholing(t, dead)
 	real := dialBackendFn
-	dialBackendFn = func(addr string, tlsCfg *tls.Config, deadline time.Time) (net.Conn, error) {
+	dialBackendFn = func(addr string, tlsCfg *tls.Config, deadline time.Time, _ time.Duration) (net.Conn, error) {
 		if addr == rerouted {
 			return nil, fmt.Errorf("dial %s: connection refused", addr)
 		}
-		return real(addr, tlsCfg, deadline)
+		return real(addr, tlsCfg, deadline, 0)
 	}
 	var reports int32
 	dir := rerouteStubDirector(t, func() string { return rerouted }, &reports)

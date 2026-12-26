@@ -159,6 +159,7 @@ func main() {
 			TransientRetryBackoff: time.Duration(cfg.Login.TransientRetryBackoffMs) * time.Millisecond,
 			TransientReloginCap:   cfg.Login.TransientReloginCap,
 			ProxyTimeout:          time.Duration(cfg.Login.LoginProxyTimeout) * time.Second,
+			BackendUserTimeout:    time.Duration(cfg.Login.BackendUserTimeout) * time.Second,
 			LookupHoldBackoff:     time.Duration(cfg.Login.LookupHoldBackoffMs) * time.Millisecond,
 			HAProxy:               svcs.POP3SLogin.HAProxy,
 			HAProxyTimeout:        haproxyTimeout,
@@ -224,6 +225,7 @@ func main() {
 			TransientRetryBackoff: time.Duration(cfg.Login.TransientRetryBackoffMs) * time.Millisecond,
 			TransientReloginCap:   cfg.Login.TransientReloginCap,
 			ProxyTimeout:          time.Duration(cfg.Login.LoginProxyTimeout) * time.Second,
+			BackendUserTimeout:    time.Duration(cfg.Login.BackendUserTimeout) * time.Second,
 		})
 		loginServers = append(loginServers, srv)
 		go func(srv *login.Server, ln net.Listener) {
