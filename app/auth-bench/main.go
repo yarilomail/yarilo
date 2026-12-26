@@ -19,6 +19,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	"github.com/yarilomail/yarilo/v2/pkg/authclient"
 	"github.com/yarilomail/yarilo/v2/pkg/mtls"
 )
@@ -63,7 +65,7 @@ func main() {
 	var resumed int
 	perRequest := measure(*iters, func() error { return dialLookupClose(*addr, cfg, *user, &resumed) })
 
-	c, err := authclient.Dial(*addr, cfg)
+	c, err := authclient.Dial(*addr, cfg, authclient.SettingsFrom(config.Defaults().AuthClient))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "auth-bench: dial:", err)
 		os.Exit(1)

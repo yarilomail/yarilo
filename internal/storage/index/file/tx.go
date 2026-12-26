@@ -83,16 +83,37 @@ func (t *indexTx) Rollback() { t.done = true }
 // append, so a torn transaction cannot be read back, and a write the log refuses
 // leaves the folder as it was (#1831).
 func (t *indexTx) Commit() (mailbox.TxResult, error) {
+	return t.commit(nil)
+}
+
+// CommitHeld is Commit with section run first inside the same hold; see
+// mailbox.HeldCommitTx.
+func (t *indexTx) CommitHeld(section func(current func(uid uint32) (flags, keywords []string, ok bool)) error) (mailbox.TxResult, error) {
+	return t.commit(section)
+}
+
+func (t *indexTx) commit(section func(current func(uid uint32) (flags, keywords []string, ok bool)) error) (mailbox.TxResult, error) {
 	var out mailbox.TxResult
 	if t.done {
 		return out, fmt.Errorf("fileindex/tx: already finished")
 	}
 	t.done = true
-	if len(t.ops) == 0 && t.carry == nil {
+	if section == nil && len(t.ops) == 0 && t.carry == nil {
 		return out, nil
 	}
 	var gone uint32
 	err := t.idx.withFolderSite(t.folderID, lockSiteTransaction, func(fs *folderState) error {
+		if section != nil {
+			if err := fs.loadRecords(); err != nil {
+				return err
+			}
+			if err := section(fs.flagSetLocked); err != nil {
+				return err
+			}
+			if len(t.ops) == 0 && t.carry == nil {
+				return nil
+			}
+		}
 		// The ops apply to fs.file before the log takes them, so the pre-image
 		// is what a refused write is put back to (#1831).
 		undo := fs.snapshotForTx(t.ops)
@@ -104,6 +125,9 @@ func (t *indexTx) Commit() (mailbox.TxResult, error) {
 				fs.restore(undo)
 				out = mailbox.TxResult{}
 				return err
+			}
+			if len(out.Flags) > 0 && testInFlagCommit != nil {
+				testInFlagCommit()
 			}
 		}
 		gone = fs.cacheGone
@@ -270,4 +294,27 @@ func (t *indexTx) applyLocked(fs *folderState, op *txOp, modseq uint64) ([][]byt
 // then opens the transaction on the shared index beneath it.
 func (h *userHandle) Begin(folderID uint64) (mailbox.IndexTx, error) {
 	return h.stamped(folderID).Begin(folderID)
+}
+
+// testInFlagCommit runs inside a flag change's commit, under the folder's
+// journal lock, after the records are written. Test seam.
+var testInFlagCommit func()
+
+// SetTestInFlagCommit sets the seam and returns a function clearing it.
+func SetTestInFlagCommit(fn func()) func() {
+	testInFlagCommit = fn
+	return func() { testInFlagCommit = nil }
+}
+
+// flagSetLocked is uid's flags and keywords as the held record has them.
+func (fs *folderState) flagSetLocked(uid uint32) (flags, keywords []string, ok bool) {
+	i, ok := fs.recSeqOfUID(uid)
+	if !ok {
+		return nil, nil, false
+	}
+	flags = indexFlagsToIMAP(uint8(fs.recFlags(i)))
+	if data, ok := fs.recExt(i, extNameKeywords); ok {
+		keywords = keywordsFromBitmask(fs.keywords, decodeKeywordsRec(data))
+	}
+	return flags, keywords, true
 }

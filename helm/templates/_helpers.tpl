@@ -56,6 +56,13 @@ ipFamilies:
 {{- if ne .type "ClusterIP" }}
 externalTrafficPolicy: {{ .externalTrafficPolicy }}
 {{- end }}
+{{- with .externalIPs }}
+externalIPs:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- if and (eq .type "LoadBalancer") .loadBalancerClass }}
+loadBalancerClass: {{ .loadBalancerClass }}
+{{- end }}
 {{- end }}
 
 {{- define "yarilo.image" -}}
@@ -198,6 +205,15 @@ Roles whose certificate the chart makes: an enabled component with internal TLS
 and no secretName of its own; admin rides along for yarctl and the smoketest.
 Renders a YAML list.
 */}}
+{{/*
+"true" when the autoexpunge CronJob renders: its certificate, its pod and the
+policy rows that admit it all follow this one condition.
+*/}}
+{{- define "yarilo.autoexpungeJobOn" -}}
+{{- $c := .Values.components }}
+{{- if and $c.backendAPI.enabled (($c.backendAPI.autoexpungeJob | default dict).schedule) }}true{{ end }}
+{{- end }}
+
 {{- define "yarilo.internalTLSRoles" -}}
 {{- $c := .Values.components }}
 {{- $on := .Values.internalTLS.enabled }}
@@ -221,6 +237,9 @@ Renders a YAML list.
 {{- end }}
 {{- if $roles }}
 {{- $roles = append $roles "admin" }}
+{{- if include "yarilo.autoexpungeJobOn" $ }}
+{{- $roles = append $roles "autoexpunge" }}
+{{- end }}
 {{- $d := $c.director | default dict }}
 {{- if and $d.enabled $on }}
 {{- $roles = append $roles "director-admin" }}
@@ -312,6 +331,24 @@ Include in any component that reads passdb/userdb from SQL.
 {{- end }}
 {{- define "yarilo.backendAPITokenSecret" -}}
 {{- default (printf "%s-backend-api-token" (include "yarilo.fullname" .)) .Values.components.backendAPI.token_secret -}}
+{{- end }}
+{{/* yarctl policyd in yarilo-backend-api only: the container with the admin certificate. */}}
+{{- define "yarilo.adminPolicydEnv" -}}
+{{- with .Values.components.backendAPI.policyd }}
+{{- if .url }}
+- name: YARILO_POLICYD_URL
+  value: {{ .url | quote }}
+{{- end }}
+{{- if .tokenSecret }}
+- name: YARILO_POLICYD_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ .tokenSecret }}
+      key: token
+      {{- /* The stand copies it from the namespace of policyd: a pod starts before the copy. */}}
+      optional: true
+{{- end }}
+{{- end }}
 {{- end }}
 {{/*
 yarilo.adminBackendEnv for a container that does not mount the admin
@@ -420,6 +457,7 @@ Args: dict "root" $ "itls" <internalTLS config>.
 {{- include "yarilo.mailCryptMount" $root }}
 {{- end }}
 {{- include "yarilo.sieveGlobalMount" (dict "root" $root "role" .role) }}
+{{- include "yarilo.welcomeMount" (dict "root" $root "role" .role) }}
 {{- include "yarilo.imapsieveMount" (dict "root" $root "role" .role) }}
 {{- /* extraVolumes are rendered on the StatefulSet, so the matching mounts
        belong on every backend container. Without them a volume an operator
@@ -559,9 +597,10 @@ it accepts. The guard checks the roles against mtls.Allowed both ways.
 {{- $co := $c.backend.coLocated }}
 {{- $logins := list "imap-login" "pop3-login" "submission-login" "managesieve-login" "lmtp-login" "jmap-login" }}
 {{- $sessions := list "imap" "pop3" "lmtp" "managesieve" }}
+{{- $aeRole := ternary (list "autoexpunge") list (eq (include "yarilo.autoexpungeJobOn" .) "true") }}
 {{- $rows := list }}
 {{- if $c.auth.enabled }}
-{{- $rows = append $rows (dict "listener" "auth-client" "server" "auth" "ports" (list (include "yarilo.portNum" $c.auth.listen)) "roles" (concat (list "imap-login" "pop3-login" "submission-login" "managesieve-login" "jmap-login" "sasl-login" "submission" "admin") $sessions)) }}
+{{- $rows = append $rows (dict "listener" "auth-client" "server" "auth" "ports" (list (include "yarilo.portNum" $c.auth.listen)) "roles" (concat (list "imap-login" "pop3-login" "submission-login" "managesieve-login" "jmap-login" "sasl-login" "submission" "backend-api" "admin") $sessions)) }}
 {{- if $c.auth.masterListen }}
 {{- $rows = append $rows (dict "listener" "auth-master" "server" "auth" "ports" (list (include "yarilo.portNum" $c.auth.masterListen)) "roles" (concat (list "backend-api" "fts" "jmap" "quota-status" "lmtp-login" "admin") $sessions)) }}
 {{- end }}
@@ -573,14 +612,14 @@ it accepts. The guard checks the roles against mtls.Allowed both ways.
 {{- $rows = append $rows (dict "listener" "locks" "server" "locks" "ports" (list (include "yarilo.portNum" (($c.locks.service | default dict).listen | default ":9104"))) "roles" (concat (list "backend-api" "fts" "jmap" "admin") $sessions)) }}
 {{- end }}
 {{- if $c.dict.enabled }}
-{{- $rows = append $rows (dict "listener" "dict" "server" "dict" "ports" (list (include "yarilo.portNum" ($c.dict.listen | default ":9107"))) "roles" (concat (list "jmap") $sessions)) }}
+{{- $rows = append $rows (dict "listener" "dict" "server" "dict" "ports" (list (include "yarilo.portNum" ($c.dict.listen | default ":9107"))) "roles" (concat (list "jmap" "backend-api") $sessions)) }}
 {{- end }}
 {{- if $c.director.enabled }}
 {{- $rows = append $rows (dict "listener" "director" "server" "director" "ports" (list (toString $c.director.directorPort)) "roles" (concat (list "director" "backend-api" "backend-reg") $logins)) }}
-{{- $rows = append $rows (dict "listener" "director-api" "server" "director" "ports" (list (toString $c.director.api.port)) "roles" (list "admin" "director-admin")) }}
+{{- $rows = append $rows (dict "listener" "director-api" "server" "director" "ports" (list (toString $c.director.api.port)) "roles" (concat (list "admin" "director-admin") $aeRole)) }}
 {{- end }}
 {{- if $co }}
-{{- $rows = append $rows (dict "listener" "backend-api" "server" "backend" "ports" (list "9105") "roles" (list "admin" "backend-api")) }}
+{{- $rows = append $rows (dict "listener" "backend-api" "server" "backend" "ports" (list "9105") "roles" (concat (list "admin" "backend-api") $aeRole)) }}
 {{- $rows = append $rows (dict "listener" "fts" "server" "backend" "ports" (list (toString $c.fts.port)) "roles" (concat (list "backend-api" "jmap") $sessions)) }}
 {{- $proto := list (list "imap" "imap" "10143" "imap-backend" "imap-login") (list "pop3" "pop3" "10110" "pop3-backend" "pop3-login") (list "lmtp" "lmtp" "10024" "lmtp-backend" "lmtp-login") (list "manageSieve" "managesieve" "14190" "managesieve-backend" "managesieve-login") (list "submission" "submission" "10587" "submission-backend" "submission-login") (list "jmap" "jmap" "10443" "jmap-backend" "jmap-login") }}
 {{- range $p := $proto }}
@@ -590,7 +629,7 @@ it accepts. The guard checks the roles against mtls.Allowed both ways.
 {{- end }}
 {{- else }}
 {{- if $c.backendAPI.enabled }}
-{{- $rows = append $rows (dict "listener" "backend-api" "server" "backend-api" "ports" (list "9105") "roles" (list "admin" "backend-api")) }}
+{{- $rows = append $rows (dict "listener" "backend-api" "server" "backend-api" "ports" (list "9105") "roles" (concat (list "admin" "backend-api") $aeRole)) }}
 {{- end }}
 {{- if $c.fts.enabled }}
 {{- $rows = append $rows (dict "listener" "fts" "server" "fts" "ports" (list (toString $c.fts.port)) "roles" (concat (list "backend-api" "jmap") $sessions)) }}
@@ -771,6 +810,41 @@ The relay password from its Secret, for every container that relays mail.
 Global Sieve scripts (include :global, #2283): mounted where Sieve runs, the
 lmtp and imap containers. Pass the ROOT and the container's role.
 */}}
+{{/*
+Welcome texts (components.welcome): a ConfigMap from messages, or an operator
+volume, mounted at /etc/yarilo/welcome in the backend API container alone, the
+one process user/welcome runs in. Pass the ROOT; the mount also takes the
+container's role.
+*/}}
+{{- define "yarilo.welcomeOn" -}}
+{{- $w := (.Values.components.welcome | default dict) }}
+{{- if or $w.messages $w.existingVolume }}true{{ end -}}
+{{- end -}}
+
+{{- define "yarilo.welcomeMount" -}}
+{{- if and (include "yarilo.welcomeOn" .root) (eq .role "backend-api") }}
+{{- $w := (.root.Values.components.welcome | default dict) }}
+- name: {{ $w.existingVolume | default "welcome-messages" }}
+  mountPath: /etc/yarilo/welcome
+  readOnly: true
+{{- end }}
+{{- end -}}
+
+{{- define "yarilo.welcomeVolume" -}}
+{{- $w := (.Values.components.welcome | default dict) }}
+{{- if and $w.messages $w.existingVolume }}
+{{- fail "components.welcome: set messages or existingVolume, not both" }}
+{{- end }}
+{{- if and $w.messages (not (get $w.messages "default")) }}
+{{- fail "components.welcome.messages: a \"default\" entry is required; it is sent to every domain that has no text of its own" }}
+{{- end }}
+{{- if $w.messages }}
+- name: welcome-messages
+  configMap:
+    name: {{ include "yarilo.fullname" . }}-welcome
+{{- end }}
+{{- end -}}
+
 {{- define "yarilo.sieveGlobalOn" -}}
 {{- if and .Values.sieve.sieve_global_scripts .Values.sieve.sieve_global }}true{{ end -}}
 {{- end -}}

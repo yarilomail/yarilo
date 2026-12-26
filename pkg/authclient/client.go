@@ -17,18 +17,61 @@ import (
 	"time"
 
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
+	"github.com/yarilomail/yarilo/v2/pkg/config"
 	"github.com/yarilomail/yarilo/v2/pkg/lineio"
 	"github.com/yarilomail/yarilo/v2/pkg/sockaddr"
 )
 
-// defaultDialTimeout caps the initial TCP/TLS handshake so a stalled master
-// listener cannot wedge startup. Use [DialContext] for a different bound.
-const defaultDialTimeout = 5 * time.Second
+// Settings sets how a Client connects and how a Pool keeps its connections,
+// from the auth_client settings (SettingsFrom).
+type Settings struct {
+	// DialTimeout caps one TCP/TLS handshake.
+	DialTimeout time.Duration
+	// StartupBackoffMin and StartupBackoffMax pace DialWaiting: from the
+	// first, doubling, up to the second.
+	StartupBackoffMin time.Duration
+	StartupBackoffMax time.Duration
+	// ProbeAfter: a pooled connection idle this long is probed before it is
+	// handed out.
+	ProbeAfter time.Duration
+	// CloseWait is how long Pool.Close waits for each slot still in use.
+	CloseWait time.Duration
+}
 
-// ErrNotImplemented is returned by [Client.PassdbLookup] while the master
-// PASS handler still replies `FAIL reason=PASS not implemented`. Callers can
-// errors.Is against it to gate fall-through behaviour.
-var ErrNotImplemented = errors.New("authclient: PASS not implemented (Phase AUTH-2)")
+// SettingsFrom builds Settings from the auth_client settings.
+func SettingsFrom(c config.AuthClientConfig) Settings {
+	return Settings{
+		DialTimeout:       time.Duration(c.DialTimeout) * time.Second,
+		StartupBackoffMin: time.Duration(c.StartupBackoffMinMs) * time.Millisecond,
+		StartupBackoffMax: time.Duration(c.StartupBackoffMaxMs) * time.Millisecond,
+		ProbeAfter:        time.Duration(c.PoolProbeAfterSecs) * time.Second,
+		CloseWait:         time.Duration(c.PoolCloseWaitMs) * time.Millisecond,
+	}
+}
+
+// PassdbField is one field of a passdb answer. Hidden is a field that carries
+// a secret: the server names it and sends no value.
+type PassdbField struct {
+	Key, Value string
+	Hidden     bool
+}
+
+// PassdbAnswer is the passdb's answer for a user, read without a credential.
+// Password is the stored password's scheme, `{SHA512-CRYPT}`, never the hash.
+type PassdbAnswer struct {
+	User     string
+	Password string
+	Fields   []PassdbField
+}
+
+// ErrOlderService is the answer of an auth service from before a verb this
+// client sends: PASS answered "not implemented", CACHE-STATUS unknown. It
+// passes once the auth pods run the release backend-api does.
+var ErrOlderService = errors.New("authclient: the auth service runs an older release that does not answer this request")
+
+// ErrPassdbLookupUnsupported is the answer when no passdb in the chain can look
+// a user up without a credential: a token passdb only verifies.
+var ErrPassdbLookupUnsupported = errors.New("authclient: passdb lookup not supported by this passdb")
 
 // ErrClosed signals that a Client was Closed or its connection terminated.
 // Subsequent calls return it so callers can re-Dial rather than hang.
@@ -66,15 +109,16 @@ type Client struct {
 	nextID atomic.Uint64
 	closed atomic.Bool
 
-	addr   string
-	tlsCfg *tls.Config
+	addr        string
+	tlsCfg      *tls.Config
+	dialTimeout time.Duration
 }
 
 // Dial opens a connection to the yarilo-auth master listener at addr and
 // consumes the handshake. A non-nil tlsCfg wraps the connection in (m)TLS.
 // Only major version 1 is accepted; other versions return a typed error.
-func Dial(addr string, tlsCfg *tls.Config) (*Client, error) {
-	return DialContext(context.Background(), addr, tlsCfg)
+func Dial(addr string, tlsCfg *tls.Config, s Settings) (*Client, error) {
+	return DialContext(context.Background(), addr, tlsCfg, s)
 }
 
 // DialWaiting is Dial with a bounded wait for the service to come up.
@@ -87,8 +131,8 @@ func Dial(addr string, tlsCfg *tls.Config) (*Client, error) {
 //
 // A wait of zero or less is a plain Dial, so the waiting can be turned off
 // without a second code path.
-func DialWaiting(ctx context.Context, addr string, tlsCfg *tls.Config, wait time.Duration) (*Client, error) {
-	c, err := DialContext(ctx, addr, tlsCfg)
+func DialWaiting(ctx context.Context, addr string, tlsCfg *tls.Config, wait time.Duration, s Settings) (*Client, error) {
+	c, err := DialContext(ctx, addr, tlsCfg, s)
 	if err == nil || wait <= 0 {
 		return c, err
 	}
@@ -96,7 +140,7 @@ func DialWaiting(ctx context.Context, addr string, tlsCfg *tls.Config, wait time
 	// Said once, at the start of waiting: a line per attempt would bury the
 	// startup log of a pod that came up a second early.
 	slog.Warn("authclient: service not reachable yet, waiting", "addr", addr, "wait", wait, "err", err)
-	for delay := 100 * time.Millisecond; ; {
+	for delay := s.StartupBackoffMin; ; {
 		if time.Now().After(deadline) {
 			// Loud, and naming the bound: a process that gives up after
 			// waiting must say what it waited for, or the reader sees the same
@@ -108,10 +152,8 @@ func DialWaiting(ctx context.Context, addr string, tlsCfg *tls.Config, wait time
 			return nil, ctx.Err()
 		case <-time.After(delay):
 		}
-		if delay < 2*time.Second {
-			delay *= 2
-		}
-		c, err = DialContext(ctx, addr, tlsCfg)
+		delay = min(delay*2, s.StartupBackoffMax)
+		c, err = DialContext(ctx, addr, tlsCfg, s)
 		if err == nil {
 			slog.Info("authclient: service reachable, continuing startup", "addr", addr)
 			return c, nil
@@ -121,8 +163,11 @@ func DialWaiting(ctx context.Context, addr string, tlsCfg *tls.Config, wait time
 
 // DialContext is Dial with a context that bounds the TCP + TLS handshake.
 // After the handshake the context no longer affects the returned Client.
-func DialContext(ctx context.Context, addr string, tlsCfg *tls.Config) (*Client, error) {
-	d := net.Dialer{Timeout: defaultDialTimeout}
+func DialContext(ctx context.Context, addr string, tlsCfg *tls.Config, s Settings) (*Client, error) {
+	if s.DialTimeout <= 0 {
+		return nil, fmt.Errorf("authclient: dial timeout %v must be positive", s.DialTimeout)
+	}
+	d := net.Dialer{Timeout: s.DialTimeout}
 	network, address := sockaddr.Network(addr)
 	conn, err := d.DialContext(ctx, network, address)
 	if err != nil {
@@ -140,7 +185,7 @@ func DialContext(ctx context.Context, addr string, tlsCfg *tls.Config) (*Client,
 		_ = tc.SetDeadline(time.Time{})
 		conn = tc
 	}
-	c := &Client{conn: conn, rd: bufio.NewReader(conn), addr: addr, tlsCfg: tlsCfg}
+	c := &Client{conn: conn, rd: bufio.NewReader(conn), addr: addr, tlsCfg: tlsCfg, dialTimeout: s.DialTimeout}
 	if err := c.consumeHandshake(); err != nil {
 		conn.Close()
 		return nil, err
@@ -244,28 +289,137 @@ func (c *Client) Ping(ctx context.Context) error {
 	return err
 }
 
-// PassdbLookup runs a PASS lookup. The master PASS handler still replies
-// `FAIL reason=PASS not implemented`, so this method always returns
-// [ErrNotImplemented]; the typed call surface is stable for when it lands.
-func (c *Client) PassdbLookup(ctx context.Context, username string) (*protocol.UserInfo, error) {
+// PassdbLookup runs a PASS lookup: what the passdb chain holds for the user,
+// as a login from service, remoteIP and localIP would get it, without verifying
+// a credential. A nil answer is a user no passdb knows.
+func (c *Client) PassdbLookup(ctx context.Context, username, service, remoteIP, localIP string) (*PassdbAnswer, error) {
 	if c.closed.Load() {
 		return nil, ErrClosed
 	}
 	id := c.allocID()
-	line, err := c.exchange(ctx, fmt.Sprintf("PASS\t%s\t%s\n", id, username))
+	cmd := "PASS\t" + id + "\t" + username
+	for k, v := range map[string]string{"service": service, "rip": remoteIP, "lip": localIP} {
+		if v != "" {
+			cmd += "\t" + k + "=" + v
+		}
+	}
+	line, err := c.exchange(ctx, cmd+"\n")
 	if err != nil {
 		return nil, err
 	}
-	// Distinguish the `FAIL reason=PASS not implemented` reply from a real
-	// backend error so callers can errors.Is(err, ErrNotImplemented).
-	if reason, ok := extractFailReason(line, id); ok {
+	parts := strings.Split(line, "\t")
+	if len(parts) < 2 || parts[1] != id {
+		return nil, fmt.Errorf("authclient: PASS response for unexpected id: %q", line)
+	}
+	switch parts[0] {
+	case "PASS":
+		if len(parts) < 3 {
+			return nil, fmt.Errorf("authclient: malformed PASS response: %q", line)
+		}
+		a := &PassdbAnswer{User: protocol.UnescapeValue(parts[2])}
+		for _, tok := range parts[3:] {
+			k, v, _ := strings.Cut(tok, "=")
+			k = protocol.UnescapeValue(k)
+			if k == "password" {
+				a.Password = protocol.UnescapeValue(v)
+				continue
+			}
+			a.Fields = append(a.Fields, PassdbField{Key: k, Value: protocol.UnescapeValue(v), Hidden: v == ""})
+		}
+		return a, nil
+	case "NOTFOUND":
+		return nil, nil
+	case "FAIL":
+		reason := failReason(parts)
+		if strings.Contains(reason, "not supported by this passdb") {
+			return nil, ErrPassdbLookupUnsupported
+		}
 		if strings.HasPrefix(reason, "PASS not implemented") {
-			return nil, ErrNotImplemented
+			return nil, fmt.Errorf("%w: PASS", ErrOlderService)
 		}
 		return nil, fmt.Errorf("authclient: PASS %s: %s", username, reason)
+	default:
+		return nil, fmt.Errorf("authclient: unexpected PASS frame: %q", line)
 	}
-	// A PASS hit parses like USER.
-	return c.parseUserResponse(line, id, username)
+}
+
+// CacheStatus is the auth cache's counters and fill, as CACHE-STATUS gives them.
+type CacheStatus struct {
+	// Pod is the auth pod that answered: the counters are its own.
+	Pod string
+	// EntriesShared is a redis cache, whose entries no pod counts: the entry
+	// and size fields are empty.
+	EntriesShared bool
+
+	Hits, Misses           uint64
+	PosEntries, NegEntries int64
+	PosSize, NegSize       int64
+	UsedSize, MaxSize      int64
+}
+
+// CacheStatus reads the auth cache's counters; reset zeroes the hit and miss
+// counters after reading them and leaves the entries.
+func (c *Client) CacheStatus(ctx context.Context, reset bool) (*CacheStatus, error) {
+	if c.closed.Load() {
+		return nil, ErrClosed
+	}
+	id := c.allocID()
+	cmd := "CACHE-STATUS\t" + id
+	if reset {
+		cmd += "\treset"
+	}
+	resp, err := c.exchange(ctx, cmd+"\n")
+	if err != nil {
+		return nil, err
+	}
+	parts := strings.Split(resp, "\t")
+	if len(parts) < 2 || parts[1] != id {
+		return nil, fmt.Errorf("authclient: CACHE-STATUS response for unexpected id: %q", resp)
+	}
+	switch parts[0] {
+	case "OK":
+		st := &CacheStatus{}
+		dst := map[string]any{
+			"hits": &st.Hits, "misses": &st.Misses,
+			"pos_entries": &st.PosEntries, "neg_entries": &st.NegEntries,
+			"pos_size": &st.PosSize, "neg_size": &st.NegSize,
+			"used_size": &st.UsedSize, "max_size": &st.MaxSize,
+		}
+		for _, tok := range parts[2:] {
+			k, v, _ := strings.Cut(tok, "=")
+			switch k {
+			case "pod":
+				st.Pod = protocol.UnescapeValue(v)
+				continue
+			case "entries_shared":
+				st.EntriesShared = protocol.IsTruthy(v)
+				continue
+			}
+			switch p := dst[k].(type) {
+			case *uint64:
+				n, perr := strconv.ParseUint(v, 10, 64)
+				if perr != nil {
+					return nil, fmt.Errorf("authclient: CACHE-STATUS %s: %w", k, perr)
+				}
+				*p = n
+			case *int64:
+				n, perr := strconv.ParseInt(v, 10, 64)
+				if perr != nil {
+					return nil, fmt.Errorf("authclient: CACHE-STATUS %s: %w", k, perr)
+				}
+				*p = n
+			}
+		}
+		return st, nil
+	case "FAIL":
+		reason := failReason(parts)
+		if strings.HasPrefix(reason, "unknown command") {
+			return nil, fmt.Errorf("%w: CACHE-STATUS", ErrOlderService)
+		}
+		return nil, fmt.Errorf("authclient: CACHE-STATUS: %s", reason)
+	default:
+		return nil, fmt.Errorf("authclient: unexpected CACHE-STATUS frame: %q", resp)
+	}
 }
 
 // IterateUsers runs a LIST and collects streamed usernames until the DONE
@@ -430,7 +584,7 @@ func (c *Client) exchangeLocked(ctx context.Context, line string) (string, error
 // and c.rd on success. Must be called with c.mu held.
 func (c *Client) redial() error {
 	_ = c.conn.Close()
-	d := net.Dialer{Timeout: defaultDialTimeout}
+	d := net.Dialer{Timeout: c.dialTimeout}
 	conn, err := d.DialContext(context.Background(), "tcp", c.addr)
 	if err != nil {
 		return fmt.Errorf("authclient: redial %s: %w: %w", c.addr, ErrUnavailable, err)
@@ -517,16 +671,6 @@ func (c *Client) parseUserResponse(line, id, username string) (*protocol.UserInf
 	default:
 		return nil, fmt.Errorf("authclient: unexpected USER frame: %q", line)
 	}
-}
-
-// extractFailReason returns (reason, true) when line is a FAIL with the
-// expected id, letting callers tell "FAIL for me" from another frame.
-func extractFailReason(line, id string) (string, bool) {
-	parts := strings.Split(line, "\t")
-	if len(parts) < 2 || parts[0] != "FAIL" || parts[1] != id {
-		return "", false
-	}
-	return failReason(parts), true
 }
 
 // failReason returns the `reason=` token after the FAIL header, falling back

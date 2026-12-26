@@ -1,6 +1,11 @@
 package director
 
-import "time"
+import (
+	"reflect"
+	"time"
+
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+)
 
 // testOptions fills what a test leaves unset with the chart's values: the
 // package substitutes nothing, the config and these tests do.
@@ -35,5 +40,19 @@ func testOptions(o Options) Options {
 	fill(&o.FlushProgramTimeout, 10*time.Second)
 	fill(&o.UserKillTimeout, 15*time.Second)
 	fill(&o.UserKillConfirmGrace, time.Second)
+	// Each time bound and limit a test leaves unset is the config's default.
+	for _, p := range []struct{ got, def reflect.Value }{
+		{reflect.ValueOf(&o.Times).Elem(), reflect.ValueOf(testTimes())},
+		{reflect.ValueOf(&o.Limits).Elem(), reflect.ValueOf(ConfigLimits(config.Defaults()))},
+	} {
+		for i := range p.got.NumField() {
+			if p.got.Field(i).Int() == 0 {
+				p.got.Field(i).Set(p.def.Field(i))
+			}
+		}
+	}
 	return o
 }
+
+// testTimes are the director's time bounds from the config's defaults.
+func testTimes() Times { return ConfigTimes(config.Defaults()) }

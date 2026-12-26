@@ -1,13 +1,13 @@
 package mailops
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"time"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
+	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxbase"
 
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
@@ -25,6 +25,9 @@ type SaveRequest struct {
 	QuotaFolder string
 	// GUID keeps a copy's identity (RFC 8474 §5.1); zero mints a new one.
 	GUID [16]byte
+	// UID is the uid asked for: taken when not below the folder's next one,
+	// else the next one is given. Zero asks for none.
+	UID uint32
 	// QuotaChecked is a save whose batch the caller checked with CheckBatch.
 	QuotaChecked bool
 	// Sealed is Body already sealed for the destination folder by
@@ -107,7 +110,7 @@ func (o *Ops) Save(box mailbox.Box, folder string, f *mailbox.Folder, req SaveRe
 		name, vsize, guid, err = box.SaveReceived(folder, body, 0, req.Size, req.Flags, req.Keywords, req.GUID, received)
 	}
 	if err != nil {
-		return Saved{Folder: f}, goneIfDeleted(box, folder, fmt.Errorf("mailops/save: %w", err))
+		return Saved{Folder: f}, mailboxbase.GoneIfDeleted(box, folder, fmt.Errorf("mailops/save: %w", err))
 	}
 	if counted.n != req.Size {
 		short := &ShortBodyError{Got: counted.n, Want: req.Size}
@@ -121,7 +124,7 @@ func (o *Ops) Save(box mailbox.Box, folder string, f *mailbox.Folder, req SaveRe
 	tIndex := time.Now()
 	m := &mailbox.MessageMeta{
 		Flags: req.Flags, Keywords: req.Keywords, Size: uint32(req.Size), VSize: vsize,
-		InternalDate: received, GUID: guid,
+		InternalDate: received, GUID: guid, WantUID: req.UID,
 	}
 	var named string
 	if rn, ok := box.(savedNamer); ok {
@@ -131,7 +134,7 @@ func (o *Ops) Save(box mailbox.Box, folder string, f *mailbox.Folder, req SaveRe
 	}
 	if err != nil {
 		_ = box.Discard(folder, name, m)
-		return Saved{Folder: f}, goneIfDeleted(box, folder, fmt.Errorf("mailops/save record: %w", err))
+		return Saved{Folder: f}, mailboxbase.GoneIfDeleted(box, folder, fmt.Errorf("mailops/save record: %w", err))
 	}
 	if named != "" {
 		name = named
@@ -172,18 +175,4 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p)
 	c.n += int64(n)
 	return n, err
-}
-
-// goneIfDeleted names a save that failed because its folder was deleted
-// under it as ErrFolderGone, whatever step noticed: the index, or a store
-// lock file that went with the folder (#2838). Protocols answer it as a
-// folder that is not there.
-func goneIfDeleted(box mailbox.Box, folder string, err error) error {
-	if errors.Is(err, mailbox.ErrFolderGone) {
-		return err
-	}
-	if ok, ferr := box.FolderExists(folder); ferr != nil || ok {
-		return err
-	}
-	return fmt.Errorf("%w: %w", &mailbox.FolderGoneError{Folder: folder}, err)
 }

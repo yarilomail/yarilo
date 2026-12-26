@@ -30,7 +30,8 @@ set -Eeuo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../sandbox/creds.sh
 . "$HERE/../sandbox/creds.sh"
-OUT="${1:-./dkim-three-$(date -u +%Y%m%d%H%M%S)}"
+# Out of any checkout: a dirty stand checkout stops every arm (#3024).
+OUT="${1:-$HOME/windows/dkim-three-$(date -u +%Y%m%d%H%M%S)}"
 mkdir -p "$OUT"
 RELAY_NS="${YARILO_RELAY_NS:-yarilo-relay}"
 MX="relay-mx.$RELAY_NS.svc.cluster.local:25"

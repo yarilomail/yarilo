@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"time"
 
+	authclient "github.com/yarilomail/yarilo/v2/internal/auth/client"
+
 	"github.com/yarilomail/yarilo/v2/internal/sasllogin"
 	"github.com/yarilomail/yarilo/v2/internal/telemetry"
 	"github.com/yarilomail/yarilo/v2/pkg/build"
@@ -54,6 +56,7 @@ func main() {
 	srv := sasllogin.New(sasllogin.Options{
 		AuthAddr:       authAddr,
 		AuthTLS:        authTLS,
+		AuthClient:     authclient.OptionsFrom(cfg.AuthClient),
 		TrustedNets:    trustedNets,
 		HAProxy:        sl.HAProxy,
 		HAProxyTimeout: time.Duration(sl.HAProxyTimeout) * time.Second,

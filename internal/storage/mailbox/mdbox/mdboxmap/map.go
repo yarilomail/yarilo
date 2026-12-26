@@ -16,6 +16,7 @@ import (
 
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/dboxindex"
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
 )
 
 // Map is the handle for one user's map index; every mutation routes through it so
@@ -492,7 +493,7 @@ func (m *Map) withMapLock(fn func() error) error {
 	noteSpan(spanWaitStart)
 	start := time.Now()
 	// Renewed for as long as fn runs (#2835).
-	h, err := locks.Take(locks.WithSite(context.Background(), "mdbox-map"), m.locker, key, m.owner, 30*time.Second, 35*time.Second)
+	h, err := locks.Take(locks.WithSite(context.Background(), "mdbox-map"), m.locker, key, m.owner, locktimes.Get().MailTTL, locktimes.Get().MailWait)
 	metricMapLockAcquire.Observe(time.Since(start).Seconds())
 	noteSpan(spanWaitEnd)
 	if err != nil {
@@ -518,7 +519,6 @@ func (m *Map) withLocalLock(fn func() error) error {
 }
 
 // Lease of a placement hold, renewed while the body is written (#2234).
-var mapLockTTL, mapLockRenew = 30 * time.Second, 10 * time.Second
 
 // withMapLockRenewing is withMapLock for a hold that spans storage I/O: the
 // lease is renewed, and fn's context is cancelled once a renewal fails.
@@ -538,8 +538,9 @@ func (m *Map) withMapLockRenewing(fn func(context.Context) error) error {
 	}
 	noteSpan(spanWaitStart)
 	start := time.Now()
+	lt := locktimes.Get()
 	err := locks.WithLockWaiting(locks.WithSite(context.Background(), "mdbox-map"), m.locker, key, m.owner,
-		mapLockTTL, mapLockRenew, MapLockWait, func(ctx context.Context) error {
+		lt.MailTTL, locktimes.Renew(lt.MailTTL), lt.MailWait, func(ctx context.Context) error {
 			metricMapLockAcquire.Observe(time.Since(start).Seconds())
 			noteSpan(spanWaitEnd)
 			return heldSpan(func() error { return fn(ctx) })
@@ -851,6 +852,3 @@ func looksForeignMapBase(path string) (bool, error) {
 	}
 	return true, nil
 }
-
-// MapLockWait bounds the wait for the map's lock. Test seam.
-var MapLockWait = 35 * time.Second

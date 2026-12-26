@@ -30,6 +30,7 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/mdbox/mdboxmap"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxmetrics"
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
@@ -356,7 +357,7 @@ func (u *userMailbox) withMailboxLockSite(folder, site string, fn func() error) 
 	}
 	// Renewed for as long as fn runs (#2835).
 	return locks.Hold(locks.WithSite(context.Background(), site), u.b.locker, key, u.owner,
-		folderLockTTL, folderLockWait, "mdbox/lock "+folder, func(context.Context) error { return fn() })
+		locktimes.Get().MailTTL, locktimes.Get().MailWait, "mdbox/lock "+folder, func(context.Context) error { return fn() })
 }
 
 // withTwoMailboxLocks takes both per-folder X locks in lexicographic order so
@@ -396,7 +397,7 @@ func (u *userMailbox) withTwoMailboxLocks(folderA, folderB string, fn func() err
 		if mode != locks.HoldNone {
 			continue
 		}
-		h, err := locks.Take(ctx, u.b.locker, key, u.owner, folderLockTTL, folderLockWait)
+		h, err := locks.Take(ctx, u.b.locker, key, u.owner, locktimes.Get().MailTTL, locktimes.Get().MailWait)
 		if err != nil {
 			return fmt.Errorf("mdbox/lock %s: %w", f, err)
 		}
@@ -459,7 +460,8 @@ func (u *userMailbox) deleteOnDiskHeld(folder string) error {
 	if err := locks.Check(); err != nil {
 		return err
 	}
-	if err := os.RemoveAll(dir); err != nil {
+	// A child folder's directory sits inside this one: it stays (#2929).
+	if err := mailbox.RemoveDboxFolder(u.foldersRoot(), dir, func(n string) bool { return n == dboxMailsDir }); err != nil {
 		return fmt.Errorf("mdbox/delete: %w", err)
 	}
 	return nil
@@ -1509,12 +1511,6 @@ func (u *userMailbox) RemoveHeld(folder, filename string) error {
 // asserts the sync came first.
 var afterMapAppend func()
 
-// folderLockWait bounds the wait for a folder's lock. Test seam.
-var folderLockWait = 35 * time.Second
-
-// folderLockTTL is a folder lock's lease, renewed for as long as it is held.
-var folderLockTTL = 30 * time.Second
-
 // syncFile and syncDir are the durability calls. Test seams: a row counts the
 // call, and the order it came in.
 var (
@@ -1712,3 +1708,7 @@ func aclPlaceOf(ui *mailbox.UserInfo, driver string) mailcrypt.ACLPlace {
 	}
 	return mailcrypt.ACLPlace{Home: ui.Home, MailPath: ui.MailPath, Driver: driver, Separator: ui.Separator, EscapeChar: ui.StorageEscapeChar}
 }
+
+// HierarchySeparator is the separator of the folder names this store is given
+// (mailbox.HierarchySeparated): RENAME finds a folder's children by it.
+func (u *userMailbox) HierarchySeparator() string { return u.separator }

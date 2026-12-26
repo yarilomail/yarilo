@@ -49,7 +49,7 @@ func TestDial_HandshakeFail(t *testing.T) {
 		c.Close()
 	}()
 
-	_, err = Dial(addr, nil)
+	_, err = Dial(addr, nil, testOptions)
 	if err == nil {
 		t.Fatal("expected error on bad handshake, got nil")
 	}
@@ -74,7 +74,7 @@ func TestAuthenticate_OK(t *testing.T) {
 		}
 	})
 
-	c, err := Dial(addr, nil)
+	c, err := Dial(addr, nil, testOptions)
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
 	}
@@ -112,7 +112,7 @@ func TestAuthenticate_DirectorTag(t *testing.T) {
 		}
 	})
 
-	c, err := Dial(addr, nil)
+	c, err := Dial(addr, nil, testOptions)
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
 	}
@@ -146,7 +146,7 @@ func TestAuthenticate_Fail(t *testing.T) {
 		}
 	})
 
-	c, err := Dial(addr, nil)
+	c, err := Dial(addr, nil, testOptions)
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
 	}
@@ -177,7 +177,7 @@ func TestVerify_OK(t *testing.T) {
 		}
 	})
 
-	c, err := Dial(addr, nil)
+	c, err := Dial(addr, nil, testOptions)
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
 	}
@@ -217,7 +217,7 @@ func TestVerify_Fail(t *testing.T) {
 		}
 	})
 
-	c, err := Dial(addr, nil)
+	c, err := Dial(addr, nil, testOptions)
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
 	}
@@ -248,7 +248,7 @@ func TestAuthenticate_Nologin(t *testing.T) {
 		}
 	})
 
-	c, err := Dial(addr, nil)
+	c, err := Dial(addr, nil, testOptions)
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
 	}

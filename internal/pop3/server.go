@@ -17,6 +17,7 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/connlimit"
 	"github.com/yarilomail/yarilo/v2/internal/loginproto"
 	"github.com/yarilomail/yarilo/v2/internal/quotawarn"
+	"github.com/yarilomail/yarilo/v2/internal/storage/autoexpunge"
 	"github.com/yarilomail/yarilo/v2/pkg/authclient"
 	"github.com/yarilomail/yarilo/v2/pkg/ftsproto"
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
@@ -47,12 +48,16 @@ type Options struct {
 	HAProxyTrustedNets []*net.IPNet
 	// AuthAddr is the host:port of yarilo-auth login protocol used by the
 	// PreambleListener to verify session tokens forwarded by login pods.
-	AuthAddr    string
-	AuthTLS     *tls.Config
+	AuthAddr string
+	AuthTLS  *tls.Config
+	// AuthClient sets how the yarilo-auth client waits (auth_client settings).
+	AuthClient  authrelay.Options
 	PreambleTLS *tls.Config // internal mTLS on the data path (#824)
 	// MasterAddr is the host:port of yarilo-auth master protocol for userdb lookups.
 	MasterAddr string
 	MasterTLS  *tls.Config
+	// MasterClient sets how the master client connects (auth_client settings).
+	MasterClient authclient.Settings
 	// MasterPool serves the session userdb lookup from a shared connection
 	// instead of dialling one per session (#1419).
 	MasterPool       *authclient.Pool
@@ -94,6 +99,11 @@ type Options struct {
 	QuotaPolicy  quota.Policy
 	QuotaWarner  *quotawarn.Runner
 	QuotaClone   *quota.Clone
+	// Autoexpunge are the personal namespace's expunge rules, run at the end
+	// of a session; AutoexpungeBatch is what one commit of them removes.
+	Autoexpunge          []autoexpunge.Rule
+	AutoexpungeBatch     int
+	AutoexpungeStampSkew time.Duration
 }
 
 // Server is the yarilo POP3 server.
@@ -159,8 +169,10 @@ func (s *Server) wrapListeners(ln net.Listener) net.Listener {
 			Listener:        ln,
 			AuthAddr:        s.opts.AuthAddr,
 			AuthTLS:         s.opts.AuthTLS,
+			AuthClient:      s.opts.AuthClient,
 			MasterAddr:      s.opts.MasterAddr,
 			MasterTLS:       s.opts.MasterTLS,
+			MasterClient:    s.opts.MasterClient,
 			MasterPool:      s.opts.MasterPool,
 			ExpectedService: "pop3",
 			TLSConfig:       s.opts.PreambleTLS,

@@ -11,6 +11,9 @@ import (
 	"testing"
 	"time"
 
+	yauth "github.com/yarilomail/yarilo/v2/internal/auth/client"
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	"github.com/yarilomail/yarilo/v2/internal/warden"
 )
 
@@ -104,8 +107,10 @@ func TestASessionLetInWithoutTheWardenIsCountedWhenItReturns(t *testing.T) {
 		Protocol:       ProtocolIMAP,
 		DirectorAddr:   stubDirector(t, backendAddr),
 		WardenAddr:     link.addr,
+		WardenClient:   warden.PoolOptions{DialTimeout: time.Second, Attempts: 2, SessionTTL: time.Minute},
 		WardenFailOpen: true,
 		AuthAddr:       startStubAuth(t),
+		AuthClient:     yauth.OptionsFrom(config.Defaults().AuthClient),
 	}))
 	t.Cleanup(srv.closeWardenPool)
 	// The pool learns the warden's TTL from a CONNECT before the outage.

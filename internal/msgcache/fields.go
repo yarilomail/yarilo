@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/internal/preview"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailindex"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
@@ -24,6 +25,7 @@ const (
 	fieldPOP3Order         = "pop3.order"
 	fieldGUID              = "guid"
 	fieldHdrReferences     = "hdr.references"
+	fieldBodySnippet       = "body.snippet"
 )
 
 // The reference's list, in its order: their cache
@@ -57,6 +59,7 @@ var referenceFields = withEnvelopeHeaders([]mailindex.CacheField{
 	{Name: fieldPOP3UIDL, Type: mailindex.CacheFieldString, Decision: mailindex.CacheDecisionYes},
 	{Name: fieldPOP3Order, Type: mailindex.CacheFieldFixedSize, Size: 4, Decision: mailindex.CacheDecisionYes},
 	{Name: fieldHdrReferences, Type: mailindex.CacheFieldHeader, Decision: mailindex.CacheDecisionYes},
+	{Name: fieldBodySnippet, Type: mailindex.CacheFieldVariableSize, Decision: mailindex.CacheDecisionYes},
 })
 
 // withEnvelopeHeaders appends the ten header fields to the fixed table, so the
@@ -269,6 +272,30 @@ func (fc *Handle) StorePOP3UIDL(m *mailbox.MessageMeta, uidl string, order uint3
 	if order != 0 {
 		fc.storeField(m, fc.fieldID(fieldPOP3Order), encodeU32(order))
 	}
+}
+
+// Preview is the cached preview text (RFC 8970, RFC 8621 Email/preview). The
+// record is the algorithm's version byte, then the text; a record under any
+// other version is a miss, so the text is made again and written over it.
+// An empty text is a hit: the message has no preview.
+func (fc *Handle) Preview(m *mailbox.MessageMeta) (string, bool) {
+	if fc == nil {
+		return "", false
+	}
+	data, ok := fc.read(m)[fc.fieldID(fieldBodySnippet)]
+	if !ok || len(data) == 0 || string(data[:1]) != preview.Version {
+		return "", false
+	}
+	return string(data[1:]), true
+}
+
+// StorePreview caches a preview text under the algorithm's version byte,
+// the record another server using the same algorithm reads as its own.
+func (fc *Handle) StorePreview(m *mailbox.MessageMeta, text string) {
+	if fc == nil {
+		return
+	}
+	fc.storeField(m, fc.fieldID(fieldBodySnippet), []byte(preview.Version+text))
 }
 
 // StoreRecordFields caches what the record already knows -- sizes, dates,

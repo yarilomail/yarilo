@@ -48,7 +48,7 @@ func TestAuthenticateAsCarriesTheTargetOnTheWire(t *testing.T) {
 			got := make(chan string, 1)
 			addr := serveOneAuthLine(t, got)
 
-			c, err := New(addr, nil, Options{})
+			c, err := New(addr, nil, testOptions)
 			if err != nil {
 				t.Fatalf("client: %v", err)
 			}

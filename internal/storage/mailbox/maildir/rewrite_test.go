@@ -194,9 +194,7 @@ func TestRewriteAgainstAnotherProcess(t *testing.T) {
 func TestRewriteRenamesUnderTheCryptLock(t *testing.T) {
 	box, other := twoHandles(t)
 	saveFlagged(t, box, "INBOX", "Subject: s\r\n\r\nx\r\n", 1)
-	prev := uidListLockWait
-	uidListLockWait = 50 * time.Millisecond
-	t.Cleanup(func() { uidListLockWait = prev })
+	t.Cleanup(SetUIDListLockWait(50 * time.Millisecond))
 	var takeErr error
 	testBeforeRewriteRename = func() {
 		release, err := other.sharedCrypt("INBOX", "test-other-process")
@@ -218,9 +216,7 @@ func TestRewriteRenamesUnderTheCryptLock(t *testing.T) {
 // exclusive from another handle keeps a STORE's rename, an unlink, an
 // expunge, a move out and an arrival's move from new/ waiting.
 func TestWritersTakeTheCryptLock(t *testing.T) {
-	prev := uidListLockWait
-	uidListLockWait = 50 * time.Millisecond
-	t.Cleanup(func() { uidListLockWait = prev })
+	t.Cleanup(SetUIDListLockWait(50 * time.Millisecond))
 	for _, c := range []struct {
 		name string
 		act  func(box *userMailbox, name string) error
@@ -271,9 +267,7 @@ func TestSessionsShareTheCryptLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a()
-	prev := uidListLockWait
-	uidListLockWait = 20 * time.Millisecond
-	t.Cleanup(func() { uidListLockWait = prev })
+	t.Cleanup(SetUIDListLockWait(20 * time.Millisecond))
 	b, err := other.sharedCrypt("INBOX", "b")
 	if err != nil {
 		t.Fatalf("a second session waited for the first: %v", err)
@@ -506,9 +500,7 @@ func TestTheArrivalMoveTakesTheCryptLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prev := uidListLockWait
-	uidListLockWait = 50 * time.Millisecond
-	t.Cleanup(func() { uidListLockWait = prev })
+	t.Cleanup(SetUIDListLockWait(50 * time.Millisecond))
 	if _, err := box.ReconcileArrivals(nil, idx, folder); err == nil {
 		t.Fatal("the arrival moved while a swap held the crypt lock")
 	}

@@ -125,6 +125,8 @@ func main() {
 			"username_hash", raw)
 	}
 	srv := director.NewWithOptions(director.Options{
+		Times:                   director.ConfigTimes(cfg),
+		Limits:                  director.ConfigLimits(cfg),
 		UserExpire:              time.Duration(cfg.DirectorService.UserExpire) * time.Second,
 		PingInterval:            time.Duration(cfg.DirectorService.PingInterval) * time.Second,
 		PingTimeout:             time.Duration(cfg.DirectorService.PingTimeout) * time.Second,
@@ -216,7 +218,7 @@ func main() {
 	} else {
 		mtls.WarnRolesUnchecked(mtls.ListenerDirectorAPI)
 	}
-	if err := startAPI(ctx, srv, cfg.DirectorService.API, apiTLS, exitAPI); err != nil {
+	if _, err := startAPI(ctx, srv, cfg.DirectorService.API, apiTLS, exitAPI); err != nil {
 		exitAPI(err)
 	}
 
@@ -235,7 +237,7 @@ func main() {
 		// announce DIRECTOR-REMOVE + QUIT while connections are open so peers
 		// evict us instantly, then give it a moment to flush
 		srv.GracefulLeave()
-		time.Sleep(500 * time.Millisecond)
+		time.Sleep(time.Duration(cfg.DirectorService.LeaveFlushMs) * time.Millisecond)
 		// out of the ring, so nothing it would answer is current any more
 		srv.Drain()
 		cancel()
@@ -375,15 +377,16 @@ func certHasSAN(certFile, name string) bool {
 
 // startAPI binds the admin API before the director reports ready; a bind or a
 // later serve failure goes to fail rather than leaving a director without it.
-func startAPI(ctx context.Context, srv *director.Server, api config.DirectorAPIConfig, tlsCfg *tls.Config, fail func(error)) error {
+func startAPI(ctx context.Context, srv *director.Server, api config.DirectorAPIConfig, tlsCfg *tls.Config, fail func(error)) (net.Addr, error) {
 	token, nets, err := api.Gate()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	ln, err := new(net.ListenConfig).Listen(ctx, "tcp", api.Listen)
 	if err != nil {
-		return fmt.Errorf("director API: %w", err)
+		return nil, fmt.Errorf("director API: %w", err)
 	}
+	addr := ln.Addr()
 	if tlsCfg != nil {
 		ln = tls.NewListener(ln, tlsCfg)
 	}
@@ -392,5 +395,5 @@ func startAPI(ctx context.Context, srv *director.Server, api config.DirectorAPIC
 			fail(err)
 		}
 	}()
-	return nil
+	return addr, nil
 }

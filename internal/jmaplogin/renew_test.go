@@ -26,7 +26,7 @@ func startShortWarden(t *testing.T, limits warden.ConnLimits) (*warden.Server, *
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go srv.Serve(ctx, ln) //nolint:errcheck
-	pool := warden.NewPool(ln.Addr().String(), nil, 2, time.Second)
+	pool := warden.NewPool(ln.Addr().String(), nil, 2, warden.PoolOptions{DialTimeout: time.Second, Attempts: 2, SessionTTL: time.Minute})
 	t.Cleanup(pool.Close)
 	return srv, pool, ln.Addr().String()
 }

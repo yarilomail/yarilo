@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	_ "modernc.org/sqlite"
 
@@ -52,7 +53,7 @@ func buildCustomSchemaDB(t *testing.T) string {
 
 func TestCustomPasswordQuery(t *testing.T) {
 	dsn := buildCustomSchemaDB(t)
-	p, err := authsql.New(authsql.Config{
+	p, err := authsql.New(authsql.Config{LookupTimeout: 3 * time.Second,
 		Driver:     "sqlite",
 		DSN:        dsn,
 		SkipSchema: true,
@@ -109,7 +110,7 @@ func TestCustomPasswordQuery(t *testing.T) {
 func TestCustomUserQueryOverridesPasswdHomeAndMail(t *testing.T) {
 	dsn := buildCustomSchemaDB(t)
 	// Password query intentionally returns empty home/mail.
-	p, err := authsql.New(authsql.Config{
+	p, err := authsql.New(authsql.Config{LookupTimeout: 3 * time.Second,
 		Driver:     "sqlite",
 		DSN:        dsn,
 		SkipSchema: true,
@@ -153,7 +154,7 @@ func TestLookupUser_NotConfigured(t *testing.T) {
 
 func TestIterate(t *testing.T) {
 	dsn := buildCustomSchemaDB(t)
-	p, err := authsql.New(authsql.Config{
+	p, err := authsql.New(authsql.Config{LookupTimeout: 3 * time.Second,
 		Driver: "sqlite",
 		DSN:    dsn,
 		// skip_schema comes with a password query now (#1299); this test is
@@ -186,7 +187,7 @@ func TestIterate_NotConfigured(t *testing.T) {
 
 func TestSkipSchema_PreventsTableCreation(t *testing.T) {
 	dsn := filepath.Join(t.TempDir(), "no-schema.db")
-	p, err := authsql.New(authsql.Config{
+	p, err := authsql.New(authsql.Config{LookupTimeout: 3 * time.Second,
 		Driver: "sqlite",
 		DSN:    dsn,
 		// A query goes with skip_schema now: the two together are the
@@ -225,7 +226,7 @@ func TestDefaultPassScheme_BcryptForBareHash(t *testing.T) {
 	}
 	db.Close()
 
-	p, err := authsql.New(authsql.Config{
+	p, err := authsql.New(authsql.Config{LookupTimeout: 3 * time.Second,
 		Driver:            "sqlite",
 		DSN:               dsn,
 		SkipSchema:        true,
@@ -257,7 +258,7 @@ func TestAllowNets_Enforcement(t *testing.T) {
 	db.ExecContext(t.Context(), `INSERT INTO users VALUES ('bob@example.com',   '{PLAIN}secret', '', 1)`)
 	db.Close()
 
-	p, err := authsql.New(authsql.Config{
+	p, err := authsql.New(authsql.Config{LookupTimeout: 3 * time.Second,
 		Driver:     "sqlite",
 		DSN:        dsn,
 		SkipSchema: true,

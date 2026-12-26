@@ -8,7 +8,8 @@ import (
 	"log/slog"
 	"os"
 	"sort"
-	"time"
+
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
 
 	indexfile "github.com/yarilomail/yarilo/v2/internal/storage/index/file"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxbase"
@@ -138,10 +139,10 @@ func threadUser(boxBE mailbox.MailboxBackend, byDriver func(string) mailbox.Mail
 	if locker == nil {
 		return threadUserLocked(boxBE, byDriver, idxBE, resolveUser, o, user, st)
 	}
-	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), "migrate-threads"), backfillLockTimeout)
+	ctx, cancel := context.WithTimeout(locks.WithSite(context.Background(), "migrate-threads"), locktimes.Get().ThreadBackfillTimeout)
 	defer cancel()
 	return locks.WithLock(ctx, locker, locks.ThreadsKey(user),
-		locks.Owner(user, locks.NewID()), backfillLockTTL, backfillLockRenew,
+		locks.Owner(user, locks.NewID()), locktimes.Get().ThreadTTL, locktimes.Renew(locktimes.Get().ThreadTTL),
 		func(context.Context) error {
 			return threadUserLocked(boxBE, byDriver, idxBE, resolveUser, o, user, st)
 		})
@@ -151,11 +152,8 @@ func threadUser(boxBE mailbox.MailboxBackend, byDriver func(string) mailbox.Mail
 // account rather than one write, because that is what is held; the TTL is
 // short with a renew loop under it, so a tool that dies mid-account releases
 // in seconds instead of blocking delivery until the TTL runs out.
-const (
-	backfillLockTimeout = 30 * time.Minute
-	backfillLockTTL     = 15 * time.Second
-	backfillLockRenew   = 5 * time.Second
-)
+// The TTL and its renewal are the thread lock's, threading.threading_lock_ttl;
+// the deadline is threading.threading_backfill_timeout.
 
 func threadUserLocked(boxBE mailbox.MailboxBackend, byDriver func(string) mailbox.MailboxBackend, idxBE mailbox.IndexBackend, resolveUser func(string) (*mailbox.UserInfo, error), o threadOpts, user string, st *threadStats) error {
 	// Through userdb, exactly as a session resolves the account. Passing nil

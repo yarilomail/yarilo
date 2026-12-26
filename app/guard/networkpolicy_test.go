@@ -46,9 +46,14 @@ type netpolDoc struct {
 const componentLabel = "app.kubernetes.io/component"
 
 // rolePod is where a role runs in each layout; "" reaches its server over
-// loopback or does not exist there.
-func rolePod(r mtls.Role, coLocated bool) string {
+// loopback or does not exist there. The autoexpunge job exists only with a
+// schedule.
+func rolePod(r mtls.Role, coLocated, job bool) string {
 	switch r {
+	case mtls.RoleAutoexpunge:
+		if !job {
+			return ""
+		}
 	case mtls.RoleDirectorAdmin:
 		return ""
 	case mtls.RoleAdmin:
@@ -96,16 +101,21 @@ func listenerPod(l mtls.Listener, coLocated bool) string {
 // and each rendered server has its policy on ports it opens (#2138).
 func TestNetworkPoliciesAreTheRoleMatrix(t *testing.T) {
 	t.Parallel()
+	const aeSchedule = "components.backendAPI.autoexpungeJob.schedule=17 3 * * *"
+	separate := []string{"-f", "../../helm_values/values-sandbox.yaml", "--set", "components.backend.coLocated=false",
+		"--set", "components.imap.enabled=true", "--set", "components.pop3.enabled=true", "--set", "components.lmtp.enabled=true",
+		"--set", "components.submission.enabled=true", "--set", "components.manageSieve.enabled=true", "--set", "components.jmap.enabled=true",
+		"--set", "components.backendAPI.enabled=true", "--set", "components.fts.enabled=true"}
 	for _, tc := range []struct {
 		name      string
 		coLocated bool
+		job       bool
 		args      []string
 	}{
-		{"sandbox, co-located", true, []string{"-f", "../../helm_values/values-sandbox.yaml"}},
-		{"sandbox, separate backends", false, []string{"-f", "../../helm_values/values-sandbox.yaml", "--set", "components.backend.coLocated=false",
-			"--set", "components.imap.enabled=true", "--set", "components.pop3.enabled=true", "--set", "components.lmtp.enabled=true",
-			"--set", "components.submission.enabled=true", "--set", "components.manageSieve.enabled=true", "--set", "components.jmap.enabled=true",
-			"--set", "components.backendAPI.enabled=true", "--set", "components.fts.enabled=true"}},
+		{"sandbox, co-located", true, false, []string{"-f", "../../helm_values/values-sandbox.yaml"}},
+		{"sandbox, co-located, autoexpunge job", true, true, []string{"-f", "../../helm_values/values-sandbox.yaml", "--set", aeSchedule}},
+		{"sandbox, separate backends", false, false, separate},
+		{"sandbox, separate backends, autoexpunge job", false, true, append(slices.Clone(separate), "--set", aeSchedule)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, err := helmOutput(t, append([]string{"template", "yarilo", "../../helm"}, tc.args...)...)
@@ -157,7 +167,7 @@ func TestNetworkPoliciesAreTheRoleMatrix(t *testing.T) {
 				}
 				var want []string
 				for _, r := range mtls.Allowed(l) {
-					if pod := rolePod(r, tc.coLocated); pod != "" && !slices.Contains(want, pod) {
+					if pod := rolePod(r, tc.coLocated, tc.job); pod != "" && !slices.Contains(want, pod) {
 						want = append(want, pod)
 					}
 				}

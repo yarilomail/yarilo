@@ -34,6 +34,9 @@ const service = "jmap"
 // rather than failing startup, so a deployment can offer one.
 type Options struct {
 	Addr string
+	// OnListen fires once Addr is bound, with the address it got: a test
+	// binds port 0 and reads the port here.
+	OnListen func(net.Addr)
 	// ExtTLS is the client-facing certificate. Nil serves plain HTTP, which is
 	// only sensible behind a TLS-terminating ingress.
 	ExtTLS *tls.Config
@@ -86,6 +89,8 @@ type Options struct {
 	// LimitRetryAfter is the Retry-After, in seconds, on a 429 for a reached
 	// connection limit; 0 sends none.
 	LimitRetryAfter int
+	// Timing is the time and pool settings (TimingFrom).
+	Timing Timing
 }
 
 // ConnAccountant is warden's per-user@IP connection accounting, narrowed to
@@ -151,6 +156,9 @@ type connState struct {
 	user string
 	// renewal keeps the session of user alive; nil while nothing is accounted.
 	renewal *warden.Renewal
+	// loggedAs is the user and address of the last login logged here, so a
+	// keep-alive request does not log it again.
+	loggedAs string
 	// conn is what a kick closes.
 	conn net.Conn
 }
@@ -172,7 +180,7 @@ type Server struct {
 
 // New builds the proxy.
 func New(opts Options) *Server {
-	s := &Server{opts: opts, mux: http.NewServeMux(), cors: newCORS(opts.CORSAllowOrigins),
+	s := &Server{opts: opts, mux: http.NewServeMux(), cors: newCORS(opts.CORSAllowOrigins, opts.Timing.CORSMaxAge),
 		tickets: newTickets(opts.WebSocketTicketKey, opts.WebSocketTicketTTL)}
 	s.proxy = newBackendProxy(opts)
 	s.proxy.tickets = s.tickets != nil
@@ -183,9 +191,6 @@ func New(opts Options) *Server {
 // Handler exposes the routes for tests without binding a port.
 func (s *Server) Handler() http.Handler { return s.mux }
 
-// serverTimeout bounds a request's read and its response's write.
-var serverTimeout = 60 * time.Second
-
 // Serve runs until ctx is cancelled, then drains in-flight requests.
 func (s *Server) Serve(ctx context.Context) error {
 	var fresh sync.Map // connections that have sent no request yet
@@ -193,10 +198,10 @@ func (s *Server) Serve(ctx context.Context) error {
 		Addr:              s.opts.Addr,
 		Handler:           s.mux,
 		TLSConfig:         s.opts.ExtTLS,
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       serverTimeout,
-		WriteTimeout:      serverTimeout,
-		IdleTimeout:       120 * time.Second,
+		ReadHeaderTimeout: s.opts.Timing.ReadHeaderTimeout,
+		ReadTimeout:       s.opts.Timing.Timeout,
+		WriteTimeout:      s.opts.Timing.Timeout,
+		IdleTimeout:       s.opts.Timing.IdleTimeout,
 		ConnState: func(c net.Conn, st http.ConnState) {
 			if st == http.StateNew {
 				fresh.Store(c, struct{}{})
@@ -222,6 +227,9 @@ func (s *Server) Serve(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("jmap-login: listen %s: %w", s.opts.Addr, err)
 	}
+	if s.opts.OnListen != nil {
+		s.opts.OnListen(ln.Addr())
+	}
 	// The PROXY header precedes TLS, so this wrapper is innermost.
 	if s.opts.ProxyProtocol {
 		timeout := s.opts.HAProxyTimeout
@@ -244,7 +252,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	}()
 	select {
 	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), s.opts.Timing.ShutdownTimeout)
 		defer cancel()
 		done := make(chan error, 1)
 		go func() { done <- srv.Shutdown(shutdownCtx) }()
@@ -258,7 +266,7 @@ func (s *Server) Serve(ctx context.Context) error {
 			select {
 			case err := <-done:
 				return err
-			case <-time.After(20 * time.Millisecond):
+			case <-time.After(s.opts.Timing.ShutdownPoll):
 			}
 		}
 	case err := <-errCh:
@@ -301,6 +309,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 
 	var login Login
 	var err error
+	mech := "ticket"
 	if ticket := s.wsTicket(r); ticket != "" {
 		// A ticket was issued to an authenticated request and is checked
 		// here; the auth service has no part in it.
@@ -314,6 +323,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		login, err = s.authenticate(r, clientIP, peer, sessionOf(st))
+		mech = authMech(r)
 	}
 	username := login.User
 	if err != nil {
@@ -328,6 +338,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.logAuth(st, username, clientIP, peer, mech)
 	if err := s.account(st, login, clientIP); err != nil {
 		// The limit is the client's doing (RFC 6585 §4); 503 would tell
 		// monitoring the server is down, which only an unreachable warden is.
@@ -352,11 +363,17 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		jmapcore.WriteProblem(w, http.StatusBadGateway, "No backend for this user")
 		return
 	}
-	// A push stream outlives the write timeout by design; a kick ends it.
-	if strings.HasPrefix(r.URL.Path, eventSourcePath) {
+	l := leg{r: r, backend: backend, username: username, sessionID: sessionOf(st), clientIP: clientIP, password: login.Password}
+	switch {
+	case strings.HasPrefix(r.URL.Path, eventSourcePath):
+		// A push stream outlives the write timeout by design; a kick ends it.
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+		s.proxy.serveEventSource(w, r, l)
+	case r.URL.Path == jmapcore.WebSocketPath && isUpgrade(r):
+		s.proxy.serveWebSocket(w, r, l)
+	default:
+		s.proxy.serve(w, r, l)
 	}
-	s.proxy.serve(w, r, backend, username, sessionOf(st), clientIP, login.Password)
 }
 
 // challenge names the schemes that can succeed (RFC 7235 §4.1); a refused
@@ -457,6 +474,29 @@ func (s *Server) account(st *connState, login Login, ip string) error {
 	st.user = username
 	st.ip = ip
 	return nil
+}
+
+// authMech is the request's Authorization scheme, lower case.
+func authMech(r *http.Request) string {
+	scheme, _, _ := parseAuthorization(r.Header.Get("Authorization"))
+	return strings.ToLower(scheme)
+}
+
+// logAuth logs a login as the other login proxies log theirs, once per
+// connection and user and client address.
+func (s *Server) logAuth(st *connState, user, ip, peer, mech string) {
+	if st != nil {
+		st.mu.Lock()
+		key := user + "\x00" + ip
+		seen := st.loggedAs == key
+		st.loggedAs = key
+		st.mu.Unlock()
+		if seen {
+			return
+		}
+	}
+	slog.Info("login: auth", "sid", sessionOf(st), "remote_ip", ip, "peer", peer,
+		"user", user, "mech", mech, "result", "ok")
 }
 
 // releaseConn drops the connection's warden accounting. A connection that never

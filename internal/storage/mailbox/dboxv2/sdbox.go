@@ -27,6 +27,7 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/mboxenc"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxmetrics"
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
@@ -199,7 +200,7 @@ func (u *userMailbox) withMailboxLockSite(folder, site string, fn func() error) 
 	}
 	// Renewed for as long as fn runs (#2835).
 	return locks.Hold(locks.WithSite(context.Background(), site), u.b.locker, key, u.owner,
-		folderLockTTL, folderLockWait, "sdbox/lock "+folder, func(context.Context) error { return fn() })
+		locktimes.Get().MailTTL, locktimes.Get().MailWait, "sdbox/lock "+folder, func(context.Context) error { return fn() })
 }
 
 // ---- Init / Create / Delete / Rename --------------------------
@@ -219,6 +220,9 @@ func (u *userMailbox) Init() error {
 	return nil
 }
 
+// uidValidityBeforeLink is a test's seam between the temp write and the link.
+var uidValidityBeforeLink = func(string) {}
+
 // ensureUIDValidity creates control/yarilo-uidvalidity with the current unix
 // timestamp on first run. A legacy uidvalidity file (legacyUIDValidity) is
 // renamed in place rather than reseeded -- the stamp must never decrease
@@ -237,25 +241,39 @@ func (u *userMailbox) ensureUIDValidity() error {
 			return err
 		}
 		if rerr := os.Rename(legacy, path); rerr != nil {
+			// A second first Init renamed it a moment before.
+			if _, serr := os.Stat(path); errors.Is(rerr, os.ErrNotExist) && serr == nil {
+				return nil
+			}
 			return fmt.Errorf("sdbox/uidvalidity: legacy rename: %w", rerr)
 		}
 		return nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("sdbox/uidvalidity: legacy stat: %w", err)
 	}
-	tmp := path + ".tmp"
-	body := fmt.Sprintf(uidvalidityFormat, uint32(time.Now().Unix()))
-	if err := os.WriteFile(tmp, []byte(body), 0o600); err != nil {
+	// Each writer its own temp file, and a link that never replaces: two first
+	// Inits at once keep the first value, which one of them may have handed out.
+	f, err := os.CreateTemp(u.controlPath(), uidvalidityFile+".tmp-*")
+	if err != nil {
 		return fmt.Errorf("sdbox/uidvalidity: write tmp: %w", err)
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp) //nolint:errcheck
+	body := fmt.Sprintf(uidvalidityFormat, uint32(time.Now().Unix()))
+	_, werr := f.WriteString(body)
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		return fmt.Errorf("sdbox/uidvalidity: write tmp: %w", werr)
 	}
 	// The lock must still be ours before the write shows (#2835).
 	if err := locks.Check(); err != nil {
-		_ = os.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("sdbox/uidvalidity: rename: %w", err)
+	uidValidityBeforeLink(tmp)
+	if err := os.Link(tmp, path); err != nil && !errors.Is(err, os.ErrExist) {
+		return fmt.Errorf("sdbox/uidvalidity: link: %w", err)
 	}
 	return nil
 }
@@ -312,7 +330,8 @@ func (u *userMailbox) deleteOnDiskHeld(folder string) error {
 	if err := locks.Check(); err != nil {
 		return err
 	}
-	if err := os.RemoveAll(dir); err != nil {
+	// A child folder's directory sits inside this one: it stays (#2929).
+	if err := mailbox.RemoveDboxFolder(u.foldersRoot(), dir, func(n string) bool { return n == dboxMailsDir }); err != nil {
 		return fmt.Errorf("sdbox/delete: %w", err)
 	}
 	return nil
@@ -383,7 +402,7 @@ func (u *userMailbox) withTwoMailboxLocks(folderA, folderB string, fn func() err
 		if mode != locks.HoldNone {
 			continue
 		}
-		h, err := locks.Take(ctx, u.b.locker, key, u.owner, folderLockTTL, folderLockWait)
+		h, err := locks.Take(ctx, u.b.locker, key, u.owner, locktimes.Get().MailTTL, locktimes.Get().MailWait)
 		if err != nil {
 			return fmt.Errorf("sdbox/lock %s: %w", f, err)
 		}
@@ -1171,12 +1190,6 @@ func (u *userMailbox) LockUser() string { return u.lockUser }
 // DriverName is the label this driver's messages are counted under.
 func (u *userMailbox) DriverName() string { return driverName }
 
-// folderLockWait bounds the wait for a folder's lock. Test seam.
-var folderLockWait = 35 * time.Second
-
-// folderLockTTL is a folder lock's lease, renewed for as long as it is held.
-var folderLockTTL = 30 * time.Second
-
 // syncFile is the durability call. A test seam: a row counts it, because
 // nothing else in the package observes whether it happened (#1847).
 var syncFile = (*os.File).Sync
@@ -1360,3 +1373,14 @@ func aclPlaceOf(ui *mailbox.UserInfo, driver string) mailcrypt.ACLPlace {
 	}
 	return mailcrypt.ACLPlace{Home: ui.Home, MailPath: ui.MailPath, Driver: driver, Separator: ui.Separator, EscapeChar: ui.StorageEscapeChar}
 }
+
+var _ mailbox.FileChangeTimer = (*userMailbox)(nil)
+
+// FileChangeTime is the change time of the message's file.
+func (u *userMailbox) FileChangeTime(folder, filename string) (time.Time, error) {
+	return mailbox.FileChangeTime(filepath.Join(u.folderPath(folder), filename))
+}
+
+// HierarchySeparator is the separator of the folder names this store is given
+// (mailbox.HierarchySeparated): RENAME finds a folder's children by it.
+func (u *userMailbox) HierarchySeparator() string { return u.separator }

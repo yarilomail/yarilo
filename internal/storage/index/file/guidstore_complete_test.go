@@ -6,6 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes/locktimestest"
+
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
@@ -52,9 +55,7 @@ func holdStore(t *testing.T, home string) func() {
 
 // shortWait makes a writer give up on a held store quickly.
 func shortWait(t *testing.T) {
-	old := mutLogLockWait
-	mutLogLockWait = 100 * time.Millisecond
-	t.Cleanup(func() { mutLogLockWait = old })
+	locktimestest.With(t, func(lt *locktimes.Times) { lt.IndexLogWait = 100 * time.Millisecond })
 }
 
 // The store is whole only after a rebuild, stays whole through the commands it

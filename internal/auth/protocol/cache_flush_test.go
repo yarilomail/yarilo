@@ -20,10 +20,9 @@ func startMasterWithCache(t *testing.T, cache *Cache) func() (net.Conn, *bufio.R
 		t.Fatalf("listen: %v", err)
 	}
 	addr := ln.Addr().String()
-	ln.Close()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	go srv.Serve(ctx, ln) //nolint:errcheck
 
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
@@ -152,8 +151,9 @@ func TestServer_Cache_HitAvoidsChain(t *testing.T) {
 	srv := NewServer([]Passdb{sentinel}, WithCache(cache))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	addr := freeAddr(t)
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	srvLn := listenLocal(t)
+	addr := srvLn.Addr().String()
+	go srv.Serve(ctx, srvLn) //nolint:errcheck
 	time.Sleep(20 * time.Millisecond)
 
 	conn, sc := dialAndHandshake(t, addr)
@@ -183,8 +183,9 @@ func TestServer_Cache_WrongPasswordSkipsCache(t *testing.T) {
 	)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	addr := freeAddr(t)
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	srvLn := listenLocal(t)
+	addr := srvLn.Addr().String()
+	go srv.Serve(ctx, srvLn) //nolint:errcheck
 	time.Sleep(20 * time.Millisecond)
 
 	conn, sc := dialAndHandshake(t, addr)
@@ -214,8 +215,9 @@ func TestServer_Cache_SeedsOnSuccess(t *testing.T) {
 	)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	addr := freeAddr(t)
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	srvLn := listenLocal(t)
+	addr := srvLn.Addr().String()
+	go srv.Serve(ctx, srvLn) //nolint:errcheck
 	time.Sleep(20 * time.Millisecond)
 
 	conn, sc := dialAndHandshake(t, addr)

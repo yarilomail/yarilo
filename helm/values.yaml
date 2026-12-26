@@ -12,7 +12,7 @@ hostname: ""
 ## the binary compares it against what it needs and says which settings it will
 ## be defaulting silently. The chart version cannot do this job: it does not
 ## move on develop (#1528).
-config_schema_version: 40
+config_schema_version: 43
 
 ## Size limit of the /tmp emptyDir in every pod; empty: none. Past it kubelet
 ## evicts the pod. storage.mail_temp_dir lives there, with its
@@ -134,6 +134,8 @@ login:
   ## and the fix is upstream, not a larger budget.
   ## 0 fails on the first transient error.
   transientRetries: 3
+  ## Pause between those attempts, milliseconds.
+  transient_retry_backoff_ms: 150
 
   ## transientReloginCap (#896) is the DIFFERENT, second-layer knob. Once the
   ## per-hop transientRetries above are exhausted, the proxy answers a tagged
@@ -243,6 +245,38 @@ storage:
   ## What reaches the disk before a delivery is answered: never, optimized
   ## (the body) or always (plus index, list and directory). See the docs.
   mail_fsync: optimized
+  ## Locks on a user's stored mail (the sdbox and mdbox folder locks, the mdbox
+  ## map lock, the message cache lock, the ACL file lock): seconds of lease,
+  ## renewed every third while held, and seconds a writer waits for one. The
+  ## wait must exceed the lease, so a waiter outlasts a holder that died.
+  mail_lock_ttl: 30
+  mail_lock_wait: 35
+  ## Seconds a writer waits for a maildir folder's uidlist file lock (and the
+  ## shared crypt lock on it), and the maildir crypt swap for its lock.
+  maildir_uidlist_lock_wait: 10
+  maildir_crypt_swap_lock_wait: 2
+  ## The index journal: milliseconds before a stump is left for the next pass,
+  ## seconds a writer waits for the mutation log, seconds a GUID store rebuild
+  ## waits for the index.
+  index_stump_lock_wait_ms: 500
+  index_log_lock_wait: 10
+  index_guid_rebuild_lock_wait: 60
+  ## The map lock an mdbox storage rebuild holds: seconds of lease (renewed
+  ## every third) and seconds the rebuild waits for it, above the lease.
+  mdbox_rebuild_lock_ttl: 90
+  mdbox_rebuild_lock_wait: 95
+  ## A virtual folder's sync lock: seconds of lease (renewed every third) and
+  ## seconds a session waits for another session's sync of the same folder.
+  virtual_sync_lock_ttl: 30
+  virtual_sync_lock_wait: 10
+  ## Messages an autoexpunge rule (namespaces[].mailboxes.<name>.autoexpunge,
+  ## autoexpunge_max_mails) removes from a folder in one commit; a folder with
+  ## more goes over several.
+  autoexpunge_batch: 1000
+  ## Seconds a folder's rename time may lie ahead of the clock and still count
+  ## for its autoexpunge age; a time further ahead is not trusted. 0 trusts
+  ## none ahead.
+  autoexpunge_rename_stamp_skew: 60
   ## Encryption of message bodies at rest. write: off stores bodies as given,
   ## age encrypts new ones to public_key. Reading needs private_keys (age
   ## identities, one per line during a rotation) and, for a store taken from
@@ -461,6 +495,21 @@ components:
       ## full conversation starts a new one. At most 2047, what one stored member
       ## list holds.
       max_thread: 1000
+      ## The account's thread lock: seconds of lease (renewed every third),
+      ## seconds a save queues for it before going on without recording its
+      ## thread, seconds of one whole thread step (above the wait), and
+      ## milliseconds a save waits to merge the log (below the wait).
+      lock_ttl: 15
+      lock_wait: 2
+      lock_timeout: 10
+      merge_lock_wait_ms: 100
+      ## Seconds yarilo-migrate gives one account's thread rebuild under the
+      ## thread lock.
+      backfill_timeout: 1800
+      ## A read that threads messages a save left out: milliseconds it waits
+      ## for the thread lock (below lock_wait), and messages it threads at most.
+      late_lock_wait_ms: 1000
+      late_max: 64
 
     ## coLocated: true renders the merged StatefulSet and suppresses the legacy
     ## per-protocol backend Deployments. This is the model behind a director.
@@ -639,6 +688,59 @@ components:
     ## server -- which is why the bound belongs to whoever wrote the script.
     ## Raise it for a hook that legitimately takes longer than ten seconds.
     flush_program_timeout: 10
+
+    ## Time bounds of the director's own work, in seconds unless the key ends
+    ## in _ms. Each must be positive.
+    ## Least time between two backend snapshot pulls on one ring connection.
+    backend_sync_cooldown: 10
+    ## How long a removed backend blocks a stale snapshot, on top of backend_expire.
+    backend_tomb_ttl: 300
+    ## How long a killed flush_program may still hold its output pipes.
+    flush_wait_delay: 2
+    ## Pause between two max_parallel_kicks batches.
+    kick_batch_pause_ms: 100
+    ## First wait before the seeds are polled again after a failed join; the
+    ## wait doubles up to the max, which may not be below the min.
+    peer_reconnect_backoff_min: 2
+    peer_reconnect_backoff_max: 30
+    ## Wait after a seed answered with this director itself.
+    peer_reconnect_first_wait_ms: 500
+    ## Time given to the leave announcement before the drain on shutdown.
+    leave_flush_ms: 500
+    ## Dial to a ring peer, and to the director from a login process.
+    peer_dial_timeout: 10
+    ## The whole dial-back exchange that checks a joining peer.
+    dial_back_timeout: 3
+    ## Admin API read of a peer's ring status.
+    peer_fetch_timeout: 3
+    ## Reading a joining peer's answer to the challenge.
+    peer_read_deadline: 10
+    ## One line or PING written to a ring peer, and the QUIT written before a
+    ## deliberate close, which may not be above it.
+    peer_write_deadline: 5
+    peer_quit_write_deadline: 2
+    ## Least period of the session refresh and backend expiry passes, and the
+    ## pause between ring retries.
+    tick_ms: 1000
+    ## Least period of the user-kill sweep.
+    user_kill_tick_min_ms: 100
+    ## One probe of a ring neighbour whose connection dropped, dial and handshake.
+    peer_probe_timeout_ms: 2000
+
+    ## Counts and limits of the director's own work. Each must be positive.
+    ## Dials of the right neighbour before it is skipped as dead.
+    peer_dial_attempts: 3
+    ## Probes of a neighbour whose connection dropped before it is declared dead.
+    peer_probe_attempts: 3
+    ## Anti-entropy ticks a backend-set mismatch must last before a snapshot
+    ## is pulled.
+    backend_sync_mismatch_ticks: 2
+    ## Ring events remembered per generation to drop duplicates.
+    ring_seen_window: 4096
+    ## Picks under assignment_policy: domain when a move races the claim.
+    domain_assign_attempts: 3
+    ## Ring weight of a backend that names none, 1 to 100.
+    backend_default_vhosts: 100
 
     ## Static backend list loaded at startup.
     ## Each entry must match a backend service in the backend namespace.
@@ -823,15 +925,38 @@ components:
       ## 0 = a connection per lookup, i.e. the
       ## behaviour before pooling - the rollback, by config rather than by a
       ## release.
-      ## Raising it costs at shutdown: closing waits up to a second per slot
-      ## still serving a lookup, so a large pool of stuck lookups delays exit by
-      ## roughly its size in seconds.
+      ## Raising it costs at shutdown: closing waits up to
+      ## auth_client_pool_close_wait_ms per slot still serving a lookup, so a
+      ## large pool of stuck lookups delays exit by its size times that wait.
       pool_size: 4
       ## Seconds before an unused pooled connection is closed, so a process
       ## that resolved nobody for an hour is not holding one (matching fts
       ## handle_idle_timeout); 0 never evicts. A connection idle for a quarter of this is probed before it is
       ## handed out, rather than discovering a dead peer by failing a lookup.
       pool_idle_timeout: 300
+      ## How a process waits on yarilo-auth, seconds: one VERIFY or CONSUME
+      ## (must stay above cache.backend_lookup_timeout), one AUTH or other
+      ## request, one connection attempt, one socket write.
+      auth_client_verify_timeout: 5
+      auth_client_request_timeout: 30
+      auth_client_dial_timeout: 5
+      auth_client_write_timeout: 5
+      ## TCP keepalive of a connection to yarilo-auth: idle and interval in
+      ## seconds, probes before it is torn down.
+      auth_client_keepalive_idle: 15
+      auth_client_keepalive_interval: 15
+      auth_client_keepalive_count: 4
+      ## Redial after a lost connection and the wait for yarilo-auth at
+      ## startup, ms: from min, doubling, up to max.
+      auth_client_reconnect_backoff_min_ms: 200
+      auth_client_reconnect_backoff_max_ms: 5000
+      auth_client_startup_backoff_min_ms: 100
+      auth_client_startup_backoff_max_ms: 3200
+      ## Seconds a pooled connection may sit idle before it is probed when
+      ## handed out; must stay below pool_idle_timeout. Closing waits
+      ## auth_client_pool_close_wait_ms per busy slot.
+      auth_client_pool_probe_after: 75
+      auth_client_pool_close_wait_ms: 1000
 
     ## listen - client protocol (login pods speak here).
     listen: ":9100"
@@ -852,7 +977,7 @@ components:
     master_socket_group: ""
     ## master_session_users - users, by name or uid, whose processes may issue a
     ## session on a unix:/path master listener; pods listen on TCP, where mTLS roles decide.
-    master_session_users: ["yarilo-delivery"]
+    master_session_users: ["yarilo"]
 
     ## startupProbe waits for Redis and (when applicable) the SQL database to accept
     ## a TCP connection before this pod takes traffic, replacing the wait-redis /
@@ -988,6 +1113,22 @@ components:
       ## 0: no negative entries, so a user created after a refused
       ## delivery receives the next one at once.
       negative_ttl_seconds: 0
+      ## auth_cache_outage_ttl - seconds past ttl_seconds a cached login
+      ## still answers while the passdb or userdb cannot be reached
+      ## (timeout, lost connection, HTTP 5xx or 429). A refusal never
+      ## answers from it, a bearer token never past its own expiry, a
+      ## master login never, SCRAM never. Raw value: 0 turns it off.
+      auth_cache_outage_ttl: 1800
+      ## backend_lookup_timeout - seconds one login's query to an SQL
+      ## passdb or userdb may take before the backend counts as unreachable.
+      ## Must stay below auth_client.auth_client_verify_timeout, how long a
+      ## caller waits for yarilo-auth (components.auth.client).
+      backend_lookup_timeout: 3
+      ## backend_unreachable_hold - seconds a backend that gave no answer is
+      ## left alone: logins go to the cache, one per hold probes the backend.
+      backend_unreachable_hold: 5
+      ## redis_op_timeout_ms - one operation of the redis driver, ms.
+      redis_op_timeout_ms: 500
       ## driver - where the cache lives. "memory": in the yarilo-auth
       ## process, one cache per replica; for one replica. "redis": one
       ## cache for every replica, in the token store's Redis (needs
@@ -1005,13 +1146,16 @@ components:
     ## penalty - cross-pod IP-bound auth-fail backoff. OPT-IN.
     ## Every failed auth from a given client IP increments the
     ## counter in the warden service; subsequent attempts from that
-    ## IP sleep PenaltyToSecs(count) seconds before the chain runs
-    ## (exponential 0/2/4/8/15 cap). Successful auth resets the
-    ## counter to 0. Master-user flows are exempt.
+    ## IP sleep delays[count-1] seconds before the chain runs, the
+    ## last delay past the end. Successful auth resets the counter to
+    ## 0. Master-user flows are exempt.
     ##
     ## Requires the warden service to be reachable.
     penalty:
       enabled: false
+      ## delays - seconds per penalty count, rising or level. Their number
+      ## caps the count and their sum is how long the warden keeps an entry.
+      delays: [2, 4, 8, 15]
 
     ## token - one-time session token issued after successful passdb.
     ## The login pod forwards the token to the backend (XCLIENT TOKEN=);
@@ -1199,6 +1343,26 @@ components:
       ## rather than holding a command on the session's path (#1875).
       event_queue_size: 4096
 
+      ## Warden times are seconds; every value must be positive.
+      ## redis_op_timeout bounds each Redis call; redis_probe_timeout the
+      ## readiness ping; redis_scan_count is the COUNT hint of one SCAN step.
+      redis_op_timeout: 3
+      redis_probe_timeout: 2
+      redis_scan_count: 256
+      ## session_ttl - how long a session lives without a heartbeat; login
+      ## pods renew at a third of it. sweep_interval - how often stale
+      ## sessions are reaped.
+      session_ttl: 90
+      sweep_interval: 15
+      ## subscriber_outbox - events pending for a slow subscriber before new
+      ## ones are dropped.
+      subscriber_outbox: 64
+      ## client_dial_timeout - a client's dial and greeting read;
+      ## client_attempts - tries of one call, each after the first on a new
+      ## connection.
+      client_dial_timeout: 5
+      client_attempts: 2
+
       ## state_backend (#908) - shared-state store.
       ##   "memory": in-process, single replica (replicas MUST stay 1).
       ##   "redis":  survives a restart and is shared across replicas; required
@@ -1245,6 +1409,39 @@ components:
     enabled: true
     replicas: 1
     listen: ":9105"
+    ## The folder lock an index rebuild holds: seconds of lease (renewed every
+    ## third), and seconds the rebuild waits for it; the wait must exceed
+    ## storage.mail_lock_ttl, the lease of the sessions it waits on.
+    index_rebuild_lock_ttl: 90
+    index_rebuild_lock_wait: 60
+    ## A user's crypt job lock, and the folder locks its split takes: seconds
+    ## of lease (renewed every third) and seconds a job waits for a running
+    ## one, above the lease.
+    crypt_job_lock_ttl: 60
+    crypt_job_lock_wait: 80
+    ## Seconds of lease of the lock a user command (user/create) holds on one
+    ## account, and how long a second one waits for it, above the lease.
+    user_lock_ttl: 30
+    user_lock_wait: 35
+
+    ## The scheduled run of the folders' expunge rules (namespaces[].mailboxes
+    ## .<name>.autoexpunge, autoexpunge_max_mails) for every user the userdb
+    ## lists: a session's end and a delivery run them for their own user, this
+    ## reaches mailboxes nobody touches. It calls
+    ## `yarctl backend autoexpunge run --all`, so the userdb must list its
+    ## users. Off until schedule is set; one run at a time (Forbid).
+    autoexpungeJob:
+      schedule: ""                    # cron syntax, e.g. "17 3 * * *"; "" renders no CronJob
+      timeZone: ""                    # e.g. "Europe/Kyiv"; "" is the controller's zone
+      startingDeadlineSeconds: 600    # a run missed by more than this is skipped
+      activeDeadlineSeconds: 0        # 0 = no limit on one run
+      backoffLimit: 0                 # retries of a failed run within one schedule
+      successfulJobsHistoryLimit: 1
+      failedJobsHistoryLimit: 3
+      resources: {}
+      nodeSelector: {}
+      tolerations: []
+      affinity: {}
 
     internalTLS:
       secretName: ""
@@ -1254,6 +1451,12 @@ components:
     ## stores it in <release>-backend-api-token. CLI reads from
     ## YARILO_BACKEND_API_TOKEN env or --backend-token flag.
     token_secret: ""
+
+    ## yarctl policyd in this container: the admin port of yarilo-policyd and a
+    ## Secret with key "token"; empty leaves YARILO_POLICYD_URL / _TOKEN unset.
+    policyd:
+      url: ""
+      tokenSecret: ""
 
     ## CIDR allow-list for callers. Empty = allow any IP (token
     ## auth still applies). Set to your operator subnet for
@@ -1298,6 +1501,8 @@ components:
     ## Connections a session keeps to one named dict. An iteration holds its
     ## connection to the end, so one connection is a queue (#1902).
     max_conns: 8
+    ## Seconds a file dict's writer waits for the file's lock.
+    file_lock_wait: 30
     ## The service listens with internal mTLS wherever internal_tls is on; the
     ## certificate must be mounted here or it cannot come up at all.
     internalTLS:
@@ -1348,6 +1553,12 @@ components:
       ## Connections kept for waiting acquires (LOCK-WAIT). Sized for concurrent
       ## waiters: each holds its connection for the length of its wait. Must be positive.
       wait_pool_size: 64
+      ## Seconds a waiting lock request keeps its connection open past its wait
+      ## limit, for the answer the service sends at the limit. Must be positive.
+      wait_deadline_margin: 5
+      ## Seconds the first connection may take after startup_wait ends; the
+      ## startup deadline is startup_wait + dial_timeout. Must be positive.
+      dial_timeout: 10
 
     ## startupProbe waits for Redis (remote mode) to accept a TCP connection before
     ## this pod takes traffic, replacing the wait-redis init container (#903). Safe
@@ -1522,6 +1733,15 @@ components:
       ## must all be Cluster: under Local MetalLB shares an address only
       ## between Services with the same pods, and the others stay pending.
       externalTrafficPolicy: Local
+      ## externalIPs - addresses kube-proxy accepts for this Service on every
+      ## node, with no load balancer. With Local this keeps the client address
+      ## on one address shared with other Services: one Service holds it in the
+      ## load balancer, the others take it here.
+      externalIPs: []
+      ## loadBalancerClass - for type LoadBalancer only; a class no controller
+      ## serves keeps the load balancer off this Service, so externalIPs alone
+      ## carry its traffic.
+      loadBalancerClass: ""
 
     resources:
       requests:
@@ -1621,6 +1841,15 @@ components:
       ## must all be Cluster: under Local MetalLB shares an address only
       ## between Services with the same pods, and the others stay pending.
       externalTrafficPolicy: Local
+      ## externalIPs - addresses kube-proxy accepts for this Service on every
+      ## node, with no load balancer. With Local this keeps the client address
+      ## on one address shared with other Services: one Service holds it in the
+      ## load balancer, the others take it here.
+      externalIPs: []
+      ## loadBalancerClass - for type LoadBalancer only; a class no controller
+      ## serves keeps the load balancer off this Service, so externalIPs alone
+      ## carry its traffic.
+      loadBalancerClass: ""
 
     resources:
       requests:
@@ -1670,6 +1899,15 @@ components:
       ## must all be Cluster: under Local MetalLB shares an address only
       ## between Services with the same pods, and the others stay pending.
       externalTrafficPolicy: Local
+      ## externalIPs - addresses kube-proxy accepts for this Service on every
+      ## node, with no load balancer. With Local this keeps the client address
+      ## on one address shared with other Services: one Service holds it in the
+      ## load balancer, the others take it here.
+      externalIPs: []
+      ## loadBalancerClass - for type LoadBalancer only; a class no controller
+      ## serves keeps the load balancer off this Service, so externalIPs alone
+      ## carry its traffic.
+      loadBalancerClass: ""
 
     resources:
       requests:
@@ -1772,6 +2010,15 @@ components:
       ## must all be Cluster: under Local MetalLB shares an address only
       ## between Services with the same pods, and the others stay pending.
       externalTrafficPolicy: Local
+      ## externalIPs - addresses kube-proxy accepts for this Service on every
+      ## node, with no load balancer. With Local this keeps the client address
+      ## on one address shared with other Services: one Service holds it in the
+      ## load balancer, the others take it here.
+      externalIPs: []
+      ## loadBalancerClass - for type LoadBalancer only; a class no controller
+      ## serves keeps the load balancer off this Service, so externalIPs alone
+      ## carry its traffic.
+      loadBalancerClass: ""
 
     resources:
       requests:
@@ -1857,6 +2104,15 @@ components:
       ## must all be Cluster: under Local MetalLB shares an address only
       ## between Services with the same pods, and the others stay pending.
       externalTrafficPolicy: Local
+      ## externalIPs - addresses kube-proxy accepts for this Service on every
+      ## node, with no load balancer. With Local this keeps the client address
+      ## on one address shared with other Services: one Service holds it in the
+      ## load balancer, the others take it here.
+      externalIPs: []
+      ## loadBalancerClass - for type LoadBalancer only; a class no controller
+      ## serves keeps the load balancer off this Service, so externalIPs alone
+      ## carry its traffic.
+      loadBalancerClass: ""
 
     resources:
       requests:
@@ -1944,6 +2200,15 @@ components:
       ## must all be Cluster: under Local MetalLB shares an address only
       ## between Services with the same pods, and the others stay pending.
       externalTrafficPolicy: Local
+      ## externalIPs - addresses kube-proxy accepts for this Service on every
+      ## node, with no load balancer. With Local this keeps the client address
+      ## on one address shared with other Services: one Service holds it in the
+      ## load balancer, the others take it here.
+      externalIPs: []
+      ## loadBalancerClass - for type LoadBalancer only; a class no controller
+      ## serves keeps the load balancer off this Service, so externalIPs alone
+      ## carry its traffic.
+      loadBalancerClass: ""
 
     resources:
       requests:
@@ -2023,6 +2288,15 @@ components:
       ## must all be Cluster: under Local MetalLB shares an address only
       ## between Services with the same pods, and the others stay pending.
       externalTrafficPolicy: Local
+      ## externalIPs - addresses kube-proxy accepts for this Service on every
+      ## node, with no load balancer. With Local this keeps the client address
+      ## on one address shared with other Services: one Service holds it in the
+      ## load balancer, the others take it here.
+      externalIPs: []
+      ## loadBalancerClass - for type LoadBalancer only; a class no controller
+      ## serves keeps the load balancer off this Service, so externalIPs alone
+      ## carry its traffic.
+      loadBalancerClass: ""
 
     resources:
       requests:
@@ -2130,6 +2404,15 @@ components:
       ## must all be Cluster: under Local MetalLB shares an address only
       ## between Services with the same pods, and the others stay pending.
       externalTrafficPolicy: Local
+      ## externalIPs - addresses kube-proxy accepts for this Service on every
+      ## node, with no load balancer. With Local this keeps the client address
+      ## on one address shared with other Services: one Service holds it in the
+      ## load balancer, the others take it here.
+      externalIPs: []
+      ## loadBalancerClass - for type LoadBalancer only; a class no controller
+      ## serves keeps the load balancer off this Service, so externalIPs alone
+      ## carry its traffic.
+      loadBalancerClass: ""
 
     resources:
       requests:
@@ -2185,6 +2468,31 @@ components:
         ## and 50 users, 81% of scheduling periods throttled (#1026)
         cpu: 500m
         memory: 256Mi
+
+  ## Welcome message: what `yarctl backend user welcome <user>` (the backend
+  ## API's user/welcome) adds to a new INBOX, once per user. One entry per
+  ## domain with its own text, plus a required "default" for every other
+  ## domain; keys carry no extension, the chart adds .eml. A null entry is
+  ## dropped. Rendered into the ConfigMap <release>-welcome and mounted
+  ## read-only at /etc/yarilo/welcome in the backend API container alone;
+  ## welcome.welcome_message_file points there. Each call reads the file, so a
+  ## changed text counts from the next call once the kubelet has synced the
+  ## ConfigMap into the pod; no restart. %u, %n and %d in a text are the user,
+  ## the local part and the domain; any other % stays as written, and a
+  ## literal % before u, n, d or % is written %%. With no messages and no
+  ## existingVolume the call answers 412. Needs dicts.metadata, which keeps
+  ## whom the server welcomed.
+  welcome:
+    messages: {}
+    #  default: |
+    #    From: postmaster@example.com
+    #    Subject: Welcome to your new mailbox
+    #
+    #    Hello %u.
+    ## Instead of messages: the name of a volume added through extraVolumes
+    ## that holds the same <name>.eml files, for texts above what a ConfigMap
+    ## holds. Mounted at the same path. One of the two, not both.
+    existingVolume: ""
 
   ## JMAP login pod - TLS terminator + director LOOKUP + per-request HTTP proxy
   ## to the yarilo-jmap backend container. Internet-facing, like the other
@@ -2250,6 +2558,48 @@ components:
     ## Cloudflare, X-Forwarded-For (its last address) behind a plain proxy.
     ## Empty reads none.
     client_ip_header: ""
+    ## Client side, seconds: a request's headers; a request's read and its
+    ## response's write; a kept-alive connection with no request.
+    http_read_header_timeout: 10
+    http_timeout: 60
+    http_idle_timeout: 120
+    ## Pool to the backends: seconds an idle connection is kept, seconds to
+    ## wait for a response's headers (below http_timeout), idle connections
+    ## kept to each backend.
+    backend_idle_conn_timeout: 90
+    backend_response_header_timeout: 50
+    backend_idle_conns: 32
+    ## A request that never reached its backend is tried again, at once and
+    ## then every backend_register.readiness_touch_interval, for this many
+    ## seconds; below http_timeout. 0 turns the retry off.
+    backend_retry_window: 45
+    ## Seconds a connection to a backend, the TLS handshake included, may take;
+    ## a crashed pod leaves an address nothing answers on. Must stay below
+    ## backend_retry_window.
+    backend_dial_timeout: 5
+    ## Seconds data to a backend may stay unacknowledged or untaken before the
+    ## connection is dropped; also the keepalive idle and interval. A live
+    ## backend that reads nothing for longer loses the connection. Linux only
+    ## for the unacknowledged-data bound. Below backend_response_header_timeout,
+    ## twice it below http_timeout, and with backend_dial_timeout below
+    ## backend_retry_window. 0 leaves the kernel's own.
+    backend_user_timeout: 20
+    ## Seconds between two asks for a sign of life on the backend leg of a push
+    ## stream, and seconds of silence after which the leg is taken as lost and
+    ## reconnected; the silence must be above the ping.
+    push_backend_ping: 10
+    push_backend_silence: 25
+    ## An EventSource or WebSocket whose backend went away is reconnected on
+    ## the same clock for this many seconds; at most jmap_websocket_timeout.
+    ## 0 closes it at once. Never under storage.mail_crypt user_key: password.
+    push_reconnect_window: 120
+    ## Milliseconds between two closes of idle connections while draining.
+    shutdown_poll_ms: 20
+    ## Milliseconds before a dropped kick source, warden or the director, is
+    ## dialled again.
+    kick_retry_ms: 2000
+    ## Seconds a browser may keep a CORS preflight answer.
+    cors_max_age: 86400
 
     service:
       type: LoadBalancer
@@ -2266,6 +2616,15 @@ components:
       ## must all be Cluster: under Local MetalLB shares an address only
       ## between Services with the same pods, and the others stay pending.
       externalTrafficPolicy: Local
+      ## externalIPs - addresses kube-proxy accepts for this Service on every
+      ## node, with no load balancer. With Local this keeps the client address
+      ## on one address shared with other Services: one Service holds it in the
+      ## load balancer, the others take it here.
+      externalIPs: []
+      ## loadBalancerClass - for type LoadBalancer only; a class no controller
+      ## serves keeps the load balancer off this Service, so externalIPs alone
+      ## carry its traffic.
+      loadBalancerClass: ""
 
     resources:
       requests:
@@ -2298,6 +2657,23 @@ protocol:
     ## answer GETQUOTA / GETQUOTAROOT. Client-facing query only - enforcement
     ## is the separate quota engine (quota.enabled). Default on.
     imap_quota: true
+    ## COMPRESS=DEFLATE (RFC 4978): advertised after login, the client
+    ## chooses. The login pod compresses, which costs it CPU and memory per
+    ## compressed session; the backend only parses the command.
+    compress_deflate: true
+    ## auto: the login pod answers COMPRESS with NO [LIMIT] while the memory
+    ## its Go runtime holds is above a share of its memory limit (GOMEMLIMIT);
+    ## the session goes on uncompressed. With no limit set it watches nothing.
+    ## disabled: no guard.
+    compress_memory_guard: auto
+    ## RFC 5464 METADATA offered to IMAP clients. false: no client is told of
+    ## it and GETMETADATA / SETMETADATA reach /private/specialuse only; the
+    ## METADATA store (dicts.metadata) stays for the server's own uses.
+    imap_metadata: true
+    ## When not empty, METADATA only for clients in these CIDRs or addresses,
+    ## e.g. the webmail's. The address is the one a trusted proxy forwards
+    ## (general.xclient.trusted_nets), else the connection's own.
+    imap_metadata_networks: []
     ## RFC 6154 SPECIAL-USE - map a folder name to a special-use attribute
     ## advertised in LIST replies. Operators can override per deployment;
     ## per-user CREATE (USE ...) takes precedence at runtime via the
@@ -2423,6 +2799,12 @@ protocol:
     managesieve_max_line_length: 65536
 
   jmap:
+    ## The upload store and EmailSubmission locks: seconds of lease (renewed
+    ## every third) and seconds a request waits. The wait is below the lease on
+    ## purpose: a request waits for a live holder, not out the lease of one that
+    ## died, and answers a temporary failure the client retries.
+    jmap_lock_ttl: 15
+    jmap_lock_wait: 10
     ## mail_max_userip_connections - this protocol's own connection limit per
     ## user and IP, counted apart from the other protocols; unset takes
     ## general.limits.max_user_ip_connections, 0 lifts it.
@@ -2491,6 +2873,8 @@ protocol:
 ## koanf tags), even under `sieve:`.
 sieve:
   sieve_enabled: false
+  ## Seconds of lease of a user's Sieve scripts lock, renewed every third.
+  sieve_scripts_lock_ttl: 5
   ## sieve_scripts_driver selects the script storage backend: "fs" (default, files
   ## in user home) or "redis" (dict backend, requires sieve_scripts_dict to
   ## reference an entry in dicts:). Use "redis" for multi-pod without shared NFS.
@@ -2662,6 +3046,10 @@ general:
   ## Prevents permanent loss of functionality on rolling restarts when a
   ## dependency pod is not yet ready. Default 3.
   startup_dial_retries: 3
+  ## Least seconds between two log lines for the same repeated error.
+  repeat_error_log_every: 60
+  ## Seconds a process drains its in-flight requests on shutdown.
+  shutdown_timeout: 10
 
   limits:
     ## Maximum simultaneous IMAP/POP3 connections from a single IP address.
@@ -2992,6 +3380,10 @@ extraVolumeMounts: []
 ## startup fails fast on a missing or unknown engine name.
 fts:
   enabled: false
+  ## A user's FTS index lock in yarilo-fts: seconds of lease (renewed every
+  ## third) and seconds an index pass waits for it before it is reported busy.
+  fts_index_lock_ttl: 300
+  fts_index_lock_wait: 30
   fts_engine: ""                   # "flatcurve" (fts image) | "bleve" (own stream)
   fts_mode: remote                 # remote (k8s) | embedded (tests/CLI)
   fts_addr: ""                     # sessions dial, e.g. "yarilo-fts:9106"
@@ -3005,6 +3397,9 @@ fts:
   ## not per deployment: yarilo-jmap opens its own pool of this size for
   ## Email/query in addition to the session backend's.
   fts_max_conns: 4
+  ## Seconds one connection to yarilo-fts may take, and how long a call waits
+  ## for a free connection in the pool. Must be positive.
+  fts_dial_timeout: 10
   ## Mailboxes yarilo-fts indexes at once. The engine holds one mutex per user,
   ## so this parallelises across users, not across one user's mailboxes - a
   ## second worker on the same user would wait inside the engine while other
@@ -3234,7 +3629,8 @@ quota:
   quota_storage_extra: ""
   ## Storage overshoot allowed past the limit on inbound delivery (LMTP/LDA)
   ## ONLY - never interactive IMAP. Lets a nearly-full mailbox still accept one
-  ## more delivery. Human size. Default "10M".
+  ## more delivery. A size, or a whole percentage of the user's effective limit
+  ## from 1 to 100 ("10%"); anything else stops the start. Default "10M".
   quota_grace: "10M"
   ## Omit the quota root from IMAP GETQUOTA/GETQUOTAROOT for users whose limits
   ## are all unlimited.
@@ -3378,6 +3774,14 @@ namespaces: []
 #       Drafts: { auto: subscribe, special_use: "\\Drafts" }
 #       Trash:  { auto: subscribe, special_use: "\\Trash" }
 #       Junk:   { auto: subscribe, special_use: "\\Junk" }
+#                                 # autoexpunge: a message goes this long after
+#                                 # it was saved there, or after the folder's
+#                                 # last rename if later: seconds, or 30d,
+#                                 # 2w, 12h. autoexpunge_max_mails: the most the
+#                                 # folder keeps, oldest first. Both 0 = off. A
+#                                 # name with * or ? is a mask (auto: no), e.g.
+#                                 #   Trash: { auto: subscribe, special_use: "\\Trash", autoexpunge: 30d }
+#                                 #   "Archive.*": { autoexpunge_max_mails: 5000 }
 #   - type: shared
 #     prefix: "Shared/"
 #     separator: "."

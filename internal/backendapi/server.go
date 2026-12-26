@@ -36,6 +36,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/internal/pop3"
+	"github.com/yarilomail/yarilo/v2/internal/sieve"
+	"github.com/yarilomail/yarilo/v2/internal/storage/mailops"
+	"github.com/yarilomail/yarilo/v2/internal/storage/search"
+	"github.com/yarilomail/yarilo/v2/internal/welcome"
+
 	ftsquery "github.com/yarilomail/yarilo/v2/internal/fts/query"
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/pkg/authclient"
@@ -78,6 +84,9 @@ type Options struct {
 	NamespaceMailboxes map[string]mailbox.MailboxBackend
 	Namespaces         []config.NamespaceConfig
 	Locker             locks.Locker
+	// Sieve is the user script store and the PUTSCRIPT checks; a nil Store
+	// answers the sieve routes 503.
+	Sieve              sieve.WriteRules
 	SpecialUseDefaults map[string]string
 	MetadataDict       dict.Dict
 	QuotaDict          dict.Dict
@@ -94,6 +103,9 @@ type Options struct {
 	// rest of internal cluster traffic uses.
 	WardenAddr string
 	WardenTLS  *tls.Config
+	// WardenDialTimeout is warden_service.client_dial_timeout; it bounds the
+	// dial so an outage cannot stall the HTTP request.
+	WardenDialTimeout time.Duration
 
 	// PodIP is this backend pod's IP (from the POD_IP env / status.podIP).
 	// /who scopes to sessions routed to THIS backend by default, matching each
@@ -114,6 +126,10 @@ type Options struct {
 	// (Close on shutdown); the Server only reads through it.
 	AuthClient *authclient.Client
 
+	// LoginAuth is the auth service's client listener, for a password test
+	// that runs the way a login does. Nil makes the test routes answer 503.
+	LoginAuth LoginAuth
+
 	// MailboxByDriver, when set, constructs a MailboxBackend for a named driver
 	// (e.g. "mdbox", "sdbox"). Used when a per-user mail_location specifies a
 	// different driver than the global opts.Mailbox. Backends are cached; the
@@ -125,10 +141,27 @@ type Options struct {
 	FTSClient ftsproto.Client
 	// FTSChain expands a lookup's text the way IMAP SEARCH does; nil refuses it.
 	FTSChain ftsquery.Expander
+	// Search is the evaluator's FTS wiring, as IMAP SEARCH has it, for
+	// message/search; zero scans every folder.
+	Search search.Options
+	// POP3UIDL are the POP3 settings, for the pop3.uidl field.
+	POP3UIDL pop3.UIDLSettings
 
 	// Crypt is the storage's encryption layer, the one the stores are built
 	// with; the crypt endpoints classify and report keys through it.
 	Crypt *mailcrypt.Layer
+
+	// Save is the wiring of message/save, as a delivery has it: the quota
+	// engine, policy, size bound, warner and clone, the FTS hook and the
+	// thread recorder. Protocol, Locker and MetadataDict are set per request.
+	Save mailops.Config
+	// Welcome is the texts user/welcome sends; nil when the welcome is off.
+	Welcome *welcome.Texts
+	// AutoexpungeBatch is how many messages one commit of a folder's expunge
+	// rule removes, for autoexpunge/run.
+	AutoexpungeBatch int
+	// AutoexpungeStampSkew is how far ahead a rename time may lie and count.
+	AutoexpungeStampSkew time.Duration
 }
 
 // mailboxForDriver returns the MailboxBackend for driver, using opts.Mailbox
@@ -175,9 +208,12 @@ func New(opts Options) *Server {
 	s.registerUserRoutes()
 	s.registerIndexRoutes()
 	s.registerMessageRoutes()
+	s.registerWelcomeRoutes()
+	s.registerAutoexpungeRoutes()
 	s.registerMdboxRoutes()
 	s.registerSubscriptionRoutes()
 	s.registerSpecialUseRoutes()
+	s.registerSieveRoutes()
 	s.registerMetadataRoutes()
 	s.registerACLRoutes()
 	s.registerACLRegistryRoutes()
@@ -185,6 +221,7 @@ func New(opts Options) *Server {
 	s.registerWhoRoutes()
 	s.registerSessionRoutes()
 	s.registerAuthCacheRoutes()
+	s.registerAuthTestRoutes()
 	s.registerFTSRoutes()
 	s.registerCryptRoutes()
 	s.registerCryptKeyRoutes()

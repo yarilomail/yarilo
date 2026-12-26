@@ -1,0 +1,11 @@
+## The arm without the multiplexed backend stream, for the COMPRESS window
+## (hack/stand/compress-window.sh). Laid over values-sandbox.yaml as a second -f
+## by hack/stand/ab-arm.sh, never deployed on its own. With compress_deflate off
+## the login pod does not offer the stream, so the session is proxied plain, as
+## before COMPRESS existed.
+##
+## Only protocol.imap belongs here: ab-arm.sh refuses an arm if anything else
+## appears.
+protocol:
+  imap:
+    compress_deflate: false

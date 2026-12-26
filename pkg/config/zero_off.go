@@ -41,6 +41,9 @@ func offKeys(cfg *Config) []intKey {
 		{"internal_tls.session_cache_size", &cfg.InternalTLS.SessionCacheSize},
 		{"internal_tls.session_cache_ttl", &cfg.InternalTLS.SessionCacheTTL},
 		{"auth_service.shutdown.session_grace_period", &cfg.AuthService.Shutdown.SessionGracePeriod},
+		{"jmap_login_service.backend_retry_window", &cfg.JMAPLoginService.BackendRetryWindow},
+		{"jmap_login_service.push_reconnect_window", &cfg.JMAPLoginService.PushReconnectWindow},
+		{"jmap_login_service.backend_user_timeout", &cfg.JMAPLoginService.BackendUserTimeout},
 		{"warden_service.shutdown.session_grace_period", &cfg.WardenService.Shutdown.SessionGracePeriod},
 		{"locks_service.shutdown.session_grace_period", &cfg.LocksService.Shutdown.SessionGracePeriod},
 		{"director_service.shutdown.session_grace_period", &d.Shutdown.SessionGracePeriod},
@@ -92,6 +95,7 @@ func offKeys(cfg *Config) []intKey {
 		{"auth.internal_failure_delay_ms", &cfg.Auth.InternalFailureDelayMs},
 		{"auth.cache.auth_cache_ttl", &cfg.Auth.Cache.TTLSeconds},
 		{"auth.cache.auth_cache_negative_ttl", &cfg.Auth.Cache.NegativeTTLSeconds},
+		{"auth.cache.auth_cache_outage_ttl", &cfg.Auth.Cache.OutageTTLSeconds},
 		{"quota.quota_clone_flush_delay", &cfg.Quota.CloneFlushDelay},
 		{"quota_status.alias_max_hops", &cfg.QuotaStatus.AliasMaxHops},
 		{"fts.fts_flatcurve_min_term_size", &cfg.FTS.FlatcurveMinTermSize},
@@ -111,6 +115,45 @@ func offKeys(cfg *Config) []intKey {
 func requiredKeys(cfg *Config) []intKey {
 	d := &cfg.DirectorService
 	return []intKey{
+		{"storage.mail_lock_ttl", &cfg.Storage.MailLockTTL},
+		{"storage.mail_lock_wait", &cfg.Storage.MailLockWait},
+		{"storage.maildir_uidlist_lock_wait", &cfg.Storage.MaildirUIDListLockWait},
+		{"storage.maildir_crypt_swap_lock_wait", &cfg.Storage.MaildirCryptSwapLockWait},
+		{"storage.index_stump_lock_wait_ms", &cfg.Storage.IndexStumpLockWaitMs},
+		{"storage.index_log_lock_wait", &cfg.Storage.IndexLogLockWait},
+		{"storage.index_guid_rebuild_lock_wait", &cfg.Storage.IndexGUIDRebuildLockWait},
+		{"storage.autoexpunge_batch", &cfg.Storage.AutoexpungeBatch},
+		{"threading.threading_lock_ttl", &cfg.Threading.ThreadingLockTTL},
+		{"threading.threading_lock_wait", &cfg.Threading.ThreadingLockWait},
+		{"threading.threading_lock_timeout", &cfg.Threading.ThreadingLockTimeout},
+		{"threading.threading_merge_lock_wait_ms", &cfg.Threading.ThreadingMergeLockWaitMs},
+		{"sieve.sieve_scripts_lock_ttl", &cfg.Sieve.ScriptsLockTTL},
+		{"protocol.jmap.jmap_lock_ttl", &cfg.Protocol.JMAP.LockTTL},
+		{"protocol.jmap.jmap_lock_wait", &cfg.Protocol.JMAP.LockWait},
+		{"backend_api.index_rebuild_lock_ttl", &cfg.BackendAPI.IndexRebuildLockTTL},
+		{"warden_service.redis_op_timeout", &cfg.WardenService.RedisOpTimeout},
+		{"warden_service.redis_probe_timeout", &cfg.WardenService.RedisProbeTimeout},
+		{"warden_service.redis_scan_count", &cfg.WardenService.RedisScanCount},
+		{"warden_service.session_ttl", &cfg.WardenService.SessionTTL},
+		{"warden_service.sweep_interval", &cfg.WardenService.SweepInterval},
+		{"warden_service.subscriber_outbox", &cfg.WardenService.SubscriberOutbox},
+		{"warden_service.client_dial_timeout", &cfg.WardenService.ClientDialTimeout},
+		{"warden_service.client_attempts", &cfg.WardenService.ClientAttempts},
+		{"backend_api.index_rebuild_lock_wait", &cfg.BackendAPI.IndexRebuildLockWait},
+		{"fts.fts_index_lock_ttl", &cfg.FTS.IndexLockTTL},
+		{"fts.fts_index_lock_wait", &cfg.FTS.IndexLockWait},
+		{"backend_api.crypt_job_lock_ttl", &cfg.BackendAPI.CryptJobLockTTL},
+		{"backend_api.crypt_job_lock_wait", &cfg.BackendAPI.CryptJobLockWait},
+		{"backend_api.user_lock_ttl", &cfg.BackendAPI.UserLockTTL},
+		{"backend_api.user_lock_wait", &cfg.BackendAPI.UserLockWait},
+		{"storage.mdbox_rebuild_lock_ttl", &cfg.Storage.MdboxRebuildLockTTL},
+		{"storage.mdbox_rebuild_lock_wait", &cfg.Storage.MdboxRebuildLockWait},
+		{"storage.virtual_sync_lock_ttl", &cfg.Storage.VirtualSyncLockTTL},
+		{"storage.virtual_sync_lock_wait", &cfg.Storage.VirtualSyncLockWait},
+		{"dict_service.dict_file_lock_wait", &cfg.DictService.DictFileLockWait},
+		{"threading.threading_backfill_timeout", &cfg.Threading.ThreadingBackfillTimeout},
+		{"threading.threading_late_lock_wait_ms", &cfg.Threading.ThreadingLateLockWaitMs},
+		{"threading.threading_late_max", &cfg.Threading.ThreadingLateMax},
 		{"general.haproxy.timeout", &cfg.General.HAProxy.Timeout},
 		{"threading.threading_max_thread", &cfg.Threading.ThreadingMaxThread},
 		{"general.startup_dial_retries", &cfg.General.StartupDialRetries},
@@ -135,6 +178,23 @@ func requiredKeys(cfg *Config) []intKey {
 		{"auth.auth_max_attempts", &cfg.Auth.MaxAttempts},
 		{"auth.policy.timeout_ms", &cfg.Auth.Policy.TimeoutMs},
 		{"auth.token.ttl_seconds", &cfg.Auth.Token.TTLSeconds},
+		{"auth.cache.backend_lookup_timeout", &cfg.Auth.Cache.BackendLookupTimeout},
+		{"auth.cache.backend_unreachable_hold", &cfg.Auth.Cache.BackendUnreachableHold},
+		{"auth.cache.redis_op_timeout_ms", &cfg.Auth.Cache.RedisOpTimeoutMs},
+		{"auth_client.auth_client_verify_timeout", &cfg.AuthClient.VerifyTimeout},
+		{"auth_client.auth_client_request_timeout", &cfg.AuthClient.RequestTimeout},
+		{"auth_client.auth_client_dial_timeout", &cfg.AuthClient.DialTimeout},
+		{"auth_client.auth_client_write_timeout", &cfg.AuthClient.WriteTimeout},
+		{"auth_client.auth_client_keepalive_idle", &cfg.AuthClient.KeepAliveIdle},
+		{"auth_client.auth_client_keepalive_interval", &cfg.AuthClient.KeepAliveInterval},
+		{"auth_client.auth_client_keepalive_count", &cfg.AuthClient.KeepAliveCount},
+		{"auth_client.auth_client_reconnect_backoff_min_ms", &cfg.AuthClient.ReconnectBackoffMinMs},
+		{"auth_client.auth_client_reconnect_backoff_max_ms", &cfg.AuthClient.ReconnectBackoffMaxMs},
+		{"auth_client.auth_client_startup_backoff_min_ms", &cfg.AuthClient.StartupBackoffMinMs},
+		{"auth_client.auth_client_startup_backoff_max_ms", &cfg.AuthClient.StartupBackoffMaxMs},
+		{"auth_client.auth_client_pool_probe_after", &cfg.AuthClient.PoolProbeAfterSecs},
+		{"auth_client.auth_client_pool_close_wait_ms", &cfg.AuthClient.PoolCloseWaitMs},
+		{"login.transient_retry_backoff_ms", &cfg.Login.TransientRetryBackoffMs},
 		{"login.login_proxy_timeout", &cfg.Login.LoginProxyTimeout},
 		{"login.login_greeting_timeout", &cfg.Login.LoginGreetingTimeout},
 		{"director_service.ping_interval", &d.PingInterval},
@@ -145,14 +205,54 @@ func requiredKeys(cfg *Config) []intKey {
 		{"director_service.director_domain_expire", &d.DomainExpire},
 		{"director_service.director_domain_rebalance_interval", &d.DomainRebalanceInterval},
 		{"director_service.flush_program_timeout", &d.FlushProgramTimeoutSeconds},
+		{"director_service.backend_sync_cooldown", &d.BackendSyncCooldown},
+		{"director_service.backend_tomb_ttl", &d.BackendTombTTL},
+		{"director_service.flush_wait_delay", &d.FlushWaitDelay},
+		{"director_service.kick_batch_pause_ms", &d.KickBatchPauseMs},
+		{"director_service.peer_reconnect_backoff_min", &d.PeerReconnectBackoffMin},
+		{"director_service.peer_reconnect_backoff_max", &d.PeerReconnectBackoffMax},
+		{"director_service.peer_reconnect_first_wait_ms", &d.PeerReconnectFirstWaitMs},
+		{"director_service.leave_flush_ms", &d.LeaveFlushMs},
+		{"director_service.peer_dial_timeout", &d.PeerDialTimeout},
+		{"director_service.dial_back_timeout", &d.DialBackTimeout},
+		{"director_service.peer_fetch_timeout", &d.PeerFetchTimeout},
+		{"director_service.peer_read_deadline", &d.PeerReadDeadline},
+		{"director_service.peer_write_deadline", &d.PeerWriteDeadline},
+		{"director_service.peer_quit_write_deadline", &d.PeerQuitWriteDeadline},
+		{"director_service.tick_ms", &d.TickMs},
+		{"director_service.user_kill_tick_min_ms", &d.UserKillTickMinMs},
+		{"director_service.peer_probe_timeout_ms", &d.PeerProbeTimeoutMs},
+		{"director_service.peer_dial_attempts", &d.PeerDialAttempts},
+		{"director_service.peer_probe_attempts", &d.PeerProbeAttempts},
+		{"director_service.backend_sync_mismatch_ticks", &d.BackendSyncMismatchTicks},
+		{"director_service.ring_seen_window", &d.RingSeenWindow},
+		{"director_service.domain_assign_attempts", &d.DomainAssignAttempts},
+		{"director_service.backend_default_vhosts", &d.BackendDefaultVhosts},
+		{"general.repeat_error_log_every", &cfg.General.RepeatErrorLogEvery},
+		{"general.shutdown_timeout", &cfg.General.ShutdownTimeout},
+		{"jmap_login_service.http_read_header_timeout", &cfg.JMAPLoginService.HTTPReadHeaderTimeout},
+		{"jmap_login_service.http_timeout", &cfg.JMAPLoginService.HTTPTimeout},
+		{"jmap_login_service.http_idle_timeout", &cfg.JMAPLoginService.HTTPIdleTimeout},
+		{"jmap_login_service.backend_idle_conn_timeout", &cfg.JMAPLoginService.BackendIdleConnTimeout},
+		{"jmap_login_service.backend_response_header_timeout", &cfg.JMAPLoginService.BackendResponseHeaderTimeout},
+		{"jmap_login_service.backend_idle_conns", &cfg.JMAPLoginService.BackendIdleConns},
+		{"jmap_login_service.shutdown_poll_ms", &cfg.JMAPLoginService.ShutdownPollMs},
+		{"jmap_login_service.backend_dial_timeout", &cfg.JMAPLoginService.BackendDialTimeout},
+		{"jmap_login_service.push_backend_ping", &cfg.JMAPLoginService.PushBackendPing},
+		{"jmap_login_service.push_backend_silence", &cfg.JMAPLoginService.PushBackendSilence},
+		{"jmap_login_service.kick_retry_ms", &cfg.JMAPLoginService.KickRetryMs},
+		{"jmap_login_service.cors_max_age", &cfg.JMAPLoginService.CORSMaxAge},
 		{"dict_service.dict_max_conns", &cfg.DictService.DictMaxConns},
 		{"locks_client.locks_client_wait_pool_size", &cfg.LocksClient.WaitPoolSize},
+		{"locks_client.locks_client_wait_deadline_margin", &cfg.LocksClient.WaitDeadlineMargin},
+		{"locks_client.locks_client_dial_timeout", &cfg.LocksClient.DialTimeoutSeconds},
 		{"warden_service.conns", &cfg.WardenService.Conns},
 		{"warden_service.warden_service_event_queue_size", &cfg.WardenService.EventQueueSize},
 		{"quota.quota_storage_percentage", &cfg.Quota.StoragePercentage},
 		{"quota.quota_message_percentage", &cfg.Quota.MessagePercentage},
 		{"quota.quota_warning_exec_timeout", &cfg.Quota.WarningExecTimeout},
 		{"fts.fts_max_conns", &cfg.FTS.MaxConns},
+		{"fts.fts_dial_timeout", &cfg.FTS.DialTimeoutSeconds},
 		{"fts.fts_prefetch_depth", &cfg.FTS.PrefetchDepth},
 		{"fts.fts_index_workers", &cfg.FTS.IndexWorkers},
 		{"fts.fts_commit_limit", &cfg.FTS.CommitLimit},
@@ -184,6 +284,15 @@ func checkNumbers(cfg *Config) error {
 			return fmt.Errorf("config: %s: %d; it must be positive (leave it out for the default)", k.path, *k.v)
 		}
 	}
+	if err := checkLockTimes(cfg); err != nil {
+		return err
+	}
+	if err := checkWardenTimes(cfg); err != nil {
+		return err
+	}
+	if err := checkJMAPLoginTimes(cfg); err != nil {
+		return err
+	}
 	for path, v := range map[string]float64{"sieve.sieve_spamtest_max_value": cfg.Sieve.SpamMaxValue,
 		"sieve.sieve_virustest_max_value": cfg.Sieve.VirusMaxValue} {
 		if v <= 0 {
@@ -192,6 +301,32 @@ func checkNumbers(cfg *Config) error {
 	}
 	if n := cfg.Threading.ThreadingMaxThread; n > MaxThreadMembers {
 		return fmt.Errorf("config: threading.threading_max_thread: %d is more than one stored conversation holds (%d)", n, MaxThreadMembers)
+	}
+	if l, v := cfg.Auth.Cache.BackendLookupTimeout, cfg.AuthClient.VerifyTimeout; l >= v {
+		return fmt.Errorf("config: auth.cache.backend_lookup_timeout: %d must stay below auth_client.auth_client_verify_timeout %d", l, v)
+	}
+	if a, idle := cfg.AuthClient.PoolProbeAfterSecs, cfg.AuthClient.PoolIdleTimeoutSecs; idle > 0 && a >= idle {
+		return fmt.Errorf("config: auth_client.auth_client_pool_probe_after: %d must stay below auth_client_pool_idle_timeout %d", a, idle)
+	}
+	for _, b := range []struct {
+		name     string
+		min, max int
+	}{
+		{"reconnect", cfg.AuthClient.ReconnectBackoffMinMs, cfg.AuthClient.ReconnectBackoffMaxMs},
+		{"startup", cfg.AuthClient.StartupBackoffMinMs, cfg.AuthClient.StartupBackoffMaxMs},
+	} {
+		if b.min > b.max {
+			return fmt.Errorf("config: auth_client.auth_client_%s_backoff_min_ms: %d is above auth_client_%s_backoff_max_ms %d", b.name, b.min, b.name, b.max)
+		}
+	}
+	if d := cfg.DirectorService; d.PeerReconnectBackoffMin > d.PeerReconnectBackoffMax {
+		return fmt.Errorf("config: director_service.peer_reconnect_backoff_min: %d is above peer_reconnect_backoff_max %d", d.PeerReconnectBackoffMin, d.PeerReconnectBackoffMax)
+	}
+	if v := cfg.DirectorService.BackendDefaultVhosts; v > 100 {
+		return fmt.Errorf("config: director_service.backend_default_vhosts: %d is above the ring's most, 100", v)
+	}
+	if d := cfg.DirectorService; d.PeerQuitWriteDeadline > d.PeerWriteDeadline {
+		return fmt.Errorf("config: director_service.peer_quit_write_deadline: %d is above peer_write_deadline %d", d.PeerQuitWriteDeadline, d.PeerWriteDeadline)
 	}
 	if w := cfg.Telemetry.LivenessWatchdog; w.TimeoutSeconds >= w.IntervalSeconds {
 		return fmt.Errorf("config: telemetry.liveness_watchdog: timeout %d must stay below interval %d", w.TimeoutSeconds, w.IntervalSeconds)
@@ -229,6 +364,10 @@ func checkNumbers(cfg *Config) error {
 		if v := cfg.Protocol.userIPOverride(name); v != nil && *v < 0 {
 			return fmt.Errorf("config: protocol.%s.mail_max_userip_connections: %d is negative; 0 lifts the limit", name, *v)
 		}
+	}
+	// A grace that does not parse used to be no grace at all, in silence.
+	if _, _, err := quota.ParseGrace(cfg.Quota.Grace); err != nil {
+		return fmt.Errorf("config: quota.quota_storage_grace: %v", err)
 	}
 	// No size means no rotation by size, which an mdbox has no use for.
 	for path, raw := range map[string]string{"storage.mdbox_rotate_size": cfg.Storage.MdboxRotateSize,

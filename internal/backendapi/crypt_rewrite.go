@@ -319,7 +319,7 @@ func (s *Server) rewriteStore(ctx context.Context, job *cryptJob, req cryptReque
 			},
 			Body:        limitedBody(ctx, bodyRewrite(layer, req.To), limiter),
 			Stop:        ctx.Err,
-			LeftoverAge: 2 * cryptJobLease,
+			LeftoverAge: 2 * cryptJobLease(),
 		}
 		if pick != nil {
 			rw.Pick = func(key uint32, folder string, refs int) (func(mailbox.RawBody) (bool, error), mailbox.BodyRewrite, bool) {

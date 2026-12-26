@@ -144,7 +144,7 @@ func TestConcurrentRequestsShareOneConnection(t *testing.T) {
 	const concurrency = 200
 
 	srv := newStubAuth(t, 20*time.Millisecond, false)
-	c, err := Dial(srv.addr(), nil)
+	c, err := Dial(srv.addr(), nil, testOptions)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
@@ -182,7 +182,7 @@ func TestConcurrentRequestsShareOneConnection(t *testing.T) {
 // Replies arriving out of order must still be routed to the right waiters.
 func TestRepliesRoutedByIDNotArrivalOrder(t *testing.T) {
 	srv := newStubAuth(t, 0, true)
-	c, err := Dial(srv.addr(), nil)
+	c, err := Dial(srv.addr(), nil, testOptions)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
@@ -217,7 +217,7 @@ func TestRepliesRoutedByIDNotArrivalOrder(t *testing.T) {
 // then succeed, not fail during an auth restart.
 func TestReconnectQueuesInsteadOfFailing(t *testing.T) {
 	srv := newStubAuth(t, 0, false)
-	c, err := Dial(srv.addr(), nil)
+	c, err := Dial(srv.addr(), nil, testOptions)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
@@ -257,7 +257,7 @@ func TestReconnectQueuesInsteadOfFailing(t *testing.T) {
 
 func TestVerifyAndLookupShareTheConnection(t *testing.T) {
 	srv := newStubAuth(t, 0, false)
-	c, err := Dial(srv.addr(), nil)
+	c, err := Dial(srv.addr(), nil, testOptions)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
@@ -294,7 +294,7 @@ func TestVerifyAndLookupShareTheConnection(t *testing.T) {
 
 func TestClosedClientRejectsRequests(t *testing.T) {
 	srv := newStubAuth(t, 0, false)
-	c, err := Dial(srv.addr(), nil)
+	c, err := Dial(srv.addr(), nil, testOptions)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}

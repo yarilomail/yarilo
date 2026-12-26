@@ -25,7 +25,7 @@ spec:
       restartPolicy: Never
       containers:
       - name: loadtest
-        image: ghcr.io/yarilomail/yarilo-loadtest:latest
+        image: ghcr.io/yarilomail/yarilo-loadtest:0.10.1
         env:
         - name: SANDBOX_PASSWORD
           valueFrom:
@@ -48,6 +48,10 @@ spec:
         # operation is cheap early in a run and expensive late.
         - -window=20
         - -interval=10s
+        # A client stops after this many failed operations in a row and the
+        # job fails: a server that refuses everything ends the run instead of
+        # taking a request per client as fast as the client can send it.
+        - -max-errors-in-row=10
         resources:
           requests:
             cpu: 200m

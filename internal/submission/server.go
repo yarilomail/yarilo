@@ -51,8 +51,10 @@ type Options struct {
 	HAProxyNets    []*net.IPNet
 	// AuthAddr is the host:port of yarilo-auth used by the PreambleListener to
 	// verify session tokens forwarded by login pods.
-	AuthAddr         string
-	AuthTLS          *tls.Config
+	AuthAddr string
+	AuthTLS  *tls.Config
+	// AuthClient sets how the yarilo-auth client waits (auth_client settings).
+	AuthClient       authrelay.Options
 	PreambleTLS      *tls.Config // internal mTLS on the data path (#824)
 	DisablePlainAuth bool
 	// TLSConfig enables STARTTLS on plain-text listeners (port 587).
@@ -128,7 +130,7 @@ func (s *Server) Serve(ln net.Listener, tlsCfg *tls.Config) error {
 	// decrypted SMTP stream; under TLS it mangled the ClientHello (#826).
 	// proxyproto stays below (PROXY header is pre-TLS).
 	if s.opts.AuthAddr != "" {
-		ln = &loginproto.PreambleListener{Listener: ln, AuthAddr: s.opts.AuthAddr, AuthTLS: s.opts.AuthTLS, ExpectedService: "submission", TLSConfig: s.opts.PreambleTLS}
+		ln = &loginproto.PreambleListener{Listener: ln, AuthAddr: s.opts.AuthAddr, AuthTLS: s.opts.AuthTLS, AuthClient: s.opts.AuthClient, ExpectedService: "submission", TLSConfig: s.opts.PreambleTLS}
 	}
 	if s.workarounds != 0 {
 		ln = &workaroundListener{Listener: ln, workarounds: s.workarounds}

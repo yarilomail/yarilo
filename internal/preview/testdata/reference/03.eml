@@ -1,0 +1,10 @@
+From: a@d00001.test
+To: u2@d00001.test
+Date: Mon, 14 Dec 2026 10:00:00 +0000
+Message-ID: <v3@d00001.test>
+Subject: vector 3
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+<html><head><title>T</title><style>p{color:red}</style></head><body><!-- hidden --><script>var a="<b>no</b>";</script><p>Tom &amp; Jerry &lt;3 caf&eacute;&nbsp;now</p><br>dash&#8212;smile&#x263A; <![CDATA[cdata text]]><div>next<span>joined</span></div></body></html>

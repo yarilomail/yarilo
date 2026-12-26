@@ -403,6 +403,20 @@ func (h *userHandle) SetMaildirStamp(folderID uint64, s mailbox.MaildirStamp) er
 	return h.stamped(folderID).SetMaildirStamp(folderID, s)
 }
 
+// RenameStamp and SetRenameStamp satisfy mailbox.RenameStamped on the handle.
+func (h *userHandle) RenameStamp(folderID uint64) (uint32, bool) {
+	return h.ui.RenameStamp(folderID)
+}
+
+func (h *userHandle) SetRenameStamp(folderID uint64, at uint32) error {
+	return h.stamped(folderID).SetRenameStamp(folderID, at)
+}
+
+// OldestMessages satisfies mailbox.OldestReader on the handle.
+func (h *userHandle) OldestMessages(folderID uint64, n int) ([]*mailbox.MessageMeta, error) {
+	return h.ui.OldestMessages(folderID, n)
+}
+
 // GUIDCopies satisfies mailbox.GUIDResolver on the handle too.
 func (h *userHandle) GUIDCopies(guids [][16]byte) ([]mailbox.GUIDRecord, error) {
 	return h.ui.GUIDCopies(guids)
@@ -1056,22 +1070,26 @@ func (u *userIndex) RenameFolder(oldName, newName string) error {
 	return u.withTwoFolderLocks(oldName, newName, func() error {
 		oldDir := u.folderTreeDir(u.indexDir(oldName))
 		newDir := u.folderTreeDir(u.indexDir(newName))
-		if _, err := os.Stat(oldDir); errors.Is(err, os.ErrNotExist) {
-			return nil
+		// A child whose index lives inside its parent's directory moved with
+		// the parent's rename: its directory is already there, and the rest
+		// of the step still is the child's (#2929).
+		if _, err := os.Stat(oldDir); err == nil {
+			if err := os.MkdirAll(filepath.Dir(newDir), 0o700); err != nil {
+				return fmt.Errorf("fileindex/rename: mkdir parent: %w", err)
+			}
+			if err := os.Rename(oldDir, newDir); err != nil {
+				return fmt.Errorf("fileindex/rename %s → %s: %w", oldDir, newDir, err)
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("fileindex/rename: %w", err)
 		}
-		if err := os.MkdirAll(filepath.Dir(newDir), 0o700); err != nil {
-			return fmt.Errorf("fileindex/rename: mkdir parent: %w", err)
-		}
-		if err := os.Rename(oldDir, newDir); err != nil {
-			return fmt.Errorf("fileindex/rename %s → %s: %w", oldDir, newDir, err)
-		}
-		// Invalidate any cached folderState pointing at the old path.
+		// A session that holds the old name open is told it is gone, as for a
+		// delete, instead of finding no state at all (#2929).
 		u.mu.Lock()
 		for id, fs := range u.open {
 			if fs.folder == oldName {
-				fs.closeFDs()
+				u.markGoneLocked(id, fs)
 				fs.unpinImage()
-				delete(u.open, id)
 			}
 		}
 		if u.byDir != nil {
@@ -1258,27 +1276,6 @@ var imapFlagSets = func() (out [256][]string) {
 	}
 	return out
 }()
-
-// seqSetContains reports whether uid falls in the set; an empty one matches
-// everything, the "give me all records" idiom.
-func seqSetContains(s mailbox.SeqSet, uid uint32) bool {
-	if len(s) == 0 {
-		return true
-	}
-	for _, r := range s {
-		if r.From == 0 && r.To == 0 {
-			return true
-		}
-		hi := r.To
-		if hi == 0 {
-			hi = ^uint32(0)
-		}
-		if uid >= r.From && uid <= hi {
-			return true
-		}
-	}
-	return false
-}
 
 // newFolderGUID is the GUID a folder created now gets.
 func (u *userIndex) newFolderGUID() [16]byte {

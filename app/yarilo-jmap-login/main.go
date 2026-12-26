@@ -72,7 +72,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	auth, err := authclient.DialWaiting(context.Background(), authAddr(cfg), intTLS, cfg.AuthService.StartupWait())
+	auth, err := authclient.DialWaiting(context.Background(), authAddr(cfg), intTLS, cfg.AuthService.StartupWait(), authclient.OptionsFrom(cfg.AuthClient))
 	if err != nil {
 		slog.Error("auth client failed", "err", err, "addr", authAddr(cfg))
 		os.Exit(1)
@@ -81,7 +81,7 @@ func main() {
 
 	var wardenPool *warden.Pool
 	if addr := cfg.WardenService.Addr; addr != "" {
-		wardenPool = warden.NewPool(addr, intTLS, wardenConns(cfg), 10*time.Second)
+		wardenPool = warden.NewPool(addr, intTLS, wardenConns(cfg), warden.PoolOptionsFrom(cfg.WardenService))
 		defer wardenPool.Close()
 	}
 
@@ -141,16 +141,22 @@ func router(cfg *config.Config) jmaplogin.Router {
 		Tag:     cfg.JMAPLoginService.DirectorTag,
 		LocalIP: os.Getenv("POD_IP"),
 		Port:    backendPort(cfg),
+
+		DialTimeout: time.Duration(cfg.DirectorService.PeerDialTimeout) * time.Second,
 	}
 }
 
 // kicks names where kicks come from: warden for a session, and the director,
 // when routing through one, for a user.
 func kicks(cfg *config.Config, intTLS *tls.Config) jmaplogin.Kicks {
-	k := jmaplogin.Kicks{WardenAddr: cfg.WardenService.Addr, WardenTLS: intTLS, LocalIP: os.Getenv("POD_IP")}
+	k := jmaplogin.Kicks{
+		WardenAddr: cfg.WardenService.Addr, WardenTLS: intTLS, WardenDialTimeout: time.Duration(cfg.WardenService.ClientDialTimeout) * time.Second,
+		LocalIP: os.Getenv("POD_IP"),
+	}
 	if cfg.JMAPLoginService.BackendAddr == "" {
 		k.DirectorAddr = cfg.JMAPLoginService.DirectorAddr
 		k.DirectorTLS = intTLS
+		k.DirectorDialTimeout = time.Duration(cfg.DirectorService.PeerDialTimeout) * time.Second
 	}
 	return k
 }
@@ -225,6 +231,7 @@ func serverOptions(cfg *config.Config, svc *config.ServiceConfig, addr string, e
 		WebSocketTicketKey: cfg.JMAPLoginService.WebSocketTicketKey,
 		WebSocketTicketTTL: time.Duration(cfg.Protocol.JMAP.WebSocketTicketTTL) * time.Second,
 		LimitRetryAfter:    cfg.Protocol.JMAP.LimitRetryAfter,
+		Timing:             jmaplogin.TimingFrom(cfg),
 	}
 }
 

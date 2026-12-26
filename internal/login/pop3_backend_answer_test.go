@@ -7,6 +7,10 @@ import (
 	"testing"
 	"time"
 
+	yauth "github.com/yarilomail/yarilo/v2/internal/auth/client"
+	"github.com/yarilomail/yarilo/v2/internal/warden"
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
@@ -56,11 +60,13 @@ func TestThePASSReplyIsTheBackendsOwnAnswer(t *testing.T) {
 			authAddr := startOKAuth(t)
 			s := &Server{
 				opts: testOpts(Options{
-					Protocol:    ProtocolPOP3,
-					AuthAddr:    authAddr,
-					WardenAddr:  wardenAddr,
-					WardenConns: 4,
-					BackendAddr: startPOP3Backend(t, c.first),
+					Protocol:     ProtocolPOP3,
+					AuthAddr:     authAddr,
+					AuthClient:   yauth.OptionsFrom(config.Defaults().AuthClient),
+					WardenAddr:   wardenAddr,
+					WardenClient: warden.PoolOptions{DialTimeout: time.Second, Attempts: 2, SessionTTL: time.Minute},
+					WardenConns:  4,
+					BackendAddr:  startPOP3Backend(t, c.first),
 				}),
 				sessions: make(map[string][]*liveSession),
 			}
@@ -100,11 +106,13 @@ func TestADeclinedSessionIsCountedOnce(t *testing.T) {
 	wardenAddr, _ := startWardenWithHandle(t)
 	s := &Server{
 		opts: testOpts(Options{
-			Protocol:    ProtocolPOP3,
-			AuthAddr:    startOKAuth(t),
-			WardenAddr:  wardenAddr,
-			WardenConns: 4,
-			BackendAddr: startPOP3Backend(t, "-ERR [IN-USE] mailbox already in use, try again later\r\n"),
+			Protocol:     ProtocolPOP3,
+			AuthAddr:     startOKAuth(t),
+			AuthClient:   yauth.OptionsFrom(config.Defaults().AuthClient),
+			WardenAddr:   wardenAddr,
+			WardenClient: warden.PoolOptions{DialTimeout: time.Second, Attempts: 2, SessionTTL: time.Minute},
+			WardenConns:  4,
+			BackendAddr:  startPOP3Backend(t, "-ERR [IN-USE] mailbox already in use, try again later\r\n"),
 		}),
 		sessions: make(map[string][]*liveSession),
 	}

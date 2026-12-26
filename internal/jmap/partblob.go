@@ -45,7 +45,7 @@ func validPartID(s string) bool {
 
 // partBody is the decoded body of one leaf part, walked as Email/get walks it.
 func partBody(e *message.Entity, partID string) (string, bool) {
-	for _, p := range collectParts(e, "") {
+	for _, p := range collectParts(e, "", nil) {
 		if p.part.PartID != nil && *p.part.PartID == partID {
 			return p.body, true
 		}

@@ -25,6 +25,33 @@ func Server(t testing.TB) func() locks.Locker {
 	}
 }
 
+// WarmServer is Server whose clients have every control connection open, so a
+// renewal under a test TTL of a few hundred ms never waits on a dial.
+func WarmServer(t testing.TB) func() locks.Locker {
+	t.Helper()
+	return warmDialer(t, locks.DialUnix(ServerSocket(t)))
+}
+
+// warmPool is the pool a WarmServer client opens in full: the client's default.
+const warmPool = 16
+
+func warmDialer(t testing.TB, dial locks.Dialer) func() locks.Locker {
+	return func() locks.Locker {
+		c, err := locks.NewClient(context.Background(), dial, locks.WithPoolSize(warmPool))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		// Slots are handed out in turn: one request per slot connects every one.
+		for range warmPool {
+			if _, err := c.IncrementCounter(context.Background(), "lockstest:warm", 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return c
+	}
+}
+
 // ServerSocket runs the lock service on a unix socket for the test and
 // returns its path, for a program under test that dials from its own config
 // (locks_client.mode: embedded).

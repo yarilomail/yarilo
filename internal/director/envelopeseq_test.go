@@ -35,13 +35,13 @@ func TestSeenSeqsAdmitsByIdentityNotRecency(t *testing.T) {
 		},
 		{
 			name:  "older than the window is treated as seen",
-			order: []uint64{seenWindow + 10, 1},
+			order: []uint64{testSeenWindow + 10, 1},
 			want:  []bool{true, false},
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			s := newSeenSeqs()
+			s := newSeenSeqs(testSeenWindow)
 			for i, seq := range tc.order {
 				if got := s.admit("10.0.0.1:9102", seq); got != tc.want[i] {
 					t.Errorf("admit(%d) = %v, want %v", seq, got, tc.want[i])
@@ -54,7 +54,7 @@ func TestSeenSeqsAdmitsByIdentityNotRecency(t *testing.T) {
 // Two origins are independent: one member's numbering says nothing about
 // another's.
 func TestSeenSeqsIsPerOrigin(t *testing.T) {
-	s := newSeenSeqs()
+	s := newSeenSeqs(testSeenWindow)
 	if !s.admit("a:1", 7) || !s.admit("b:1", 7) {
 		t.Fatal("the same sequence from two origins is not the same event")
 	}
@@ -80,7 +80,7 @@ func TestOrderGuardRefusesStaleEventsPerObject(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			g := newOrderGuard()
+			g := newOrderGuard(testSeenWindow)
 			if !g.admit(tc.key, 10) {
 				t.Fatal("the first event was refused")
 			}
@@ -102,7 +102,7 @@ func TestOrderGuardRefusesStaleEventsPerObject(t *testing.T) {
 // different member than the first: guarding by object alone would have turned
 // the selective loss this change removes into a deterministic one.
 func TestOrderGuardDoesNotCompareAcrossOrigins(t *testing.T) {
-	g := newOrderGuard()
+	g := newOrderGuard(testSeenWindow)
 	const object = "kick:u@d.test"
 
 	if !g.admit(object+"@10.0.0.1:9102", 138) {
@@ -175,3 +175,7 @@ func TestALateKillingEnvelopeStillArmsTheHold(t *testing.T) {
 			"-- the shape the sandbox saw, where the move landed and the kill did not")
 	}
 }
+
+// testSeenWindow is small and off the default, so a row that depends on the
+// window shows the one it was given is the one used.
+const testSeenWindow = 16

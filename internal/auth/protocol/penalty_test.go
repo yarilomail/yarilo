@@ -63,8 +63,9 @@ func TestWire_Penalty_IncrementsOnFail(t *testing.T) {
 	)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	addr := freeAddr(t)
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	srvLn := listenLocal(t)
+	addr := srvLn.Addr().String()
+	go srv.Serve(ctx, srvLn) //nolint:errcheck
 	time.Sleep(20 * time.Millisecond)
 
 	conn, sc := dialAndHandshake(t, addr)
@@ -96,8 +97,9 @@ func TestWire_Penalty_ResetsOnOK(t *testing.T) {
 	)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	addr := freeAddr(t)
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	srvLn := listenLocal(t)
+	addr := srvLn.Addr().String()
+	go srv.Serve(ctx, srvLn) //nolint:errcheck
 	time.Sleep(20 * time.Millisecond)
 
 	conn, sc := dialAndHandshake(t, addr)
@@ -132,8 +134,9 @@ func TestWire_Penalty_TempFailDoesNotUpdate(t *testing.T) {
 	)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	addr := freeAddr(t)
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	srvLn := listenLocal(t)
+	addr := srvLn.Addr().String()
+	go srv.Serve(ctx, srvLn) //nolint:errcheck
 	time.Sleep(20 * time.Millisecond)
 
 	conn, sc := dialAndHandshake(t, addr)
@@ -169,8 +172,9 @@ func TestWire_Penalty_MasterFlowExempt(t *testing.T) {
 	)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	addr := freeAddr(t)
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	srvLn := listenLocal(t)
+	addr := srvLn.Addr().String()
+	go srv.Serve(ctx, srvLn) //nolint:errcheck
 	time.Sleep(20 * time.Millisecond)
 
 	conn, sc := dialAndHandshake(t, addr)
@@ -227,8 +231,9 @@ func TestWire_Penalty_SleepsBeforePassdb(t *testing.T) {
 	)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	addr := freeAddr(t)
-	go srv2.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	srvLn := listenLocal(t)
+	addr := srvLn.Addr().String()
+	go srv2.Serve(ctx, srvLn) //nolint:errcheck
 	time.Sleep(20 * time.Millisecond)
 
 	conn, sc := dialAndHandshake(t, addr)

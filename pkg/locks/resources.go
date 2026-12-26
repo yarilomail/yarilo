@@ -80,6 +80,17 @@ func SubscriptionsKey(user string) string { return "subs:" + user }
 // SubmissionsKey guards one user's EmailSubmission records.
 func SubmissionsKey(user string) string { return "jmapsubmissions:" + user }
 
+// UserCreateKey guards the creation of one user's mailbox structure. It is its
+// own key: the creation takes folder locks of its own under it.
+func UserCreateKey(user string) string { return "ucreate:" + user }
+
+// WelcomeKey guards one user's welcome: its entry and the message it adds.
+func WelcomeKey(user string) string { return "welcome:" + user }
+
+// AutoexpungeKey is held while one user's expunge rules run: another process
+// finding it held leaves the work to it, as the reference's lock file does.
+func AutoexpungeKey(user string) string { return "autoexpunge:" + user }
+
 // IdentitiesKey guards one user's stored JMAP identities.
 func IdentitiesKey(user string) string { return "jmapidentities:" + user }
 

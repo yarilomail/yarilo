@@ -14,6 +14,7 @@ NS="${YARILO_NS:-yarilo-sb}"
 KCFG="${KUBECONFIG:-$HOME/.kube/config}"
 
 kube() { kubectl --kubeconfig="$KCFG" -n "$NS" --request-timeout=30s "$@"; }
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pods.sh"
 
 mkdir -p "$OUT"
 samples="$OUT/spread-$LABEL.txt"
@@ -22,7 +23,8 @@ echo "# samples: every ${EVERY}s, sessions per backend from the director" >> "$s
 
 while :; do
   ts=$(date +%H:%M:%S)
-  pod=$(kube get pods -l app.kubernetes.io/component=director -o go-template='{{range .items}}{{if not .metadata.deletionTimestamp}}{{.metadata.name}}{{"\n"}}{{end}}{{end}}' 2>/dev/null | head -1)
+  # A sample without a director is skipped; first_pod says why on stderr.
+  pod=$(first_pod director) || pod=
   if [ -n "$pod" ]; then
     page=$(kube exec "$pod" -- yarctl -O json director backends list 2>/dev/null)
     # yarctl indents its JSON, so the colon carries a space; the pair is read in

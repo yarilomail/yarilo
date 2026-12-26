@@ -71,6 +71,10 @@ type PreambleConn struct {
 	// password only; TakePassword hands it over once.
 	pwMu     sync.Mutex
 	password []byte
+
+	// mux frames every write when the login pod offered the multiplexed
+	// stream; nil writes plain.
+	mux *muxWriter
 }
 
 // TakePassword hands the preamble's password over once and forgets it: the
@@ -186,11 +190,29 @@ func (c *PreambleConn) Read(b []byte) (int, error) {
 // Write retires the session's token once the first bytes reach the login: the
 // session is open, so the token may open no other (#2259).
 func (c *PreambleConn) Write(b []byte) (int, error) {
-	n, err := c.Conn.Write(b)
+	var n int
+	var err error
+	if c.mux != nil {
+		n, err = c.mux.data(b)
+	} else {
+		n, err = c.Conn.Write(b)
+	}
 	if n > 0 && c.consume != nil {
 		c.consumeOnce.Do(func() { go c.consume() })
 	}
 	return n, err
+}
+
+// Muxed reports whether the login pod took the multiplexed stream.
+func (c *PreambleConn) Muxed() bool { return c.mux != nil }
+
+// Control writes a side-channel message on a multiplexed stream, in order
+// with the data written before it.
+func (c *PreambleConn) Control(msg string) error {
+	if c.mux == nil {
+		return errors.New("loginproto: control message on a plain stream")
+	}
+	return c.mux.control(msg)
 }
 
 // PreambleListener wraps a net.Listener. Each accepted TCP connection is
@@ -208,9 +230,13 @@ type PreambleListener struct {
 	// AuthAddr is the yarilo-auth login-protocol address for VERIFY.
 	AuthAddr string
 	AuthTLS  *tls.Config
+	// AuthClient sets how the yarilo-auth client waits (auth_client settings).
+	AuthClient authclient.Options
 	// MasterAddr is the yarilo-auth master-protocol address for userdb lookup.
 	MasterAddr string
 	MasterTLS  *tls.Config
+	// MasterClient sets how the master client connects (auth_client settings).
+	MasterClient masterclient.Settings
 	// MasterPool, when set, serves the userdb lookup below from a shared
 	// connection instead of dialling one per session.
 	//
@@ -336,7 +362,7 @@ func (l *PreambleListener) authClient() (*authclient.Client, error) {
 	if l.authCl != nil {
 		return l.authCl, nil
 	}
-	cl, err := authclient.Dial(l.AuthAddr, l.AuthTLS)
+	cl, err := authclient.Dial(l.AuthAddr, l.AuthTLS, l.AuthClient)
 	if err != nil {
 		return nil, err
 	}
@@ -449,7 +475,7 @@ func (l *PreambleListener) masterUserdb(username string) (*protocol.UserInfo, er
 		}
 		return ui, nil
 	}
-	masterCl, err := masterclient.Dial(l.MasterAddr, l.MasterTLS)
+	masterCl, err := masterclient.Dial(l.MasterAddr, l.MasterTLS, l.MasterClient)
 	if err != nil {
 		return nil, fmt.Errorf("master dial: %w", err)
 	}
@@ -542,7 +568,7 @@ func (l *PreambleListener) handshake(c net.Conn) (*PreambleConn, error) {
 		}
 	}
 
-	return &PreambleConn{
+	pc := &PreambleConn{
 		Conn:          c,
 		Username:      username,
 		SessionID:     sessionID,
@@ -568,7 +594,11 @@ func (l *PreambleListener) handshake(c net.Conn) (*PreambleConn, error) {
 				slog.Warn("loginproto: session token not retired", "user", username, "session", sessionID, "err", err)
 			}
 		},
-	}, nil
+	}
+	if pre.Mux {
+		pc.mux = &muxWriter{w: c}
+	}
+	return pc, nil
 }
 
 // LocalIP is the address the client connected to, for a query's %l (#2227);

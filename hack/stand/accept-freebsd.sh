@@ -39,8 +39,9 @@ SCAN_DIRS="${ACCEPT_SCAN_DIRS:-/usr/ports /usr/local /root /tmp /home/$CLIENT}"
 CA="${ACCEPT_CA:-/home/$CLIENT/host-cert.pem}"
 IMAPTEST="${ACCEPT_IMAPTEST:-/home/$CLIENT/imaptest/src/imaptest}"
 MBOX="${ACCEPT_MBOX:-/home/$CLIENT/test.mbox}"
-# yarilo processes: the components, the log process and yarilo-master (#2715).
-PROCS="${ACCEPT_PROCS:-19}"
+# yarilo processes: the components, the log process and yarilo-master (#2715);
+# by default counted from master_components of the host config at the start.
+PROCS="${ACCEPT_PROCS:-}"
 # CPU of the supervisor and of the log process over the imaptest part, at
 # info: measured on the host at 0.4-0.7 % and 2.1-4.3 % (2026-11-26).
 MASTER_CPU_MAX="${ACCEPT_MASTER_CPU_MAX:-3}"
@@ -54,6 +55,14 @@ CLOCK_MAX_MS="${ACCEPT_CLOCK_MAX_MS:-1000}"
 # Both whole-server stalls on the host came with 12 % free and none of the
 # runs with 44 % free (#2715); no run lies between.
 DISK_MIN_FREE_PCT="${ACCEPT_DISK_MIN_FREE_PCT:-25}"
+# Around each imaptest the run records, once a second, a memory line (swap-ins
+# and swap-outs, free and inactive pages, swap in use, CPU split) and the
+# busiest processes, from before the test until this many seconds after it,
+# at this real-time priority so a starved host still records (docs-internal#528).
+SAMPLE_AFTER_S="${ACCEPT_SAMPLE_AFTER_S:-30}"
+# How long each imaptest runs (its secs=).
+IMAPTEST_SECS="${ACCEPT_IMAPTEST_SECS:-90}"
+SAMPLE_RTPRIO="${ACCEPT_SAMPLE_RTPRIO:-10}"
 
 # A run never writes over another run's evidence.
 [ -e "$OUT" ] && { echo "accept-freebsd: $OUT exists; pick a new directory" >&2; exit 2; }
@@ -107,9 +116,13 @@ PASS=$(sed -n 1p "$SECRETS")
 SMOKE="/home/$CLIENT/yarilo-smoketest.accept"
 
 # Rows the host cannot run, by name: no admin API, no director, no OAuth2
-# provider, no ACL, no WebSocket ticket, no extra passdbs or quota account.
+# provider, no ACL, no WebSocket ticket, no extra passdbs, quota or alias account.
+# The welcome row needs the admin API; the "welcome" part below covers it.
+# The sieve admin row needs the admin API as well.
+# The warden unblock row runs only when asked: it fails a login on purpose.
 HOST_SKIPS='smtp MX PROXY protocol
 smtp MX XCLIENT cap
+smtp MX a message to an alias reaches its mailbox
 oauth2 imap AUTHENTICATE OAUTHBEARER (SASL-IR) + SELECT INBOX
 oauth2 pop3 AUTH OAUTHBEARER + STAT
 oauth2 submission AUTH OAUTHBEARER + MAIL FROM
@@ -125,7 +138,16 @@ director admin API status (authenticated)
 consistency imap<->admin API quota numbers
 jmap connection limit refused with 429 and Retry-After
 jmap WebSocket opened with a ticket alone pushes a StateChange
-jmap forged client address header from an untrusted peer is ignored'
+jmap forged client address header from an untrusted peer is ignored
+imap welcome message from admin user/create and user/welcome, once
+managesieve lists the sieve scripts the backend API writes
+imap message/search through the backend API finds an appended message, with its fields
+imap message/expunge through the backend API removes the matched message and keeps the other
+imap message/copy and message/move through the backend API land the matched messages and move only the moved one
+imap message/flags through the backend API sets a keyword IMAP then reads
+imap message/deduplicate through the backend API leaves one of two copies IMAP then reads
+imap auth/test through the backend API accepts the account password and refuses a wrong one
+warden unblock clears the penalty a failed login left on this address'
 # Skipped only while FTS is off.
 NOFTS_SKIPS='consistency imap SEARCH <-> jmap Email/query over one term
 jmap Email/query over full-text search'
@@ -146,6 +168,7 @@ as_client() { su -m "$CLIENT" -c "$*"; }
 running() { { service yarilo status 2>/dev/null || true; } | awk -F'\t' '$2 == "running"' | wc -l | tr -d ' '; }
 # The supervisor is /usr/local/sbin/yarilo-master; daemon(8) writes its pid.
 MASTER_PIDFILE="${ACCEPT_MASTER_PIDFILE:-/var/run/yarilo/master.pid}"
+YARCTL="${ACCEPT_YARCTL:-/usr/local/sbin/yarctl}"
 # Empty while there is none, as just after a kill; never a failure, which
 # set -e would end the run on.
 master_pid() {
@@ -155,6 +178,38 @@ master_pid() {
   return 0
 }
 log_pid() { pgrep -f '^/usr/local/sbin/yarilo-master log' | head -1 || true; }
+# role_key prints the master key whose user a component runs as, by
+# yarilo-master's own roles: the log process, lmtp-login as delivery, the other
+# login proxies, auth and warden, and the rest.
+role_key() {
+  case "$1" in
+    log) echo master_log_user ;;
+    lmtp-login) echo master_delivery_user ;;
+    *-login) echo master_login_user ;;
+    auth | warden) echo master_auth_user ;;
+    *) echo master_user ;;
+  esac
+}
+# role_user prints that key's user in the live yarilo.yaml, a default included,
+# read by the servers' own loader: one user or several, as the port's
+# configuration has it.
+role_user() { "$YARCTL" config -c "$CONF" -h "master.$1" 2> /dev/null | grep -v '^#' | head -1 || true; }
+# wrong_users prints "<component> uid <uid>/<ruid>, <key> <user> is <uid>" for
+# every component and the log process not running as its role's user, real and
+# effective.
+wrong_users() {
+  local uid ruid name key user want
+  ps -axo uid,ruid,command |
+    awk '$3 ~ /^\/usr\/local\/libexec\/yarilo\/yarilo-/ { n = $3; sub(/.*\/yarilo-/, "", n); print $1, $2, n; next } $3 == "/usr/local/sbin/yarilo-master" && $4 == "log" { print $1, $2, "log" }' |
+    while read -r uid ruid name; do
+      key=$(role_key "$name"); user=$(role_user "$key")
+      want=$(id -u "$user" 2> /dev/null || true)
+      if [ -z "$want" ] || [ "$uid" != "$want" ] || [ "$ruid" != "$want" ]; then
+        echo "$name uid $uid/$ruid, $key ${user:-?} is ${want:-no user}"
+      fi
+    done
+  return 0
+}
 # Every yarilo process: the components in libexec, the log process, and the
 # supervisor.
 yarilo_procs() {
@@ -238,16 +293,39 @@ smoke_part() {
 }
 
 date -u +"start %FT%TZ" > "$OUT/times"
-cp "$CONF" "$OUT/yarilo.yaml.start"
+# No copy of the host config goes into the output directory, whole or in
+# part: it may hold the backend API's token and other secrets. The copies the
+# run restores from live in a directory only root reads, removed once the live
+# config is the start one again and kept, named in the row, when it is not.
+# The output directory gets the start config's SHA-256 and the text the run
+# adds to it (reviewer, 2026-12-20).
+PRIV=$(mktemp -d /var/tmp/accept-freebsd.XXXXXX)
+chmod 700 "$PRIV"
+START="$PRIV/yarilo.yaml.start"
+cp "$CONF" "$START"
+sha256 -q "$START" > "$OUT/yarilo.yaml.start.sha256"
+ADDED="$OUT/config-added.txt"
+: > "$ADDED"
+# drop_priv removes the private copies only when the live config is the
+# start one; it says whether it did.
+drop_priv() { if cmp -s "$START" "$CONF"; then rm -rf "$PRIV"; return 0; fi; return 1; }
+if [ -z "$PROCS" ]; then
+  ncomp=$("$YARCTL" config -c "$START" -h master.master_components 2> /dev/null | grep -v '^#' | head -1 | tr ',' '\n' | grep -c . || true)
+  [ "$ncomp" -gt 0 ] || { echo "accept-freebsd: no master_components in $CONF" >&2; drop_priv || true; exit 2; }
+  PROCS=$((ncomp + 2))
+fi
 cp "$RCCONF" "$OUT/rc.conf.start"
-# The owner and mode go back as they were: yarilo.yaml is root:yarilo-auth
+# The owner and mode go back as they were: yarilo.yaml is root with the service group,
 # 0640, and a run that left it 0644 failed the next run's log-process row.
 set -- $(stat -f '%Su %Sg %Lp' "$CONF")
 conf_owner=$1 conf_group=$2 conf_mode=$3
 set -- $(stat -f '%Su %Sg %Lp' "$RCCONF")
 rc_owner=$1 rc_group=$2 rc_mode=$3
+# The welcome part's texts, removed on every way out with the config.
+WELCOME_DIR="${ACCEPT_WELCOME_DIR:-/usr/local/etc/yarilo/welcome-accept}"
 restore() {
-  install -m "$conf_mode" -o "$conf_owner" -g "$conf_group" "$OUT/yarilo.yaml.start" "$CONF"
+  rm -rf "$WELCOME_DIR"
+  install -m "$conf_mode" -o "$conf_owner" -g "$conf_group" "$START" "$CONF"
   install -m "$rc_mode" -o "$rc_owner" -g "$rc_group" "$OUT/rc.conf.start" "$RCCONF"
   service yarilo restart > /dev/null 2>&1 || true
 }
@@ -277,51 +355,25 @@ growth_bytes() { echo $(($(size_sum "$2") - $(size_sum "$1"))); }
 # space_kept says ok for a growth up to the threshold in MB; a run may remove
 # files, so a growth below zero is ok too.
 space_kept() { if [ "$1" -le $(($2 * 1048576)) ]; then echo ok; else echo fail; fi; }
-file_list > "$OUT/files.before"
-# The package installed before the run, kept as a file and put back from it
-# at the end, with no rebuild.
-PKG_BEFORE=$(pkg info -x '^yarilo-[0-9]' 2>/dev/null | head -1)
-PKG_FILE=""
-if [ -n "$PKG_BEFORE" ]; then
-  mkdir -p "$OUT/pkg"
-  pkg create -o "$OUT/pkg" "$PKG_BEFORE" > "$OUT/logs/pkg-create.log" 2>&1 || true
-  PKG_FILE=$(ls "$OUT/pkg/$PKG_BEFORE".* 2>/dev/null | head -1)
-  [ -n "$PKG_FILE" ] || { echo "accept-freebsd: could not keep $PKG_BEFORE as a file (logs/pkg-create.log)" >&2; exit 2; }
-fi
-PKG_RESTORED=1
-# put_back reinstalls the package of before the run from its file.
-put_back() {
-  [ -n "$PKG_FILE" ] || return 0
-  local got
-  got=$(pkg info -x '^yarilo-[0-9]' 2>/dev/null | head -1)
-  if [ "$got" != "$PKG_BEFORE" ]; then
-    { [ -z "$got" ] || pkg delete -y "$got"; } > "$OUT/logs/pkg-restore.log" 2>&1 || true
-    pkg add "$PKG_FILE" >> "$OUT/logs/pkg-restore.log" 2>&1 || true
-    service yarilo restart > /dev/null 2>&1 || true
-  fi
-  got=$(pkg info -x '^yarilo-[0-9]' 2>/dev/null | head -1)
-  if [ "$got" = "$PKG_BEFORE" ]; then
-    # Kept only while it may still be needed, on every way out.
-    rm -f "$PKG_FILE"
-  else
-    PKG_RESTORED=0
-  fi
-}
+# The list before the build: what cleanup may remove under the ports tree is
+# what is not in it, and what the space row compares the end with.
+file_list > "$OUT/files.start"
 # cleanup removes what the run added: the port copy, and every file under
 # the ports tree that was not in the list before the run, outside the
-# owner's port, which is only read. Nothing is removed when the package could
-# not be put back.
+# owner's port, which is only read. The package the run built stays
+# installed: the host keeps the version last tested (owner, 2026-12-20).
 cleanup() {
-  [ "$PKG_RESTORED" = 1 ] || return 0
   if [ -f "$PORT/.accept-freebsd-copy" ]; then rm -rf "$PORT"; fi
   file_list > "$OUT/files.after-run"
-  new_paths "$OUT/files.before" "$OUT/files.after-run" | grep '^/usr/ports/' | outside_port "$PORT_SRC" | while IFS= read -r f; do
+  # A run of a version whose distfiles were already there adds nothing under
+  # the ports tree, and grep finding nothing is not a failure.
+  new_paths "$OUT/files.start" "$OUT/files.after-run" | { grep '^/usr/ports/' || true; } | outside_port "$PORT_SRC" | while IFS= read -r f; do
     chmod u+w "$(dirname "$f")" 2>/dev/null || true
     rm -f "$f"
   done
   find /usr/ports/distfiles -mindepth 1 -type d -empty -delete 2>/dev/null || true
 }
-trap 'restore; put_back; cleanup' EXIT
+trap 'samplers_end; restore; cleanup; drop_priv || echo "accept-freebsd: the live config is not the start one; its copy is kept in $PRIV" >&2' EXIT
 
 echo "== disk"
 # A precondition: a run on a fuller disk is not judged (#2715).
@@ -430,6 +482,35 @@ got_pkg=$(pkg info -x '^yarilo-[0-9]' 2>/dev/null | head -1)
   verdict "installed version" fail "port DISTVERSION '$port_ver' (want '$VERSION'), installed '$got_pkg', port names '$want_pkg'"
 install -o "$CLIENT" -m 755 "$SMOKE_SRC" "$SMOKE"
 
+echo "== folder rule for the autoexpunge row"
+# The smoketest's autoexpunge row needs a rule on YariloSmokeExpiring, as the
+# stand's values carry. A host config with no namespaces section runs on the
+# default personal namespace and its four folders: the run declares that same
+# namespace with those folders and the one rule; restore() puts the file back.
+RUNCONF="$PRIV/yarilo.yaml.run"
+if grep -qE '^namespaces:' "$START"; then
+  cp "$START" "$RUNCONF"
+  verdict "folder rule for the autoexpunge row" fail "the host config has its own namespaces section; the run does not edit it"
+else
+  RULE="$PRIV/rule.yaml"
+  { printf '%s\n' '' 'namespaces:' '  - type: personal' '    prefix: ""' '    separator: "/"' '    list: "yes"' '    inbox: true' \
+      '    mailboxes:' \
+      '      Drafts: { auto: subscribe, special_use: "\\Drafts" }' \
+      '      Junk: { auto: subscribe, special_use: "\\Junk" }' \
+      '      Sent: { auto: subscribe, special_use: "\\Sent" }' \
+      '      Trash: { auto: subscribe, special_use: "\\Trash" }' \
+      '      YariloSmokeExpiring: { auto: "no", autoexpunge_max_mails: 1 }'
+  } > "$RULE"
+  cat "$START" "$RULE" > "$RUNCONF"
+  cat "$RUNCONF" > "$CONF"
+  { echo "## added for the run, at the end of the host config"; cat "$RULE"; } >> "$ADDED"
+  if "$YARCTL" config -c "$CONF" check > "$OUT/logs/runconf-check.log" 2>&1; then
+    verdict "folder rule for the autoexpunge row" ok "default personal namespace with YariloSmokeExpiring autoexpunge_max_mails 1; config check passes"
+  else
+    verdict "folder rule for the autoexpunge row" fail "config check refuses the run config: $(tail -1 "$OUT/logs/runconf-check.log")"
+  fi
+fi
+
 echo "== restart on the installed binaries"
 service yarilo restart > /dev/null 2>&1 || true
 sleep 6
@@ -446,14 +527,17 @@ rootc=$(ps -axo uid,ruid,command | awk '$3 ~ /^\/usr\/local\/libexec\/yarilo\/ya
   verdict "only yarilo-master runs as root" ok "master pid $mpid" ||
   verdict "only yarilo-master runs as root" fail "components as root: $rootc, master pid '${mpid:-none}'"
 
-# The log process runs as yarilo-log, which may not read yarilo.yaml.
+# Each component runs as the user its role has in the live yarilo.yaml: the
+# port may set one user for all or a login user of its own (bug 301181).
 lpid=$(log_pid)
-luser=$(ps -o user= -p "${lpid:-0}" 2>/dev/null | tr -d ' ')
-if [ -n "$lpid" ] && [ "$luser" = yarilo-log ] && ! su -m yarilo-log -c "cat $CONF" > /dev/null 2>&1; then
-  verdict "the log process cannot read yarilo.yaml" ok "pid $lpid as yarilo-log, $CONF refused"
-else
-  verdict "the log process cannot read yarilo.yaml" fail "log pid '${lpid:-none}' as '${luser:-?}', or yarilo-log reads $CONF"
-fi
+wrong=$(wrong_users)
+users=""
+for k in master_user master_auth_user master_login_user master_delivery_user master_log_user; do
+  users="$users $k=$(role_user "$k")"
+done
+[ -z "$wrong" ] && [ -n "$lpid" ] &&
+  verdict "each component runs as its master_*_user" ok "${users# }" ||
+  verdict "each component runs as its master_*_user" fail "${wrong:-no log process}; ${users# }"
 
 # kill -KILL of the log process: it is back within 1 s, and no component
 # restarted, their start times all unchanged.
@@ -623,11 +707,39 @@ oks=$(grep -cE '^[bcdz] OK' "$OUT/logs/metadata.log" || true)
 grep -q "\"$mark\"" "$OUT/logs/metadata.log" && [ "$oks" = 4 ] && verdict "METADATA round trip" ok "SET, GET and DEPTH infinity OK" ||
   verdict "METADATA round trip" fail "ok=$oks of 4 (LOGOUT included), value $(grep -c "$mark" "$OUT/logs/metadata.log" || true)"
 
+# sample_start starts the two samplers of one imaptest, writing into
+# logs/<name>.vm.log and logs/<name>.top.log; sample_stop ends them
+# SAMPLE_AFTER_S seconds later without holding the run. SAMPLERS lists every
+# sampler pid, so the exit trap ends any still running.
+SAMPLERS=""
+sample_start() {
+  local name=$1
+  rtprio "$SAMPLE_RTPRIO" sh -c 'while :; do
+      echo "$(date -u +%T) swapin=$(sysctl -n vm.stats.vm.v_swappgsin) swapout=$(sysctl -n vm.stats.vm.v_swappgsout) free=$(sysctl -n vm.stats.vm.v_free_count) inact=$(sysctl -n vm.stats.vm.v_inactive_count) swapused_kb=$(swapinfo -k | awk "END {print \$3}") cp=$(sysctl -n kern.cp_time | tr " " ,)"
+      sleep 1
+    done' > "$OUT/logs/$name.vm.log" 2>&1 &
+  SAMPLE_VM=$!
+  rtprio "$SAMPLE_RTPRIO" sh -c 'while :; do
+      echo "=== $(date -u +%T)"
+      top -b -S -d 2 -s 1 -o cpu 8 2> /dev/null | awk "/^ *PID/ {n++} n == 2" | head -9
+    done' > "$OUT/logs/$name.top.log" 2>&1 &
+  SAMPLE_TOP=$!
+  SAMPLERS="$SAMPLERS $SAMPLE_VM $SAMPLE_TOP"
+}
+sample_stop() {
+  local vm=$SAMPLE_VM top=$SAMPLE_TOP
+  { sleep "$SAMPLE_AFTER_S"; kill "$vm" "$top" 2> /dev/null; } > /dev/null 2>&1 &
+  SAMPLERS="$SAMPLERS $!"
+}
+samplers_end() { [ -z "$SAMPLERS" ] || kill $SAMPLERS 2> /dev/null || true; }
+
 echo "== imaptest, one type at a time"
 cm=$(master_pid); cl=$(log_pid); m0=$(cpu_s "$cm"); l0=$(cpu_s "$cl"); t0=$(date +%s)
 for spec in d00001.test:3-20 d00002.test:53-70 d00003.test:103-120; do
   dom=${spec%%:*}
-  as_client "$IMAPTEST host=127.0.0.1 port=143 user=u%d@$dom users=${spec##*:} pass='$PASS' clients=50 msgs=500 secs=90 mbox=$MBOX" > "$OUT/logs/imaptest-$dom.log" 2>&1 || true
+  sample_start "imaptest-$dom"
+  as_client "$IMAPTEST host=127.0.0.1 port=143 user=u%d@$dom users=${spec##*:} pass='$PASS' clients=50 msgs=500 secs=$IMAPTEST_SECS mbox=$MBOX" > "$OUT/logs/imaptest-$dom.log" 2>&1 || true
+  sample_stop
   errors=$(grep -ac '^Error' "$OUT/logs/imaptest-$dom.log" || true)
   stalls=$(grep -ac 'stalled' "$OUT/logs/imaptest-$dom.log" || true)
   logins=$(tail -1 "$OUT/logs/imaptest-$dom.log" | awk '{print $1}')
@@ -694,8 +806,8 @@ cmp -s "$OUT/imap-start.fts" "$OUT/imap-start.fts-end" && verdict "no restart du
 echo "== smoketest without FTS"
 # Only the fts block's own enabled line: any other section keeps its value.
 awk '/^[^[:space:]#]/ { in_fts = ($0 ~ /^fts:/) } in_fts && /^  enabled: true$/ { sub(/true$/, "false") } { print }' \
-  "$OUT/yarilo.yaml.start" > "$CONF"
-changed=$(diff "$OUT/yarilo.yaml.start" "$CONF" | grep -c '^[<>]' || true)
+  "$RUNCONF" > "$CONF"
+changed=$(diff "$RUNCONF" "$CONF" | grep -c '^[<>]' || true)
 [ "$changed" = 2 ] && verdict "FTS off changes one line" ok "fts.enabled false" ||
   verdict "FTS off changes one line" fail "$changed changed lines, want 2 (one out, one in)"
 # The component list is master_components now: fts leaves it, as a flow list
@@ -715,36 +827,179 @@ imap_start > "$OUT/imap-start.nofts-end"
 cmp -s "$OUT/imap-start.nofts" "$OUT/imap-start.nofts-end" && verdict "no restart during the no-FTS part" ok "yarilo-imap $(cut -c1-24 "$OUT/imap-start.nofts")" ||
   verdict "no restart during the no-FTS part" fail "yarilo-imap started $(cat "$OUT/imap-start.nofts-end")"
 
+echo "== welcome"
+# The welcome reads one default text, from a section the run adds. A host
+# whose config has its own backend_api keeps it, and yarctl reaches it with
+# the address and token of the host's yarctl.env, read in a subshell into the
+# environment: never an argument, never printed. A host without one gets
+# backend-api for this part alone, on 127.0.0.1 with a token of the run,
+# handed to yarctl the same way. The user must be in the userdb. Its home
+# comes from user info and is removed, with the welcome entry, before and
+# after, only once it is checked.
+WU="${ACCEPT_WELCOME_USER:-welcome-new@d00001.test}"
+YENV="${ACCEPT_YARCTL_ENV:-/usr/local/etc/yarilo/yarctl.env}"
+conf_value() { "$YARCTL" config -c "$START" -h "$1" 2> /dev/null | grep -v '^#' | head -1 || true; }
+if grep -qE '^backend_api:' "$START"; then
+  HOST_API=1
+  # shellcheck source=/dev/null
+  y() { (set -a; . "$YENV"; set +a; YARILO_ADMIN_TYPE=backend exec "$YARCTL" "$@"); }
+else
+  HOST_API=0
+  WTOK=$(openssl rand -hex 24)
+  y() { (export YARILO_ADMIN_TYPE=backend YARILO_BACKEND_API_URL=http://127.0.0.1:9105 YARILO_BACKEND_API_TOKEN="$WTOK"; exec "$YARCTL" "$@"); }
+fi
+# welcome_home prints the home user info answers for $1, or says on stderr
+# why it is not one to remove: $1 is not name@domain, or the home is empty,
+# relative, holds a . or .. step, or is not under the mail root $2.
+welcome_home() {
+  local u="$1" root="${2%/}" h
+  case "$u" in
+    *[[:space:]/\\]* | @* | *@ | *@*@* | "") echo "user '$u' is not name@domain" >&2; return 1 ;;
+    *@*) ;;
+    *) echo "user '$u' is not name@domain" >&2; return 1 ;;
+  esac
+  case "$root" in
+    /?*) ;;
+    *) echo "mail root '$2' is not an absolute directory" >&2; return 1 ;;
+  esac
+  h=$(y -O json backend user info "$u" 2> /dev/null | awk -F'"' '$2 == "home" { print $4; exit }' || true)
+  case "$h" in
+    "") echo "no home for $u in user info" >&2; return 1 ;;
+    /*) ;;
+    *) echo "home '$h' of $u is not absolute" >&2; return 1 ;;
+  esac
+  case "/$h/" in
+    */../* | */./*) echo "home '$h' of $u has a . or .. step" >&2; return 1 ;;
+  esac
+  case "$h" in
+    "$root"/?*) printf '%s\n' "$h" ;;
+    *) echo "home '$h' of $u is not under the mail root $root" >&2; return 1 ;;
+  esac
+}
+# welcome_clean removes the checked home $1 and its welcome entry.
+welcome_clean() {
+  rm -rf "$1"
+  y backend dict unset --user "$WU" --home "$1" metadata priv/vendor/yarilo/pvt/welcome > /dev/null 2>&1 || true
+}
+WMASTER=$(conf_value auth_service.master_addr)
+WROOT=$(conf_value storage.maildir_root)
+welcome_refused=""
+if grep -qE '^welcome:' "$START"; then
+  welcome_refused="the host config has its own welcome section; the part does not edit it"
+elif [ "$HOST_API" = 1 ]; then
+  # The env file holds the token: root's, 0600, with both variables, or the
+  # part does not read it.
+  if [ ! -f "$YENV" ] || [ "$(stat -f '%Su %Lp' "$YENV")" != "root 600" ]; then
+    welcome_refused="the host config has backend_api but $YENV is missing or not root's with mode 0600"
+  elif [ "$(grep -cE '^YARILO_BACKEND_API_(URL|TOKEN)=.' "$YENV")" != 2 ]; then
+    welcome_refused="$YENV does not set YARILO_BACKEND_API_URL and YARILO_BACKEND_API_TOKEN"
+  fi
+elif ! grep -qE '^  master_components: *\[' "$START" || [ -z "$WMASTER" ]; then
+  welcome_refused="master_components is not a flow list, or auth_service.master_addr is empty ('$WMASTER'); the part does not edit those"
+fi
+if [ -n "$welcome_refused" ]; then
+  verdict "welcome: create, welcome, the message, a second refused" fail "$welcome_refused"
+else
+  mkdir -p "$WELCOME_DIR"
+  printf 'From: Postmaster <postmaster@%%d>\nSubject: Welcome to your new mailbox\n\nHello %%u, this mailbox is ready.\n' > "$WELCOME_DIR/default.eml"
+  chmod 755 "$WELCOME_DIR"
+  chmod 644 "$WELCOME_DIR/default.eml"
+  if [ "$HOST_API" = 1 ]; then
+    cat "$RUNCONF" > "$CONF"
+  else
+    sed 's/^\(  master_components: *\[\)/\1backend-api, /' "$RUNCONF" > "$CONF"
+    printf '\nbackend_api:\n  listen: "127.0.0.1:9105"\n  token: "%s"\n  allowed_nets: ["127.0.0.1/32"]\n  auth_master_addr: "%s"\n' "$WTOK" "$WMASTER" >> "$CONF"
+    { echo "## added for the welcome part, the token being the run's own, not kept"; echo "master_components: backend-api added"
+      printf 'backend_api:\n  listen: "127.0.0.1:9105"\n  token: <the run'"'"'s>\n  allowed_nets: ["127.0.0.1/32"]\n  auth_master_addr: "%s"\n' "$WMASTER"; } >> "$ADDED"
+  fi
+  printf '\nwelcome:\n  welcome_message_file: "%s/%%d.eml"\n' "$WELCOME_DIR" >> "$CONF"
+  { echo "## added for the welcome part"; printf 'welcome:\n  welcome_message_file: "%s/%%d.eml"\n' "$WELCOME_DIR"; } >> "$ADDED"
+  service yarilo restart > /dev/null 2>&1 || true
+  if ! up_within 30 backend-api imap; then
+    verdict "welcome: create, welcome, the message, a second refused" fail "backend-api or imap not running 30 s after the restart: $(service yarilo status backend-api 2>&1 | tr '\n' ' ')"
+  elif ! WHOME=$(welcome_home "$WU" "$WROOT" 2> "$OUT/logs/welcome-home.err"); then
+    verdict "welcome: create, welcome, the message, a second refused" fail "nothing removed: $(tr '\n' ' ' < "$OUT/logs/welcome-home.err")"
+  else
+    welcome_clean "$WHOME"
+    rc_create=0; y backend user create "$WU" > "$OUT/logs/welcome-create.log" 2>&1 || rc_create=$?
+    rc_welcome=0; y backend user welcome "$WU" > "$OUT/logs/welcome-call.log" 2>&1 || rc_welcome=$?
+    uid=$(sed -n 's/.*UID \([0-9]*\) in INBOX.*/\1/p' "$OUT/logs/welcome-call.log")
+    printf 'a LOGIN %s %s\r\nb SELECT INBOX\r\nc UID FETCH 1:* (UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])\r\nz LOGOUT\r\n' "$WU" "$PASS" | imaps > "$OUT/logs/welcome-imap.log"
+    exists=$(sed -n 's/^\* \([0-9]*\) EXISTS.*/\1/p' "$OUT/logs/welcome-imap.log" | tail -1)
+    mid=$(grep -ic 'message-id: *<welcome\.' "$OUT/logs/welcome-imap.log" || true)
+    rc_again=0; y backend user welcome "$WU" > "$OUT/logs/welcome-again.log" 2>&1 || rc_again=$?
+    if [ "$rc_create" = 0 ] && [ "$rc_welcome" = 0 ] && [ -n "$uid" ] && [ "$exists" = 1 ] && [ "$mid" = 1 ] &&
+      [ "$rc_again" != 0 ] && grep -q 'already welcomed' "$OUT/logs/welcome-again.log"; then
+      verdict "welcome: create, welcome, the message, a second refused" ok "$WU in $WHOME: UID $uid, 1 message with the welcome's Message-ID, second call: already welcomed"
+    else
+      verdict "welcome: create, welcome, the message, a second refused" fail "create rc=$rc_create, welcome rc=$rc_welcome uid='$uid', EXISTS '$exists', welcome Message-ID $mid, again rc=$rc_again: $(tr '\n' ' ' < "$OUT/logs/welcome-again.log" | cut -c1-200) (logs/welcome-*.log)"
+    fi
+    welcome_clean "$WHOME"
+  fi
+fi
+
+echo "== imaptest samples"
+# Each imaptest's samplers ran for the test and the time after it. The memory
+# log has a line a second, so at least one per second of the test; a top
+# sample takes one to two seconds, so at least half of the test and the time
+# after. The row also gives, per test, the longest pause between two memory
+# lines and what swap-ins and swap-outs grew by, with no limit on either.
+samplers_end
+vm_min=$IMAPTEST_SECS
+top_min=$(((IMAPTEST_SECS + SAMPLE_AFTER_S) / 2))
+short=""
+samples=""
+for dom in d00001.test d00002.test d00003.test; do
+  vml="$OUT/logs/imaptest-$dom.vm.log"
+  vm=$(grep -c ' swapin=' "$vml" 2> /dev/null || true)
+  tp=$(grep -c '^===' "$OUT/logs/imaptest-$dom.top.log" 2> /dev/null || true)
+  [ "${vm:-0}" -ge "$vm_min" ] && [ "${tp:-0}" -ge "$top_min" ] || short="$short $dom:vm=${vm:-0},top=${tp:-0}"
+  figs=$(awk '/ swapin=/ {
+      split($1, t, ":"); s = t[1] * 3600 + t[2] * 60 + t[3]
+      if (n++) { d = s - p; if (d < 0) d += 86400; if (d > gap) gap = d }
+      p = s
+      for (i = 2; i <= NF; i++) { split($i, kv, "="); if (kv[1] == "swapin") si = kv[2]; if (kv[1] == "swapout") so = kv[2] }
+      if (n == 1) { si0 = si; so0 = so }
+    }
+    END { if (n) printf "longest pause %d s, swapin +%d, swapout +%d", gap, si - si0, so - so0; else printf "no memory lines" }' "$vml" 2> /dev/null || echo "no memory log")
+  samples="$samples $dom: ${vm:-0} memory lines, ${tp:-0} top samples, $figs;"
+done
+[ -z "$short" ] && verdict "imaptest samples recorded" ok "${samples# } (logs/imaptest-*.vm.log, *.top.log)" ||
+  verdict "imaptest samples recorded" fail "too few:$short; want $vm_min memory lines and $top_min top samples each;$samples"
+
 echo "== restore"
 trap - EXIT
 restore
-put_back
 # The supervisor brings its components up after the restart; counted once
 # they had the time, as for the config row below.
 sleep 6
-if [ "$PKG_RESTORED" = 1 ]; then
-  verdict "package of before put back" ok "${PKG_BEFORE:-none} from ${PKG_FILE:-no file}, $(running) running"
-else
-  verdict "package of before put back" fail "$PKG_FILE not reinstalled (logs/pkg-restore.log), the file is kept there; nothing removed"
-fi
+got_end=$(pkg info -x '^yarilo-[0-9]' 2>/dev/null | head -1)
+[ "$got_end" = "$want_pkg" ] && verdict "tested package stays installed" ok "$got_end, $(running) running" ||
+  verdict "tested package stays installed" fail "installed '$got_end', the run built '$want_pkg'"
 cleanup
 file_list > "$OUT/files.after"
-new_paths "$OUT/files.before" "$OUT/files.after" > "$OUT/files.new"
+# New paths allowed at the end: the installed package's files, since the
+# run leaves the tested build installed, and the smoketest binary
+# (reviewer, 2026-12-20). Anything else fails the row.
+{ pkg info -ql yarilo 2>/dev/null || true; echo "$SMOKE"; } | LC_ALL=C sort -u > "$OUT/files.allowed"
+new_paths "$OUT/files.start" "$OUT/files.after" | LC_ALL=C comm -23 - "$OUT/files.allowed" > "$OUT/files.new"
 new=$(wc -l < "$OUT/files.new" | tr -d ' ')
 # What the run left is what the files under SCAN_DIRS grew by, by their
 # sizes; the report directory is not in the lists, and the free space on /
 # is not read: other files there change for reasons of their own.
-grew=$(growth_bytes "$OUT/files.before" "$OUT/files.after")
-figures="files under $SCAN_DIRS: $(($(size_sum "$OUT/files.before") / 1048576)) MB before, $(($(size_sum "$OUT/files.after") / 1048576)) MB after, grew $((grew / 1048576)) MB"
-if [ "$PKG_RESTORED" = 1 ] && [ "$(space_kept "$grew" "$SPACE_LOSS_MAX_MB")" = ok ] && [ "$new" = 0 ]; then
+grew=$(growth_bytes "$OUT/files.start" "$OUT/files.after")
+figures="files under $SCAN_DIRS: $(($(size_sum "$OUT/files.start") / 1048576)) MB before, $(($(size_sum "$OUT/files.after") / 1048576)) MB after, grew $((grew / 1048576)) MB"
+if [ "$(space_kept "$grew" "$SPACE_LOSS_MAX_MB")" = ok ] && [ "$new" = 0 ]; then
   verdict "space on / kept" ok "$figures; no file under $SCAN_DIRS that was not there before"
 else
   verdict "space on / kept" fail "$figures; $new new files (files.new): $(head -3 "$OUT/files.new" | tr '\n' ' ')"
 fi
 sleep 6
 n=$(running)
-cmp -s "$OUT/yarilo.yaml.start" "$CONF" && [ "$n" = "$((PROCS - 1))" ] && verdict "run config restored" ok "$n running" ||
-  verdict "run config restored" fail "running=$n config $(cmp -s "$OUT/yarilo.yaml.start" "$CONF" && echo same || echo differs)"
+if cmp -s "$START" "$CONF"; then config_back=same; else config_back=differs; fi
+if drop_priv; then kept="start copy removed"; else kept="start copy kept in $PRIV"; fi
+[ "$config_back" = same ] && [ "$n" = "$((PROCS - 1))" ] && verdict "run config restored" ok "$n running; $kept" ||
+  verdict "run config restored" fail "running=$n config $config_back; $kept"
 date -u +"end %FT%TZ" >> "$OUT/times"
 
 echo "accept-freebsd: version=$VERSION fails=$FAILS skips=$SKIPS" | tee -a "$OUT/verdict.txt"

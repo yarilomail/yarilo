@@ -11,24 +11,17 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/warden"
 )
 
-func freeAddr(t *testing.T) string {
+func startWardenForTest(t *testing.T) (string, context.CancelFunc) {
 	t.Helper()
+	srv := warden.NewServer(10)
+	ctx, cancel := context.WithCancel(context.Background())
+	// Served on the listener it bound, so no other test takes the port.
 	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	addr := ln.Addr().String()
-	ln.Close()
-	return addr
-}
-
-func startWardenForTest(t *testing.T) (string, context.CancelFunc) {
-	t.Helper()
-	srv := warden.NewServer(10)
-	ctx, cancel := context.WithCancel(context.Background())
-	addr := freeAddr(t)
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
-	time.Sleep(30 * time.Millisecond)
+	go srv.Serve(ctx, ln) //nolint:errcheck
 	t.Cleanup(cancel)
 
 	// Seed two sessions via the wire protocol.
@@ -56,7 +49,8 @@ func startWardenForTest(t *testing.T) (string, context.CancelFunc) {
 func whoTestServer(t *testing.T, wardenAddr string) *httptest.Server {
 	t.Helper()
 	s := New(Options{
-		WardenAddr: wardenAddr,
+		WardenAddr:        wardenAddr,
+		WardenDialTimeout: time.Second,
 	})
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)

@@ -38,7 +38,7 @@ func TestARelayedLoginCarriesTheUserdbAnswer(t *testing.T) {
 
 	for _, verb := range []string{"AUTH", "CONT"} {
 		t.Run(verb, func(t *testing.T) {
-			c, err := New(answerOnce(t, verb, answer), nil, Options{})
+			c, err := New(answerOnce(t, verb, answer), nil, testOptions)
 			if err != nil {
 				t.Fatalf("client: %v", err)
 			}

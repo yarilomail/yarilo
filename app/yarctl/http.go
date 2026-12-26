@@ -190,9 +190,18 @@ func apiError(resp *http.Response, body []byte) error {
 	return fmt.Errorf("HTTP %s", resp.Status)
 }
 
+// rawBody is a request body sent as it is, of a known size, instead of JSON.
+type rawBody struct {
+	r    io.Reader
+	size int64
+}
+
 func doRawRequest(baseURL, token, method, path string, body any) (*http.Response, error) {
 	var bodyReader io.Reader
-	if body != nil {
+	raw, isRaw := body.(rawBody)
+	if isRaw {
+		bodyReader = raw.r
+	} else if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
 			return nil, fmt.Errorf("marshal body: %w", err)
@@ -203,7 +212,11 @@ func doRawRequest(baseURL, token, method, path string, body any) (*http.Response
 	if err != nil {
 		return nil, fmt.Errorf("build request: %w", err)
 	}
-	if body != nil {
+	switch {
+	case isRaw:
+		req.ContentLength = raw.size
+		req.Header.Set("Content-Type", "message/rfc822")
+	case body != nil:
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if token != "" {

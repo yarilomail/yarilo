@@ -18,6 +18,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
+
 	goSmtp "github.com/emersion/go-smtp"
 
 	"github.com/yarilomail/yarilo/v2/pkg/jmapcore"
@@ -77,10 +79,7 @@ func (s *Server) submissionRegistry(lazy *lazyStore, accountID string) jmapcore.
 // ---- records (INTERNALS §41) ----
 
 const (
-	submissionLockTTL   = 15 * time.Second
-	submissionLockRenew = 5 * time.Second
-	submissionLockWait  = 10 * time.Second
-	submissionFile      = "jmap-submissions.json"
+	submissionFile = "jmap-submissions.json"
 )
 
 type submissionRecords struct {
@@ -146,7 +145,7 @@ func (s *Server) withRecords(ctx context.Context, h *userHandle, fn func(*submis
 		return run(ctx)
 	}
 	return locks.WithLockWaiting(locks.WithSite(ctx, "jmap-submission"), locker, locks.SubmissionsKey(h.user),
-		locks.Owner(h.info.Username, h.info.LockID()), submissionLockTTL, submissionLockRenew, submissionLockWait, run)
+		locks.Owner(h.info.Username, h.info.LockID()), locktimes.Get().JMAPTTL, locktimes.Renew(locktimes.Get().JMAPTTL), locktimes.Get().JMAPWait, run)
 }
 
 func (s *Server) expire(recs *submissionRecords, now time.Time) bool {
@@ -363,11 +362,49 @@ type submissionSetRequest struct {
 	OnSuccessDestroyEmail []string                   `json:"onSuccessDestroyEmail"`
 }
 
-// relayFailure is a temporary refusal before anything went, answered at the
-// method level so the client retries rather than taking it for forbidden.
+// relayFailure is a relay error before anything went, answered at the method
+// level rather than as a refusal of the one message.
 type relayFailure struct{ err error }
 
 func (e *relayFailure) Error() string { return e.err.Error() }
+
+// relayRetryLater gives the reply of a 4xx refusal (#2990). Any other error is
+// not retryable: the relay can have taken the message before the link failed.
+func relayRetryLater(err error) (string, bool) {
+	var se *goSmtp.SMTPError
+	if errors.As(err, &se) && se.Temporary() {
+		return relayReply(se), true
+	}
+	return "", false
+}
+
+// relayLink is a link to the relay that broke during the send (*proxy.LinkError).
+type relayLink interface {
+	Stage() string
+	MayHaveSent() bool
+}
+
+// mayHaveSent is final, not "try again": a resend can deliver the message twice (#2998).
+const mayHaveSent = "the link to the relay broke after the message went to it, so it may have been sent; check before you send it again"
+
+// logRelayError: a 4xx is an answer of the relay, not a fault here, so it is
+// one Info line; storeFailure does not log it. A broken link is Warn.
+func logRelayError(lazy *lazyStore, sent int, err error) {
+	var link relayLink
+	if errors.As(err, &link) {
+		slog.Warn("jmap: EmailSubmission relay link broke", "user", lazy.user, "session", lazy.sessionID, "sent_before_it", sent, "stage", link.Stage())
+		return
+	}
+	reply, _ := relayRetryLater(err)
+	slog.Info("jmap: EmailSubmission relay refused for now", "user", lazy.user, "session", lazy.sessionID, "sent_before_it", sent, "reply", reply)
+}
+
+func relayReply(se *goSmtp.SMTPError) string {
+	if se.EnhancedCode[0] <= 0 {
+		return fmt.Sprintf("%d %s", se.Code, se.Message)
+	}
+	return fmt.Sprintf("%d %d.%d.%d %s", se.Code, se.EnhancedCode[0], se.EnhancedCode[1], se.EnhancedCode[2], se.Message)
+}
 
 // submissionSet implements EmailSubmission/set (RFC 8621 §7.5).
 func (s *Server) submissionSet(ctx context.Context, h *userHandle, lazy *lazyStore, accountID string, args json.RawMessage) (any, *jmapcore.MethodError) {
@@ -382,6 +419,14 @@ func (s *Server) submissionSet(ctx context.Context, h *userHandle, lazy *lazySto
 	if max := s.opts.Limits.MaxObjectsInSet; max > 0 && len(req.Create)+len(req.Update)+len(req.Destroy) > max {
 		return nil, &jmapcore.MethodError{Type: jmapcore.ErrRequestTooLarge}
 	}
+	// Read once, before any send: a store failure answers the call, not one create (#2996).
+	var identities []jmapcore.Identity
+	if len(req.Create) > 0 {
+		var err error
+		if identities, err = h.identities(); err != nil {
+			return nil, storeFailure("EmailSubmission/set identities", accountID, err)
+		}
+	}
 	var resp *jmapcore.SetResponse
 	var temp *relayFailure
 	created := map[string]jmapcore.EmailSubmission{} // by creation id
@@ -395,17 +440,19 @@ func (s *Server) submissionSet(ctx context.Context, h *userHandle, lazy *lazySto
 		cids := sortedKeys(req.Create)
 		for i, cid := range cids {
 			raw := resolveProperty(ctx, resolveProperty(ctx, req.Create[cid], "identityId"), "emailId")
-			rec, serr, err := s.submissionCreate(ctx, h, lazy, raw)
+			rec, serr, err := s.submissionCreate(ctx, h, lazy, identities, raw)
 			if err != nil && len(created) == 0 {
 				temp = &relayFailure{err}
 				break
 			}
 			if err != nil {
 				// Some already went: report them, and leave this and the rest unsent.
-				slog.Warn("jmap: EmailSubmission relay temporarily refused", "session", lazy.sessionID, "sent_before_it", len(created))
-				merr := storeFailure("EmailSubmission/set relay", accountID, err)
+				logRelayError(lazy, len(created), err)
+				// rateLimit is the one SetError of RFC 8620 §5.3 that says "try again later".
+				reply, _ := relayRetryLater(err)
+				serr := &jmapcore.SetError{Type: jmapcore.SetErrRateLimit, Description: reply}
 				for _, rest := range cids[i:] {
-					resp.NotCreated[rest] = &jmapcore.SetError{Type: merr.Type, Description: "the relay refused for now; not sent, try again"}
+					resp.NotCreated[rest] = serr
 				}
 				break
 			}
@@ -456,7 +503,7 @@ func (s *Server) submissionSet(ctx context.Context, h *userHandle, lazy *lazySto
 	case err != nil:
 		return nil, storeFailure("EmailSubmission/set", accountID, err)
 	case temp != nil:
-		slog.Warn("jmap: EmailSubmission relay temporarily refused", "session", lazy.sessionID, "sent_before_it", 0)
+		logRelayError(lazy, 0, temp.err)
 		return nil, storeFailure("EmailSubmission/set relay", accountID, temp.err)
 	}
 	return s.submissionOnSuccess(ctx, h, accountID, &req, created, resp)
@@ -528,7 +575,9 @@ type submissionProps struct {
 
 // submissionCreate checks and sends one message. A SetError refuses this
 // object; an error is the relay's temporary refusal, which stops sending.
-func (s *Server) submissionCreate(_ context.Context, h *userHandle, lazy *lazyStore, raw json.RawMessage) (jmapcore.EmailSubmission, *jmapcore.SetError, error) {
+// submissionCreate sends one create. Its error is only a 4xx of the relay, the
+// one answer that tells the client to try again.
+func (s *Server) submissionCreate(_ context.Context, h *userHandle, lazy *lazyStore, all []jmapcore.Identity, raw json.RawMessage) (jmapcore.EmailSubmission, *jmapcore.SetError, error) {
 	var none jmapcore.EmailSubmission
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
@@ -550,10 +599,6 @@ func (s *Server) submissionCreate(_ context.Context, h *userHandle, lazy *lazySt
 	}
 	if p.IdentityID == nil {
 		return none, invalidProp("identityId", "identityId is required"), nil
-	}
-	all, err := h.identities()
-	if err != nil {
-		return none, nil, err
 	}
 	i := slices.IndexFunc(all, func(id jmapcore.Identity) bool { return id.ID == *p.IdentityID })
 	if i < 0 {
@@ -608,13 +653,22 @@ func (s *Server) submissionCreate(_ context.Context, h *userHandle, lazy *lazySt
 		rcpts = append(rcpts, r.Email)
 	}
 	if err := s.opts.Submission.Sender.Send(env.MailFrom.Email, rcpts, bytes.NewReader(out), net.ParseIP(lazy.clientIP), lazy.user, lazy.sessionID); err != nil {
-		var se *goSmtp.SMTPError
-		if errors.As(err, &se) && se.Code >= 500 {
-			slog.Info("jmap: EmailSubmission refused by the relay", "user", lazy.user, "session", lazy.sessionID, "err", err)
-			return none, &jmapcore.SetError{Type: jmapcore.SetErrForbiddenToSend,
-				Description: fmt.Sprintf("%d %d.%d.%d %s", se.Code, se.EnhancedCode[0], se.EnhancedCode[1], se.EnhancedCode[2], se.Message)}, nil
+		var link relayLink
+		if errors.As(err, &link) && link.MayHaveSent() {
+			slog.Warn("jmap: EmailSubmission relay link broke after the message", "user", lazy.user, "session", lazy.sessionID, "stage", link.Stage())
+			return none, &jmapcore.SetError{Type: jmapcore.SetErrForbiddenToSend, Description: mayHaveSent}, nil
 		}
-		return none, nil, err
+		var se *goSmtp.SMTPError
+		switch {
+		case errors.As(err, &se) && se.Code >= 500:
+			slog.Info("jmap: EmailSubmission refused by the relay", "user", lazy.user, "session", lazy.sessionID, "err", err)
+			return none, &jmapcore.SetError{Type: jmapcore.SetErrForbiddenToSend, Description: relayReply(se)}, nil
+		case errors.As(err, &se) && se.Temporary():
+			return none, nil, err
+		}
+		// Not an SMTP reply: whether the message left is not known, so no retry.
+		slog.Warn("jmap: EmailSubmission sender failed", "user", lazy.user, "session", lazy.sessionID, "err", err)
+		return none, &jmapcore.SetError{Type: jmapcore.SetErrForbiddenToSend, Description: mayHaveSent}, nil
 	}
 	slog.Info("jmap: EmailSubmission sent", "user", lazy.user, "session", lazy.sessionID, "email", *p.EmailID, "rcpts", len(rcpts))
 	return jmapcore.EmailSubmission{IdentityID: identity.ID, EmailID: *p.EmailID, ThreadID: h.threadOf(*p.EmailID),

@@ -6,7 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"time"
+
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
 
 	"github.com/yarilomail/yarilo/v2/internal/storage/search"
 	"github.com/yarilomail/yarilo/v2/pkg/dict"
@@ -150,13 +151,21 @@ func (u *userMailbox) SyncFolder(idx mailbox.UserIndex, f *mailbox.Folder, open 
 		return apply(idx, f, res, old)
 	}
 	if l := u.opts.Locker; l != nil {
-		ctx := locks.WithSite(context.Background(), "virtual-sync")
-		err = locks.WithLockWaiting(ctx, l, locks.VirtualSyncKey(u.info.Username, f.Name),
-			locks.Owner(u.info.Username, u.info.SessionID), 30*time.Second, 10*time.Second, 10*time.Second, pass)
+		err = u.withSyncLock(l, f.Name, pass)
 	} else {
 		err = pass(context.Background())
 	}
 	return changed, err
+}
+
+// withSyncLock runs pass under the virtual mailbox's sync lock:
+// storage.virtual_sync_lock_ttl, renewed every third, waited for
+// storage.virtual_sync_lock_wait.
+func (u *userMailbox) withSyncLock(l locks.Locker, name string, pass func(context.Context) error) error {
+	lt := locktimes.Get()
+	return locks.WithLockWaiting(locks.WithSite(context.Background(), "virtual-sync"), l,
+		locks.VirtualSyncKey(u.info.Username, name), locks.Owner(u.info.Username, u.info.SessionID),
+		lt.VirtualSyncTTL, locktimes.Renew(lt.VirtualSyncTTL), lt.VirtualSyncWait, pass)
 }
 
 // adoptNames gives the folders of a header another implementation wrote the

@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	authclient "github.com/yarilomail/yarilo/v2/internal/auth/client"
+
 	goSmtp "github.com/emersion/go-smtp"
 
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
@@ -90,6 +92,11 @@ type Options struct {
 	QuotaWarner *quotawarn.Runner
 	// QuotaClone mirrors usage to external dicts after delivery. Nil = disabled.
 	QuotaClone *quota.Clone
+	// AutoexpungeBatch is how many messages a folder's expunge rule removes
+	// in one commit, after a delivery.
+	AutoexpungeBatch int
+	// AutoexpungeStampSkew is how far ahead a rename time may lie and count.
+	AutoexpungeStampSkew time.Duration
 
 	// MetadataDict backs the mboxmetadata / servermetadata Sieve tests
 	// (RFC 5490 §4); same dict IMAP uses for RFC 5464 METADATA. Nil
@@ -101,7 +108,9 @@ type Options struct {
 	// verification (unit tests, or lmtp-login not in the path).
 	AuthAddr string
 	// AuthTLS optionally wraps the auth-client dialer with mTLS.
-	AuthTLS     *tls.Config
+	AuthTLS *tls.Config
+	// AuthClient sets how the yarilo-auth client waits (auth_client settings).
+	AuthClient  authclient.Options
 	PreambleTLS *tls.Config // internal mTLS on the data path (#824)
 
 	// SieveEngine executes per-user Sieve scripts during local delivery.
@@ -181,6 +190,7 @@ func (s *Server) Serve(ln net.Listener) error {
 			Listener:        ln,
 			AuthAddr:        s.opts.AuthAddr,
 			AuthTLS:         s.opts.AuthTLS,
+			AuthClient:      s.opts.AuthClient,
 			ExpectedService: "lmtp",
 			TLSConfig:       s.opts.PreambleTLS,
 			RecipientTokens: true,
@@ -730,6 +740,9 @@ func (s *session) deliverRcpt(rcpt string, data []byte, status goSmtp.StatusColl
 		setStatus(status, rcpt, deliveryStart, &goSmtp.SMTPError{Code: 550, EnhancedCode: goSmtp.EnhancedCode{5, 1, 1}, Message: "No such user here"})
 		return
 	}
+	// The recipient's expunge rules run once it is answered, whatever the
+	// delivery's outcome, as the reference runs them.
+	defer s.autoexpunge(userInfo)
 
 	mboxBackend := mailbox.SelectPersonalBackend(s.opts.Mailbox, s.opts.MailboxByDriver, userInfo.Driver)
 	rcptBox := mboxBackend.OpenUser(userInfo)

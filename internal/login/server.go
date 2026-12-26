@@ -82,6 +82,8 @@ type Options struct {
 	// DirectorTLS is the mTLS config for connecting to yarilo-director.
 	// Nil means plain TCP.
 	DirectorTLS *tls.Config
+	// DirectorDialTimeout bounds the dial to yarilo-director.
+	DirectorDialTimeout time.Duration
 	// BackendAddr routes every session to one fixed address, bypassing the
 	// director; DirectorAddr and Tag are then unused.
 	BackendAddr string
@@ -110,12 +112,17 @@ type Options struct {
 	// TransientRetries is the extra-attempt budget for transient failures
 	// (auth temp-fail, auth dial, backend bring-up). 0 selects the default (3).
 	TransientRetries int
+	// TransientRetryBackoff is the pause between those attempts
+	// (login.transient_retry_backoff_ms).
+	TransientRetryBackoff time.Duration
 	// TransientReloginCap is how many transient failures one connection may
 	// answer with a tagged NO. Independent of AuthMaxAttempts; 0 = 3.
 	TransientReloginCap int
 	// WardenConns sizes the shared warden pool; 0 takes the default. The
 	// protocol has no request id, so one connection serves one command.
 	WardenConns int
+	// WardenClient is the warden pool's dial timeout, attempts and session TTL.
+	WardenClient warden.PoolOptions
 	// DialRetries is the number of attempts (with exponential backoff) when
 	// dialling external dependencies at startup. 0 or 1 means a single attempt.
 	DialRetries int
@@ -135,6 +142,8 @@ type Options struct {
 	// AuthTLS is the mTLS config for connecting to yarilo-auth.
 	// Nil means plain TCP.
 	AuthTLS *tls.Config
+	// AuthClient sets how the yarilo-auth client waits (auth_client settings).
+	AuthClient authclient.Options
 
 	// AuthMaxAttempts is the failed authentications one connection may make
 	// before it is closed; 0 = 3. Mirrors auth_max_attempts.
@@ -173,6 +182,13 @@ type Options struct {
 	// limits (protocol.submission), stated in EHLO; 0 means none.
 	SubmissionMaxMessageBytes int64
 	SubmissionMaxRecipients   int
+
+	// CompressDeflate offers the backend the multiplexed stream, through which
+	// it hands over COMPRESS (protocol.imap.compress_deflate; IMAP only).
+	CompressDeflate bool
+	// CompressMemoryGuard is protocol.imap.compress_memory_guard: auto or
+	// disabled.
+	CompressMemoryGuard string
 }
 
 // liveSession tracks one active proxied session for kick support.
@@ -383,6 +399,9 @@ type Server struct {
 	listeners []net.Listener
 	draining  bool
 	inflight  sync.WaitGroup
+
+	// guard refuses COMPRESS when memory runs short; nil watches nothing.
+	guard *memGuard
 }
 
 // authClient returns the shared yarilo-auth client, dialling it on first use.
@@ -393,7 +412,7 @@ func (s *Server) authClient() (*authclient.Client, error) {
 	if s.authCl != nil {
 		return s.authCl, nil
 	}
-	cl, err := authclient.Dial(s.opts.AuthAddr, s.opts.AuthTLS)
+	cl, err := authclient.Dial(s.opts.AuthAddr, s.opts.AuthTLS, s.opts.AuthClient)
 	if err != nil {
 		return nil, err
 	}
@@ -407,7 +426,7 @@ func (s *Server) wardenClient() *warden.Pool {
 	s.wardenMu.Lock()
 	defer s.wardenMu.Unlock()
 	if s.wardenPool == nil {
-		s.wardenPool = warden.NewPool(s.opts.WardenAddr, s.opts.WardenTLS, s.opts.WardenConns, 0)
+		s.wardenPool = warden.NewPool(s.opts.WardenAddr, s.opts.WardenTLS, s.opts.WardenConns, s.opts.WardenClient)
 	}
 	return s.wardenPool
 }
@@ -431,10 +450,6 @@ func (s *Server) closeAuthClient() {
 		_ = cl.Close()
 	}
 }
-
-// transientRetryBackoff is the pause between attempts. Short: the failures it
-// covers (pod rolling, connection re-established) resolve in under a second.
-const transientRetryBackoff = 150 * time.Millisecond
 
 func (s *Server) transientRetries() int { return max(s.opts.TransientRetries, 0) }
 
@@ -462,11 +477,15 @@ func New(opts Options) *Server {
 	_, _ = crand.Read(b[:])
 	seed := uint64(b[0])<<16 | uint64(b[1])<<8 | uint64(b[2])
 	opts.ExtTLS, opts.StarttlsTLS = recordHello(opts.ExtTLS), recordHello(opts.StarttlsTLS)
-	return &Server{
+	srv := &Server{
 		opts:     opts,
 		seed:     encodeSessionPart(seed, sessionIDAlphabet[:51], 4),
 		sessions: make(map[string][]*liveSession),
 	}
+	if srv.compressOffered() {
+		srv.guard = newMemGuard(opts.CompressMemoryGuard)
+	}
+	return srv
 }
 
 // Serve accepts connections on ln until the listener is closed.
@@ -663,7 +682,7 @@ func (s *Server) handleConn(conn net.Conn) {
 			}
 			log.Warn("login: yarilo-auth dial failed, retrying", "addr", s.opts.AuthAddr, "attempt", attempt+1, "err", derr)
 			s.incTransientRetry(stageAuthDial)
-			time.Sleep(transientRetryBackoff)
+			time.Sleep(s.opts.TransientRetryBackoff)
 		}
 		s.observePhase(phaseAuthDial, authDialStart)
 
@@ -717,7 +736,7 @@ func (s *Server) handleConn(conn net.Conn) {
 				}
 				log.Warn("login: auth temp fail, retrying", "user", pre.username, "attempt", tfAttempt+1)
 				s.incTransientRetry(stageAuth)
-				time.Sleep(transientRetryBackoff)
+				time.Sleep(s.opts.TransientRetryBackoff)
 			}
 
 			authFailed := aerr != nil
@@ -875,7 +894,7 @@ func (s *Server) handleConn(conn net.Conn) {
 			if berr == nil {
 				break
 			}
-			if attempt >= retries || time.Until(deadline) <= transientRetryBackoff {
+			if attempt >= retries || time.Until(deadline) <= s.opts.TransientRetryBackoff {
 				log.Error("login: backend session failed", "addr", backendAddr, "attempts", attempt+1, "err", berr)
 				s.observePhase(phaseBackendDial, backendDialStart)
 				s.incTransientExhausted(stageBackendSession)
@@ -885,7 +904,7 @@ func (s *Server) handleConn(conn net.Conn) {
 			}
 			log.Warn("login: backend session failed, retrying", "addr", backendAddr, "attempt", attempt+1, "err", berr)
 			s.incTransientRetry(stageBackendSession)
-			time.Sleep(transientRetryBackoff)
+			time.Sleep(s.opts.TransientRetryBackoff)
 		}
 		s.observePhase(phaseBackendDial, backendDialStart)
 
@@ -983,7 +1002,11 @@ func (s *Server) handleConn(conn net.Conn) {
 
 	proto := string(s.opts.Protocol)
 	sessionsGauge.WithLabelValues(proto).Inc()
-	biProxy(authRd, authConn, backendRd, backendConn, func() { backendConn.Close() })
+	if est.bs.demux != nil {
+		s.proxyMux(authRd, authConn, est.bs, pre.username)
+	} else {
+		biProxy(authRd, authConn, backendRd, backendConn, func() { backendConn.Close() })
+	}
 	sessionsGauge.WithLabelValues(proto).Dec()
 	log.Info("login: disconnect", "user", pre.username)
 }
@@ -1031,9 +1054,9 @@ func (s *Server) directorLookupDial(id, username, tag string) (string, error) {
 	var c *proto.Conn
 	var err error
 	if s.opts.DirectorTLS != nil {
-		c, err = proto.DialTLS(s.opts.DirectorAddr, s.opts.LocalIP, 0, s.opts.DirectorTLS)
+		c, err = proto.DialTLS(s.opts.DirectorAddr, s.opts.LocalIP, 0, s.opts.DirectorTLS, s.opts.DirectorDialTimeout)
 	} else {
-		c, err = proto.Dial(s.opts.DirectorAddr, s.opts.LocalIP, 0)
+		c, err = proto.Dial(s.opts.DirectorAddr, s.opts.LocalIP, 0, s.opts.DirectorDialTimeout)
 	}
 	if err != nil {
 		return "", fmt.Errorf("director dial: %w", err)
@@ -1082,6 +1105,8 @@ type backendSession struct {
 	// refusal is the backend's own answer when it declined the session; the
 	// client gets it as the reply to PASS/AUTH.
 	refusal string
+	// demux reads the backend's stream when it took the multiplexed one.
+	demux *loginproto.Demux
 }
 
 // openBackendSession brings a session up to the point the client may be told
@@ -1143,6 +1168,7 @@ func (s *Server) openBackendSession(pre *preamble, authResult *authclient.AuthRe
 		User:  authUser,
 		Token: authResult.Token,
 		Helo:  heloDomain(pre.ehloLine),
+		Mux:   s.compressOffered(),
 	}
 	// Only the user's own password opens the user's key: a master login
 	// carries the master's, and a relayed mechanism none. A master login by
@@ -1158,7 +1184,14 @@ func (s *Server) openBackendSession(pre *preamble, authResult *authclient.AuthRe
 	// The greeting carries IMAP's post-auth capabilities; a backend that closes
 	// here instead is reported, not dropped in silence.
 	greetingStart := time.Now()
-	caps, refusal, gerr := readBackendGreeting(rd, s.opts.Protocol)
+	var demux *loginproto.Demux
+	var caps, refusal string
+	var gerr error
+	if pre2.Mux {
+		demux, caps, gerr = readMuxGreeting(rd)
+	} else {
+		caps, refusal, gerr = readBackendGreeting(rd, s.opts.Protocol)
+	}
 	s.observePhase(phaseBackendPreamble, greetingStart)
 	if gerr != nil {
 		s.incResult("backend_rejected")
@@ -1196,7 +1229,7 @@ func (s *Server) openBackendSession(pre *preamble, authResult *authclient.AuthRe
 	// bounded by it (handleConn clears deadlines again before proxying anyway).
 	conn.SetDeadline(time.Time{}) //nolint:errcheck
 	ok = true
-	return &backendSession{conn: conn, rd: rd, addr: addr, caps: caps, refusal: refusal}, addr, nil
+	return &backendSession{conn: conn, rd: rd, addr: addr, caps: caps, refusal: refusal, demux: demux}, addr, nil
 }
 
 // dialBackendWithReroute reports a dead backend and re-LOOKUPs once. The same
@@ -1252,9 +1285,9 @@ func (s *Server) reportUnreachable(backendAddr string) {
 	}
 	var c *proto.Conn
 	if s.opts.DirectorTLS != nil {
-		c, err = proto.DialTLS(s.opts.DirectorAddr, s.opts.LocalIP, 0, s.opts.DirectorTLS)
+		c, err = proto.DialTLS(s.opts.DirectorAddr, s.opts.LocalIP, 0, s.opts.DirectorTLS, s.opts.DirectorDialTimeout)
 	} else {
-		c, err = proto.Dial(s.opts.DirectorAddr, s.opts.LocalIP, 0)
+		c, err = proto.Dial(s.opts.DirectorAddr, s.opts.LocalIP, 0, s.opts.DirectorDialTimeout)
 	}
 	if err != nil {
 		return
@@ -1292,9 +1325,9 @@ func (s *Server) runWatch(ctx context.Context) {
 	var c *proto.Conn
 	var err error
 	if s.opts.DirectorTLS != nil {
-		c, err = proto.DialTLS(s.opts.DirectorAddr, s.opts.LocalIP, 0, s.opts.DirectorTLS)
+		c, err = proto.DialTLS(s.opts.DirectorAddr, s.opts.LocalIP, 0, s.opts.DirectorTLS, s.opts.DirectorDialTimeout)
 	} else {
-		c, err = proto.Dial(s.opts.DirectorAddr, s.opts.LocalIP, 0)
+		c, err = proto.Dial(s.opts.DirectorAddr, s.opts.LocalIP, 0, s.opts.DirectorDialTimeout)
 	}
 	if err != nil {
 		slog.Warn("login: director watch dial failed", "err", err)
@@ -1566,7 +1599,7 @@ func (s *Server) kickSubscribeLoop(ctx context.Context, channel string) {
 		if ctx.Err() != nil {
 			return
 		}
-		ac, err := warden.Dial(s.opts.WardenAddr, s.opts.WardenTLS, 5*time.Second)
+		ac, err := warden.Dial(s.opts.WardenAddr, s.opts.WardenTLS, s.opts.WardenClient.DialTimeout)
 		if err != nil {
 			slog.Warn("login: kick subscribe dial failed, retrying", "addr", s.opts.WardenAddr, "err", err)
 			if !sleepCtx(ctx, kickReconnectDelay) {
@@ -1639,14 +1672,7 @@ func readBackendGreeting(rd *bufio.Reader, p Protocol) (caps, refusal string, er
 		if err != nil {
 			return "", "", err
 		}
-		// Extract content of [CAPABILITY ...] if present.
-		if start := strings.Index(line, "[CAPABILITY "); start >= 0 {
-			start += len("[CAPABILITY ")
-			if end := strings.Index(line[start:], "]"); end >= 0 {
-				caps = line[start : start+end]
-			}
-		}
-		return caps, "", nil
+		return greetingCaps(line), "", nil
 	case ProtocolPOP3, ProtocolPOP3S:
 		line, err := lineio.ReadLine(rd, lineio.MaxClient)
 		if err != nil {
@@ -1679,6 +1705,40 @@ func readBackendGreeting(rd *bufio.Reader, p Protocol) (caps, refusal string, er
 		}
 	}
 	return "", "", nil
+}
+
+// greetingCaps is the content of an IMAP greeting's [CAPABILITY ...], if any.
+func greetingCaps(line string) string {
+	if start := strings.Index(line, "[CAPABILITY "); start >= 0 {
+		start += len("[CAPABILITY ")
+		if end := strings.Index(line[start:], "]"); end >= 0 {
+			return line[start : start+end]
+		}
+	}
+	return ""
+}
+
+// readMuxGreeting reads an IMAP backend's greeting where the multiplexed
+// stream was offered: a backend that took it frames everything, one that does
+// not know it answers plain, starting with '*'.
+func readMuxGreeting(rd *bufio.Reader) (*loginproto.Demux, string, error) {
+	b, err := rd.Peek(1)
+	if err != nil {
+		return nil, "", err
+	}
+	if !loginproto.IsMuxed(b[0]) {
+		line, err := lineio.ReadLine(rd, lineio.MaxClient)
+		if err != nil {
+			return nil, "", err
+		}
+		return nil, greetingCaps(line), nil
+	}
+	d := loginproto.NewDemux(rd)
+	line, err := d.ReadLine(lineio.MaxClient)
+	if err != nil {
+		return nil, "", err
+	}
+	return d, greetingCaps(line), nil
 }
 
 // checkAllowNets reports whether clientIP is contained in any of the comma-separated
@@ -1730,11 +1790,18 @@ const clientGoneGrace = 5 * time.Second
 // biProxy returns when the session is over, the client being gone included: a
 // leg with no read timeout hung, outliving the pod in every director (#1404).
 func biProxy(clientRd io.Reader, clientW io.Writer, backendRd io.Reader, backendW io.Writer, closeBackend func()) {
+	biProxyWith(func() {
+		io.Copy(clientW, backendRd) //nolint:errcheck
+		halfClose(clientW)
+	}, clientRd, backendW, closeBackend)
+}
+
+// biProxyWith is biProxy with the backend-to-client leg given as toClient.
+func biProxyWith(toClient func(), clientRd io.Reader, backendW io.Writer, closeBackend func()) {
 	backendDone := make(chan struct{})
 	go func() {
 		defer close(backendDone)
-		io.Copy(clientW, backendRd) //nolint:errcheck
-		halfClose(clientW)
+		toClient()
 	}()
 
 	io.Copy(backendW, clientRd) //nolint:errcheck

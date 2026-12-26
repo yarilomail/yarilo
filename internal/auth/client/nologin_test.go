@@ -5,6 +5,8 @@ import (
 	"net"
 	"testing"
 
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	authclient "github.com/yarilomail/yarilo/v2/internal/auth/client"
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 )
@@ -35,7 +37,7 @@ func TestAPassdbNologinReachesTheClient(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			go protocol.NewServer([]protocol.Passdb{flagged{tc.value}}).Serve(ctx, ln) //nolint:errcheck
 			t.Cleanup(func() { cancel(); ln.Close() })                                 //nolint:errcheck
-			c, err := authclient.Dial(ln.Addr().String(), nil)
+			c, err := authclient.Dial(ln.Addr().String(), nil, authclient.OptionsFrom(config.Defaults().AuthClient))
 			if err != nil {
 				t.Fatal(err)
 			}

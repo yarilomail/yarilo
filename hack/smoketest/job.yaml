@@ -77,6 +77,9 @@ spec:
         - -smtp-sub-port=587
         - -imap-user=u1@d00001.test
         - -imap-pass=$(SANDBOX_PASSWORD)
+        # Made new by accept.sh before each run, as a copy of -imap-user's row.
+        - -welcome-user=welcome-new@d00001.test
+        - -welcome-pass=$(SANDBOX_PASSWORD)
         - -lmtp-login
         # Certificates are verified: client-facing ones against the stand's
         # public name, the admin APIs against the pinned internal name.
@@ -117,6 +120,9 @@ spec:
         - -xclient-port=10024
         - -proxy-protocol
         - -proxy-protocol-port=10025
+        - -alias-rcpt=limit42@d00001.test
+        - -alias-user=u42@d00001.test
+        - -alias-pass=$(SANDBOX_PASSWORD)
         - -scram-user=scram@d00001.test
         - -scram-pass=$(SANDBOX_PASSWORD)
         - -quota-over-user=over@d00001.test

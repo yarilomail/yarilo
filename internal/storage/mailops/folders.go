@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -47,7 +49,44 @@ func (o *Ops) DeleteFolder(box mailbox.Box, acl FolderACL, rel, name string) err
 	} else if err := o.emptyAndDelete(box, f, rel); err != nil {
 		return err
 	}
-	if ferr == nil {
+	if ferr != nil {
+		f = nil
+	}
+	o.afterDelete(box, acl, f, rel, name)
+	return nil
+}
+
+// DeleteEmptyFolder removes rel from box only while it holds no message,
+// under the hold every save takes, and then does what DeleteFolder does
+// once the folder is gone. Nothing is expunged first: a folder a message
+// reached is kept and answers false with no error.
+func (o *Ops) DeleteEmptyFolder(box mailbox.Box, acl FolderACL, rel, name string) (bool, error) {
+	f, err := mailbox.Counting(box).Folder(rel, 0)
+	if err != nil {
+		return false, err
+	}
+	if p := deletePause.Load(); p != nil {
+		(*p)(rel)
+	}
+	del, holds := box.(emptyDeleter)
+	if !holds {
+		return false, fmt.Errorf("mailops: delete %s while empty: the store cannot hold its saves", rel)
+	}
+	if err := del.DeleteEmpty(f, rel); err != nil {
+		if errors.Is(err, mailbox.ErrFolderNotEmpty) {
+			return false, nil
+		}
+		return false, err
+	}
+	o.afterDelete(box, acl, f, rel, name)
+	return true, nil
+}
+
+// afterDelete is what follows a folder's removal: its documents out of the
+// index and its attributes when f, its identity, is known, its ACL file
+// when acl is set, and the announcement as name.
+func (o *Ops) afterDelete(box mailbox.Box, acl FolderACL, f *mailbox.Folder, rel, name string) {
+	if f != nil {
 		o.ftsDropFolder(f)
 		// Every attribute of the folder goes with it, by its GUID.
 		if err := DropFolderAttributes(o.cfg.MetadataDict, box.Username(), o.homeOf(box), f.GUID); err != nil {
@@ -63,12 +102,34 @@ func (o *Ops) DeleteFolder(box mailbox.Box, acl FolderACL, rel, name string) err
 	o.EmitListIn(box, locks.EventMailboxDelete, name)
 	o.markDropped(box, rel)
 	o.FlushCounts()
+}
+
+// RenameFolder renames oldRel to newRel in box, and every folder under it
+// with it (RFC 3501 6.3.5): each takes the same step, the store and the
+// index, its ACL file when acl is set, and the announcement of its full
+// names. A child that cannot be renamed fails the command; the folders
+// before it are already renamed (#2929).
+func (o *Ops) RenameFolder(box mailbox.Box, acl FolderACL, oldRel, newRel, oldName, newName string) error {
+	children := childFolders(box, oldRel)
+	defer o.FlushCounts()
+	defer o.markRenamed(box)
+	if err := o.renameOne(box, acl, oldRel, newRel, oldName, newName); err != nil {
+		return err
+	}
+	for _, c := range children {
+		rest := strings.TrimPrefix(c, oldRel)
+		if err := o.renameOne(box, acl, c, newRel+rest, oldName+rest, newName+rest); err != nil {
+			return fmt.Errorf("rename %s with its parent: %w", oldName+rest, err)
+		}
+	}
 	return nil
 }
 
-// RenameFolder renames oldRel to newRel in box, moves its ACL file when acl
-// is set, and announces the full names.
-func (o *Ops) RenameFolder(box mailbox.Box, acl FolderACL, oldRel, newRel, oldName, newName string) error {
+// renameOne is one folder's rename.
+func (o *Ops) renameOne(box mailbox.Box, acl FolderACL, oldRel, newRel, oldName, newName string) error {
+	if err := renameHook(oldRel); err != nil {
+		return err
+	}
 	if err := box.Rename(oldRel, newRel); err != nil {
 		return err
 	}
@@ -78,9 +139,33 @@ func (o *Ops) RenameFolder(box mailbox.Box, acl FolderACL, oldRel, newRel, oldNa
 		}
 	}
 	o.EmitListIn(box, locks.EventMailboxRename, oldName+RenameSeparator+newName)
-	o.markRenamed(box)
-	o.FlushCounts()
 	return nil
+}
+
+// renameHook is a test seam: an error it gives fails that folder's rename.
+var renameHook = func(string) error { return nil }
+
+// childFolders is every folder under rel, parents before their children, read
+// before the rename moves any of them.
+func childFolders(box mailbox.Box, rel string) []string {
+	hs, ok := box.(mailbox.HierarchySeparated)
+	if !ok || hs.HierarchySeparator() == "" {
+		return nil
+	}
+	entries, err := box.ListFolders()
+	if err != nil {
+		slog.Warn("mailops: folders not listed before a rename; its children stay", "folder", rel, "err", err)
+		return nil
+	}
+	prefix := rel + hs.HierarchySeparator()
+	var out []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name, prefix) {
+			out = append(out, e.Name)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return len(out[i]) < len(out[j]) || len(out[i]) == len(out[j]) && out[i] < out[j] })
+	return out
 }
 
 // Subscribed announces a subscription change the caller has written.
@@ -181,7 +266,8 @@ type emptyDeleter interface {
 var deletePause atomic.Pointer[func(folder string)]
 
 // PauseDeleteForTest makes DeleteFolder call f between a round's last listing
-// of the folder and the delete; nil stops it. Tests only.
+// of the folder and the delete, and DeleteEmptyFolder before its delete; nil
+// stops it. Tests only.
 func PauseDeleteForTest(f func(folder string)) {
 	if f == nil {
 		deletePause.Store(nil)

@@ -133,6 +133,7 @@ are equal (#2167).
   documented does not change in a patch.
 - A list entry's numeric field has no slot in `Defaults()`: presence in the
   file decides (`listEntryDefaults`).
+- **No hardcoded behaviour values**: a timeout, hold or back-off interval, retry count, limit or threshold that decides how yarilo behaves is never a constant in code. It is a config key: default in `Defaults()` and `helm/values.yaml`, read through the config loader, documented in the settings reference. A value that must stay below or above another is enforced by validation at config load, not by hardcoding. New keys are the owner's decision: the developer proposes the key and default before coding, and the reviewer rejects a PR that adds such a constant. No "safety bound, not a knob" exceptions.
 
 ---
 

@@ -45,15 +45,115 @@ type capabilities struct {
 	hasXCLIENT  bool
 }
 
-// Send relays one message as login (%u), logging under sid: transport errors
-// are 451 4.4.0, relay auth 451 4.7.0, SMTP rejections pass through.
+// Send relays one message as login (%u), logging under sid: relay auth is
+// 451 4.7.0, SMTP rejections pass through, and a link broken after the
+// connection is a *LinkError, which unwraps to 451 4.4.0.
 func (s *Submission) Send(from string, rcpts []string, body io.Reader, clientIP net.IP, login, sid string) error {
-	c, err := s.open(clientIP, login, sid)
+	c, w, err := s.open(clientIP, login, sid)
 	if err != nil {
 		return err
 	}
 	defer c.Close()
-	return relayErr(c.SendMail(from, rcpts, body), "send")
+	return send(c, w, from, rcpts, body)
+}
+
+// send is one transaction on an open client whose connection w watches.
+func send(c *goSmtp.Client, w *watchConn, from string, rcpts []string, body io.Reader) error {
+	// go-smtp refuses these itself, before a write, with a plain error that
+	// would read as a broken link (#3001): they are final, so say so.
+	addrs := append([]string{from}, rcpts...)
+	for _, a := range addrs {
+		if strings.ContainsAny(a, "\r\n") {
+			return errAddressLine
+		}
+	}
+	var opts *goSmtp.MailOptions
+	if !allASCII(addrs) {
+		if ok, _ := c.Extension("SMTPUTF8"); !ok {
+			return errNoSMTPUTF8
+		}
+		opts = &goSmtp.MailOptions{UTF8: true}
+	}
+	if err := c.Mail(from, opts); err != nil {
+		return sendErr(err, "MAIL", false)
+	}
+	for _, to := range rcpts {
+		if err := c.Rcpt(to, nil); err != nil {
+			return sendErr(err, "RCPT", false)
+		}
+	}
+	d, err := c.Data()
+	if err != nil {
+		return sendErr(err, "DATA", false)
+	}
+	if _, err := io.Copy(d, body); err != nil {
+		_ = d.Close()
+		return sendErr(err, "DATA", false)
+	}
+	if err := d.Close(); err != nil {
+		// Every write of the end of DATA went out: only the reply is missing.
+		return sendErr(err, "end of DATA", !w.failed)
+	}
+	return nil
+}
+
+var (
+	errAddressLine = &goSmtp.SMTPError{Code: 501, EnhancedCode: goSmtp.EnhancedCode{5, 1, 3}, Message: "An address contains CR or LF"}
+	errNoSMTPUTF8  = &goSmtp.SMTPError{Code: 553, EnhancedCode: goSmtp.EnhancedCode{5, 6, 7}, Message: "An address is not ASCII, and the relay does not support SMTPUTF8"}
+)
+
+// LinkError is a link to the relay that broke during Send, at a stage. The
+// SMTP reply it stands for is 451 4.4.0.
+type LinkError struct {
+	stage     string
+	afterBody bool
+	reply     *goSmtp.SMTPError
+}
+
+func (e *LinkError) Error() string { return "submission/proxy: the relay link broke at " + e.stage }
+func (e *LinkError) Unwrap() error { return e.reply }
+
+// Stage is the step the link broke at: MAIL, RCPT, DATA or "end of DATA".
+func (e *LinkError) Stage() string { return e.stage }
+
+// MayHaveSent says the end of DATA reached the relay and no reply came, so
+// the relay may have taken the message.
+func (e *LinkError) MayHaveSent() bool { return e.afterBody }
+
+// sendErr is relayErr for Send: an SMTP reply passes through, a broken link is
+// a *LinkError.
+func sendErr(err error, stage string, afterBody bool) error {
+	var smtpErr *goSmtp.SMTPError
+	if errors.As(err, &smtpErr) {
+		return smtpErr
+	}
+	reply, _ := relayErr(err, stage).(*goSmtp.SMTPError)
+	return &LinkError{stage: stage, afterBody: afterBody, reply: reply}
+}
+
+// watchConn records a failed write, so Send knows whether the end of DATA left.
+type watchConn struct {
+	net.Conn
+	failed bool
+}
+
+func (w *watchConn) Write(b []byte) (int, error) {
+	n, err := w.Conn.Write(b)
+	if err != nil {
+		w.failed = true
+	}
+	return n, err
+}
+
+func allASCII(ss []string) bool {
+	for _, s := range ss {
+		for i := 0; i < len(s); i++ {
+			if s[i] >= 0x80 {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // Transaction is one relay transaction kept open from MAIL FROM to the end of
@@ -64,7 +164,7 @@ type Transaction struct {
 
 // Begin opens the relay connection and sends MAIL FROM; errors as Send's.
 func (s *Submission) Begin(from string, clientIP net.IP, login, sid string) (*Transaction, error) {
-	c, err := s.open(clientIP, login, sid)
+	c, _, err := s.open(clientIP, login, sid)
 	if err != nil {
 		return nil, err
 	}
@@ -123,9 +223,9 @@ func relayErr(err error, stage string) error {
 }
 
 // open connects and logs in to the relay as login (%u), logging under sid.
-func (s *Submission) open(clientIP net.IP, login, sid string) (*goSmtp.Client, error) {
+func (s *Submission) open(clientIP net.IP, login, sid string) (*goSmtp.Client, *watchConn, error) {
 	if s.cfg.Host == "" {
-		return nil, &goSmtp.SMTPError{
+		return nil, nil, &goSmtp.SMTPError{
 			Code:         451,
 			EnhancedCode: goSmtp.EnhancedCode{4, 3, 0},
 			Message:      "Upstream MTA not configured",
@@ -133,13 +233,13 @@ func (s *Submission) open(clientIP net.IP, login, sid string) (*goSmtp.Client, e
 	}
 	if login == "" && s.needsLogin() {
 		slog.Error("submission/proxy: the relay names the sender, and the session has no user", "sid", sid)
-		return nil, errRelayAuth
+		return nil, nil, errRelayAuth
 	}
 
-	c, err := s.dial()
+	c, w, err := s.dial()
 	if err != nil {
 		slog.Error("submission/proxy: connect failed", "host", s.cfg.Host, "err", err)
-		return nil, &goSmtp.SMTPError{
+		return nil, nil, &goSmtp.SMTPError{
 			Code:         451,
 			EnhancedCode: goSmtp.EnhancedCode{4, 4, 0},
 			Message:      "Failed to connect to upstream MTA",
@@ -149,7 +249,7 @@ func (s *Submission) open(clientIP net.IP, login, sid string) (*goSmtp.Client, e
 	if err := c.Hello(s.hostname); err != nil {
 		c.Close()
 		slog.Error("submission/proxy: EHLO failed", "err", err)
-		return nil, &goSmtp.SMTPError{
+		return nil, nil, &goSmtp.SMTPError{
 			Code:         451,
 			EnhancedCode: goSmtp.EnhancedCode{4, 4, 0},
 			Message:      "Upstream EHLO failed",
@@ -175,10 +275,10 @@ func (s *Submission) open(clientIP net.IP, login, sid string) (*goSmtp.Client, e
 		if err := c.Auth(auth); err != nil {
 			c.Close()
 			slog.Error("submission/proxy: relay auth failed", "sid", sid, "user", authcid, "for", authzid, "err", err)
-			return nil, errRelayAuth
+			return nil, nil, errRelayAuth
 		}
 	}
-	return c, nil
+	return c, w, nil
 }
 
 func (s *Submission) probeCapabilities(c *goSmtp.Client) capabilities {
@@ -192,54 +292,53 @@ func (s *Submission) probeCapabilities(c *goSmtp.Client) capabilities {
 	}
 }
 
-func (s *Submission) dial() (*goSmtp.Client, error) {
+func (s *Submission) dial() (*goSmtp.Client, *watchConn, error) {
 	addr := net.JoinHostPort(s.cfg.Host, strconv.Itoa(s.cfg.Port))
 	ct := s.connectTimeout()
 
-	var c *goSmtp.Client
+	var tc *tls.Config
+	if s.cfg.SSL == "smtps" || s.cfg.SSL == "starttls" {
+		var err error
+		if tc, err = s.tlsConfig(); err != nil {
+			return nil, nil, err
+		}
+	}
+	raw, err := (&net.Dialer{Timeout: ct}).DialContext(context.Background(), "tcp", addr)
+	if err != nil {
+		return nil, nil, err
+	}
+	w := &watchConn{Conn: raw}
 
+	var c *goSmtp.Client
 	switch s.cfg.SSL {
 	case "smtps":
-		tc, err := s.tlsConfig()
-		if err != nil {
-			return nil, err
+		conn := tls.Client(w, tc)
+		ctx, cancel := context.Background(), context.CancelFunc(func() {})
+		if ct > 0 {
+			ctx, cancel = context.WithTimeout(ctx, ct)
 		}
-		d := &tls.Dialer{
-			NetDialer: &net.Dialer{Timeout: ct},
-			Config:    tc,
-		}
-		conn, err := d.Dial("tcp", addr)
+		err := conn.HandshakeContext(ctx)
+		cancel()
 		if err != nil {
-			return nil, err
+			raw.Close()
+			return nil, nil, err
 		}
 		c = goSmtp.NewClient(conn)
 	case "starttls":
-		tc, err := s.tlsConfig()
-		if err != nil {
-			return nil, err
-		}
-		conn, err := (&net.Dialer{Timeout: ct}).DialContext(context.Background(), "tcp", addr)
-		if err != nil {
-			return nil, err
-		}
 		var startErr error
-		c, startErr = goSmtp.NewClientStartTLS(conn, tc)
+		c, startErr = goSmtp.NewClientStartTLS(w, tc)
 		if startErr != nil {
-			conn.Close()
-			return nil, startErr
+			raw.Close()
+			return nil, nil, startErr
 		}
 	default: // "no"
-		conn, err := (&net.Dialer{Timeout: ct}).DialContext(context.Background(), "tcp", addr)
-		if err != nil {
-			return nil, err
-		}
-		c = goSmtp.NewClient(conn)
+		c = goSmtp.NewClient(w)
 	}
 
 	cmd := s.commandTimeout()
 	c.CommandTimeout = cmd
 	c.SubmissionTimeout = cmd + 2*time.Minute
-	return c, nil
+	return c, w, nil
 }
 
 // tlsConfig verifies the relay against submission_relay_ssl_ca when set, the

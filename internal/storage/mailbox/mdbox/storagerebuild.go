@@ -7,7 +7,8 @@ import (
 	"os"
 	"sort"
 	"strconv"
-	"time"
+
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
 
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/mdbox/mdboxmap"
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
@@ -17,8 +18,8 @@ import (
 // allMessages selects every message in a folder for GetMessages.
 var allMessages = mailbox.SeqSet{{From: 1, To: 0}}
 
-// Lease of a rebuild or heal hold, renewed for as long as the work runs (#2234).
-var rebuildLockTTL, rebuildLockRenew = 90 * time.Second, 30 * time.Second
+// A rebuild or heal hold takes storage.mdbox_rebuild_lock_ttl, renewed for as
+// long as the work runs (#2234), and waits storage.mdbox_rebuild_lock_wait.
 
 // withMapLock holds the map X lock across fn, serialising a rebuild against
 // deliveries; fn's context is cancelled once the lease cannot be renewed.
@@ -33,7 +34,7 @@ func (u *userMailbox) withMapLock(fn func(context.Context) error) error {
 		return fn(context.Background())
 	}
 	err := locks.WithLockWaiting(locks.WithSite(context.Background(), "mdbox-rebuild"), u.b.locker, key, u.owner,
-		rebuildLockTTL, rebuildLockRenew, 95*time.Second, fn)
+		locktimes.Get().MdboxRebuildTTL, locktimes.Renew(locktimes.Get().MdboxRebuildTTL), locktimes.Get().MdboxRebuildWait, fn)
 	if err != nil {
 		return fmt.Errorf("mdbox/rebuild: map lock: %w", err)
 	}

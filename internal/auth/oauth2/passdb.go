@@ -124,6 +124,12 @@ func (p *Passdb) Authenticate(req *protocol.Request) (protocol.Result, error) {
 		req.Fields = protocol.NewFields()
 	}
 	req.Fields.Set("user", resolvedUser)
+	// A bearer token is what the cache keeps for it: it never answers past
+	// the token's own expiry. A password exchanged for a token (Grant) is
+	// cached as a password, whatever the token's life.
+	if req.Bearer && claims.ExpiresAt > 0 {
+		req.NotAfter = time.Unix(claims.ExpiresAt, 0)
+	}
 	for _, claim := range p.cfg.ExtraFields {
 		if v, ok := claims.Extra[claim]; ok && v != "" {
 			req.Fields.Set("userdb_"+claim, v)

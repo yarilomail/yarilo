@@ -22,24 +22,15 @@ func startKickWarden(t *testing.T) (string, <-chan string) {
 		t.Fatalf("listen: %v", err)
 	}
 	addr := ln.Addr().String()
-	ln.Close()
 
+	// Served on the listener it bound, so no other test takes the port.
 	srv := warden.NewServer(0)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		_ = srv.ListenAndServe(ctx, addr, nil)
+		_ = srv.Serve(ctx, ln)
 		close(done)
 	}()
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		c, err := (&net.Dialer{Timeout: 50 * time.Millisecond}).DialContext(ctx, "tcp", addr)
-		if err == nil {
-			_ = c.Close()
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
 
 	subConn, err := warden.Dial(addr, nil, time.Second)
 	if err != nil {
@@ -62,7 +53,7 @@ func startKickWarden(t *testing.T) (string, <-chan string) {
 func TestKickEndpoint_EmitsBroadcast(t *testing.T) {
 	addr, ch := startKickWarden(t)
 
-	s := New(Options{WardenAddr: addr})
+	s := New(Options{WardenAddr: addr, WardenDialTimeout: time.Second})
 	ts := httptest.NewServer(s.Handler())
 	defer ts.Close()
 
@@ -88,7 +79,7 @@ func TestKickEndpoint_EmitsBroadcast(t *testing.T) {
 }
 
 func TestKickEndpoint_RejectsMissingSessionID(t *testing.T) {
-	s := New(Options{WardenAddr: "127.0.0.1:1"})
+	s := New(Options{WardenAddr: "127.0.0.1:1", WardenDialTimeout: time.Second})
 	ts := httptest.NewServer(s.Handler())
 	defer ts.Close()
 

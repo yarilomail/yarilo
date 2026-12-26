@@ -14,8 +14,11 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
 
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailindex"
 	"github.com/yarilomail/yarilo/v2/pkg/filelock"
@@ -1624,6 +1627,9 @@ func (u *userIndex) AllocateAndAppendCarried(folderID uint64, m *mailbox.Message
 		if next == 0 {
 			next = 1
 		}
+		if m.WantUID >= next && m.WantUID <= mailbox.MaxUID {
+			next = m.WantUID
+		}
 		if next > mailbox.MaxUID {
 			return fmt.Errorf("fileindex/append: next uid %d: %w", next, mailbox.ErrUIDSpaceFull)
 		}
@@ -1745,7 +1751,7 @@ func (fs *folderState) appendLockedWith(m *mailbox.MessageMeta, extra map[string
 		flags |= mailindex.FlagBackend
 	}
 	// The extensions first, then the record in the layout they leave.
-	if m.MapUID != 0 {
+	if m.MapUID != 0 || m.SaveDate != 0 {
 		fs.ensureMdboxExtLocked()
 	}
 	if err := fs.ensureVsizeExtLocked(); err != nil {
@@ -1760,7 +1766,9 @@ func (fs *folderState) appendLockedWith(m *mailbox.MessageMeta, extra map[string
 	rec.set(extNameInternalDate, encodeIdateRec(m.InternalDate))
 	rec.set(extNameVsize, encodeVsizeRec(m.RFC822Size()))
 	rec.set(extNameGUID, encodeGUIDRec(m.GUID))
-	if m.MapUID != 0 {
+	// mdbox's storage key and every store's save date (zero map_uid
+	// elsewhere), so SAVED* read when the message was saved, not received.
+	if m.MapUID != 0 || m.SaveDate != 0 {
 		rec.set(extNameMdbox, encodeMdboxRec(m.MapUID, m.SaveDate))
 	}
 	if m.VirtualBacking != 0 {
@@ -2155,44 +2163,7 @@ func (u *userIndex) getMessages(folderID uint64, uids mailbox.SeqSet) ([]*mailbo
 		if err := fs.loadRecords(); err != nil {
 			return err
 		}
-		for i := range fs.recordCount() {
-			uid, flags := fs.recUID(i), fs.recFlags(i)
-			if !seqSetContains(uids, uid) {
-				continue
-			}
-			ext := func(name string) []byte { v, _ := fs.recExt(i, name); return v }
-			backing, realUID := decodeVirtualRec(ext(extNameVirtual))
-			mapUID, saveDate := decodeMdboxRec(ext(extNameMdbox))
-			meta := &mailbox.MessageMeta{
-				UID:            uid,
-				MapUID:         mapUID,
-				SaveDate:       saveDate,
-				VirtualBacking: backing,
-				VirtualRealUID: realUID,
-				Flags:          indexFlagsToIMAP(uint8(flags)),
-				FlagsDirty:     flags&mailindex.FlagDirty != 0,
-				Size:           decodeVsizeRec(ext(extNameVsize)),
-				VSize:          decodeVsizeRec(ext(extNameVsize)),
-				AltTier:        flags&mailindex.FlagBackend != 0,
-			}
-			if data, ok := fs.recExt(i, extNameModSeq); ok {
-				meta.ModSeq = decodeModseqRec(data)
-			}
-			if data, ok := fs.recExt(i, extNameKeywords); ok {
-				meta.Keywords = keywordsFromBitmask(fs.keywords, decodeKeywordsRec(data))
-			}
-			if data, ok := fs.recExt(i, extNameCache); ok {
-				meta.CacheOffset = decodeCacheRec(data)
-				meta.CacheCRC = decodeCacheRec(ext(extNameCacheCRC))
-			}
-			if data, ok := fs.recExt(i, extNameInternalDate); ok {
-				meta.InternalDate = decodeIdateRec(data)
-			}
-			if data, ok := fs.recExt(i, extNameGUID); ok {
-				meta.GUID = decodeGUIDRec(data)
-			}
-			out = append(out, meta)
-		}
+		fs.eachRecordIn(uids, func(i int) { out = append(out, fs.metaAt(i)) })
 		return nil
 	})
 	if err != nil {
@@ -2200,6 +2171,110 @@ func (u *userIndex) getMessages(folderID uint64, uids mailbox.SeqSet) ([]*mailbo
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].UID < out[j].UID })
 	return out, nil
+}
+
+// eachRecordIn calls fn for every loaded record whose uid uids holds, once
+// each and in uid order. A set naming uids is searched range by range, so a
+// read of a few uids costs what they hold, not the folder; a set that means
+// every uid walks them all.
+func (fs *folderState) eachRecordIn(uids mailbox.SeqSet, fn func(i int)) {
+	n := fs.recordCount()
+	ranges, all := uidRanges(uids)
+	if all {
+		for i := range n {
+			fn(i)
+		}
+		recordsRead.Add(int64(n))
+		return
+	}
+	for _, r := range ranges {
+		i, _ := fs.recSeqOfUID(r.lo)
+		for ; i < n && fs.recUID(i) <= r.hi; i++ {
+			fn(i)
+			recordsRead.Add(1)
+		}
+	}
+}
+
+type uidRange struct{ lo, hi uint32 }
+
+// uidRanges turns a set into sorted, disjoint ranges with the bounds
+// seqSetContains gives it: To 0 is open-ended, a range whose start is past its
+// end holds nothing. all is true for a set that holds every uid.
+func uidRanges(s mailbox.SeqSet) (out []uidRange, all bool) {
+	if len(s) == 0 {
+		return nil, true
+	}
+	for _, r := range s {
+		if r.From == 0 && r.To == 0 {
+			return nil, true
+		}
+		hi := r.To
+		if hi == 0 {
+			hi = ^uint32(0)
+		}
+		if r.From > hi {
+			continue
+		}
+		out = append(out, uidRange{lo: r.From, hi: hi})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].lo < out[j].lo })
+	merged := out[:0]
+	for _, r := range out {
+		if k := len(merged) - 1; k >= 0 && (r.lo <= merged[k].hi || merged[k].hi != ^uint32(0) && r.lo == merged[k].hi+1) {
+			if r.hi > merged[k].hi {
+				merged[k].hi = r.hi
+			}
+			continue
+		}
+		merged = append(merged, r)
+	}
+	return merged, false
+}
+
+// recordsRead counts the records reads of messages visited: what a reconcile
+// costs the index, as a number a test asserts rather than a claim.
+var recordsRead atomic.Int64
+
+// RecordsRead is how many records reads of messages have visited since the
+// process started. Test seam.
+func RecordsRead() int64 { return recordsRead.Load() }
+
+// metaAt decodes the loaded record at i.
+func (fs *folderState) metaAt(i int) *mailbox.MessageMeta {
+	uid, flags := fs.recUID(i), fs.recFlags(i)
+	ext := func(name string) []byte { v, _ := fs.recExt(i, name); return v }
+	backing, realUID := decodeVirtualRec(ext(extNameVirtual))
+	mapUID, saveDate := decodeMdboxRec(ext(extNameMdbox))
+	meta := &mailbox.MessageMeta{
+		UID:            uid,
+		MapUID:         mapUID,
+		SaveDate:       saveDate,
+		VirtualBacking: backing,
+		VirtualRealUID: realUID,
+		Flags:          indexFlagsToIMAP(uint8(flags)),
+		FlagsDirty:     flags&mailindex.FlagDirty != 0,
+		Size:           decodeVsizeRec(ext(extNameVsize)),
+		VSize:          decodeVsizeRec(ext(extNameVsize)),
+		AltTier:        flags&mailindex.FlagBackend != 0,
+	}
+	if data, ok := fs.recExt(i, extNameModSeq); ok {
+		meta.ModSeq = decodeModseqRec(data)
+	}
+	if data, ok := fs.recExt(i, extNameKeywords); ok {
+		meta.Keywords = keywordsFromBitmask(fs.keywords, decodeKeywordsRec(data))
+	}
+	if data, ok := fs.recExt(i, extNameCache); ok {
+		meta.CacheOffset = decodeCacheRec(data)
+		meta.CacheCRC = decodeCacheRec(ext(extNameCacheCRC))
+	}
+	if data, ok := fs.recExt(i, extNameInternalDate); ok {
+		meta.InternalDate = decodeIdateRec(data)
+	}
+	if data, ok := fs.recExt(i, extNameGUID); ok {
+		meta.GUID = decodeGUIDRec(data)
+	}
+	return meta
 }
 
 // Vanished returns every UID expunged with modseq above sinceModSeq, driving
@@ -2358,9 +2433,10 @@ func (u *userIndex) resetFolderLocked(fs *folderState, records []*mailbox.Messag
 			rec.set(extNameKeywords, encodeKeywordsRec(kwBits))
 			rec.set(extNameVsize, encodeVsizeRec(m.RFC822Size()))
 			rec.set(extNameGUID, encodeGUIDRec(m.GUID))
-			if m.MapUID != 0 {
+			if m.MapUID != 0 || m.SaveDate != 0 {
 				// The storage key travels with the record, or a rebuilt folder
-				// would hold messages that name no storage (#1700).
+				// would hold messages that name no storage (#1700); the save
+				// date with it.
 				rec.set(extNameMdbox, encodeMdboxRec(m.MapUID, m.SaveDate))
 			}
 			if m.VirtualBacking != 0 {
@@ -2811,7 +2887,7 @@ func encU32Update(offset uint16, v uint32) []byte {
 // holdJournal excludes another process for one cycle. The lock file sits beside
 // the journal: locking it would create it empty before the base exists (#1840).
 func (fs *folderState) holdJournal(site string) (func(), error) {
-	return fs.holdJournalFor(site, mutLogLockWait)
+	return fs.holdJournalFor(site, locktimes.Get().IndexLogWait)
 }
 
 // holdJournalFor is holdJournal with the wait named: dropping a stump is
@@ -2873,17 +2949,11 @@ func logEnd(f *os.File) (int64, error) {
 // cannot otherwise land bytes there.
 var stumpGrew = func() {}
 
-// stumpLockWait bounds the wait for the journal before dropping a stump: the
-// next pass drops it just as well, so nothing queues for this.
-var stumpLockWait = 500 * time.Millisecond
-
-// mutLogLockWait bounds a writer's wait for the journal: the hold is one
-// write(2), so a longer wait is a wedged mount, not a queue (#1840).
-var mutLogLockWait = 10 * time.Second
-
-// guidRebuildLockWait bounds the rebuild's wait for the store: it queues behind
-// one writer, while writers queue behind it only up to mutLogLockWait.
-var guidRebuildLockWait = time.Minute
+// The journal's waits are settings: storage.index_stump_lock_wait_ms before
+// dropping a stump (the next pass drops it just as well, so nothing queues for
+// it), storage.index_log_lock_wait for a writer (the hold is one write(2), so a
+// longer wait is a wedged mount, #1840), and storage.index_guid_rebuild_lock_wait
+// for the GUID store rebuild, which queues behind one writer.
 
 // appendMutLog writes pre-encoded tx records wrapped in a BOUNDARY, atomic on
 // recovery. Caller holds fs.mu; closeFDs() runs before the log is replaced.
@@ -3451,7 +3521,7 @@ func (fs *folderState) dropStump(committedEnd, readEnd int64) {
 		fs.truncateLog(logPath, committedEnd, readEnd)
 		return
 	}
-	release, err := fs.holdJournalFor("log-stump", stumpLockWait)
+	release, err := fs.holdJournalFor("log-stump", locktimes.Get().IndexStumpWait)
 	stumpGrew()
 	if err != nil {
 		// A held journal is a writer at work, and the stump may be its append

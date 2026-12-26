@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"strings"
 	"sync"
@@ -28,6 +29,7 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/readyfile"
 	"github.com/yarilomail/yarilo/v2/internal/sieve"
 	"github.com/yarilomail/yarilo/v2/internal/stopaccept"
+	"github.com/yarilomail/yarilo/v2/internal/storage/autoexpunge"
 	"github.com/yarilomail/yarilo/v2/internal/storage/folderstamp"
 	"github.com/yarilomail/yarilo/v2/internal/storage/index/file"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/virtual"
@@ -203,7 +205,7 @@ func New(cfg *config.Config) (*Server, error) {
 
 	// The readers of a folder's first key under user_key: password, for
 	// every writer of this process, deliveries included (MAILCRYPT §14.7).
-	if err := mailboxbuild.SetShareReaders(cfg.ACL, mailboxbuild.RootsVia(ownerUserdbLookup(masterAddr, authTLS, resolver), mbox)); err != nil {
+	if err := mailboxbuild.SetShareReaders(cfg.ACL, mailboxbuild.RootsVia(ownerUserdbLookup(masterAddr, authTLS, authclient.SettingsFrom(cfg.AuthClient), resolver), mbox)); err != nil {
 		return nil, fmt.Errorf("backend: acl.global: %w", err)
 	}
 
@@ -211,19 +213,19 @@ func New(cfg *config.Config) (*Server, error) {
 	// and owner lookup built above, so it is assembled after them.
 	nsMailboxes, err := BuildNamespaceMailboxes(cfg.Namespaces, cfg.Storage.MailDriver, cfg.Storage, locker, VirtualDeps{
 		Mailbox: mbox, Index: idx, Search: SearchOptions(cfg, ftsClient, ftsChain), MetadataDict: metadataDict,
-		ACL: cfg.ACL, SharedDict: sharedDict, OwnerLookup: ownerUserdbLookup(masterAddr, authTLS, resolver),
+		ACL: cfg.ACL, SharedDict: sharedDict, OwnerLookup: ownerUserdbLookup(masterAddr, authTLS, authclient.SettingsFrom(cfg.AuthClient), resolver),
 		Base: DeploymentBase(resolver),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("backend: namespace mailboxes: %w", err)
 	}
 
-	// One relay per process: the mechanism list travels in its handshake, so a
-	// client per session would make that the commonest request (#1733).
+	// One relay per process, as the mechanism list travels in its handshake (#1733);
+	// the startup wait keeps a container starting while auth rolls from exiting (#3016).
 	if authAddr == "" {
 		return nil, fmt.Errorf("backend: %w", authrelay.ErrNoAuthService)
 	}
-	authRelay, err := authrelay.Dial(authAddr, authTLS)
+	authRelay, err := authrelay.DialWaiting(context.Background(), authAddr, authTLS, cfg.AuthService.StartupWait(), authrelay.OptionsFrom(cfg.AuthClient))
 	if err != nil {
 		return nil, fmt.Errorf("backend: auth relay: %w", err)
 	}
@@ -235,7 +237,7 @@ func New(cfg *config.Config) (*Server, error) {
 	var masterPool *authclient.Pool
 	if masterAddr != "" {
 		masterPool = authclient.NewPool(masterAddr, authTLS,
-			cfg.AuthClient.PoolSize, cfg.AuthClient.PoolIdleTimeout())
+			cfg.AuthClient.PoolSize, cfg.AuthClient.PoolIdleTimeout(), authclient.SettingsFrom(cfg.AuthClient))
 	}
 	// data path from login to backend, one config per port: each accepts only its own login proxy.
 	preambleListeners := []mtls.Listener{mtls.ListenerIMAPBackend, mtls.ListenerPOP3Backend,
@@ -293,6 +295,10 @@ func New(cfg *config.Config) (*Server, error) {
 			slog.Warn("imap: unknown client workarounds ignored",
 				"values", unknownWorkarounds, "known", imapsvr.KnownWorkarounds())
 		}
+		metadataNets, err := imapMetadataNetworks(cfg)
+		if err != nil {
+			return nil, err
+		}
 		imapServer = imapsvr.New(imapsvr.Options{
 			AddrPlain: listenAddr(svcs.IMAP),
 			Mailbox:   mbox,
@@ -301,7 +307,7 @@ func New(cfg *config.Config) (*Server, error) {
 			},
 			Index:              idx,
 			Resolver:           resolver,
-			UserdbLookup:       ownerUserdbLookup(masterAddr, authTLS, resolver),
+			UserdbLookup:       ownerUserdbLookup(masterAddr, authTLS, authclient.SettingsFrom(cfg.AuthClient), resolver),
 			Threads:            threadCache,
 			AuthRelay:          authRelay,
 			Mechanisms:         cfg.Auth.Mechanisms,
@@ -310,35 +316,42 @@ func New(cfg *config.Config) (*Server, error) {
 			HAProxyTrustedNets: haproxyNets,
 			AuthAddr:           authAddr,
 			AuthTLS:            authTLS,
+			AuthClient:         authrelay.OptionsFrom(cfg.AuthClient),
 			PreambleTLS:        preambleTLS[mtls.ListenerIMAPBackend],
 			MasterAddr:         masterAddr,
 			MasterPool:         masterPool,
 			MasterTLS:          authTLS,
+			MasterClient:       authclient.SettingsFrom(cfg.AuthClient),
 			IdleNotifyInterval: time.Duration(p.IdleNotifyInterval) * time.Second,
 			MaxLineLength:      p.MaxLineLength,
 			ConnLimit:          imapConnLimiter,
 			// warden push of the SELECTed mailbox, used by `yarctl who`
-			WardenAddr:           cfg.WardenService.ClientAddr(),
-			WardenEventQueue:     cfg.WardenService.EventQueueSize,
-			WardenTLS:            authTLS,
-			IDSend:               p.IDSend,
-			LoginGreeting:        p.LoginGreeting,
-			LogoutFormat:         p.LogoutFormat,
-			ClientWorkarounds:    imapWorkarounds,
-			Locker:               locker,
-			SpecialUseDefaults:   p.SpecialUseDefaults,
-			MetadataDict:         metadataDict,
-			SharedDict:           sharedDict,
-			SieveEngine:          sieveEngine,
-			IMAPQuota:            cfg.Protocol.IMAP.IMAPQuota,
-			DboxReactiveRebuild:  cfg.Storage.DboxReactiveRebuild,
-			QuotaEngine:          cfg.Quota.Enabled,
-			QuotaName:            cfg.Quota.Name,
-			QuotaExceededMessage: cfg.Quota.ExceededMessage,
-			QuotaMailSize:        quota.ParseSize(cfg.Quota.MailSize),
-			QuotaPolicy:          cfg.Quota.QuotaPolicy(),
-			QuotaWarner:          quotaWarner,
-			QuotaClone:           quotaClone,
+			WardenAddr:            cfg.WardenService.ClientAddr(),
+			WardenEventQueue:      cfg.WardenService.EventQueueSize,
+			WardenTLS:             authTLS,
+			IDSend:                p.IDSend,
+			LoginGreeting:         p.LoginGreeting,
+			LogoutFormat:          p.LogoutFormat,
+			ClientWorkarounds:     imapWorkarounds,
+			Locker:                locker,
+			SpecialUseDefaults:    p.SpecialUseDefaults,
+			MetadataDict:          metadataDict,
+			MetadataOffForClients: !cfg.Protocol.IMAP.IMAPMetadata,
+			MetadataNetworks:      metadataNets,
+			SharedDict:            sharedDict,
+			SieveEngine:           sieveEngine,
+			IMAPQuota:             cfg.Protocol.IMAP.IMAPQuota,
+			CompressDeflate:       cfg.Protocol.IMAP.CompressDeflate,
+			DboxReactiveRebuild:   cfg.Storage.DboxReactiveRebuild,
+			QuotaEngine:           cfg.Quota.Enabled,
+			QuotaName:             cfg.Quota.Name,
+			QuotaExceededMessage:  cfg.Quota.ExceededMessage,
+			QuotaMailSize:         quota.ParseSize(cfg.Quota.MailSize),
+			QuotaPolicy:           cfg.Quota.QuotaPolicy(),
+			QuotaWarner:           quotaWarner,
+			QuotaClone:            quotaClone,
+			AutoexpungeBatch:      cfg.Storage.AutoexpungeBatch,
+			AutoexpungeStampSkew:  time.Duration(cfg.Storage.AutoexpungeRenameStampSkew) * time.Second,
 			FTS: imapsvr.FTSOptions{
 				Client:          ftsClient,
 				Chain:           ftsChain,
@@ -382,10 +395,12 @@ func New(cfg *config.Config) (*Server, error) {
 			HAProxyTrustedNets: haproxyNets,
 			AuthAddr:           authAddr,
 			AuthTLS:            authTLS,
+			AuthClient:         authrelay.OptionsFrom(cfg.AuthClient),
 			PreambleTLS:        preambleTLS[mtls.ListenerPOP3Backend],
 			MasterAddr:         masterAddr,
 			MasterPool:         masterPool,
 			MasterTLS:          authTLS,
+			MasterClient:       authclient.SettingsFrom(cfg.AuthClient),
 			NoFlagUpdates:      p.NoFlagUpdates,
 			ReuseXUIDL:         p.ReuseXUIDL,
 			UIDLFormat:         p.UIDLFormat,
@@ -408,6 +423,11 @@ func New(cfg *config.Config) (*Server, error) {
 			QuotaPolicy:  cfg.Quota.QuotaPolicy(),
 			QuotaWarner:  quotaWarner,
 			QuotaClone:   quotaClone,
+			// The personal namespace's rules: a POP3 session sees its INBOX
+			// and nothing else, and its end runs them all.
+			Autoexpunge:          autoexpunge.Rules(cfg.PersonalAutoMailboxes()),
+			AutoexpungeBatch:     cfg.Storage.AutoexpungeBatch,
+			AutoexpungeStampSkew: time.Duration(cfg.Storage.AutoexpungeRenameStampSkew) * time.Second,
 		})
 	}
 
@@ -435,6 +455,7 @@ func New(cfg *config.Config) (*Server, error) {
 			HAProxyNets:    haproxyNets,
 			AuthAddr:       authAddr,
 			AuthTLS:        authTLS,
+			AuthClient:     authrelay.OptionsFrom(cfg.AuthClient),
 			PreambleTLS:    preambleTLS[mtls.ListenerSubmitBackend],
 			TLSConfig:      submissionTLS,
 			Config:         cfg.Protocol.Submission,
@@ -480,6 +501,8 @@ func New(cfg *config.Config) (*Server, error) {
 			QuotaPolicy:          cfg.Quota.QuotaPolicy(),
 			QuotaWarner:          quotaWarner,
 			QuotaClone:           quotaClone,
+			AutoexpungeBatch:     cfg.Storage.AutoexpungeBatch,
+			AutoexpungeStampSkew: time.Duration(cfg.Storage.AutoexpungeRenameStampSkew) * time.Second,
 			Threads:              threadRecorder,
 			FTSClient:            ftsClient,
 			FTSAutoindex:         cfg.FTS.Autoindex,
@@ -487,6 +510,7 @@ func New(cfg *config.Config) (*Server, error) {
 			MetadataDict:         metadataDict,
 			AuthAddr:             authAddr,
 			AuthTLS:              authTLS,
+			AuthClient:           authrelay.OptionsFrom(cfg.AuthClient),
 			PreambleTLS:          preambleTLS[mtls.ListenerLMTPBackend],
 			SieveEngine:          sieveEngine,
 			Namespaces:           cfg.Namespaces,
@@ -508,7 +532,9 @@ func New(cfg *config.Config) (*Server, error) {
 			// dial the auth-master lazily over internal mTLS; see lazyUserdbLookup
 			// A delivery names itself: a userdb rule on lmtp refuses it (#2227).
 			lmtpOpts.UserdbLookup = lazyUserdbLookup(addr, "lmtp",
-				func() (*authclient.Client, error) { return authclient.Dial(addr, authTLS) },
+				func() (*authclient.Client, error) {
+					return authclient.Dial(addr, authTLS, authclient.SettingsFrom(cfg.AuthClient))
+				},
 				lmtpResolver)
 			// A recipient admitted by its token brings its userdb record
 			// from the same exchange with yarilo-auth (#2724).
@@ -532,10 +558,12 @@ func New(cfg *config.Config) (*Server, error) {
 			MaxStorage:      cfg.Sieve.MaxStorage,
 			AuthAddr:        authAddr,
 			AuthTLS:         authTLS,
+			AuthClient:      authrelay.OptionsFrom(cfg.AuthClient),
 			PreambleTLS:     preambleTLS[mtls.ListenerSieveBackend],
 			MasterAddr:      masterAddr,
 			MasterPool:      masterPool,
 			MasterTLS:       authTLS,
+			MasterClient:    authclient.SettingsFrom(cfg.AuthClient),
 			SieveExtensions: sieve.UserExtensions(cfg.Sieve),
 			MaxRedirects:    cfg.Sieve.MaxRedirects,
 			ScriptsDriver:   cfg.Sieve.ScriptsDriver,
@@ -644,6 +672,7 @@ func bindTCP(proto string, svc *config.ServiceConfig) (net.Listener, error) {
 
 // RunIMAP starts the IMAP/IMAPS listeners and telemetry, then blocks until ctx is cancelled.
 func (s *Server) RunIMAP(ctx context.Context) error {
+	autoexpunge.StopOn(ctx)
 	if err := s.telem.Start(ctx); err != nil {
 		return err
 	}
@@ -675,6 +704,7 @@ func (s *Server) RunIMAP(ctx context.Context) error {
 
 // RunPOP3 starts the POP3/POP3S listeners and telemetry, then blocks until ctx is cancelled.
 func (s *Server) RunPOP3(ctx context.Context) error {
+	autoexpunge.StopOn(ctx)
 	if err := s.telem.Start(ctx); err != nil {
 		return err
 	}
@@ -702,6 +732,7 @@ func (s *Server) RunPOP3(ctx context.Context) error {
 
 // RunLMTP starts the LMTP listener and telemetry, then blocks until ctx is cancelled.
 func (s *Server) RunLMTP(ctx context.Context) error {
+	autoexpunge.StopOn(ctx)
 	if err := s.telem.Start(ctx); err != nil {
 		return err
 	}
@@ -775,6 +806,7 @@ func (s *Server) RunManageSieve(ctx context.Context) error {
 
 // Run starts all configured servers and blocks until ctx is cancelled.
 func (s *Server) Run(ctx context.Context) error {
+	autoexpunge.StopOn(ctx)
 	if err := s.telem.Start(ctx); err != nil {
 		return err
 	}
@@ -976,7 +1008,7 @@ func lazyUserdbLookup(addr, service string, dial func() (*authclient.Client, err
 // ownerUserdbLookup builds the IMAP UserdbLookup for owner-templated namespaces,
 // the same lazy auth-master lookup LMTP uses. Returns nil when no master is
 // configured, which leaves owner resolution failing closed rather than half-wired.
-func ownerUserdbLookup(masterAddr string, authTLS *tls.Config, resolver *mailbox.Resolver) func(context.Context, string) (*mailbox.UserInfo, error) {
+func ownerUserdbLookup(masterAddr string, authTLS *tls.Config, settings authclient.Settings, resolver *mailbox.Resolver) func(context.Context, string) (*mailbox.UserInfo, error) {
 	if masterAddr == "" {
 		return nil
 	}
@@ -985,7 +1017,7 @@ func ownerUserdbLookup(masterAddr string, authTLS *tls.Config, resolver *mailbox
 	}
 	// An owner lookup is neither a login nor a delivery: no protocol.
 	return lazyUserdbLookup(masterAddr, "",
-		func() (*authclient.Client, error) { return authclient.Dial(masterAddr, authTLS) },
+		func() (*authclient.Client, error) { return authclient.Dial(masterAddr, authTLS, settings) },
 		resolver)
 }
 
@@ -1319,10 +1351,7 @@ func buildLocksClient(cfg *config.Config) (locks.Locker, error) {
 	if err := lc.Check(false); err != nil {
 		return nil, err
 	}
-	// The deadline covers the startup wait as well as one dial: a 10s context
-	// would cancel a 30s wait and report a timeout instead of the service
-	// still being absent.
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second+lc.StartupWait())
+	ctx, cancel := context.WithTimeout(context.Background(), lc.StartupDeadline())
 	defer cancel()
 	switch lc.Mode {
 	case "":
@@ -1391,7 +1420,7 @@ func BuildFTS(cfg *config.Config) (ftsproto.Client, *language.MultiChain, error)
 	if err != nil {
 		return nil, nil, err
 	}
-	return ftsproto.NewPool(fc.Addr, tlsCfg, fc.MaxConns, 10*time.Second), chain, nil
+	return ftsproto.NewPool(fc.Addr, tlsCfg, fc.MaxConns, fc.DialTimeout()), chain, nil
 }
 
 // QuotaServices builds the quota_warning runner and the quota_clone mirror
@@ -1447,4 +1476,15 @@ func SetWalkBudget(sc config.StorageConfig) { mailboxbase.SetWalkBudget(sc.MailS
 // and report each as missing.
 func sieveRuns(cfg *config.Config) bool {
 	return cfg.Sieve.Enabled && (cfg.Services.IMAP.Active() || cfg.Services.LMTP.Active())
+}
+
+// imapMetadataNetworks is protocol.imap.imap_metadata_networks as the IMAP
+// server takes it. Checked at config load; an error here is a config the
+// loader never saw.
+func imapMetadataNetworks(cfg *config.Config) ([]netip.Prefix, error) {
+	nets, err := config.ParseNetworks(cfg.Protocol.IMAP.IMAPMetadataNetworks)
+	if err != nil {
+		return nil, fmt.Errorf("backend: protocol.imap.imap_metadata_networks: %w", err)
+	}
+	return nets, nil
 }

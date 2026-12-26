@@ -3,7 +3,10 @@ package locks
 import (
 	"context"
 	"fmt"
+	"net"
 	"time"
+
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
 )
 
 // LockWaiting is answered when the lock is ours. On a connection of its own: a
@@ -90,6 +93,10 @@ func waitTransportError(ctx context.Context, op string, err error) error {
 // ordinary round trip. It does not need a new connection either -- opening one
 // per call meant resolving the service name per call, which was 376 s of a
 // 928 s waiting profile (#1875). So: its own pool, kept connected.
+// waitAnswered is a test seam between a waiting command's answer and the end
+// of the exchange.
+var waitAnswered = func() {}
+
 func (c *Client) soloExchange(ctx context.Context, limit time.Duration, cmd ...string) ([]string, string, string, error) {
 	slot, err := c.takeWaitSlot(ctx)
 	if err != nil {
@@ -98,29 +105,59 @@ func (c *Client) soloExchange(ctx context.Context, limit time.Duration, cmd ...s
 	ok := false
 	defer func() { c.putWaitSlot(slot, ok) }()
 
+	// A kept connection may have been closed since it was last used; a fresh
+	// one cannot have been.
+	kept := slot.conn != nil
 	if cerr := c.ensureConnectedIn(ctx, slot, "wait"); cerr != nil {
 		return nil, "", "", fmt.Errorf("locks/client: connect: %w: %w", ErrUnavailable, cerr)
 	}
-	conn := slot.conn
+	conn, stop := c.armWait(ctx, slot, limit)
+	// The context ending closes the connection; when it did, the answer read
+	// first still counts, but the slot goes back without the connection.
+	defer func() {
+		if !stop() {
+			ok = false
+		}
+	}()
 	addr := conn.RemoteAddr().String()
 
-	// The server may hold the request for the whole wait; the margin covers the
-	// reply after the grant.
-	_ = conn.SetDeadline(time.Now().Add(limit + 5*time.Second))
-	if deadline, dok := ctx.Deadline(); dok && deadline.Before(time.Now().Add(limit+5*time.Second)) {
-		_ = conn.SetDeadline(deadline)
+	err = writeFields(conn, cmd...)
+	if err != nil && kept && ctx.Err() == nil && isTransport(err) {
+		// Nothing reached the server on a write that failed: send once more on
+		// a new connection, as the control pool does.
+		stop()
+		_ = conn.Close()
+		slot.conn, slot.reader = nil, nil
+		if cerr := c.ensureConnectedIn(ctx, slot, "wait"); cerr != nil {
+			return nil, addr, "", fmt.Errorf("locks/client: reconnect: %w: %w", ErrUnavailable, cerr)
+		}
+		conn, stop = c.armWait(ctx, slot, limit)
+		addr = conn.RemoteAddr().String()
+		err = writeFields(conn, cmd...)
 	}
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stop()
-
-	if err := writeFields(conn, cmd...); err != nil {
+	if err != nil {
 		return nil, addr, "", waitTransportError(ctx, "send", err)
 	}
 	resp, err := slot.reader.readFields()
 	if err != nil {
 		return nil, addr, "", waitTransportError(ctx, "read", err)
 	}
+	waitAnswered()
 	_ = conn.SetDeadline(time.Time{})
 	ok = true
 	return resp, addr, slot.gen, nil
+}
+
+// armWait gives slot's connection the waiting deadline and closes it when ctx
+// ends; the returned stop undoes the second, false when it already ran.
+func (c *Client) armWait(ctx context.Context, slot *connSlot, limit time.Duration) (net.Conn, func() bool) {
+	conn := slot.conn
+	// The server may hold the request for the whole wait; the margin covers the
+	// reply after the grant.
+	until := time.Now().Add(limit + locktimes.Get().WaitDeadlineMargin)
+	if deadline, dok := ctx.Deadline(); dok && deadline.Before(until) {
+		until = deadline
+	}
+	_ = conn.SetDeadline(until)
+	return conn, context.AfterFunc(ctx, func() { _ = conn.Close() })
 }

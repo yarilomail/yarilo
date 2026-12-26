@@ -12,23 +12,13 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/warden"
 )
 
-func freeAddr(t *testing.T) string {
-	t.Helper()
-	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	ln.Close()
-	return addr
-}
-
 func startServer(t *testing.T, max int) (addr string, cancel context.CancelFunc) {
 	t.Helper()
 	srv := warden.NewServer(max)
 	ctx, cancel := context.WithCancel(context.Background())
-	addr = freeAddr(t)
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	srvLn := listenLocal(t)
+	addr = srvLn.Addr().String()
+	go srv.Serve(ctx, srvLn) //nolint:errcheck
 	time.Sleep(20 * time.Millisecond)
 	return addr, cancel
 }
@@ -68,8 +58,10 @@ func TestHandshake(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	addr := freeAddr(t)
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	srvLn := listenLocal(t)
+
+	addr := srvLn.Addr().String()
+	go srv.Serve(ctx, srvLn) //nolint:errcheck
 	time.Sleep(20 * time.Millisecond)
 
 	conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "tcp", addr)
@@ -190,7 +182,7 @@ func TestGracefulShutdown(t *testing.T) {
 	srv := warden.NewServer(10)
 	ctx, cancel := context.WithCancel(context.Background())
 
-	addr := freeAddr(t)
+	addr := unixAddr(t)
 	done := make(chan error, 1)
 	go func() { done <- srv.ListenAndServe(ctx, addr, nil) }()
 	time.Sleep(20 * time.Millisecond)

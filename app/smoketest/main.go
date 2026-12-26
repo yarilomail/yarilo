@@ -58,6 +58,9 @@ var (
 	flagSMTPSubSend        = flag.Bool("smtp-sub-send", false, "send one message through submission and its relay, and find it in -imap-user's INBOX")
 	flagProxyProtocol      = flag.Bool("proxy-protocol", false, "send HAProxy PROXY header before SMTP banner")
 	flagXClient            = flag.Bool("xclient", false, "check that MX port advertises XCLIENT in EHLO")
+	flagAliasRcpt          = flag.String("alias-rcpt", "", "an alias address: one message to it through the PROXY port of the MX must reach the mailbox -alias-user")
+	flagAliasUser          = flag.String("alias-user", "", "the mailbox -alias-rcpt delivers to, as an IMAP login")
+	flagAliasPass          = flag.String("alias-pass", "", "password of -alias-user")
 	flagPOP3S              = flag.Bool("pop3s", false, "check POP3S greeting and CAPA")
 	flagPOP3TLS            = flag.String("pop3-tls", "ssl", "POP3 connection: ssl, starttls or none")
 	flagPOP3Port           = flag.String("pop3-port", "", "POP3 port; empty falls back to -pop3s-port")
@@ -94,6 +97,8 @@ var (
 	flagPasswdFilePass = flag.String("passwd-file-pass", "", "password for -passwd-file-user")
 	flagStaticUser     = flag.String("static-user", "", "IMAP username backed by the static passdb (enables the check)")
 	flagStaticPass     = flag.String("static-pass", "", "password for -static-user")
+	flagWelcomeUser    = flag.String("welcome-user", "", "a user the userdb knows and no run has made a mailbox for; the welcome check makes it and welcomes it (needs -backend-api)")
+	flagWelcomePass    = flag.String("welcome-pass", "", "password for -welcome-user")
 
 	flagQuotaUser     = flag.String("quota-user", "", "IMAP username for the QUOTA extension check (enables it)")
 	flagQuotaPass     = flag.String("quota-pass", "", "password for -quota-user")
@@ -122,6 +127,10 @@ var (
 	flagOAuth2CA         = flag.String("oauth2-ca", "", "PEM CAs the token endpoint is verified against; empty uses the system roots")
 	flagRequireAllExcept = flag.String("require-all-except", "",
 		"comma-separated check areas -require-all does not demand (e.g. jmap), for deployments that do not run them")
+
+	// The row fails a login on purpose, which leaves a penalty on the run's
+	// address: a deployment runs it where no later row logs in from there.
+	flagWardenUnblock = flag.Bool("warden-unblock", false, "run the warden unblock row: one failed JMAP login as -jmap-user, its penalty cleared through -backend-api")
 
 	flagFTSUser = flag.String("fts-user", "", "IMAP username for the full-text search check (enables it)")
 	flagFTSPass = flag.String("fts-pass", "", "password for -fts-user")
@@ -299,6 +308,8 @@ func register() []check {
 		"needs -smtp-sub-send and -imap-user", checkSMTPSubmissionSend)
 	want("smtp", *flagProxyProtocol, "smtp MX PROXY protocol", "needs -proxy-protocol", checkSMTPProxyProtocol)
 	want("smtp", *flagXClient, "smtp MX XCLIENT cap", "needs -xclient", checkSMTPXClient)
+	want("smtp", *flagProxyProtocol && *flagAliasRcpt != "" && *flagAliasUser != "", "smtp MX a message to an alias reaches its mailbox",
+		"needs -proxy-protocol, -alias-rcpt and -alias-user", checkSMTPMXAlias)
 	want("pop3s", *flagPOP3S, "pop3s CAPA", "needs -pop3s", checkPOP3S)
 	want("pop3", *flagPOP3User != "", "pop3 maildrop cycle (STAT/LIST/RETR/UIDL/DELE)",
 		"needs -pop3-user", func() error {
@@ -306,6 +317,10 @@ func register() []check {
 		})
 	want("lmtp-login", *flagLMTPLogin, "lmtp-login LHLO", "needs -lmtp-login", checkLMTPLogin)
 	want("managesieve", *flagManageSieve, "managesieve auth+CRUD", "needs -managesieve", checkManageSieve)
+	want("managesieve", *flagManageSieve && *flagManageSieveUser != "" && *flagBackendAPI != "", sieveAdminCheck,
+		"needs -managesieve, -managesieve-user and -backend-api", func() error {
+			return checkSieveAdmin(*flagManageSieveUser)
+		})
 	want("sieve", *flagSieve, "sieve plugins", "needs -sieve", checkSieve)
 	want("imap", *flagIMAPUser != "", "imap login", "needs -imap-user", func() error {
 		return checkIMAPLogin(*flagIMAPUser, *flagIMAPPass)
@@ -327,6 +342,34 @@ func register() []check {
 	want("imap", *flagStaticUser != "", "imap login (static passdb)", "needs -static-user", func() error {
 		return checkIMAPLogin(*flagStaticUser, *flagStaticPass)
 	})
+	want("imap", *flagWelcomeUser != "" && *flagBackendAPI != "", welcomeCheck, "needs -welcome-user and -backend-api", func() error {
+		return checkWelcome(*flagWelcomeUser, *flagWelcomePass)
+	})
+	want("imap", *flagIMAPUser != "" && *flagBackendAPI != "", messageSearchCheck, "needs -imap-user and -backend-api", func() error {
+		return checkMessageSearch(*flagIMAPUser, *flagIMAPPass)
+	})
+	want("imap", *flagIMAPUser != "" && *flagBackendAPI != "", messageExpungeCheck, "needs -imap-user and -backend-api", func() error {
+		return checkMessageExpunge(*flagIMAPUser, *flagIMAPPass)
+	})
+	want("imap", *flagIMAPUser != "" && *flagBackendAPI != "", messageCopyMoveCheck, "needs -imap-user and -backend-api", func() error {
+		return checkMessageCopyMove(*flagIMAPUser, *flagIMAPPass)
+	})
+	want("imap", *flagIMAPUser != "" && *flagBackendAPI != "", messageFlagsCheck, "needs -imap-user and -backend-api", func() error {
+		return checkMessageFlags(*flagIMAPUser, *flagIMAPPass)
+	})
+	want("imap", *flagIMAPUser != "" && *flagBackendAPI != "", messageDeduplicateCheck, "needs -imap-user and -backend-api", func() error {
+		return checkMessageDeduplicate(*flagIMAPUser, *flagIMAPPass)
+	})
+	want("imap", *flagIMAPUser != "", autoexpungeCheck, "needs -imap-user", func() error {
+		return checkAutoexpunge(*flagIMAPUser, *flagIMAPPass)
+	})
+	want("imap", *flagIMAPUser != "" && *flagBackendAPI != "", authTestCheck, "needs -imap-user and -backend-api", func() error {
+		return checkAuthTest(*flagIMAPUser, *flagIMAPPass)
+	})
+	want("warden", *flagWardenUnblock && *flagJMAPUser != "" && *flagBackendAPI != "", wardenUnblockCheck,
+		"needs -warden-unblock, -jmap-user and -backend-api", func() error {
+			return checkWardenUnblock(*flagJMAPUser, *flagJMAPPass)
+		})
 	want("imap", *flagQuotaUser != "", "imap QUOTA (GETQUOTA)", "needs -quota-user", func() error {
 		return checkQuota(*flagQuotaUser, *flagQuotaPass)
 	})
@@ -950,39 +993,53 @@ func smtpSubmitTransaction(conn net.Conn, user, auth string) error {
 
 // checkSMTPProxyProtocol sends a PROXY header and requires the address it
 // claims to reach the server, not merely a banner in reply.
-func checkSMTPProxyProtocol() error {
+// proxyClaimed is the client the PROXY header names (RFC 5737): only the
+// header can put it there, and it is outside every trusted network.
+const proxyClaimed = "203.0.113.7"
+
+// proxyConnect dials the PROXY port of the MX, sends the header and reads the
+// banner; row prefixes the errors.
+func proxyConnect(row string) (net.Conn, error) {
 	port := *flagProxyPort
 	if port == "" {
 		port = *flagSMTPMXPort
 	}
-	marker := "xproxy-" + uniqueID()
-
 	// tcp4, so the header's family is the connection's: a v6 client reaching a
 	// v4 listener can only guess at the address the server saw.
 	addr := net.JoinHostPort(mxHost(), port)
 	dialer := &net.Dialer{Timeout: *flagTimeout}
 	conn, err := dialer.Dial("tcp4", addr)
 	if err != nil {
-		return fmt.Errorf("connect %s: %w", addr, err)
+		return nil, fmt.Errorf("%s: connect %s: %w", row, addr, err)
 	}
-	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(*flagTimeout)) //nolint:errcheck
-
 	// Both fields are addresses, never names: PROXY v1 carries addresses, and a
 	// header a parser refuses is a red row about nothing.
 	local, lerr := proxyAddrOf(conn.RemoteAddr())
 	if lerr != nil {
-		return fmt.Errorf("PROXY: %w", lerr)
+		conn.Close() //nolint:errcheck
+		return nil, fmt.Errorf("%s: %w", row, lerr)
 	}
-	const claimed = "203.0.113.7" // RFC 5737: only the header can put it there
-	fmt.Fprintf(conn, "PROXY TCP4 %s %s 12345 %s\r\n", claimed, local, port)
+	fmt.Fprintf(conn, "PROXY TCP4 %s %s 12345 %s\r\n", proxyClaimed, local, port)
 	banner, err := readLine(conn)
 	if err != nil {
-		return fmt.Errorf("PROXY: read banner: %w", err)
+		conn.Close() //nolint:errcheck
+		return nil, fmt.Errorf("%s: read banner: %w", row, err)
 	}
 	if !strings.HasPrefix(banner, "220") {
-		return fmt.Errorf("PROXY: unexpected banner %q", banner)
+		conn.Close() //nolint:errcheck
+		return nil, fmt.Errorf("%s: unexpected banner %q", row, banner)
 	}
+	return conn, nil
+}
+
+func checkSMTPProxyProtocol() error {
+	marker := "xproxy-" + uniqueID()
+	conn, err := proxyConnect("PROXY")
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
 	if err := proxySendProbe(conn, marker); err != nil {
 		return err
 	}
@@ -996,8 +1053,8 @@ func checkSMTPProxyProtocol() error {
 	// Where the probe lands is spam policy, not transport: the probe claims the
 	// recipient's own domain from an address outside its SPF.
 	slog.Info("smoke: PROXY probe delivered", "folder", folder, "marker", marker)
-	if !strings.Contains(received, claimed) {
-		return fmt.Errorf("PROXY: the delivered message records no %s in Received: %s", claimed, received)
+	if !strings.Contains(received, proxyClaimed) {
+		return fmt.Errorf("PROXY: the delivered message records no %s in Received: %s", proxyClaimed, received)
 	}
 	return nil
 }
@@ -1027,42 +1084,47 @@ func proxyProbeSender(rcpt string) string {
 
 // proxySendProbe drives the SMTP session that follows the PROXY header.
 func proxySendProbe(conn net.Conn, marker string) error {
+	return mxSendProbe(conn, "PROXY", *flagIMAPUser, marker)
+}
+
+// mxSendProbe sends one message marked with marker to rcpt, after the banner.
+func mxSendProbe(conn net.Conn, row, rcpt, marker string) error {
 	step := func(what, line, want string) error {
 		fmt.Fprintf(conn, "%s\r\n", line)
 		resp, err := readLine(conn)
 		if err != nil {
-			return fmt.Errorf("PROXY: %s: %w", what, err)
+			return fmt.Errorf("%s: %s: %w", row, what, err)
 		}
 		for strings.HasPrefix(resp, want+"-") {
 			if resp, err = readLine(conn); err != nil {
-				return fmt.Errorf("PROXY: %s: %w", what, err)
+				return fmt.Errorf("%s: %s: %w", row, what, err)
 			}
 		}
 		if !strings.HasPrefix(resp, want) {
-			return fmt.Errorf("PROXY: %s answered %q, want %s", what, resp, want)
+			return fmt.Errorf("%s: %s answered %q, want %s", row, what, resp, want)
 		}
 		return nil
 	}
 	if err := step("EHLO", "EHLO smoketest.invalid", "250"); err != nil {
 		return err
 	}
-	if err := step("MAIL FROM", "MAIL FROM:<"+proxyProbeSender(*flagIMAPUser)+">", "250"); err != nil {
+	if err := step("MAIL FROM", "MAIL FROM:<"+proxyProbeSender(rcpt)+">", "250"); err != nil {
 		return err
 	}
-	if err := step("RCPT TO", "RCPT TO:<"+*flagIMAPUser+">", "250"); err != nil {
+	if err := step("RCPT TO", "RCPT TO:<"+rcpt+">", "250"); err != nil {
 		return err
 	}
 	if err := step("DATA", "DATA", "354"); err != nil {
 		return err
 	}
 	fmt.Fprintf(conn, "Subject: %s\r\nFrom: <%s>\r\nTo: <%s>\r\n\r\nprobe\r\n.\r\n",
-		marker, proxyProbeSender(*flagIMAPUser), *flagIMAPUser)
+		marker, proxyProbeSender(rcpt), rcpt)
 	resp, err := readLine(conn)
 	if err != nil {
-		return fmt.Errorf("PROXY: end-of-data: %w", err)
+		return fmt.Errorf("%s: end-of-data: %w", row, err)
 	}
 	if !strings.HasPrefix(resp, "250") {
-		return fmt.Errorf("PROXY: the probe was not accepted: %s", resp)
+		return fmt.Errorf("%s: the probe was not accepted: %s", row, resp)
 	}
 	fmt.Fprintf(conn, "QUIT\r\n")
 	return nil

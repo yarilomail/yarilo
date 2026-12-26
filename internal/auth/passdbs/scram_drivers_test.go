@@ -26,7 +26,7 @@ func TestSCRAMDriversIsWhatTheDriversDo(t *testing.T) {
 		"static":      {Driver: "static", StaticPassword: "{PLAIN}secret"},
 	}
 	for name, e := range entries {
-		dbs, _, err := Build([]config.PassdbEntry{e})
+		dbs, _, err := Build([]config.PassdbEntry{e}, testLookupTimeout)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -38,7 +38,7 @@ func TestSCRAMDriversIsWhatTheDriversDo(t *testing.T) {
 	// mysql and postgres share the sqlite branch of Build and its passdb
 	// type; they cannot be opened here, and are held to it by name.
 	for _, name := range []string{"mysql", "postgres"} {
-		if _, _, err := Build([]config.PassdbEntry{{Driver: name, DSN: "x"}}); err != nil && strings.Contains(err.Error(), "unknown passdb driver") {
+		if _, _, err := Build([]config.PassdbEntry{{Driver: name, DSN: "x"}}, testLookupTimeout); err != nil && strings.Contains(err.Error(), "unknown passdb driver") {
 			t.Errorf("%s is no longer a driver Build knows", name)
 		}
 		if !slices.Contains(config.SCRAMDrivers, name) {
@@ -47,7 +47,7 @@ func TestSCRAMDriversIsWhatTheDriversDo(t *testing.T) {
 	}
 	// Every name in the list is a driver.
 	for _, name := range config.SCRAMDrivers {
-		if _, _, err := Build([]config.PassdbEntry{{Driver: name}}); err != nil && strings.Contains(err.Error(), "unknown passdb driver") {
+		if _, _, err := Build([]config.PassdbEntry{{Driver: name}}, testLookupTimeout); err != nil && strings.Contains(err.Error(), "unknown passdb driver") {
 			t.Errorf("config.SCRAMDrivers names %q, which is no driver", name)
 		}
 	}

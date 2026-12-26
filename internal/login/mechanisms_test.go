@@ -40,11 +40,10 @@ func realService(t *testing.T, mechs []string) relayDialer {
 		t.Fatal(err)
 	}
 	addr := ln.Addr().String()
-	ln.Close() //nolint:errcheck
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	srv := protocol.NewServer([]protocol.Passdb{scramChain{}}, protocol.WithMechanisms(mechs))
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	go srv.Serve(ctx, ln) //nolint:errcheck
 	time.Sleep(30 * time.Millisecond)
 	return relayTo(t, addr)
 }
@@ -276,9 +275,7 @@ func TestTheGreetingWaitsForTheAuthService(t *testing.T) {
 			if n, _ := cli.Read(make([]byte, 1)); n != 0 {
 				t.Fatal("a greeting went out with the auth service unreachable")
 			}
-			ctx, cancel := context.WithCancel(context.Background())
-			srvAuth := protocol.NewServer([]protocol.Passdb{scramChain{}}, protocol.WithMechanisms([]string{"PLAIN"}))
-			go srvAuth.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+			stopAuth := startAuthService(t, protocol.NewServer([]protocol.Passdb{scramChain{}}, protocol.WithMechanisms([]string{"PLAIN"})), addr)
 			_ = cli.SetDeadline(time.Now().Add(5 * time.Second))
 			r = bufio.NewReader(cli)
 			text := readUntilJoined(t, r, tc.greetEnd)
@@ -291,8 +288,8 @@ func TestTheGreetingWaitsForTheAuthService(t *testing.T) {
 			}
 
 			// The service goes away after the greeting: a temporary refusal.
-			cancel()
 			s.closeAuthClient()
+			stopAuth()
 			cli.Write([]byte(tc.login)) //nolint:errcheck
 			got := readLineT(t, r)
 			if tc.p == ProtocolPOP3 {
@@ -344,10 +341,15 @@ func TestTheWaitForTheAuthServiceIsBounded(t *testing.T) {
 		{ProtocolManageSieve, "BYE (TRYLATER)"},
 	} {
 		t.Run(string(tc.p), func(t *testing.T) {
-			s := &Server{opts: testOpts(Options{Protocol: tc.p, AuthAddr: addr, AuthWaitLimit: 1}),
+			// A short greeting timeout lets the waiting connection end with
+			// the row: left behind, it reads authHandshakePoll while the next
+			// test sets it.
+			s := &Server{opts: testOpts(Options{Protocol: tc.p, AuthAddr: addr, AuthWaitLimit: 1,
+				GreetingTimeout: 500 * time.Millisecond}),
 				sessions: make(map[string][]*liveSession)}
 			first, _ := pipePair(t)
-			go s.handleConn(first)
+			waited := make(chan struct{})
+			go func() { s.handleConn(first); close(waited) }()
 			deadline := time.Now().Add(2 * time.Second)
 			for authWaitingTotal.Load() < 1 && time.Now().Before(deadline) {
 				time.Sleep(10 * time.Millisecond)
@@ -360,6 +362,7 @@ func TestTheWaitForTheAuthServiceIsBounded(t *testing.T) {
 				t.Fatalf("past the bound: %q %v, want %q", line, err, tc.want)
 			}
 			first.Close() //nolint:errcheck
+			<-waited
 		})
 	}
 }

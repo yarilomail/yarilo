@@ -267,17 +267,67 @@ jobs:
     runs-on: [self-hosted, linux]
     permissions: {}
     steps:
+      ## By what is kept, not by age: every merge adds a 664 MB image younger
+      ## than any age filter, and "until=48h" with "--keep-storage" reclaimed
+      ## 0 B while the disk went 80 % -> 96 % (docs-internal#454).
       - name: Prune
         run: |
           set -euo pipefail
-          docker system prune -af --filter "until=48h"
-          docker builder prune -f --keep-storage 10GB
+          echo "before: $(df -h / | tail -1)"
+          # Of each yarilo repository, every tag but the newest dev tag and
+          # latest goes now, whatever its age; a tag still used by a container
+          # stays. Builds start from the Dockerfile, so no release is kept.
+          for repo in ghcr.io/yarilomail/yarilo 0kaba0/yarilo; do
+            tags=$(docker image ls "$repo" --format '{{.Tag}}' | grep -vx '<none>' || true)
+            keep_dev=$(grep -m1 -- '-dev\.' <<<"$tags" || true)
+            for t in $tags; do
+              case "$t" in latest | "$keep_dev") continue ;; esac
+              if docker image rm "$repo:$t" >/dev/null 2>&1; then
+                echo "removed $repo:$t"
+              else
+                echo "kept $repo:$t: in use"
+              fi
+            done
+          done
+          # Then every unused image older than a day, those two included, and
+          # the build cache down to 5 GB whatever its age.
+          docker image prune -af --filter "until=24h"
+          docker builder prune -f --max-used-space 5GB
           # Go marks an entry when it uses one, so the gate's variants stay warm.
           cache=$(go env GOCACHE 2>/dev/null || echo "$HOME/.cache/go-build")
           if [ -d "$cache" ]; then
+            echo "go build cache before: $(du -sh "$cache" | cut -f1)"
             find "$cache" -ignore_readdir_race -type f -mmin +2880 -delete
+            # Two days of race, coverage and BSD builds came to 38 GB and
+            # filled the disk (2026-12-18): past the cap the oldest entries go
+            # first, so what the gate used last is what stays.
+            cap_kb=$((15 * 1024 * 1024))
+            size_kb=$(du -sk "$cache" | cut -f1)
+            if [ "$size_kb" -gt "$cap_kb" ]; then
+              find "$cache" -ignore_readdir_race -type f -printf '%T@ %s %p\n' |
+                sort -n |
+                awk -v over=$(((size_kb - cap_kb) * 1024)) '
+                  freed < over { print $3; freed += $2 }' |
+                xargs -r -d '\n' rm -f
+            fi
+            echo "go build cache after: $(du -sh "$cache" | cut -f1)"
           fi
-          df -h / | tail -1
+          # A go command that was killed leaves its work directory in /tmp;
+          # one still building is younger than six hours.
+          left=$(find /tmp -maxdepth 1 -name 'go-build*' -user "$(id -u)" -mmin +360 | wc -l)
+          find /tmp -maxdepth 1 -name 'go-build*' -user "$(id -u)" -mmin +360 -exec rm -rf {} +
+          echo "go work directories removed from /tmp: $left"
+          docker system df
+          echo "yarilo images left:"
+          docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}} {{.CreatedSince}}' |
+            grep -E '^(ghcr\.io/yarilomail|0kaba0)/yarilo:' || echo "  none"
+          used=$(df --output=pcent / | tail -1 | tr -dc '0-9')
+          echo "after: $(df -h / | tail -1)"
+          # Red before a build dies on a full disk, as two did on 2026-12-14.
+          if [ "$used" -gt 90 ]; then
+            echo "::error::runner disk ${used}% used after pruning"
+            exit 1
+          fi
 
   prune:
     name: Prune old dev tags

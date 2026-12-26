@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // gatedBackend speaks one LMTP transaction per connection and counts what it
@@ -98,7 +99,8 @@ func TestASessionWhoseClientLeftStops(t *testing.T) {
 			proxyAddr := startLMTPLogin(t, testOpts(Options{
 				Hostname: "test.local", BackendAddr: backendAddr, AuthMasterAddr: startTestAuth(t),
 				WardenAddr: startTestWarden(t), ConcurrencyLimit: -1,
-				sessionEnded: func() { close(ended) },
+				WardenDialTimeout: time.Second,
+				sessionEnded:      func() { close(ended) },
 			}))
 			mta := dialMTA(t, proxyAddr)
 			mta.readCode(t, 220)

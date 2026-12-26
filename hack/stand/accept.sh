@@ -11,13 +11,21 @@
 # a run that measures one stand setting against another; it is printed with
 # the tooling line so the run says what it ran on.
 #
-# Runs on the runner, like a window. Exits 1 when any criterion fails; a SKIP
-# (a criterion that cannot run yet) is counted apart and does not.
+# Runs on the runner, like a window. Exits 1 when any criterion fails, 2 without
+# kubectl in PATH; a SKIP (a criterion that cannot run yet) is counted apart
+# and does not.
 
 set -Eeuo pipefail
 # A command that prints nothing must not end the run without a word: two runs
 # died that way inside uid_pairs.
 trap 'rc=$?; echo "accept: line $LINENO: $BASH_COMMAND exited $rc" >&2' ERR
+
+# Without kubectl the first read is the password, and its error names the
+# Secret, not the missing tool (docs-internal#559).
+if ! command -v kubectl > /dev/null; then
+  echo "accept: kubectl is not in PATH ($PATH); on the runner it is ~/bin/kubectl, add it with PATH=\$HOME/bin:\$PATH" >&2
+  exit 2
+fi
 
 TAG="${1:?image tag}"
 OUT="${2:?output directory}"
@@ -29,12 +37,16 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 . "$REPO/hack/stand/session.sh"
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../sandbox/creds.sh"
 PASSWORD="$(sandbox_password)"
-# What one smoketest run passes; it moves with every check added to the binary.
-SMOKE_CHECKS=60
+# What one smoketest run passes; it moves with every check added to the binary,
+# and app/smoketest holds it to the checks the stand job registers.
+SMOKE_CHECKS=71
 # The only rows a run skips: they need the OAuth2 overlay, which acceptance runs without (#2231).
 SMOKE_OAUTH2_SKIPS='oauth2 imap AUTHENTICATE OAUTHBEARER (SASL-IR) + SELECT INBOX
 oauth2 pop3 AUTH OAUTHBEARER + STAT
 oauth2 submission AUTH OAUTHBEARER + MAIL FROM'
+# Rows the three runs skip because the run makes them itself later: the warden
+# unblock row fails a login on purpose, so it runs after the load legs.
+SMOKE_LATER_SKIPS='warden unblock clears the penalty a failed login left on this address'
 mkdir -p "$OUT/logs" "$OUT/lines"
 : > "$OUT/verdict.txt"
 FAILS=0
@@ -42,18 +54,43 @@ SKIPS=0
 
 kube() { kubectl -n "$NS" --request-timeout=60s "$@"; }
 
-# smoke_judge reads one smoketest log: every row passed but the oauth2 rows,
-# which are skipped by name; any other skip fails, however the counts add up.
+# svc_addr is a client Service's address: the load balancer's, else the first
+# externalIPs entry of a Service the load balancer does not serve (#2971).
+svc_addr() {
+  local out lb ext
+  out=$(kube get svc "$1" -o jsonpath='{.status.loadBalancer.ingress[0].ip}{"|"}{.spec.externalIPs[0]}' || true)
+  case "$out" in *"|"*) lb=${out%%|*} ext=${out#*|} ;; *) lb="" ext="" ;; esac
+  printf '%s' "${lb:-$ext}"
+}
+
+# smoke_judge reads one smoketest log: every row passed but the oauth2 rows and
+# the rows the run makes later, which are skipped by name; any other skip
+# fails, however the counts add up.
 smoke_judge() {
   local summary skips want n
   summary=$(grep -o '"checks":[0-9]*,"passed":[0-9]*,"failed":[0-9]*,"skipped":[0-9]*' "$1" | tail -1 || true)
   skips=$(grep '"smoke: SKIP"' "$1" | grep -o '"check":"[^"]*"' | sed 's/^"check":"//; s/"$//' | sort || true)
-  want=$(printf '%s\n' "$SMOKE_OAUTH2_SKIPS" | sort)
-  n=$(printf '%s\n' "$SMOKE_OAUTH2_SKIPS" | grep -c .)
+  want=$(printf '%s\n%s\n' "$SMOKE_OAUTH2_SKIPS" "$SMOKE_LATER_SKIPS" | sort)
+  n=$(printf '%s\n%s\n' "$SMOKE_OAUTH2_SKIPS" "$SMOKE_LATER_SKIPS" | grep -c .)
   if [ "$summary" = "\"checks\":$((SMOKE_CHECKS + n)),\"passed\":$SMOKE_CHECKS,\"failed\":0,\"skipped\":$n" ] && [ "$skips" = "$want" ]; then
-    echo "ok $SMOKE_CHECKS passed, 0 failed, $n skipped (oauth2)"
+    echo "ok $SMOKE_CHECKS passed, 0 failed, $n skipped (oauth2, and the rows run later)"
   else
     echo "fail ${summary:-no summary}; skipped: $(printf '%s' "$skips" | tr '\n' ';')"
+  fi
+}
+
+# smoke_later_judge reads the later run's log: exactly the SMOKE_LATER_SKIPS
+# rows ran, by name, and every one passed.
+smoke_later_judge() {
+  local summary ran want n
+  summary=$(grep -o '"checks":[0-9]*,"passed":[0-9]*,"failed":[0-9]*,"skipped":[0-9]*' "$1" | tail -1 || true)
+  ran=$(grep '"smoke: OK"' "$1" | grep -o '"check":"[^"]*"' | sed 's/^"check":"//; s/"$//' | sort || true)
+  want=$(printf '%s\n' "$SMOKE_LATER_SKIPS" | sort)
+  n=$(printf '%s\n' "$SMOKE_LATER_SKIPS" | grep -c .)
+  if [ "$summary" = "\"checks\":$n,\"passed\":$n,\"failed\":0,\"skipped\":0" ] && [ "$ran" = "$want" ]; then
+    echo "ok $n passed"
+  else
+    echo "fail ${summary:-no summary}; passed: $(printf '%s' "$ran" | tr '\n' ';')"
   fi
 }
 
@@ -133,6 +170,25 @@ disk_messages() {
 IMAPTEST_RANGES="d00001.test:3:20 d00002.test:53:70 d00003.test:103:120"
 ACCEPT_FILL="${ACCEPT_FILL:-200}"
 
+# JMAP load, one type at a time (docs-internal#537): five accounts per store
+# that no other accept step touches, emptied and filled to JMAP_FILL, so the
+# steady state the mix keeps (imports below -msgs, destroys above twice it)
+# starts where it holds. JMAP_DURATION is in seconds: at 45 s three runs of
+# one store spread 15 %, at 90 s every store within 5 % (docs-internal#537).
+# JMAP_JOB_GRACE is how long past it the job may take to end before the run
+# calls it hung.
+JMAP_RANGES="${JMAP_RANGES:-d00001.test:21:25 d00002.test:71:75 d00003.test:121:125}"
+JMAP_FILL="${JMAP_FILL:-200}"
+JMAP_CLIENTS="${JMAP_CLIENTS:-8}"
+JMAP_MIX="${JMAP_MIX:-read=40,changes=25,flag=15,move=10,import=5,destroy=5}"
+JMAP_DURATION="${JMAP_DURATION:-90}"
+JMAP_MAX_ERRORS_IN_ROW="${JMAP_MAX_ERRORS_IN_ROW:-10}"
+JMAP_JOB_GRACE="${JMAP_JOB_GRACE:-180}"
+# The operations each store's JMAP row must reach: JMAP_MIN_SHARE percent of
+# the mean of the three baseline runs in JMAP_BASELINE (docs-internal#540).
+JMAP_BASELINE="${JMAP_BASELINE:-d00001.test=3033 d00002.test=3072 d00003.test=3006}"
+JMAP_MIN_SHARE="${JMAP_MIN_SHARE:-90}"
+
 # store_sizes prints "<domain> files=<n> du_kb=<k>" for each type's domain: the
 # size the run's numbers belong to, at its start and at its end.
 store_sizes() {
@@ -145,11 +201,11 @@ store_sizes() {
   done
 }
 
-# fill_start empties the imaptest accounts and delivers ACCEPT_FILL messages to
-# each, as an arm starts: the smoketest and aged accounts are outside them.
-fill_start() {
-  local spec dom from to pod
-  for spec in $IMAPTEST_RANGES; do
+# fill_ranges empties every account of each "<domain>:<from>:<to>" in $1 and
+# delivers $2 messages to each, the fill's output appended to $3.
+fill_ranges() {
+  local spec dom from to pod left
+  for spec in $1; do
     IFS=: read -r dom from to <<< "$spec"
     for pod in $(kube get pods -l app.kubernetes.io/component=backend -o name | cut -d/ -f2); do
       kube exec "$pod" -c yarilo-imap -- sh -c \
@@ -160,10 +216,14 @@ fill_start() {
       "f=0; for n in \$(seq $from $to); do f=\$((f+\$(find \"/var/mail/vhosts/$dom/u\${n}@$dom\" -type f 2>/dev/null | wc -l))); done; echo \$f" 2>/dev/null)
     [ "$left" = 0 ] || { echo "accept: the wipe of $dom $from-$to left ${left:-an unreadable count of} files" >&2; exit 1; }
     YARILO_NS="$NS" YARILO_FILL_DOMAIN="$dom" \
-      bash "$REPO/hack/stand/fill-mailboxes.sh" "$from" "$to" "$ACCEPT_FILL" >> "$OUT/fill.txt" 2>&1 ||
-      { echo "accept: the fill of $dom did not take ($OUT/fill.txt)" >&2; exit 1; }
+      bash "$REPO/hack/stand/fill-mailboxes.sh" "$from" "$to" "$2" >> "$3" 2>&1 ||
+      { echo "accept: the fill of $dom did not take ($3)" >&2; exit 1; }
   done
 }
+
+# fill_start empties the imaptest accounts and delivers ACCEPT_FILL messages to
+# each, as an arm starts: the smoketest and aged accounts are outside them.
+fill_start() { fill_ranges "$IMAPTEST_RANGES" "$ACCEPT_FILL" "$OUT/fill.txt"; }
 
 # terminations prints, for every container that restarted, why its last run
 # ended: an OOM kill and a crash read the same in a restart count (#2661).
@@ -452,13 +512,119 @@ cross_check() {
   CROSS_OK=$((CROSS_OK + 1))
 }
 
-VALUES=(-f "$REPO/helm_values/values-sandbox.yaml")
-[ -n "${ACCEPT_VALUES:-}" ] && VALUES+=(-f "$ACCEPT_VALUES")
+# pd runs yarctl policyd in the container with the admin certificate; the
+# chart gives it the URL and the token of the admin port (#3009).
+pd() { kube exec yarilo-backend-0 -c yarilo-backend-api -- yarctl policyd "$@"; }
+
+# pd_used reads, from `yarctl policyd status -O json` on stdin, what policyd
+# counts in the current window in one direction (send or receive).
+pd_used() {
+  python3 -I -c 'import json, sys; print(json.load(sys.stdin)[sys.argv[1]]["used"])' "$1"
+}
+
+# pd_submit sends one message through submission as login with curl -v, so the
+# transcript keeps the server's reply lines, enhanced codes included; the
+# client's lines, AUTH among them, are left out.
+pd_submit() {
+  local login="$1" to="$2" marker="$3"
+  printf 'From: <%s>\r\nTo: <%s>\r\nSubject: %s\r\nMessage-ID: <%s@accept.invalid>\r\n\r\npolicyd check\r\n' \
+    "$login" "$to" "$marker" "$marker" > "$OUT/policyd/$marker.eml"
+  curl_as "$login:$PASSWORD" -v --ssl-reqd --resolve "$MAIL_HOST:587:$SUBMISSION_IP" "smtp://$MAIL_HOST:587" \
+    --mail-from "$login" --mail-rcpt "$to" --upload-file "$OUT/policyd/$marker.eml" 2>&1 |
+    { grep -a -E '^(<|\*) ' || true; } > "$OUT/policyd/$marker.smtp"
+}
+
+# submit_refusal prints the first 4xx or 5xx reply of a curl -v transcript.
+submit_refusal() {
+  tr -d '\r' < "$1" | sed -n 's/^< \([45][0-9][0-9][ -].*\)/\1/p' | head -1
+}
+
+# mx_probe sends one letter to relay-mx as an outside client: port 10025 with a
+# PROXY header naming 203.0.113.7 (RFC 5737), from a pod the NetworkPolicy of
+# relay-mx lets in (job-name=smoketest). Each command waits for the reply to
+# the one before: relay-mx refuses a DATA sent ahead of the RCPT reply
+# (docs-internal#559). The transcript, read from the pod's log, goes to <out>.
+mx_probe() {
+  local rcpt="$1" marker="$2" out="$3" from="proxy-probe@${1#*@}" script pod phase="" waited=0
+  pod="mx-probe-$(date +%s%N | cut -c1-13)"
+  script="w() { i=0; while n=\$(grep -c '^[0-9][0-9][0-9] ' /tmp/replies 2>/dev/null); [ \"\${n:-0}\" -lt \$1 ] && [ \$i -lt 100 ]; do sleep 0.2; i=\$((i + 1)); done; }
+  : > /tmp/replies
+  { printf 'PROXY TCP4 203.0.113.7 0.0.0.0 12345 10025\r\n'; w 1; printf 'EHLO accept.invalid\r\n'; w 2
+  printf 'MAIL FROM:<$from>\r\n'; w 3; printf 'RCPT TO:<$rcpt>\r\n'; w 4; printf 'DATA\r\n'; w 5
+  printf 'Subject: $marker\r\nFrom: <$from>\r\nTo: <$rcpt>\r\n\r\n$marker\r\n.\r\n'; w 6; printf 'QUIT\r\n'
+  i=0; while [ \$i -lt 20 ] && ! grep -q '^221 ' /tmp/replies; do sleep 1; i=\$((i + 1)); done
+  } | nc -w 20 relay-mx.$RELAY_NS 10025 > /tmp/replies || true; cat /tmp/replies"
+  # Not attached: a pod that ends before the attach would leave no transcript.
+  if kube run "$pod" --restart=Never --quiet --labels=job-name=smoketest \
+    --image="$MX_PROBE_IMAGE" --command -- sh -c "$script" > "$out" 2>&1; then
+    while phase=$(kube get pod "$pod" -o jsonpath='{.status.phase}' 2> /dev/null || true)
+      [ "$phase" != Succeeded ] && [ "$phase" != Failed ] && [ "$waited" -lt "$MX_PROBE_WAIT" ]; do
+      sleep 2; waited=$((waited + 2))
+    done
+    kube logs "$pod" > "$out" 2>&1 || true
+    [ "$phase" = Succeeded ] || [ "$phase" = Failed ] || echo "mx_probe: pod $pod still '${phase:-unknown}' after ${waited}s" >> "$out"
+  fi
+  kube delete pod "$pod" --ignore-not-found --wait=false > /dev/null 2>&1 || true
+}
+
+# rcpt_reply prints the final reply to RCPT TO of an mx_probe transcript: the
+# fourth final reply, after the greeting, EHLO and MAIL; "none" without the greeting.
+rcpt_reply() {
+  local finals
+  finals=$(tr -d '\r' < "$1" | grep -E '^[0-9]{3} ' || true)
+  case "$(printf '%s\n' "$finals" | sed -n 1p)" in
+    220\ *) printf '%s\n' "$finals" | sed -n 4p ;;
+    *) echo none ;;
+  esac
+}
+
+# pd_landed waits up to a minute for the marked message in INBOX or Junk of
+# the user, prints the folder and expunges it there: spam policy files a probe
+# from an address without reverse DNS into Junk (docs-internal#559).
+pd_landed() {
+  local user="$1" marker="$2" out f waited=0
+  while :; do
+    for f in INBOX Junk; do
+      out=$(imap_session "a LOGIN $user $PASSWORD\r\nb SELECT $f\r\nc UID SEARCH RETURN (SAVE ALL) HEADER SUBJECT $marker\r\ne UID STORE \$ +FLAGS.SILENT (\\\\Deleted)\r\nf UID EXPUNGE \$\r\ng LOGOUT\r\n")
+      echo "$out" >> "$OUT/policyd/$marker.imap"
+      if grep -q '^\* ESEARCH (TAG "c") UID ALL' <<< "$out"; then
+        echo "$f"
+        return 0
+      fi
+    done
+    [ "$waited" -ge 60 ] && return 1
+    sleep 3; waited=$((waited + 3))
+  done
+}
+
+# accept_chart sets CHART, the checkout whose helm/ and helm_values/ the run
+# deploys: ACCEPT_CHART, else this one, so an older image runs with its own chart.
+accept_chart() {
+  local dirty
+  CHART="${ACCEPT_CHART:-$REPO}"
+  if [ "$CHART" != "$REPO" ]; then
+    dirty=$(git -C "$CHART" status --porcelain 2>&1) || {
+      echo "accept: ACCEPT_CHART=$CHART is not a checkout: $dirty" >&2
+      return 1
+    }
+    if [ -n "$dirty" ]; then
+      echo "accept: the chart checkout at $CHART is not clean, so the run would deploy a chart nobody reviewed:" >&2
+      printf '%s\n' "$dirty" >&2
+      return 1
+    fi
+  fi
+  echo "-- chart: $(git -C "$CHART" log --oneline -1) ($CHART) tag=$TAG"
+}
+
 echo "-- tooling: $(git -C "$REPO" log --oneline -1) tag=$TAG${ACCEPT_VALUES:+ values+=$ACCEPT_VALUES}"
+accept_chart || exit 1
+VALUES=(-f "$CHART/helm_values/values-sandbox.yaml")
+[ -n "${ACCEPT_VALUES:-}" ] && VALUES+=(-f "$ACCEPT_VALUES")
+echo "-- jmap: $JMAP_RANGES fill=$JMAP_FILL clients=$JMAP_CLIENTS mix=$JMAP_MIX duration=${JMAP_DURATION}s max-errors-in-row=$JMAP_MAX_ERRORS_IN_ROW grace=${JMAP_JOB_GRACE}s baseline=$JMAP_BASELINE min-share=${JMAP_MIN_SHARE}%"
 
 echo "== deploy $(date -u +%FT%TZ)"
 . "$REPO/hack/stand/deploy.sh"
-stand_deploy "$OUT" "$TAG" "$REPO/helm" "${VALUES[@]}" || { echo "accept: the deploy did not settle ($OUT/deploy.txt)" >&2; exit 1; }
+stand_deploy "$OUT" "$TAG" "$CHART/helm" "${VALUES[@]}" || { echo "accept: the deploy did not settle ($OUT/deploy.txt)" >&2; exit 1; }
 settle >> "$OUT/deploy.txt" 2>&1
 START=$(date -u +%FT%TZ)
 pod_state > "$OUT/pods-start.txt"
@@ -521,17 +687,58 @@ else
   verdict "over@ over quota" fail "$(tr '\r\n' '  ' < "$OUT/over-quota.err" | cut -c1-400)"
 fi
 
+# welcome_fresh makes welcome-new@<domain> a user with no mailbox yet: its
+# row, its home (and with it the METADATA entry the welcome is kept in) and
+# its auth cache entries gone, then the row again as a copy of $1's, with the
+# same password. welcome_gone removes it once more.
+welcome_gone() {
+  local u="welcome-new@${1#*@}" pod
+  welcome_flush "$u"
+  db_sql "DELETE FROM mailbox WHERE username='$u'" > /dev/null
+  for pod in $(kube get pods -l app.kubernetes.io/component=backend -o name | cut -d/ -f2); do
+    kube exec "$pod" -c yarilo-imap -- rm -rf "/var/mail/vhosts/${1#*@}/$u" || return 1
+  done
+}
+welcome_fresh() {
+  local d="${1#*@}"
+  welcome_gone "$1" || return 1
+  db_sql "INSERT INTO mailbox (username, password, mbtype, home, maildir, quota_bytes, local_part, domain, active, mpath)
+    SELECT 'welcome-new@$d', password, mbtype, home, maildir, quota_bytes, 'welcome-new', domain, 1, '$d/welcome-new@$d'
+    FROM mailbox WHERE username='$1'" > /dev/null
+}
+db_sql() {
+  kubectl -n "${DB_NS:-db}" --request-timeout=60s exec mysql-0 -- sh -c "mysql -uroot -p\"\$MYSQL_ROOT_PASSWORD\" yarilo -N -B -e \"$1\"" 2> >(sed '/Using a password/d' >&2)
+}
+# welcome_flush drops the user's entries in a redis auth cache: one an earlier
+# run left would answer for the new row. Nothing to do with the cache in memory.
+welcome_flush() {
+  local prefix p role
+  prefix=$(helm -n "$NS" get values yarilo -a -o json 2>/dev/null |
+    awk 'match($0, /"cache":\{[^}]*"driver":"redis"[^}]*\}/) { c = substr($0, RSTART, RLENGTH); if (match(c, /"key_prefix":"[^"]*"/)) print substr(c, RSTART + 14, RLENGTH - 15) }')
+  [ -n "$prefix" ] || return 0
+  for p in $(kubectl -n "${YARILO_REDIS_NS:-redis}" get pods -o name | cut -d/ -f2); do
+    role=$(kubectl -n "${YARILO_REDIS_NS:-redis}" exec "$p" -c valkey -- sh -c 'REDISCLI_AUTH=$VALKEY_PROBE_PASSWORD valkey-cli --no-auth-warning ROLE' 2>/dev/null) || continue
+    [ "$(sed -n 1p <<< "$role")" = master ] || continue
+    kubectl -n "${YARILO_REDIS_NS:-redis}" exec "$p" -c valkey -- sh -c "REDISCLI_AUTH=\$VALKEY_PROBE_PASSWORD valkey-cli --no-auth-warning EVAL \"for _, k in ipairs(redis.call('KEYS', ARGV[1])) do redis.call('DEL', k) end; return redis.call('ZREM', ARGV[2], ARGV[3])\" 0 '${prefix}*$1' '${prefix}users' '$1'" > /dev/null
+  done
+}
+
 echo "== smoketest"
 for user in u1@d00001.test u51@d00002.test u101@d00003.test; do
+  if ! welcome_fresh "$user" 2> "$OUT/welcome-fresh-$user.err"; then
+    verdict "smoketest $user" fail "no new welcome user: $(tr '\n' ' ' < "$OUT/welcome-fresh-$user.err" | cut -c1-300)"
+    continue
+  fi
   dir=$(mktemp -d)
   cp "$REPO/hack/smoketest/run.sh" "$dir/"
-  sed "s/u1@d00001\.test/$user/g" "$REPO/hack/smoketest/job.yaml" > "$dir/job.yaml"
+  sed "s/u1@d00001\.test/$user/g; s/welcome-new@d00001\.test/welcome-new@${user#*@}/g" "$REPO/hack/smoketest/job.yaml" > "$dir/job.yaml"
   NAMESPACE="$NS" bash "$dir/run.sh" "$TAG" > "$OUT/smoke-$user.log" 2>&1 || true
   judged=$(smoke_judge "$OUT/smoke-$user.log")
   case "$judged" in
     ok*) verdict "smoketest $user" ok "${judged#ok }" ;;
     *) verdict "smoketest $user" fail "${judged#fail }; $(grep '"smoke: FAIL"' "$OUT/smoke-$user.log" | head -3 | cut -c1-200 | tr '\n' ' ')" ;;
   esac
+  welcome_gone "$user" 2>> "$OUT/welcome-fresh-$user.err" || verdict "welcome user removed after $user" fail "$(tr '\n' ' ' < "$OUT/welcome-fresh-$user.err" | cut -c1-300)"
 done
 
 for spec in u51@d00002.test:maildir u101@d00003.test:sdbox; do
@@ -547,13 +754,13 @@ echo "== mail between mailboxes"
 MAIL_HOST=$(kube get cm yarilo -o jsonpath='{.data.yarilo\.yaml}' | sed -n 's/.*jmap_base_url: *"https:\/\/\([^"/]*\)".*/\1/p' || true)
 MASTER_USER=$(kube get cm yarilo -o jsonpath='{.data.yarilo\.yaml}' | sed -n 's/.*submission_relay_master_user: *"\([^"]*\)".*/\1/p' || true)
 MASTER_PW=$(kube get secret yarilo-submission-relay -o jsonpath='{.data.password}' | base64 -d || true)
-SUBMISSION_IP=$(kube get svc yarilo-submission-login -o jsonpath='{.status.loadBalancer.ingress[0].ip}' || true)
-JMAP_IP=$(kube get svc yarilo-jmap-login -o jsonpath='{.status.loadBalancer.ingress[0].ip}' || true)
+SUBMISSION_IP=$(svc_addr yarilo-submission-login)
+JMAP_IP=$(svc_addr yarilo-jmap-login)
 mkdir -p "$OUT/cross"
 CROSS_OK=0 CROSS_BAD="" CROSS_SENT=""
 CROSS_START=$(date -u +%FT%TZ)
 if [ -z "$MAIL_HOST" ] || [ -z "$MASTER_USER" ] || [ -z "$MASTER_PW" ] || [ -z "$SUBMISSION_IP" ] || [ -z "$JMAP_IP" ]; then
-  verdict "mail between mailboxes reaches the relay as its sender" fail "host '$MAIL_HOST', master user '$MASTER_USER', master password $([ -n "$MASTER_PW" ] && echo set || echo missing), submission '$SUBMISSION_IP', jmap '$JMAP_IP'"
+  verdict "mail between mailboxes reaches the relay as its sender" fail "host '$MAIL_HOST', master user '$MASTER_USER', master password $([ -n "$MASTER_PW" ] && echo set || echo missing), submission '$SUBMISSION_IP' (yarilo-submission-login), jmap '$JMAP_IP' (yarilo-jmap-login)"
 else
   for spec in u1@d00001.test:u51@d00002.test:u101@d00003.test u51@d00002.test:u101@d00003.test:u1@d00001.test u101@d00003.test:u1@d00001.test:u51@d00002.test; do
     IFS=: read -r from to bcc <<< "$spec"
@@ -590,6 +797,94 @@ else
   esac
 fi
 
+echo "== policyd limits"
+# The send limit of u41 at relay-mta, the receive limit of u40 at relay-mx, a
+# message to limit40 counted on u40, and reset (docs-internal#559); each row
+# starts with its counter reset.
+MX_PROBE_IMAGE="${MX_PROBE_IMAGE:-alpine:3.25}"
+# How long mx_probe waits for its pod to end; the letter itself takes seconds.
+MX_PROBE_WAIT="${MX_PROBE_WAIT:-120}"
+PD_SEND_USER=u41@d00001.test PD_RCV_USER=u40@d00001.test PD_ALIAS=limit40@d00001.test PD_TO=u2@d00001.test
+mkdir -p "$OUT/policyd"
+pd_marker() { echo "xpd-$1-$(date +%s%N | sha256sum | cut -c1-8)"; }
+
+pd_bad=""
+if ! pd reset --user "$PD_SEND_USER" --send > "$OUT/policyd/reset-send.txt" 2>&1; then
+  pd_bad="reset of $PD_SEND_USER: $(tr '\n' ' ' < "$OUT/policyd/reset-send.txt" | cut -c1-200)"
+else
+  for i in 1 2 3; do
+    m=$(pd_marker "send-$i")
+    if ! pd_submit "$PD_SEND_USER" "$PD_TO" "$m"; then
+      pd_bad+="send $i of 3 refused: $(submit_refusal "$OUT/policyd/$m.smtp"); "
+    elif ! delivered "$PD_TO" "$m" > /dev/null; then
+      pd_bad+="send $i did not reach $PD_TO in 60 s; "
+    fi
+  done
+  m=$(pd_marker send-4)
+  if pd_submit "$PD_SEND_USER" "$PD_TO" "$m"; then
+    pd_bad+="the 4th send was accepted ($m); "
+    delivered "$PD_TO" "$m" > /dev/null || true
+  fi
+  pd_refused=$(submit_refusal "$OUT/policyd/$m.smtp")
+  case "$pd_refused" in 450\ 4.7.1*) ;; *) pd_bad+="the 4th send got '${pd_refused:-no refusal}', want 450 4.7.1; " ;; esac
+fi
+[ -z "$pd_bad" ] && verdict "policyd: a send over the limit of $PD_SEND_USER is refused" ok "3 sent, the 4th: $pd_refused" ||
+  verdict "policyd: a send over the limit of $PD_SEND_USER is refused" fail "$pd_bad"
+
+pd_bad="" pd_folder=""
+if ! pd reset --user "$PD_RCV_USER" --receive > "$OUT/policyd/reset-receive.txt" 2>&1; then
+  pd_bad="reset of $PD_RCV_USER: $(tr '\n' ' ' < "$OUT/policyd/reset-receive.txt" | cut -c1-200)"
+else
+  before=$(pd status --user "$PD_RCV_USER" -O json | pd_used receive || echo ?)
+  m=$(pd_marker alias)
+  mx_probe "$PD_ALIAS" "$m" "$OUT/policyd/$m.smtp"
+  reply=$(rcpt_reply "$OUT/policyd/$m.smtp")
+  after=$(pd status --user "$PD_RCV_USER" -O json | pd_used receive || echo ?)
+  case "$reply" in 250\ *) pd_folder=$(pd_landed "$PD_RCV_USER" "$m") || pd_bad+="the message to $PD_ALIAS did not reach $PD_RCV_USER in 60 s; " ;;
+    *) pd_bad+="RCPT $PD_ALIAS answered '$reply'; " ;; esac
+  [ "$before" != "?" ] && [ "$after" = $((before + 1)) ] || pd_bad+="$PD_RCV_USER receive used $before before, $after after; "
+fi
+[ -z "$pd_bad" ] && verdict "policyd: a message to $PD_ALIAS counts on $PD_RCV_USER" ok "receive used $before -> $after, the letter in ${pd_folder:-?}" ||
+  verdict "policyd: a message to $PD_ALIAS counts on $PD_RCV_USER" fail "$pd_bad"
+
+pd_bad=""
+if ! pd reset --user "$PD_RCV_USER" --receive >> "$OUT/policyd/reset-receive.txt" 2>&1; then
+  pd_bad="reset of $PD_RCV_USER: $(tail -3 "$OUT/policyd/reset-receive.txt" | tr '\n' ' ' | cut -c1-200)"
+else
+  for i in 1 2 3; do
+    m=$(pd_marker "receive-$i")
+    mx_probe "$PD_RCV_USER" "$m" "$OUT/policyd/$m.smtp"
+    reply=$(rcpt_reply "$OUT/policyd/$m.smtp")
+    case "$reply" in 250\ *) pd_landed "$PD_RCV_USER" "$m" > /dev/null || pd_bad+="receive $i did not reach $PD_RCV_USER in 60 s; " ;;
+      *) pd_bad+="receive $i of 3: RCPT answered '$reply'; " ;; esac
+  done
+  m=$(pd_marker receive-4)
+  mx_probe "$PD_RCV_USER" "$m" "$OUT/policyd/$m.smtp"
+  pd_refused=$(rcpt_reply "$OUT/policyd/$m.smtp")
+  case "$pd_refused" in 450\ 4.7.1*) ;;
+    250\ *) pd_bad+="the 4th receive was accepted ($m); "; pd_landed "$PD_RCV_USER" "$m" > /dev/null || true ;;
+    *) pd_bad+="the 4th receive got '$pd_refused', want 450 4.7.1; " ;; esac
+fi
+[ -z "$pd_bad" ] && verdict "policyd: a receive over the limit of $PD_RCV_USER at relay-mx is refused" ok "3 received, the 4th: $pd_refused" ||
+  verdict "policyd: a receive over the limit of $PD_RCV_USER at relay-mx is refused" fail "$pd_bad"
+
+pd_bad=""
+pd reset --user "$PD_SEND_USER" --send >> "$OUT/policyd/reset-send.txt" 2>&1 || pd_bad+="reset of $PD_SEND_USER failed; "
+m=$(pd_marker send-after-reset)
+if pd_submit "$PD_SEND_USER" "$PD_TO" "$m"; then
+  delivered "$PD_TO" "$m" > /dev/null || pd_bad+="the send after reset did not reach $PD_TO in 60 s; "
+else
+  pd_bad+="the send after reset got '$(submit_refusal "$OUT/policyd/$m.smtp")'; "
+fi
+pd reset --user "$PD_RCV_USER" --receive >> "$OUT/policyd/reset-receive.txt" 2>&1 || pd_bad+="reset of $PD_RCV_USER failed; "
+m=$(pd_marker receive-after-reset)
+mx_probe "$PD_RCV_USER" "$m" "$OUT/policyd/$m.smtp"
+reply=$(rcpt_reply "$OUT/policyd/$m.smtp")
+case "$reply" in 250\ *) pd_landed "$PD_RCV_USER" "$m" > /dev/null || pd_bad+="the receive after reset did not reach $PD_RCV_USER in 60 s; " ;;
+  *) pd_bad+="the receive after reset: RCPT answered '$reply'; " ;; esac
+[ -z "$pd_bad" ] && verdict "policyd: reset frees the mailbox" ok "$PD_SEND_USER sends and $PD_RCV_USER receives again" ||
+  verdict "policyd: reset frees the mailbox" fail "$pd_bad"
+
 echo "== spam into Junk"
 # The stand's spam-junk global script runs before every user's: a message the
 # relay marked X-Spam: Yes is filed into Junk, a clean one stays in INBOX.
@@ -600,7 +895,7 @@ SPAM_USER="${SPAM_USER:-u2@d00001.test}"
 SPAM_SUBJ="spamjunk$(date +%s)s" CLEAN_SUBJ="spamjunk$(date +%s)c"
 lmtp_deliver() { # <extra header lines> <subject>
   YARILO_NS="$NS" stand_session yarilo-backend-0 yarilo-imap yarilo-lmtp-login 24 60 \
-    "LHLO accept.invalid\r\nMAIL FROM:<accept@test.invalid>\r\nRCPT TO:<$SPAM_USER>\r\nDATA\r\n$1Subject: $2\r\n\r\nx\r\n.\r\nQUIT\r\n" '' |
+    "LHLO accept.invalid\r\nMAIL FROM:<accept@test.invalid>\r\nRCPT TO:<$SPAM_USER>\r\nDATA\r\n$1Subject: $2\r\n\r\nx\r\n.\r\nQUIT\r\n" '^221 ' |
     tr -d '\r' | grep -c '^250 2\.0\.0' || true
 }
 # in_folder prints how many messages in folder carry subject; it reads only.
@@ -648,6 +943,108 @@ for spec in d00001.test:3-20 d00002.test:53-70 d00003.test:103-120; do
 done
 kube delete job imaptest --ignore-not-found > /dev/null
 
+echo "== JMAP load, one type at a time"
+# jmap_manifest renders the stand's JMAP job for one store's accounts: the mix,
+# the fill as -msgs, and the public mail host the session names mapped to the
+# JMAP login service, as the curl checks reach it with --resolve.
+jmap_manifest() {
+  local dom="$1" from="$2" to="$3"
+  sed -e "/- -max-errors-in-row=/d" \
+      -e "s|- -users=.*|- -users=u${from}@${dom}:$((to - from + 1))|" \
+      -e "s|- -concurrency=.*|- -concurrency=$JMAP_CLIENTS|" \
+      -e "s|- -duration=.*|- -duration=${JMAP_DURATION}s|" \
+      -e "s|- -interval=.*|- -interval=0\n        - -json\n        - -profile=$JMAP_MIX\n        - -msgs=$JMAP_FILL\n        - -max-errors-in-row=$JMAP_MAX_ERRORS_IN_ROW|" \
+      -e "s|^      restartPolicy: Never|      restartPolicy: Never\n      hostAliases:\n      - ip: \"$JMAP_IP\"\n        hostnames: [\"$MAIL_HOST\"]|" \
+      "$REPO/hack/loadtest/jmap-job.yaml"
+}
+# jmap_ops prints "<operation>=<count>" for every row of a summary, one line.
+jmap_ops() {
+  awk '/^  "commands": \{/ { in_cmds = 1; next }
+       in_cmds && /^  \}/ { in_cmds = 0 }
+       in_cmds && /^    "[^"]*": \{/ { op = $0; sub(/^    "/, "", op); sub(/": \{.*/, "", op) }
+       in_cmds && /^      "count": / { n = $2; sub(/,$/, "", n); printf "%s%s=%s", sep, op, n; sep = " " }' "$1"
+}
+# jmap_floor reads the sum of "<operation>=<count>" pairs and says ok or low
+# against the store's baseline: "ok|low total=T baseline=B floor=F", or
+# "nobase" when JMAP_BASELINE names no number for the store.
+jmap_floor() {
+  local dom="$1" ops="$2"
+  awk -v dom="$dom" -v ops="$ops" -v base="$JMAP_BASELINE" -v share="$JMAP_MIN_SHARE" 'BEGIN {
+    n = split(ops, p, " "); t = 0
+    for (i = 1; i <= n; i++) { c = p[i]; sub(/.*=/, "", c); t += c }
+    m = split(base, b, " "); want = ""
+    for (i = 1; i <= m; i++) if (index(b[i], dom "=") == 1) { want = substr(b[i], length(dom) + 2) }
+    if (want !~ /^[0-9]+$/) { print "nobase total=" t; exit }
+    floor = int(want * share / 100 + 0.5)
+    printf "%s total=%d baseline=%d floor=%d\n", (t >= floor ? "ok" : "low"), t, want, floor
+  }'
+}
+# jmap_row decides a store's JMAP row from the job's result, its errors and
+# run time, and its operations: "ok <text>" or "fail <text>".
+jmap_row() {
+  local dom="$1" result="$2" errors="$3" ran="$4" ops="$5" floor
+  floor=$(jmap_floor "$dom" "$ops")
+  if [ "$result" = succeeded ] && [ "$errors" = 0 ] && [ -n "$ran" ] && [ "${floor%% *}" = ok ] &&
+     awk -v r="$ran" -v d="$JMAP_DURATION" 'BEGIN { exit !(r >= d) }'; then
+    echo "ok ${floor#ok }; ran ${ran}s, 0 errors; $ops"
+  else
+    echo "fail $floor; job $result, ran ${ran:-?}s of ${JMAP_DURATION}s, errors ${errors:-?}; $ops"
+  fi
+}
+for spec in $JMAP_RANGES; do
+  IFS=: read -r dom from to <<< "$spec"
+  name="JMAP load $dom"
+  if [ -z "$MAIL_HOST" ] || [ -z "$JMAP_IP" ]; then
+    verdict "$name" fail "mail host '$MAIL_HOST' or JMAP address '$JMAP_IP' of yarilo-jmap-login not read"; continue
+  fi
+  fill_ranges "$spec" "$JMAP_FILL" "$OUT/fill-jmap.txt"
+  jmap_manifest "$dom" "$from" "$to" > "$OUT/jmap-$dom.yaml"
+  # A line the job file no longer carries leaves its flag out unnoticed.
+  for want in "-users=u${from}@${dom}:" "-concurrency=$JMAP_CLIENTS" "-duration=${JMAP_DURATION}s" \
+              "-profile=$JMAP_MIX" "-msgs=$JMAP_FILL" "-max-errors-in-row=$JMAP_MAX_ERRORS_IN_ROW" "hostnames: [\"$MAIL_HOST\"]"; do
+    grep -qF -- "$want" "$OUT/jmap-$dom.yaml" || { verdict "$name" fail "'$want' not in the rendered job: hack/loadtest/jmap-job.yaml changed shape"; continue 2; }
+  done
+  kube delete job yarilo-loadtest-jmap --ignore-not-found --wait=true > /dev/null
+  kube apply -f "$OUT/jmap-$dom.yaml" > /dev/null
+  start=$(date -u +%FT%TZ)
+  deadline=$(( $(date +%s) + JMAP_DURATION + JMAP_JOB_GRACE ))
+  result=hung
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    [ "$(kube get job yarilo-loadtest-jmap -o jsonpath='{.status.succeeded}' 2>/dev/null)" = 1 ] && { result=succeeded; break; }
+    [ "$(kube get job yarilo-loadtest-jmap -o jsonpath='{.status.failed}' 2>/dev/null)" = 1 ] && { result=failed; break; }
+    sleep 5
+  done
+  kube logs job/yarilo-loadtest-jmap > "$OUT/jmap-$dom.log" 2>&1 || true
+  echo "$dom start $start end $(date -u +%FT%TZ) job=$result" >> "$OUT/jmap-times.txt"
+  ran=$(sed -n 's/^  "durationSeconds": \([0-9.]*\),$/\1/p' "$OUT/jmap-$dom.log" | tail -1)
+  errors=$(sed -n 's/^  "errors": \([0-9]*\),$/\1/p' "$OUT/jmap-$dom.log" | tail -1)
+  ops=$(jmap_ops "$OUT/jmap-$dom.log")
+  row=$(jmap_row "$dom" "$result" "$errors" "$ran" "$ops")
+  if [ "${row%% *}" = ok ]; then
+    verdict "$name" ok "${row#ok }"
+  else
+    verdict "$name" fail "${row#fail }; $({ grep -m3 '"firstError"' "$OUT/jmap-$dom.log" || true; } | tr -s ' \n' ' ' | cut -c1-300)"
+  fi
+done
+kube delete job yarilo-loadtest-jmap --ignore-not-found > /dev/null
+
+echo "== smoketest rows run after the load"
+# The warden unblock row fails a login on purpose: here, after imaptest and the
+# JMAP load, its penalty cannot slow them, and the row clears it either way.
+dir=$(mktemp -d)
+cp "$REPO/hack/smoketest/run.sh" "$dir/"
+sed 's|^        - -backend-api-ca=/tls/ca.crt$|&\n        - -only=warden\n        - -warden-unblock|' "$REPO/hack/smoketest/job.yaml" > "$dir/job.yaml"
+if grep -q -- '^        - -warden-unblock$' "$dir/job.yaml"; then
+  NAMESPACE="$NS" bash "$dir/run.sh" "$TAG" > "$OUT/smoke-later.log" 2>&1 || true
+  judged=$(smoke_later_judge "$OUT/smoke-later.log")
+  case "$judged" in
+    ok*) verdict "smoketest rows run after the load" ok "${judged#ok }" ;;
+    *) verdict "smoketest rows run after the load" fail "${judged#fail }; $(grep '"smoke: FAIL"' "$OUT/smoke-later.log" | head -3 | cut -c1-300 | tr '\n' ' ')" ;;
+  esac
+else
+  verdict "smoketest rows run after the load" fail "hack/smoketest/job.yaml no longer carries the -backend-api-ca line the flags go after"
+fi
+
 echo "== aged mailboxes after an open"
 for spec in "${SDBOX_AGED:-}:sdbox" "${MAILDIR_AGED:-}:maildir"; do
   read -r type what rest <<< "$(aged_target "$spec")"
@@ -682,15 +1079,17 @@ RULE_IMAP_USER="${RULE_IMAP_USER:-ruleimap@d00001.test}"
 RULE_LMTP_USER="${RULE_LMTP_USER:-rulelmtp@d00001.test}"
 right=$(imap_session "a LOGIN $RULE_IMAP_USER $PASSWORD\r\nb LOGOUT\r\n" | grep '^a ' || true)
 wrong=$(imap_session "a LOGIN $RULE_IMAP_USER wrong-$PASSWORD\r\nb LOGOUT\r\n" | grep '^a ' || true)
-pop=$(YARILO_NS="$NS" stand_session yarilo-backend-0 yarilo-imap yarilo-pop3-login 110 60 "USER $RULE_IMAP_USER\r\nPASS $PASSWORD\r\nQUIT\r\n" '' | tr -d '\r' | sed -n 3p)
+pop=$(YARILO_NS="$NS" stand_session yarilo-backend-0 yarilo-imap yarilo-pop3-login 110 60 "USER $RULE_IMAP_USER\r\nPASS $PASSWORD\r\nQUIT\r\n" '^\+OK (yarilo signing off|Goodbye)' | tr -d '\r' | sed -n 3p)
 case "$right|$pop" in
   "a NO "*"|+OK"*) [ "$right" = "$wrong" ] && verdict "protocol rule: IMAP refused as a wrong password, POP3 in" ok "$RULE_IMAP_USER: imap '$right', pop3 '$pop'" ||
     verdict "protocol rule: IMAP refused as a wrong password, POP3 in" fail "right password '$right', wrong one '$wrong'" ;;
   *) verdict "protocol rule: IMAP refused as a wrong password, POP3 in" fail "$RULE_IMAP_USER: imap '${right:-nothing}', pop3 '${pop:-nothing}'" ;;
 esac
 # Refused at RCPT as an unknown recipient, word for word: the login proxy asks
-# userdb on behalf of lmtp. Both are refused, so nothing is stored.
-replies=$(YARILO_NS="$NS" stand_session yarilo-backend-0 yarilo-imap yarilo-lmtp-login 24 60 "LHLO accept.invalid\r\nMAIL FROM:<accept@test.invalid>\r\nRCPT TO:<$RULE_LMTP_USER>\r\nRCPT TO:<nosuch-accept@d00001.test>\r\nDATA\r\nSubject: rule probe\r\n\r\nx\r\n.\r\nQUIT\r\n" '' | tr -d '\r' | grep -E '^5[0-9][0-9] ' || true)
+# userdb on behalf of lmtp. Both are refused, so there is no DATA: with no
+# recipient its lines are read as commands, and the server closes on too many
+# errors before the QUIT (docs-internal#442).
+replies=$(YARILO_NS="$NS" stand_session yarilo-backend-0 yarilo-imap yarilo-lmtp-login 24 60 "LHLO accept.invalid\r\nMAIL FROM:<accept@test.invalid>\r\nRCPT TO:<$RULE_LMTP_USER>\r\nRCPT TO:<nosuch-accept@d00001.test>\r\nQUIT\r\n" '^221 ' | tr -d '\r' | grep -E '^5[0-9][0-9] ' || true)
 ruled=$(echo "$replies" | sed -n 1p); unknown=$(echo "$replies" | sed -n 2p)
 login=$(imap_session "a LOGIN $RULE_LMTP_USER $PASSWORD\r\nb LOGOUT\r\n" | grep '^a ' || true)
 case "$ruled|$login" in

@@ -2,7 +2,6 @@ package managesieve
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,11 +9,8 @@ import (
 	"math"
 	"net"
 	"strconv"
-	"strings"
 	"unicode"
 	"unicode/utf8"
-
-	gosieve "github.com/foxcpp/go-sieve"
 
 	"github.com/yarilomail/yarilo/v2/internal/sieve"
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
@@ -187,29 +183,7 @@ func (s *session) handlePutScript(ctx context.Context) {
 	}
 
 	nameStr := string(name)
-	if !sieve.ValidScriptName(nameStr) {
-		_ = writeNO(s.w, "", "Invalid script name.")
-		return
-	}
-	if nameStr == s.store.DefaultScriptName() {
-		_ = writeNO(s.w, "", "Script name is reserved.")
-		return
-	}
-	if !s.withinQuota(ctx, nameStr, len(src)) {
-		return
-	}
-
-	compiled, err := gosieve.Load(bytes.NewReader(src), sieve.CompileOptions(s.allowedExtensions))
-	if err != nil {
-		_ = writeNO(s.w, "", fmt.Sprintf("Script error: %s", strings.TrimSpace(err.Error())))
-		return
-	}
-	if extErr := sieve.CheckExtensions(compiled, s.allowedExtensions); extErr != nil {
-		_ = writeNO(s.w, "FORBIDDEN", ucFirst(extErr.Error())+".")
-		return
-	}
-	if rErr := sieve.CheckRedirects(src, s.maxRedirects); rErr != nil {
-		_ = writeNO(s.w, "", "Script error: "+rErr.Error()+".")
+	if !s.writeAllowed(ctx, nameStr, src) {
 		return
 	}
 
@@ -355,20 +329,64 @@ func (s *session) handleCheckScript() {
 		return
 	}
 
-	compiled, err := gosieve.Load(bytes.NewReader(src), sieve.CompileOptions(s.allowedExtensions))
-	if err != nil {
-		_ = writeNO(s.w, "", fmt.Sprintf("Script error: %s", strings.TrimSpace(err.Error())))
-		return
-	}
-	if extErr := sieve.CheckExtensions(compiled, s.allowedExtensions); extErr != nil {
-		_ = writeNO(s.w, "FORBIDDEN", ucFirst(extErr.Error())+".")
-		return
-	}
-	if rErr := sieve.CheckRedirects(src, s.maxRedirects); rErr != nil {
-		_ = writeNO(s.w, "", "Script error: "+rErr.Error()+".")
+	if !s.answerRefusal("", s.writeRules().CheckContent(src)) {
 		return
 	}
 	_ = writeOK(s.w, "CHECKSCRIPT completed.")
+}
+
+// writeRules are the checks a script passes before PUTSCRIPT stores it, the
+// ones the backend API runs.
+func (s *session) writeRules() sieve.WriteRules {
+	return sieve.WriteRules{
+		Store:        s.store,
+		Quota:        sieve.Quota{MaxSize: s.maxSize, MaxScripts: s.maxScripts, MaxStorage: s.maxStorage},
+		Extensions:   s.allowedExtensions,
+		MaxRedirects: s.maxRedirects,
+	}
+}
+
+// writeAllowed runs writeRules and answers NO, with the RFC 5804 code, for a
+// script that breaks one.
+func (s *session) writeAllowed(ctx context.Context, name string, src []byte) bool {
+	return s.answerRefusal(name, s.writeRules().Check(ctx, s.username, s.homeDir, name, src))
+}
+
+// answerRefusal answers NO for a refused script and reports whether err was nil.
+func (s *session) answerRefusal(name string, err error) bool {
+	var ce *sieve.CheckError
+	switch {
+	case err == nil:
+		return true
+	case !errors.As(err, &ce):
+		slog.Error("managesieve: script check", "sid", s.sid, "user", s.username, "script", name, "err", err)
+		_ = writeNO(s.w, "", "Server error checking quota.")
+	case ce.Step == sieve.StepName:
+		_ = writeNO(s.w, "", "Invalid script name.")
+	case ce.Step == sieve.StepReserved:
+		_ = writeNO(s.w, "", "Script name is reserved.")
+	case ce.Step == sieve.StepQuota:
+		s.quotaNO(ce.Quota)
+	case ce.Step == sieve.StepCompile:
+		_ = writeNO(s.w, "", fmt.Sprintf("Script error: %s", ce.Text))
+	case ce.Step == sieve.StepForbidden:
+		_ = writeNO(s.w, "FORBIDDEN", ucFirst(ce.Text)+".")
+	default:
+		_ = writeNO(s.w, "", "Script error: "+ce.Text+".")
+	}
+	return false
+}
+
+// quotaNO answers the quota code of qe.
+func (s *session) quotaNO(qe *sieve.QuotaExceededError) {
+	switch qe.Kind {
+	case sieve.QuotaMaxScripts:
+		_ = writeNO(s.w, "QUOTA/MAXSCRIPTS", ucFirst(qe.Error())+".")
+	case sieve.QuotaMaxStorage:
+		_ = writeNO(s.w, "QUOTA/MAXSTORAGE", ucFirst(qe.Error())+".")
+	default:
+		_ = writeNO(s.w, "QUOTA/MAXSIZE", ucFirst(qe.Error())+".")
+	}
 }
 
 // withinQuota answers NO with the RFC 5804 quota code when the save would
@@ -380,12 +398,8 @@ func (s *session) withinQuota(ctx context.Context, name string, size int) bool {
 	switch {
 	case err == nil:
 		return true
-	case errors.As(err, &qe) && qe.Kind == sieve.QuotaMaxScripts:
-		_ = writeNO(s.w, "QUOTA/MAXSCRIPTS", ucFirst(qe.Error())+".")
-	case errors.As(err, &qe) && qe.Kind == sieve.QuotaMaxStorage:
-		_ = writeNO(s.w, "QUOTA/MAXSTORAGE", ucFirst(qe.Error())+".")
 	case errors.As(err, &qe):
-		_ = writeNO(s.w, "QUOTA/MAXSIZE", ucFirst(qe.Error())+".")
+		s.quotaNO(qe)
 	default:
 		slog.Error("managesieve: quota check", "sid", s.sid, "user", s.username, "script", name, "err", err)
 		_ = writeNO(s.w, "", "Server error checking quota.")

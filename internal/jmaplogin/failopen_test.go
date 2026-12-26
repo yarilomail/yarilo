@@ -77,7 +77,7 @@ func (l *cutLink) restore() {
 func TestAConnectionLetInWithoutTheWardenIsCountedWhenItReturns(t *testing.T) {
 	srv, _, addr := startShortWarden(t, warden.ConnLimits{Default: 1})
 	link := startCutLink(t, addr)
-	pool := warden.NewPool(link.addr, nil, 2, time.Second)
+	pool := warden.NewPool(link.addr, nil, 2, warden.PoolOptions{DialTimeout: time.Second, Attempts: 2, SessionTTL: time.Minute})
 	t.Cleanup(pool.Close)
 	// The pool learns the warden's TTL from a CONNECT before the outage.
 	if err := pool.Connect("teach", "nobody", "10.9.9.9", "jmap"); err != nil {

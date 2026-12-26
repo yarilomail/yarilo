@@ -16,13 +16,13 @@ import (
 func TestStateBackendPubSubContract(t *testing.T) {
 	backends := map[string]func(t *testing.T) StateBackend{
 		"memory": func(*testing.T) StateBackend {
-			return newMemoryBackend(time.Minute, time.Minute, ConnLimits{Default: 0})
+			return newMemoryBackend(tuning(time.Minute, time.Minute), ConnLimits{Default: 0})
 		},
 		"redis": func(t *testing.T) StateBackend {
 			mr := miniredis.RunT(t)
 			rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 			t.Cleanup(func() { rdb.Close() })
-			return NewRedisBackend(rdb, "test:warden:", "test:warden:events:", time.Minute, time.Minute, ConnLimits{Default: 0})
+			return NewRedisBackend(rdb, "test:warden:", "test:warden:events:", tuning(time.Minute, time.Minute), ConnLimits{Default: 0})
 		},
 	}
 	for name, mk := range backends {

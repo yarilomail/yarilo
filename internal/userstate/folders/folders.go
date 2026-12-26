@@ -34,6 +34,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
+
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
 )
 
@@ -263,5 +265,5 @@ func (s *Store) withLock(fn func() error) error {
 	}
 	// Renewed for as long as fn runs (#2835).
 	return locks.Hold(locks.WithSite(context.Background(), "folders-write"), s.locker, key, s.owner,
-		30*time.Second, 35*time.Second, "folders: lock", func(context.Context) error { return fn() })
+		locktimes.Get().MailTTL, locktimes.Get().MailWait, "folders: lock", func(context.Context) error { return fn() })
 }

@@ -16,3 +16,33 @@ func AgeWaitPool(c *Client, d time.Duration) {
 		slot.idleSince = slot.idleSince.Add(-d)
 	}
 }
+
+// SetWaitAnswered runs f after a waiting command's answer is read and before
+// the exchange lets go of its context, the window a caller's context can end
+// in.
+func SetWaitAnswered(f func()) { waitAnswered = f }
+
+// WaitPoolOpen counts the kept waiting slots that hold a connection.
+func WaitPoolOpen(c *Client) int {
+	c.waitMu.Lock()
+	defer c.waitMu.Unlock()
+	n := 0
+	for _, slot := range c.waitFree {
+		if slot.conn != nil {
+			n++
+		}
+	}
+	return n
+}
+
+// CloseWaitPoolConns closes the kept waiting connections and leaves them in
+// their slots, as a connection that broke while idle is left.
+func CloseWaitPoolConns(c *Client) {
+	c.waitMu.Lock()
+	defer c.waitMu.Unlock()
+	for _, slot := range c.waitFree {
+		if slot.conn != nil {
+			_ = slot.conn.Close()
+		}
+	}
+}

@@ -81,6 +81,9 @@ namespaces:
       Trash:    { auto: subscribe, special_use: "\\Trash" }
       Junk:     { auto: subscribe, special_use: "\\Junk" }
       Receipts: { auto: subscribe }
+      # The smoketest's autoexpunge row: the row makes it, fills it past its
+      # count, and deletes it; no account shows it otherwise.
+      YariloSmokeExpiring: { auto: "no", autoexpunge_max_mails: 1 }
   # A public namespace is declared as type: shared with a public prefix and
   # location; there is no "public" type. It was silently skipped, so nothing
   # under Public/ was ever a shared mailbox (#1086).
@@ -423,6 +426,15 @@ networkPolicy:
           job-name: smoketest
 
 components:
+  ## The welcome text the smoketest's welcome row sends: one for every domain
+  ## of the stand.
+  welcome:
+    messages:
+      default: |
+        From: Postmaster <postmaster@%d>
+        Subject: Welcome to your new mailbox
+
+        Hello %u, this mailbox is ready.
   director:
     enabled: true
     internalTLS:
@@ -491,6 +503,12 @@ components:
     ## stopped serving pods/log while staying Ready. Both complete normally at
     ## two.
     replicas: 2
+  backendAPI:
+    # yarctl policyd from the backend-api container; the token Secret is a copy
+    # of policyd-policyd-api-token (yarilo-relay) made by the stand Secrets script.
+    policyd:
+      url: "https://policyd.yarilo-relay.svc:12342"
+      tokenSecret: policyd-admin-token
   warden:
     # #908 PR4: singleton lifted. Redis-backed state (penalties + sessions + kick
     # bus) is shared across replicas, so the sandbox runs 2 to exercise the
@@ -558,11 +576,9 @@ components:
       type: LoadBalancer
       annotations:
         metallb.universe.tf/loadBalancerIPs: "10.50.80.29"
-        metallb.universe.tf/allow-shared-ip: "yarilo-mail"
-      ## One address for all five client Services: MetalLB shares it only
-      ## under Cluster. The stand's traffic comes from the runner, so the
-      ## client address is not needed here.
-      externalTrafficPolicy: Cluster
+      ## Holds 10.50.80.29 in MetalLB; the other four client Services take the
+      ## same address through externalIPs. Local keeps the client address.
+      externalTrafficPolicy: Local
 
   ## JMAP login - HTTPS terminator on :8443, per-request proxy to the
   ## yarilo-jmap backend container (:10443). Until the backend PR lands,
@@ -583,13 +599,11 @@ components:
     backend_port: 10443
     service:
       type: LoadBalancer
-      annotations:
-        metallb.universe.tf/loadBalancerIPs: "10.50.80.29"
-        metallb.universe.tf/allow-shared-ip: "yarilo-mail"
-      ## One address for all five client Services: MetalLB shares it only
-      ## under Cluster. The stand's traffic comes from the runner, so the
-      ## client address is not needed here.
-      externalTrafficPolicy: Cluster
+      ## Out of MetalLB: the imap-login Service holds 10.50.80.29, this one
+      ## takes it through externalIPs. Local keeps the client address.
+      loadBalancerClass: yarilo.stand/none
+      externalIPs: ["10.50.80.29"]
+      externalTrafficPolicy: Local
 
   ## POP3 login - TLS terminator on :995 (POP3S) / :110 (STLS).
   ## Reuses yarilo-tls Secret from imapLogin.
@@ -622,13 +636,11 @@ components:
     backend_port: 10110
     service:
       type: LoadBalancer
-      annotations:
-        metallb.universe.tf/loadBalancerIPs: "10.50.80.29"
-        metallb.universe.tf/allow-shared-ip: "yarilo-mail"
-      ## One address for all five client Services: MetalLB shares it only
-      ## under Cluster. The stand's traffic comes from the runner, so the
-      ## client address is not needed here.
-      externalTrafficPolicy: Cluster
+      ## Out of MetalLB: the imap-login Service holds 10.50.80.29, this one
+      ## takes it through externalIPs. Local keeps the client address.
+      loadBalancerClass: yarilo.stand/none
+      externalIPs: ["10.50.80.29"]
+      externalTrafficPolicy: Local
 
   auth:
     # Two replicas on one shared cache (#2789): what the redis driver is for
@@ -662,11 +674,14 @@ components:
         ## on its probe account only. The column must exist before this query.
         ## The per-protocol rule (#2227): IMAP off per row in the password query,
         ## delivery off per row in the user query; the seed's probes exercise both.
+        ## One column per login service; smtp is Postfix, sieve is ManageSieve.
         password_query: |
           SELECT password, active AS enabled, allow_nets, nologin
           FROM mailbox
           WHERE username = %u
-            AND CASE %s WHEN 'imap' THEN imap_enabled ELSE 1 END = 1
+            AND CASE %s WHEN 'imap' THEN imap_enabled WHEN 'pop3' THEN pop3_enabled
+                        WHEN 'sieve' THEN sieve_enabled WHEN 'submission' THEN submission_enabled
+                        WHEN 'smtp' THEN smtp_enabled WHEN 'jmap' THEN jmap_enabled ELSE 1 END = 1
         user_query: |
           SELECT CONCAT(home, mpath) AS home,
                  CONCAT(mbtype, ':~/', maildir,
@@ -836,13 +851,11 @@ components:
     ## certificate reach 587 too.
     service:
       type: LoadBalancer
-      annotations:
-        metallb.universe.tf/loadBalancerIPs: "10.50.80.29"
-        metallb.universe.tf/allow-shared-ip: "yarilo-mail"
-      ## One address for all five client Services: MetalLB shares it only
-      ## under Cluster. The stand's traffic comes from the runner, so the
-      ## client address is not needed here.
-      externalTrafficPolicy: Cluster
+      ## Out of MetalLB: the imap-login Service holds 10.50.80.29, this one
+      ## takes it through externalIPs. Local keeps the client address.
+      loadBalancerClass: yarilo.stand/none
+      externalIPs: ["10.50.80.29"]
+      externalTrafficPolicy: Local
 
   ## JMAP backend - one more container in the co-located pod, reached only by
   ## jmapLogin. internalTLS is on cluster-wide here, so the peer certificate is
@@ -876,13 +889,11 @@ components:
         enabled: true
     service:
       type: LoadBalancer
-      annotations:
-        metallb.universe.tf/loadBalancerIPs: "10.50.80.29"
-        metallb.universe.tf/allow-shared-ip: "yarilo-mail"
-      ## One address for all five client Services: MetalLB shares it only
-      ## under Cluster. The stand's traffic comes from the runner, so the
-      ## client address is not needed here.
-      externalTrafficPolicy: Cluster
+      ## Out of MetalLB: the imap-login Service holds 10.50.80.29, this one
+      ## takes it through externalIPs. Local keeps the client address.
+      loadBalancerClass: yarilo.stand/none
+      externalIPs: ["10.50.80.29"]
+      externalTrafficPolicy: Local
 
 ## NOTE (#878): there is deliberately NO top-level `resources:` block here.
 ## The chart has no `.Values.resources` - sizing is per-component only

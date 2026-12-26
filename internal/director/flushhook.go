@@ -9,11 +9,6 @@ import (
 	"time"
 )
 
-// flushWaitDelay is how long Wait may still sit on the output pipes after the
-// hook's process group has been killed. It is a backstop, not a second bound:
-// it only matters for a descendant the group kill could not reach.
-const flushWaitDelay = 2 * time.Second
-
 // flushSince reads time since the kill mark; a test stands in a stepped clock.
 var flushSince = time.Since
 
@@ -39,7 +34,7 @@ func (s *Server) runFlushHook(hash uint32, fc flushCtx) {
 	}
 	go func() {
 		bound := s.flushProgramTimeout()
-		out, timedOut, escaped, err := execFlushProgram(prog, bound, "FLUSH", fc.user,
+		out, timedOut, escaped, err := execFlushProgram(prog, bound, s.opts.Times.FlushWaitDelay, "FLUSH", fc.user,
 			strconv.FormatUint(uint64(hash), 10), fc.oldBackend, fc.newBackend)
 		switch {
 		case timedOut:
@@ -72,7 +67,7 @@ func (s *Server) runFlushHook(hash uint32, fc flushCtx) {
 // the tree was beyond reach of the group kill (a hook that called setsid) and
 // may still be running. That is the one case where the bound stops the waiting
 // without stopping the work, so it is reported rather than folded into "failed".
-func execFlushProgram(prog string, bound time.Duration, args ...string) (out []byte, timedOut, escaped bool, err error) {
+func execFlushProgram(prog string, bound, waitDelay time.Duration, args ...string) (out []byte, timedOut, escaped bool, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), bound)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, prog, args...)
@@ -88,7 +83,10 @@ func execFlushProgram(prog string, bound time.Duration, args ...string) (out []b
 		killedAt.Store(&now)
 		return killProcessTree(cmd)
 	}
-	cmd.WaitDelay = flushWaitDelay
+	// How long Wait may still sit on the output pipes after the hook's process
+	// group has been killed: a backstop, not a second bound, for a descendant
+	// the group kill could not reach.
+	cmd.WaitDelay = waitDelay
 	out, err = cmd.CombinedOutput()
 	if err == nil || ctx.Err() == nil {
 		return out, false, false, err
@@ -102,6 +100,6 @@ func execFlushProgram(prog string, bound time.Duration, args ...string) (out []b
 	// The mark keeps its monotonic reading: the delay's timer starts after it, so
 	// a wall-clock step cannot pull a real escape under the delay (#2293).
 	killed := killedAt.Load()
-	escaped = killed != nil && flushSince(*killed) >= flushWaitDelay
+	escaped = killed != nil && flushSince(*killed) >= waitDelay
 	return out, true, escaped, err
 }

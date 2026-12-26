@@ -52,9 +52,9 @@ func TestNoStandScriptClosesItsSideBeforeTheAnswer(t *testing.T) {
 			if strings.HasPrefix(l, "#") || !strings.Contains(l, "nc ") {
 				continue
 			}
-			// The in-pod storm holds its input open in a loop until LOGOUT is
-			// answered; the loop sits on the line before the nc.
-			if i > 0 && strings.Contains(lines[i-1], "grep -q '^c '") {
+			// The in-pod storm and accept.sh's mx_probe hold their input open in
+			// a loop until LOGOUT or QUIT is answered, on the line before the nc.
+			if i > 0 && (strings.Contains(lines[i-1], "grep -q '^c '") || strings.Contains(lines[i-1], "grep -q '^221 '")) {
 				continue
 			}
 			if closes.MatchString(l) {
@@ -223,5 +223,118 @@ func TestTheReferenceCheckTakesItsVectorOutThroughIMAP(t *testing.T) {
 		t.Fatal("rm runs outside the branch for a vector the index never saw")
 	case !strings.Contains(src, "verdict reference-clean") || !strings.Contains(src, `"${cfailed:-x}" != 0`):
 		t.Fatal("no reference-clean verdict holding u99's count to failed 0")
+	}
+}
+
+// quitServer stands in for kubectl exec … busybox nc after a QUIT: it answers,
+// the server closes, and nc keeps running until its own input ends.
+const quitServer = `#!/usr/bin/env bash
+printf '220 ready\r\n250 ok\r\n221 2.0.0 Bye\r\n'
+cat >/dev/null
+`
+
+// A conversation that ends in QUIT is done at the answer to QUIT, not at the
+// limit; an empty done-regex, a wait for the server's close that busybox nc
+// never reports, is refused at once (docs-internal#442).
+func TestASessionEndingInQUITIsDoneAtItsAnswer(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "kubectl"), []byte(quitServer), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, done string
+		refused    bool
+	}{
+		{"the answer to QUIT", "^221 ", false},
+		{"an empty done-regex", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			script := `set -Eeuo pipefail
+. ./session.sh
+stand_session pod ctr host 24 30 'LHLO x\r\nQUIT\r\n' "$DONE"`
+			cmd := exec.CommandContext(t.Context(), "bash", "-c", script)
+			cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "DONE="+tc.done)
+			var stderr strings.Builder
+			cmd.Stderr = &stderr
+			start := time.Now()
+			out, err := cmd.Output()
+			took := time.Since(start)
+			if took > 5*time.Second {
+				t.Fatalf("waited %v of a 30 s limit: %s", took, stderr.String())
+			}
+			if tc.refused {
+				if err == nil || !strings.Contains(stderr.String(), "empty done-regex") {
+					t.Fatalf("an empty done-regex was taken: %v %q", err, stderr.String())
+				}
+				return
+			}
+			if err != nil || !strings.Contains(string(out), "221 2.0.0 Bye") {
+				t.Fatalf("stand_session: %v, out %q, %s", err, out, stderr.String())
+			}
+		})
+	}
+}
+
+// No caller hands stand_session an empty done-regex (docs-internal#442).
+func TestNoStandSessionCallerWaitsForTheClose(t *testing.T) {
+	scripts, err := filepath.Glob("*.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty := regexp.MustCompile(`\bstand_session\s.*\s''(\s|$)`)
+	for _, p := range scripts {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A call continued over lines with a backslash is read as one line.
+		for i, l := range strings.Split(strings.ReplaceAll(string(b), "\\\n", " "), "\n") {
+			if empty.MatchString(l) {
+				t.Errorf("%s: call %d passes an empty done-regex: %s", p, i+1, strings.TrimSpace(l))
+			}
+		}
+	}
+}
+
+// stand_session refuses an empty done-regex (docs-internal#442), so a call
+// that passes one fails every time it runs. fill-over-quota.sh kept one after
+// the refusal landed; accept.sh never reached it, since its account is already
+// over quota, and the COMPRESS window's seed failed on it five times running.
+// Every call in the stand, db and sandbox scripts names the answer it waits for.
+func TestNoStandSessionCallPassesAnEmptyDoneRegex(t *testing.T) {
+	empty := regexp.MustCompile(`\bstand_session\b.*\s(''|"")(\s|$)`)
+	if !empty.MatchString(`  } | stand_session "$POD" yarilo-imap "$HOST" 24 120 - '' 2>&1`) {
+		t.Fatal("the check misses the form fill-over-quota.sh had")
+	}
+	var files []string
+	for _, dir := range []string{".", filepath.Join("..", "db"), filepath.Join("..", "sandbox")} {
+		m, err := filepath.Glob(filepath.Join(dir, "*.sh"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, m...)
+	}
+	calls := 0
+	for _, f := range files {
+		if filepath.Base(f) == "session.sh" {
+			continue
+		}
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, line := range strings.Split(string(raw), "\n") {
+			l := strings.TrimSpace(line)
+			if strings.HasPrefix(l, "#") || !strings.Contains(l, "stand_session ") {
+				continue
+			}
+			calls++
+			if empty.MatchString(l) {
+				t.Errorf("%s:%d passes stand_session an empty done-regex, which it refuses: %s", f, i+1, l)
+			}
+		}
+	}
+	if calls < 10 {
+		t.Fatalf("found %d stand_session calls: the scan reads too little", calls)
 	}
 }

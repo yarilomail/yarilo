@@ -33,6 +33,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
+
 	"github.com/yarilomail/yarilo/v2/pkg/dict"
 	"github.com/yarilomail/yarilo/v2/pkg/dict/varexpand"
 	"github.com/yarilomail/yarilo/v2/pkg/filelock"
@@ -74,9 +76,9 @@ func settingString(settings map[string]any, key string) string {
 	return ""
 }
 
-// lockWait is the same bound the uidlist writer uses: long enough for a slow
-// volume, short enough that a wedged holder is reported rather than waited on.
-const lockWait = 30 * time.Second
+// A writer waits dict_service.dict_file_lock_wait for the file: long enough for
+// a slow volume, short enough that a wedged holder is reported rather than
+// waited on.
 
 const formatVersion = 1
 
@@ -261,7 +263,7 @@ func (s *store) withWriteLock(f func() error) error {
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return fmt.Errorf("mkdir parent: %w", err)
 	}
-	h, err := filelock.Take(s.path+".lock", s.method, lockWait)
+	h, err := filelock.Take(s.path+".lock", s.method, locktimes.Get().DictFileWait)
 	if err != nil {
 		return fmt.Errorf("file: lock %s: %w", s.path, err)
 	}

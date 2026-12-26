@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	masterclient "github.com/yarilomail/yarilo/v2/pkg/authclient"
 )
 
@@ -90,8 +92,9 @@ func TestSessionLookupsShareTheMasterConnection(t *testing.T) {
 	m := newCountingMaster(t)
 
 	pooled := &PreambleListener{
-		MasterAddr: m.ln.Addr().String(),
-		MasterPool: masterclient.NewPool(m.ln.Addr().String(), nil, 2, time.Minute),
+		MasterAddr:   m.ln.Addr().String(),
+		MasterClient: masterclient.SettingsFrom(config.Defaults().AuthClient),
+		MasterPool:   masterclient.NewPool(m.ln.Addr().String(), nil, 2, time.Minute, masterclient.SettingsFrom(config.Defaults().AuthClient)),
 	}
 	t.Cleanup(func() { pooled.MasterPool.Close() }) //nolint:errcheck
 
@@ -107,7 +110,7 @@ func TestSessionLookupsShareTheMasterConnection(t *testing.T) {
 	// Without a pool the old shape stays available, so a standalone or test
 	// wiring that has none still works -- and pays per lookup.
 	before := m.count()
-	plain := &PreambleListener{MasterAddr: m.ln.Addr().String()}
+	plain := &PreambleListener{MasterAddr: m.ln.Addr().String(), MasterClient: masterclient.SettingsFrom(config.Defaults().AuthClient)}
 	for i := 0; i < 3; i++ {
 		if _, err := plain.masterUserdb("u@example.com"); err != nil {
 			t.Fatalf("unpooled lookup %d: %v", i, err)
@@ -148,7 +151,8 @@ func TestASilentMasterFailsTheLookupInsteadOfHangingTheSession(t *testing.T) {
 
 	l := &PreambleListener{
 		MasterAddr:          ln.Addr().String(),
-		MasterPool:          masterclient.NewPool(ln.Addr().String(), nil, 1, time.Minute),
+		MasterClient:        masterclient.SettingsFrom(config.Defaults().AuthClient),
+		MasterPool:          masterclient.NewPool(ln.Addr().String(), nil, 1, time.Minute, masterclient.SettingsFrom(config.Defaults().AuthClient)),
 		MasterLookupTimeout: 300 * time.Millisecond,
 	}
 	t.Cleanup(func() { l.MasterPool.Close() }) //nolint:errcheck

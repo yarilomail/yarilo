@@ -26,9 +26,9 @@ kube() { kubectl --kubeconfig="$KCFG" -n "$YARILO_NS" "$@"; }
 # The client's side of a delivery stays open until the server closes after
 # QUIT (docs-internal#390).
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../stand/session.sh"
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../stand/pods.sh"
 
-BACKEND_POD=$(kube get pods -l app.kubernetes.io/component=backend -o name 2>/dev/null | head -1 | cut -d/ -f2)
-if [ -z "$BACKEND_POD" ]; then
+if ! BACKEND_POD=$(first_pod backend); then
   echo "fill-over-quota: no backend pod in $YARILO_NS; nothing was filled or verified" >&2
   exit 1
 fi
@@ -42,7 +42,7 @@ deliver_filler() {
     printf 'Subject: over-quota filler %s\r\nFrom: <seed@test.invalid>\r\nTo: <%s>\r\n\r\n' "$1" "$OVER_USER"
     awk -v n="$lines" 'BEGIN { for (i = 0; i < n; i++) printf "%s\r\n", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" }'
     printf '.\r\nQUIT\r\n'
-  } | stand_session "$BACKEND_POD" yarilo-imap "$LMTP_HOST" "$LMTP_PORT" 120 - '' 2>&1
+  } | stand_session "$BACKEND_POD" yarilo-imap "$LMTP_HOST" "$LMTP_PORT" 120 - '^221 ' 2>&1
 }
 
 # usage_bytes prints the storage usage as a number, or fails with what yarctl

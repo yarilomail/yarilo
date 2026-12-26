@@ -5,7 +5,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"strconv"
-	"time"
+
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
 
 	"github.com/yarilomail/yarilo/v2/pkg/filelock"
 )
@@ -14,9 +15,9 @@ import (
 // (MAILCRYPT section 13.5).
 const cryptLockName = "yarilo-crypt.lock"
 
-// swapLockWait bounds the swap's wait: flock queues nobody, so under a stream
-// of shared holds the swap gives way, and the message is left for a rerun.
-var swapLockWait = 2 * time.Second
+// The swap's wait is storage.maildir_crypt_swap_lock_wait: flock queues nobody,
+// so under a stream of shared holds the swap gives way, and the message is left
+// for a rerun.
 
 func (u *userMailbox) cryptLockPath(folder string) string {
 	return filepath.Join(filepath.Dir(u.uidListPath(folder)), cryptLockName)
@@ -28,7 +29,7 @@ func (u *userMailbox) cryptLockPath(folder string) string {
 // unlink must still go, and a swap needs the same room for its temp.
 func (u *userMailbox) sharedCrypt(folder, site string) (func(), error) {
 	forget := u.noteHold("crypt:"+folder, site)
-	h, err := filelock.TakeMode(u.cryptLockPath(folder), u.b.lockMethod, filelock.Shared, uidListLockWait)
+	h, err := filelock.TakeMode(u.cryptLockPath(folder), u.b.lockMethod, filelock.Shared, locktimes.Get().MaildirUIDListWait)
 	switch {
 	case errors.Is(err, filelock.ErrNoSharedLock):
 		forget()
@@ -49,7 +50,7 @@ func (u *userMailbox) sharedCrypt(folder, site string) (func(), error) {
 // error, since the sessions' renames would not be kept out.
 func (u *userMailbox) exclusiveCrypt(folder string) (func(), error) {
 	forget := u.noteHold("crypt:"+folder, lockSiteRewrite)
-	h, err := filelock.TakeMode(u.cryptLockPath(folder), u.b.lockMethod, filelock.Exclusive, swapLockWait)
+	h, err := filelock.TakeMode(u.cryptLockPath(folder), u.b.lockMethod, filelock.Exclusive, locktimes.Get().MaildirCryptSwapWait)
 	if err != nil {
 		forget()
 		return nil, err

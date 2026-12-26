@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"net"
 	"net/http"
 	"testing"
 	"time"
@@ -21,17 +20,13 @@ func TestTheDirectorAPIIsMTLSForAdmin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	free, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	bound, err := startAPI(ctx, director.NewWithOptions(director.Options{Times: director.ConfigTimes(config.Defaults()), Limits: director.ConfigLimits(config.Defaults())}), config.DirectorAPIConfig{Listen: "127.0.0.1:0", Token: "t"}, srvCfg, func(err error) { t.Errorf("serve: %v", err) })
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr := free.Addr().String()
-	free.Close()
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	if err := startAPI(ctx, director.NewWithOptions(director.Options{}), config.DirectorAPIConfig{Listen: addr, Token: "t"}, srvCfg, func(err error) { t.Errorf("serve: %v", err) }); err != nil {
-		t.Fatal(err)
-	}
+	addr := bound.String()
 
 	get := func(scheme string, role mtls.Role) (int, error) {
 		tr := &http.Transport{}

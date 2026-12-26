@@ -18,6 +18,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
+
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailops"
 	"github.com/yarilomail/yarilo/v2/pkg/jmapcore"
@@ -25,13 +27,9 @@ import (
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
-// The upload store's lock, as the thread recorder's: a request would rather
-// wait than fail, and a lock nobody releases must not hold an account.
-const (
-	uploadLockWait  = 10 * time.Second
-	uploadLockTTL   = 15 * time.Second
-	uploadLockRenew = 5 * time.Second
-)
+// The upload store's lock takes protocol.jmap.jmap_lock_ttl and _wait: a
+// request waits for a live holder, and a lock nobody releases must not hold an
+// account, so a request does not wait out a dead holder's lease either.
 
 var errNoBlob = errors.New("jmap: no such blob")
 
@@ -159,7 +157,7 @@ func (st *uploadStore) locked(ctx context.Context, fn func() error) error {
 		return fn()
 	}
 	return locks.WithLockWaiting(locks.WithSite(ctx, "jmap-upload"), st.locker, "jmapblobs:"+st.user, st.owner,
-		uploadLockTTL, uploadLockRenew, uploadLockWait, func(context.Context) error { return fn() })
+		locktimes.Get().JMAPTTL, locktimes.Renew(locktimes.Get().JMAPTTL), locktimes.Get().JMAPWait, func(context.Context) error { return fn() })
 }
 
 // put stores r, at most max bytes; errTooLarge past it.

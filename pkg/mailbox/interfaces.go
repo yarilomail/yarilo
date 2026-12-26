@@ -205,6 +205,20 @@ type MaildirStamped interface {
 	SetMaildirStamp(folderID uint64, s MaildirStamp) error
 }
 
+// RenameStamped is an index that keeps when a folder was last renamed, in
+// Unix seconds, as the reference's last-rename-stamp: an expunge rule counts
+// a message's age from it when it is later than the save.
+type RenameStamped interface {
+	RenameStamp(folderID uint64) (uint32, bool)
+	SetRenameStamp(folderID uint64, at uint32) error
+}
+
+// OldestReader reads a folder's first n records in uid order, the oldest
+// saves, without reading the rest.
+type OldestReader interface {
+	OldestMessages(folderID uint64, n int) ([]*MessageMeta, error)
+}
+
 // DirTimes is when a maildir folder's new/ and cur/ last changed, to the
 // nanosecond; a directory not there reads as zero.
 type DirTimes struct {
@@ -594,6 +608,14 @@ type FolderAgnosticStorage interface {
 	FolderAgnosticScan() bool
 }
 
+// HeldScanner is a store whose files carry flags that its writers change by
+// renaming. ScanHeld scans folder holding the lock those writers take, and
+// runs fn on the scan before releasing it: what fn writes to the index from
+// the scan is what the files said while no writer could rename one (#2957).
+type HeldScanner interface {
+	ScanHeld(folder string, fn func([]ScanRecord) error) error
+}
+
 // StorageRebuildStats reports what a storage-wide rebuild did.
 type StorageRebuildStats struct {
 	Scanned             int    // physical messages read from storage
@@ -663,6 +685,10 @@ type MessageMeta struct {
 	// the correct tier without a wasted primary-tier syscall. Only meaningful for
 	// mdbox; other drivers ignore it.
 	AltTier bool
+	// WantUID asks the append for a uid: taken when it is not below the
+	// folder's next one, as an import keeps its source's. Never stored. Last,
+	// so it sits in the tail padding and a walk's records do not grow.
+	WantUID uint32
 }
 
 // Folder holds index-level folder metadata.
@@ -816,6 +842,11 @@ type ScanRecord struct {
 	// adopted store held (#1605).
 	Flags    []string
 	Keywords []string
+	// KeywordsIncomplete says the stored message carries a keyword the store
+	// cannot name: Keywords holds only the ones it can. A consumer keeps the
+	// keywords it already has for the message instead of taking this set
+	// (#2957).
+	KeywordsIncomplete bool
 	// OrigMailbox is the mailbox a message was originally saved into, recovered
 	// from storage metadata (mdbox trailer). Empty when unrecorded. A storage-wide
 	// rebuild uses it to restore an orphan to its home folder instead of guessing.
@@ -1126,6 +1157,14 @@ type FlagWriteResult struct {
 // (#1623).
 type FlagWriterMulti interface {
 	WriteFlagsMulti(folder string, writes []FlagWrite) []FlagWriteResult
+}
+
+// FlagWriterHeld writes flags from inside a section its caller opens: the
+// driver takes its own locks first, in the order every path keeps, then runs
+// section, which writes through write. The caller holds the index inside
+// section, so the index is the innermost lock, as for a save or a sync.
+type FlagWriterHeld interface {
+	WriteFlagsHeld(folder string, section func(write func([]FlagWrite) []FlagWriteResult) error) error
 }
 
 // TempSweeper removes bodies a save never published, on a session open and

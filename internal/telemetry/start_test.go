@@ -26,17 +26,13 @@ func TestStartReturnsABindFailure(t *testing.T) {
 }
 
 func TestStartServesOnceItReturns(t *testing.T) {
-	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	ln.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if err := NewWithOptions(Options{Addr: addr}).Start(ctx); err != nil {
+	s := NewWithOptions(Options{Addr: "127.0.0.1:0"})
+	if err := s.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
+	addr := s.Addr()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/healthz", nil)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

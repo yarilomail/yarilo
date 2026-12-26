@@ -1,0 +1,58 @@
+2 M1e C6b1fea65
+N          00000000000000F2
+From: a@d00001.test
+To: u2@d00001.test
+Date: Mon, 14 Dec 2026 10:00:00 +0000
+Message-ID: <v17@d00001.test>
+Subject: vector 17
+MIME-Version: 1.0
+Content-Type: text/plain; charset=windows-1251
+Content-Transfer-Encoding: 8bit
+
+ ирилиц€ в cp1251
+
+
+R6b1fea65
+Vfc
+G30b3823565ea1f6b8c0000004ba6af2e
+BPreviewVectors
+
+N          00000000000000CE
+From: a@d00001.test
+To: u2@d00001.test
+Date: Mon, 14 Dec 2026 10:00:00 +0000
+Message-ID: <v18@d00001.test>
+Subject: vector 18
+MIME-Version: 1.0
+Content-Type: text/plain
+
+
+
+   
+  first real line
+second line
+
+
+R6b1fea66
+Vdb
+Ga069df0266ea1f6b930000004ba6af2e
+BPreviewVectors
+
+N          0000000000000100
+From: a@d00001.test
+To: u2@d00001.test
+Date: Mon, 14 Dec 2026 10:00:00 +0000
+Message-ID: <v19@d00001.test>
+Subject: vector 19
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+<p>  </p><img src="cid:x"><p>&nbsp;</p>
+
+
+R6b1fea66
+V10a
+G7014f70b66ea1f6b9a0000004ba6af2e
+BPreviewVectors
+

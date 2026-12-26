@@ -56,6 +56,8 @@ type sieveQuotaCase struct {
 	// failFirst: every save of the first delivery fails; the same message is
 	// then delivered again with the saves working.
 	failFirst bool
+	// nullSender delivers with MAIL FROM:<>, as a bounce or an auto-reply comes.
+	nullSender bool
 }
 
 type sieveQuotaResult struct {
@@ -217,7 +219,11 @@ func runSieveQuota(t *testing.T, driver string, newBox func() mailbox.MailboxBac
 		conn, sc := dialLMTP(t, ln.Addr().String())
 		defer conn.Close() //nolint:errcheck
 		sendLHLO(t, conn, sc)
-		resp := deliver(t, conn, sc, "bob@ext.test", "alice@example.com", bigMsg)
+		from := "bob@ext.test"
+		if c.nullSender {
+			from = ""
+		}
+		resp := deliver(t, conn, sc, from, "alice@example.com", bigMsg)
 		if len(resp) == 0 {
 			t.Fatal("no reply to DATA")
 		}
@@ -432,6 +438,23 @@ func TestARefusedDeliverySendsNoVacationReply(t *testing.T) {
 			r := runSieveQuota(t, d.name, d.new, sieveQuotaCase{rules: []string{"*:storage=100K"}, script: script})
 			if !strings.HasPrefix(r.reply, "250") || r.copies["INBOX"] != 1 || r.redirects != "bob@ext.test" {
 				t.Fatalf("reply %q, copies %v, sent to %q; want 250, one copy, the reply to bob", r.reply, r.copies, r.redirects)
+			}
+		})
+	}
+}
+
+// A message from the null sender gets no vacation reply (RFC 5230 4.6), and the
+// rest of the script still runs: the fileinto after the vacation files it.
+func TestAVacationToTheNullSenderStillFilesTheMessage(t *testing.T) {
+	script := `require ["vacation", "fileinto", "mailbox"]; vacation :days 1 "away"; fileinto :create "Kept";`
+	for _, d := range quotaDrivers {
+		t.Run(d.name, func(t *testing.T) {
+			r := runSieveQuota(t, d.name, d.new, sieveQuotaCase{rules: []string{"*:storage=100K"}, script: script, nullSender: true})
+			if !strings.HasPrefix(r.reply, "250") || r.copies["Kept"] != 1 || r.copies["INBOX"] != 0 || r.redirects != "" {
+				t.Fatalf("reply %q, copies %v, sent to %q; want 250, one copy in Kept, none in INBOX, nothing sent", r.reply, r.copies, r.redirects)
+			}
+			if strings.Contains(r.logs, "level=ERROR") {
+				t.Fatalf("an ERROR line in the log:\n%s", r.logs)
 			}
 		})
 	}

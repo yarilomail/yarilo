@@ -29,13 +29,11 @@ import (
 //	P users            sorted set of cached users, scored by when their
 //	                   last key expires, for a flush by mask or of everything
 //
-// Every key expires. A user record lives its lifetime plus one more as the
-// fallback a failing userdb may use; "fresh_until" in the value tells the two
-// apart. A Redis that does not answer is a miss and a dropped write: the
+// Every key expires. A positive login answer and a found user record live
+// their lifetime plus auth_cache_outage_ttl, the stretch an unreachable passdb
+// or userdb may read them in; "t" (fresh until) in the value tells the two
+// apart, "s" ends the second, "x" is a token's own expiry. A Redis that does not answer is a miss and a dropped write: the
 // lookup goes to the databases and the request does not fail.
-
-// redisOpTimeout bounds one exchange with Redis; past it the lookup is a miss.
-const redisOpTimeout = 500 * time.Millisecond
 
 var cacheWrites = promauto.NewCounterVec(prometheus.CounterOpts{
 	Namespace: "yarilo",
@@ -47,13 +45,19 @@ var cacheWrites = promauto.NewCounterVec(prometheus.CounterOpts{
 type redisCache struct {
 	rdb    redis.UniversalClient
 	prefix string
+	// opTimeout bounds one exchange with Redis (auth.cache.redis_op_timeout_ms);
+	// past it the lookup is a miss.
+	opTimeout time.Duration
 }
 
 // redisEntry is a cache value in Redis.
 type redisEntry struct {
-	// FreshUntil is the entry's lifetime, unix ms; past it only a failing
-	// userdb may read it.
+	// FreshUntil is the entry's lifetime, unix ms; past it only an
+	// unreachable passdb or userdb may read it, until StaleUntil.
 	FreshUntil int64 `json:"t"`
+	StaleUntil int64 `json:"s,omitempty"`
+	// NotAfter is a token's own expiry, unix ms; nothing answers past it.
+	NotAfter int64 `json:"x,omitempty"`
 	// A login answer.
 	Result   int         `json:"r,omitempty"`
 	Fields   [][2]string `json:"f,omitempty"`
@@ -70,13 +74,13 @@ type redisEntry struct {
 // prefix. digestKey keys the password digests, the same on every replica;
 // ttl and negTTL are auth_cache_ttl and auth_cache_negative_ttl. Nothing
 // bounds its size but the lifetimes and the Redis server's own memory policy.
-func NewRedisCache(rdb redis.UniversalClient, prefix string, digestKey []byte, ttl, negTTL time.Duration) *Cache {
+func NewRedisCache(rdb redis.UniversalClient, prefix string, digestKey []byte, ttl, negTTL, opTimeout time.Duration) *Cache {
 	if rdb == nil || len(digestKey) == 0 {
 		return nil
 	}
 	return &Cache{
 		ttl: ttl, negTTL: negTTL, hmacKey: digestKey,
-		rds: &redisCache{rdb: rdb, prefix: prefix},
+		rds: &redisCache{rdb: rdb, prefix: prefix, opTimeout: opTimeout},
 	}
 }
 
@@ -85,13 +89,13 @@ func (r *redisCache) recordKey(k string) string { return r.prefix + "u:" + k }
 func (r *redisCache) indexKey(u string) string  { return r.prefix + "i:" + u }
 func (r *redisCache) usersKey() string          { return r.prefix + "users" }
 
-func opCtx() (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), redisOpTimeout)
+func (r *redisCache) opCtx() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), r.opTimeout)
 }
 
 // get reads one value; a missing key or an error is a miss, the error counted.
 func (r *redisCache) get(key string) (*redisEntry, bool) {
-	ctx, cancel := opCtx()
+	ctx, cancel := r.opCtx()
 	defer cancel()
 	raw, err := r.rdb.Get(ctx, key).Bytes()
 	if err == redis.Nil {
@@ -126,7 +130,7 @@ func (r *redisCache) put(key string, users []string, e *redisEntry, life time.Du
 	if err != nil {
 		return
 	}
-	ctx, cancel := opCtx()
+	ctx, cancel := r.opCtx()
 	defer cancel()
 	now := time.Now()
 	until := now.Add(life)
@@ -159,7 +163,7 @@ func (c *Cache) redisLookup(key, password string) (*CacheEntry, bool) {
 		cacheLookups.WithLabelValues("miss").Inc()
 		return nil, false
 	}
-	if time.Now().UnixMilli() > e.FreshUntil {
+	if now := time.Now().UnixMilli(); now > e.FreshUntil || (e.NotAfter > 0 && now >= e.NotAfter) {
 		cacheLookups.WithLabelValues("expired").Inc()
 		return nil, false
 	}
@@ -172,6 +176,11 @@ func (c *Cache) redisLookup(key, password string) (*CacheEntry, bool) {
 		return nil, false
 	}
 	cacheLookups.WithLabelValues("hit").Inc()
+	return e.loginEntry(), true
+}
+
+// loginEntry turns a stored login answer back into a cache entry.
+func (e *redisEntry) loginEntry() *CacheEntry {
 	out := &CacheEntry{Result: Result(e.Result), Unknown: e.Unknown, PassdbID: e.PassdbID}
 	if len(e.Fields) > 0 {
 		out.Fields = NewFields()
@@ -179,18 +188,42 @@ func (c *Cache) redisLookup(key, password string) (*CacheEntry, bool) {
 			out.Fields.Set(kv[0], kv[1])
 		}
 	}
-	return out, true
+	return out
+}
+
+// redisLookupOutage is LookupOutage on the redis driver: any replica answers
+// from the entry another one wrote.
+func (c *Cache) redisLookupOutage(key, password string) (*CacheEntry, string) {
+	e, ok := c.rds.get(c.rds.loginKey(key))
+	if !ok || e.Found || e.Username != "" {
+		return nil, outageNoEntry
+	}
+	if Result(e.Result) != ResultOK {
+		return nil, outageNegative
+	}
+	if len(e.MAC) == 0 || !hmac.Equal(e.MAC, c.macPassword(password)) {
+		return nil, outageMismatch
+	}
+	now := time.Now().UnixMilli()
+	if e.NotAfter > 0 && now >= e.NotAfter {
+		return nil, outageTokenExpired
+	}
+	if now >= e.StaleUntil {
+		return nil, outageTooOld
+	}
+	return e.loginEntry(), outageOK
 }
 
 func (c *Cache) redisInsert(key, username, target, password string, result Result, req *Request) {
-	life := c.ttl
-	if result != ResultOK {
-		life = c.negTTL
-	}
+	expires, staleUntil, notAfter := c.lifetimes(result, req.NotAfter)
+	life := time.Until(staleUntil)
 	e := &redisEntry{
-		FreshUntil: time.Now().Add(life).UnixMilli(),
-		Result:     int(result), Unknown: req.Unknown, PassdbID: req.PassdbID,
+		FreshUntil: expires.UnixMilli(), StaleUntil: staleUntil.UnixMilli(),
+		Result: int(result), Unknown: req.Unknown, PassdbID: req.PassdbID,
 		MAC: c.macPassword(password),
+	}
+	if !notAfter.IsZero() {
+		e.NotAfter = notAfter.UnixMilli()
 	}
 	if req.Fields != nil {
 		req.Fields.Each(func(k, v string) bool {
@@ -229,9 +262,13 @@ func (c *Cache) redisUserdbFrom(e *redisEntry, ok, useExpired bool) (*UserInfo, 
 		cacheLookups.WithLabelValues("userdb_miss").Inc()
 		return nil, false
 	}
-	if !useExpired && time.Now().UnixMilli() > e.FreshUntil {
-		cacheLookups.WithLabelValues("userdb_expired").Inc()
-		return nil, false
+	if now := time.Now().UnixMilli(); now > e.FreshUntil {
+		// Past its lifetime only a found record answers, and only an
+		// unreachable userdb, until StaleUntil.
+		if !useExpired || !e.Found || now >= e.StaleUntil {
+			cacheLookups.WithLabelValues("userdb_expired").Inc()
+			return nil, false
+		}
 	}
 	ui, ok := e.userdbEntry()
 	if ok {
@@ -246,17 +283,20 @@ func (c *Cache) redisInsertUserdb(key, username string, ui *UserInfo) {
 		life = c.negTTL
 	}
 	if life <= 0 {
+		c.removeUserdb(key)
 		return
 	}
 	e := &redisEntry{FreshUntil: time.Now().Add(life).UnixMilli()}
+	e.StaleUntil = e.FreshUntil
 	stored := life
 	if ui != nil {
 		e.Found, e.Username = true, ui.Username
 		if s := marshalUserInfo(ui); s != "" {
 			e.Record = strings.Split(s, "\t")
 		}
-		// One lifetime more, for a failing userdb to read.
-		stored += c.ttl
+		// auth_cache_outage_ttl more, for an unreachable userdb to read.
+		stored += c.outageTTL
+		e.StaleUntil = time.Now().Add(stored).UnixMilli()
 	}
 	c.rds.put(c.rds.recordKey(key), []string{username}, e, stored)
 }

@@ -54,7 +54,7 @@ func redisCacheOn(t *testing.T, m *miniredis.Miniredis, key string) (*Cache, *ro
 	t.Cleanup(func() { rdb.Close() }) //nolint:errcheck
 	rt := &roundTrips{}
 	rdb.AddHook(rt)
-	return NewRedisCache(rdb, "t:", []byte(key), time.Hour, 0), rt, rdb
+	return NewRedisCache(rdb, "t:", []byte(key), time.Hour, 0, 500*time.Millisecond), rt, rdb
 }
 
 func ui(name string) *UserInfo { return &UserInfo{Username: name, Home: "/h/" + name} }
@@ -103,6 +103,7 @@ func TestRedisCacheWriteIsOneRoundTrip(t *testing.T) {
 func TestRedisCacheIndexesDoNotGrowWithoutBound(t *testing.T) {
 	m := miniredis.RunT(t)
 	c, _, _ := redisCacheOn(t, m, "k")
+	c.SetOutageTTL(time.Hour)
 	c.Insert("imap\talice", "alice", "pw", ResultOK, nil)
 	c.insertUserdb(userdbCacheKey(&askedUserdb{}, "alice", lmtpVars), "alice", ui("alice"))
 	for _, k := range m.Keys() {
@@ -113,8 +114,8 @@ func TestRedisCacheIndexesDoNotGrowWithoutBound(t *testing.T) {
 			t.Errorf("key %q has no expiry", k)
 		}
 	}
-	// The record lives two hours (lifetime plus fallback), the login one:
-	// the index must cover the longer.
+	// Both live two hours (lifetime plus the outage window): the index must
+	// cover them.
 	if ttl := m.TTL("t:i:alice"); ttl < 2*time.Hour-time.Minute {
 		t.Errorf("the index expires in %v, before the record it lists", ttl)
 	}
@@ -335,5 +336,73 @@ func TestRedisCacheFlushThatFailsSaysSo(t *testing.T) {
 	}
 	if !strings.HasPrefix(line, "FAIL\t1\t") || !strings.Contains(line, "flush incomplete") {
 		t.Errorf("answer %q, want FAIL naming an incomplete flush", strings.TrimSpace(line))
+	}
+}
+
+// slowRedis delays every command by d, or until its context ends.
+type slowRedis struct{ d time.Duration }
+
+func (s slowRedis) DialHook(next redis.DialHook) redis.DialHook { return next }
+func (s slowRedis) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		select {
+		case <-time.After(s.d):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		return next(ctx, cmd)
+	}
+}
+func (s slowRedis) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return func(ctx context.Context, cmds []redis.Cmder) error {
+		select {
+		case <-time.After(s.d):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		return next(ctx, cmds)
+	}
+}
+
+// The redis operation timeout follows its setting: with Redis taking 100 ms a
+// command, a 30 ms timeout makes the lookup a miss and a 2 s one finds the
+// entry.
+func TestRedisOpTimeoutFollowsTheSetting(t *testing.T) {
+	m := miniredis.RunT(t)
+	for _, c := range []struct {
+		timeout time.Duration
+		hit     bool
+	}{{2 * time.Second, true}, {30 * time.Millisecond, false}} {
+		rdb := redis.NewClient(&redis.Options{Addr: m.Addr(), MaxRetries: -1})
+		t.Cleanup(func() { rdb.Close() }) //nolint:errcheck
+		cache := NewRedisCache(rdb, "op:", []byte("k"), time.Hour, 0, 2*time.Second)
+		cache.Insert("alice", "alice", "secret", ResultOK, nil)
+		rdb.AddHook(slowRedis{100 * time.Millisecond})
+		cache.rds.opTimeout = c.timeout
+		if _, hit := cache.Lookup("alice", "secret"); hit != c.hit {
+			t.Errorf("timeout %v: hit %v, want %v", c.timeout, hit, c.hit)
+		}
+	}
+}
+
+// The redis driver's entries are shared: status gives this pod's own hits
+// and misses, marks the entries as shared, and a reset zeroes the counters.
+func TestRedisCacheStatusCountsThisPodOnly(t *testing.T) {
+	m := miniredis.RunT(t)
+	a, _, _ := redisCacheOn(t, m, "k")
+	b, _, _ := redisCacheOn(t, m, "k")
+	a.Insert("imap\talice", "alice", "pw", ResultOK, nil)
+	a.Lookup("imap\talice", "pw")
+	a.Lookup("imap\tbob", "pw")
+	b.Lookup("imap\talice", "pw")
+	st, err := a.Status(true)
+	if err != nil || !st.EntriesShared || st.Hits != 1 || st.Misses != 1 || st.PosEntries != 0 || st.MaxSize != 0 {
+		t.Fatalf("a: %+v %v", st, err)
+	}
+	if st, _ := a.Status(false); st.Hits != 0 || st.Misses != 0 {
+		t.Errorf("a after reset: %+v", st)
+	}
+	if st, _ := b.Status(false); st.Hits != 1 || st.Misses != 0 {
+		t.Errorf("b counts its own: %+v", st)
 	}
 }

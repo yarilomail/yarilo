@@ -246,6 +246,18 @@ func Take(ctx context.Context, l Locker, resource, owner string, ttl, wait time.
 	return take(ctx, l, resource, owner, ttl, wait, false)
 }
 
+// TryTake is Take without the wait: a resource another owner holds answers
+// ErrBusy at once. The hold is renewed every ttl/3 until Release.
+func TryTake(ctx context.Context, l Locker, resource, owner string, ttl time.Duration) (*Held, error) {
+	owner = CheckOwner(owner)
+	_ = CheckSite(ctx)
+	lock, err := l.Lock(ctx, resource, owner, ttl)
+	if err != nil {
+		return nil, err
+	}
+	return startHold(ctx, l, lock, resource, ttl, ttl/3), nil
+}
+
 // TakeShared is Take for a shared (read) hold.
 func TakeShared(ctx context.Context, l Locker, resource, owner string, ttl, wait time.Duration) (*Held, error) {
 	return take(ctx, l, resource, owner, ttl, wait, true)

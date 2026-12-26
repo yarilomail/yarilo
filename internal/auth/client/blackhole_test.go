@@ -44,11 +44,11 @@ func startBlackhole(t *testing.T) string {
 func TestBlackholedWriteDoesNotWedgeEveryCaller(t *testing.T) {
 	addr := startBlackhole(t)
 
-	c, err := New(addr, nil, Options{
+	c, err := New(addr, nil, optsWith(Options{
 		WriteTimeout:   200 * time.Millisecond,
 		RequestTimeout: 1500 * time.Millisecond,
 		DialTimeout:    time.Second,
-	})
+	}))
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}

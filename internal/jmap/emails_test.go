@@ -206,6 +206,23 @@ func TestEmailGetPreview(t *testing.T) {
 	}
 }
 
+// A message with only an HTML part has a preview: its text with the markup,
+// the style sheet and the comment gone and entities decoded, cut at the 200
+// characters IMAP PREVIEW gives for the same message. It used to be empty.
+func TestEmailGetPreviewOfAnHTMLOnlyMessage(t *testing.T) {
+	msg := "From: a@example.test\r\nTo: b@example.test\r\nSubject: html\r\n" +
+		"MIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" +
+		"<html><head><style>p{color:red}</style></head><body><!-- x -->" +
+		"<p>Tom &amp; Jerry</p><p>" + strings.Repeat("word ", 60) + "</p></body></html>\r\n"
+	s, id := storedServerWithMessage(t, msg, 0)
+	email := firstEmail(t, emailGet(t, s, `{"accountId":"`+testAccount+`","ids":["`+id+`"]}`))
+	got, _ := email["preview"].(string)
+	want := "Tom & Jerry " + strings.TrimSpace(strings.Repeat("word ", 60))[:200-len("Tom & Jerry ")]
+	if got != want {
+		t.Errorf("preview\n got %q\nwant %q", got, want)
+	}
+}
+
 // Unknown ids are reported, not fatal, and a null ids is refused outright: it
 // would select every message the account has.
 func TestEmailGetIDHandling(t *testing.T) {

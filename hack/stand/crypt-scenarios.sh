@@ -65,6 +65,7 @@ BIG_USER=u46@d00001.test
 
 kube() { kubectl --kubeconfig="$KCFG" -n "$NS" --request-timeout=60s "$@"; }
 . "$HERE/deploy.sh"
+. "$HERE/pods.sh"
 
 crypt() { kube exec yarilo-backend-0 -c yarilo-backend-api -- yarctl backend crypt "$@"; }
 
@@ -329,7 +330,8 @@ for _ in $(seq 1 60); do
   job=$(crypt job "$KILL_USER" 2>&1) && grep -q 'running, [1-9]' <<< "$job" && break
   sleep 2
 done
-ip=$(kube exec "$(kube get pods -l app.kubernetes.io/component=director -o name | head -1 | cut -d/ -f2)" -- \
+director=$(first_pod director) || director=
+ip=$(kube exec "$director" -- \
   yarctl -O json director map --user "$KILL_USER" 2>/dev/null | sed -n 's/.*"backend": *"\([^":]*\).*/\1/p')
 victim=$(kube get pods -l app.kubernetes.io/component=backend -o jsonpath='{range .items[*]}{.metadata.name} {.status.podIP}{"\n"}{end}' | awk -v ip="$ip" '$2 == ip { print $1 }')
 # A status is a job behind the same lease, refused while this one runs: the

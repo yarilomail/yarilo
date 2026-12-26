@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	yauth "github.com/yarilomail/yarilo/v2/internal/auth/client"
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 	"github.com/yarilomail/yarilo/v2/internal/warden"
 )
@@ -45,12 +48,12 @@ func TestTransientReloginKeepsConnectionOpen(t *testing.T) {
 	// The greeting waits for the auth service's handshake (#2830): the
 	// service answers it, then goes away, so every login after is transient.
 	addr := reservedDeadAddr(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	go protocol.NewServer(nil).ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	stopAuth := startAuthService(t, protocol.NewServer(nil), addr)
 	s := &Server{
 		opts: testOpts(Options{
 			Protocol:            ProtocolIMAP,
 			AuthAddr:            addr,
+			AuthClient:          yauth.OptionsFrom(config.Defaults().AuthClient),
 			TransientRetries:    -1, // fail the dial on the first error
 			TransientReloginCap: 2,
 		}),
@@ -63,8 +66,8 @@ func TestTransientReloginKeepsConnectionOpen(t *testing.T) {
 	if _, err := crd.ReadString('\n'); err != nil { // greeting
 		t.Fatalf("greeting: %v", err)
 	}
-	cancel()
-	s.closeAuthClient() // unreachable from here → transient auth_dial
+	s.closeAuthClient()
+	stopAuth() // unreachable from here → transient auth_dial
 
 	// First LOGIN → tagged NO [UNAVAILABLE], connection stays open.
 	if _, err := cli.Write([]byte("a1 LOGIN alice secret\r\n")); err != nil {
@@ -116,7 +119,9 @@ func TestTransientReloginReleasesWardenSlot(t *testing.T) {
 		opts: testOpts(Options{
 			Protocol:            ProtocolIMAP,
 			AuthAddr:            authAddr,
+			AuthClient:          yauth.OptionsFrom(config.Defaults().AuthClient),
 			WardenAddr:          wardenAddr,
+			WardenClient:        warden.PoolOptions{DialTimeout: time.Second, Attempts: 2, SessionTTL: time.Minute},
 			WardenConns:         4,
 			BackendAddr:         deadBackend,
 			TransientRetries:    -1, // fail the backend bring-up on the first error
@@ -200,12 +205,11 @@ func startWardenWithHandle(t *testing.T) (string, *warden.Server) {
 		t.Fatalf("listen: %v", err)
 	}
 	addr := ln.Addr().String()
-	ln.Close()
 
 	srv := warden.NewServer(0)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { _ = srv.ListenAndServe(ctx, addr, nil); close(done) }()
+	go func() { _ = srv.Serve(ctx, ln); close(done) }()
 	waitDial(t, addr)
 	t.Cleanup(func() { cancel(); <-done })
 	return addr, srv

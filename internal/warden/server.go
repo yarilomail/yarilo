@@ -5,7 +5,7 @@
 // Protocol (TAB-delimited, LF-terminated):
 //
 //	Server → Client handshake:
-//	  VERSION\tyarilo-warden\t1\t6\n
+//	  VERSION\tyarilo-warden\t1\t9\n
 //	  DONE\n
 //
 //	Client commands:
@@ -20,6 +20,7 @@
 //	  PENALTY-LOOKUP\t{ip}\n               ← 1.6 (auth-penalty IP backoff)
 //	  PENALTY-UPDATE\t{ip}\t{count}\n      ← 1.6
 //	  DUMP\n                               ← 1.8 (admin/debug state snapshot)
+//	  UNBLOCK\t{ip}\t{user}\n              ← 1.9 (admin: clear a penalty, reconcile a user)
 //
 //	Server responses:
 //	  OK\t{id}\n
@@ -32,6 +33,8 @@
 //	  EVENT\t{channel}\t{payload}\n         ← server push to subscribers
 //	  CNT\t{user@ip}\t{counter}\t{live}\n   ← 1.8 DUMP: counter vs live tally (drift)
 //	  PEN\t{ip}\t{count}\t{ttl_secs}\n      ← 1.8 DUMP: penalty entry
+//	  UNBLOCKED\t{penalty}\t{counters}\n   ← 1.9 UNBLOCK: what it cleared
+//	  FAIL\t{reason}\n                     ← 1.9 UNBLOCK refused or failed
 //	  DONE\n
 //
 // WHO replies with one SESSION line per matching session, then DONE.
@@ -56,6 +59,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/config"
 	"github.com/yarilomail/yarilo/v2/pkg/lineio"
 	"github.com/yarilomail/yarilo/v2/pkg/sockaddr"
 )
@@ -63,39 +67,24 @@ import (
 const (
 	protoName = "yarilo-warden"
 	majorVer  = 1
-	minorVer  = 8
+	minorVer  = 9
 )
 
-// DefaultPenaltyDecay is how long a penalty entry survives after its
-// last update. 2+4+8+15 = 29s: the worst-case backoff chain length.
-const DefaultPenaltyDecay = 29 * time.Second
-
-// MaxPenalty caps the per-IP backoff counter; PenaltyToSecs plateaus there.
-const MaxPenalty = 4
-
-// PenaltyToSecs maps a penalty counter to the sleep applied before the
-// next auth attempt from that IP. 0 for a clean IP.
-func PenaltyToSecs(count int) int {
-	switch {
-	case count <= 0:
-		return 0
-	case count == 1:
-		return 2
-	case count == 2:
-		return 4
-	case count == 3:
-		return 8
-	default:
-		return 15
+// PenaltyDelays maps a penalty count to the seconds the next auth attempt from
+// that IP waits: auth.penalty.delays[count-1], the last one past the end, 0 for
+// a clean IP.
+func PenaltyDelays(delays []int) func(count int) int {
+	return func(count int) int {
+		switch {
+		case count <= 0 || len(delays) == 0:
+			return 0
+		case count > len(delays):
+			return delays[len(delays)-1]
+		default:
+			return delays[count-1]
+		}
 	}
 }
-
-// DefaultSessionTTL is how long a session lives without a HEARTBEAT.
-// 90s budgets three missed 30s heartbeats before drop.
-const DefaultSessionTTL = 90 * time.Second
-
-// DefaultSweepInterval is how often stale sessions are reaped.
-const DefaultSweepInterval = 15 * time.Second
 
 // SessionInfo is one tracked client connection.
 type SessionInfo struct {
@@ -116,10 +105,8 @@ type SessionInfo struct {
 // Server is the yarilo-warden TCP server. It wraps a connlimit.Limiter and
 // exposes it over the wire protocol so multiple login pods can share state.
 type Server struct {
-	sessionTTL    time.Duration
-	sweepInterval time.Duration
-	penaltyDecay  time.Duration
-	limits        ConnLimits
+	tuning Tuning
+	limits ConnLimits
 
 	// state holds sessions, penalties and the kick bus, in memory or
 	// Redis; the Redis backend fans kicks out cross-replica via Pub/Sub.
@@ -129,19 +116,25 @@ type Server struct {
 // ServerOption configures a Server at construction time.
 type ServerOption func(*Server)
 
-// WithSessionTTL overrides DefaultSessionTTL.
+// WithTuning sets the times and sizes; without it the server takes the
+// warden_service defaults of config.Defaults().
+func WithTuning(t Tuning) ServerOption {
+	return func(s *Server) { s.tuning = t }
+}
+
+// WithSessionTTL overrides the tuning's session TTL.
 func WithSessionTTL(d time.Duration) ServerOption {
-	return func(s *Server) { s.sessionTTL = d }
+	return func(s *Server) { s.tuning.SessionTTL = d }
 }
 
-// WithSweepInterval overrides DefaultSweepInterval.
+// WithSweepInterval overrides the tuning's sweep interval.
 func WithSweepInterval(d time.Duration) ServerOption {
-	return func(s *Server) { s.sweepInterval = d }
+	return func(s *Server) { s.tuning.SweepInterval = d }
 }
 
-// WithPenaltyDecay overrides DefaultPenaltyDecay.
+// WithPenaltyDecay overrides the tuning's penalty decay.
 func WithPenaltyDecay(d time.Duration) ServerOption {
-	return func(s *Server) { s.penaltyDecay = d }
+	return func(s *Server) { s.tuning.PenaltyDecay = d }
 }
 
 // WithConnLimits gives each protocol its own per-user@IP limit (#2457).
@@ -154,17 +147,15 @@ func WithConnLimits(l ConnLimits) ServerOption {
 // always returns OK).
 func NewServer(max int, opts ...ServerOption) *Server {
 	s := &Server{
-		sessionTTL:    DefaultSessionTTL,
-		sweepInterval: DefaultSweepInterval,
-		penaltyDecay:  DefaultPenaltyDecay,
-		limits:        ConnLimits{Default: max},
+		tuning: TuningFrom(config.Defaults()),
+		limits: ConnLimits{Default: max},
 	}
 	for _, opt := range opts {
 		opt(s)
 	}
 	// build after options so decay/TTL/limit reflect them
 	if s.state == nil {
-		s.state = newMemoryBackend(s.penaltyDecay, s.sessionTTL, s.limits)
+		s.state = newMemoryBackend(s.tuning, s.limits)
 	}
 	return s
 }
@@ -286,6 +277,8 @@ func (s *Server) handleConn(conn net.Conn) {
 		case "PENALTY-UPDATE":
 			s.handlePenaltyUpdate(conn, fields)
 			observeRequest("PENALTY-UPDATE", "ok", start)
+		case "UNBLOCK":
+			observeRequest("UNBLOCK", s.handleUnblock(conn, fields), start)
 		case "SUBSCRIBE":
 			// takes over the conn for server pushes; blocks until it closes
 			s.handleSubscribe(conn, fields)
@@ -466,7 +459,7 @@ func (s *Server) handleBackend(conn net.Conn, fields []string) {
 // sweepLoop periodically reaps sessions past their TTL, with the same
 // effect as a real DISCONNECT.
 func (s *Server) sweepLoop(ctx context.Context) {
-	t := time.NewTicker(s.sweepInterval)
+	t := time.NewTicker(s.tuning.SweepInterval)
 	defer t.Stop()
 	for {
 		select {
@@ -492,7 +485,7 @@ func (s *Server) handlePenaltyLookup(conn net.Conn, fields []string) {
 }
 
 // handlePenaltyUpdate processes: PENALTY-UPDATE\t{ip}\t{count}
-// Replies OK\n. Count is clamped to [0, MaxPenalty]; 0 deletes the entry.
+// Replies OK\n. Count is clamped to [0, len(auth.penalty.delays)]; 0 deletes the entry.
 func (s *Server) handlePenaltyUpdate(conn net.Conn, fields []string) {
 	if len(fields) < 3 {
 		fmt.Fprintf(conn, "OK\n")
@@ -507,8 +500,8 @@ func (s *Server) handlePenaltyUpdate(conn net.Conn, fields []string) {
 	if count < 0 {
 		count = 0
 	}
-	if count > MaxPenalty {
-		count = MaxPenalty
+	if count > s.tuning.MaxPenalty {
+		count = s.tuning.MaxPenalty
 	}
 	s.state.PenaltyUpdate(ip, count)
 	if count > 0 {
@@ -520,6 +513,42 @@ func (s *Server) handlePenaltyUpdate(conn net.Conn, fields []string) {
 	}
 	fmt.Fprintf(conn, "OK\n")
 }
+
+// handleUnblock processes: UNBLOCK\t{ip}\t{user}, either one empty but not
+// both. The address loses its penalty, the user's counters go down to the
+// user's live sessions. Replies UNBLOCKED\t{penalty}\t{counters}\n: the count
+// the penalty held and how many connections the counters lost, 0 for none.
+// FAIL\t{reason}\n for a malformed line or a state store that failed.
+func (s *Server) handleUnblock(conn net.Conn, fields []string) string {
+	if len(fields) != 3 || (fields[1] == "" && fields[2] == "") {
+		fmt.Fprintf(conn, "FAIL\tUNBLOCK needs an address, a user or both\n")
+		return "bad_request"
+	}
+	ip, user := fields[1], fields[2]
+	penalty, counters := 0, 0
+	if ip != "" {
+		n, err := s.state.PenaltyClear(ip)
+		if err != nil {
+			fmt.Fprintf(conn, "FAIL\t%s\n", oneLine(err.Error()))
+			return "error"
+		}
+		penalty = n
+	}
+	if user != "" {
+		n, err := s.state.ReconcileUser(user)
+		if err != nil {
+			fmt.Fprintf(conn, "FAIL\t%s\n", oneLine(err.Error()))
+			return "error"
+		}
+		counters = n
+	}
+	slog.Info("warden: unblocked", "pod", podID, "ip", ip, "user", user, "penalty", penalty, "counters", counters)
+	fmt.Fprintf(conn, "UNBLOCKED\t%d\t%d\n", penalty, counters)
+	return "ok"
+}
+
+// oneLine keeps a reason on the protocol's single line.
+func oneLine(s string) string { return strings.NewReplacer("\t", " ", "\n", " ", "\r", " ").Replace(s) }
 
 // handleEmit processes: EMIT\t{channel}\t{payload}\n
 // Best-effort at-most-once publish; OK means "published", not "received".

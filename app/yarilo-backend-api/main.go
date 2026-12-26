@@ -24,6 +24,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/internal/pop3"
+	"github.com/yarilomail/yarilo/v2/internal/sieve"
+	"github.com/yarilomail/yarilo/v2/internal/storage/mailops"
+	"github.com/yarilomail/yarilo/v2/internal/userstate/threads"
+	"github.com/yarilomail/yarilo/v2/internal/welcome"
+	"github.com/yarilomail/yarilo/v2/pkg/quota"
+
+	loginauth "github.com/yarilomail/yarilo/v2/internal/auth/client"
 	"github.com/yarilomail/yarilo/v2/internal/backend"
 	"github.com/yarilomail/yarilo/v2/internal/backendapi"
 	"github.com/yarilomail/yarilo/v2/internal/fts/language"
@@ -156,7 +164,7 @@ func main() {
 				os.Exit(1)
 			}
 		}
-		authcl, err = authclient.DialWaiting(context.Background(), cfg.BackendAPI.AuthMasterAddr, authTLS, cfg.AuthService.StartupWait())
+		authcl, err = authclient.DialWaiting(context.Background(), cfg.BackendAPI.AuthMasterAddr, authTLS, cfg.AuthService.StartupWait(), authclient.SettingsFrom(cfg.AuthClient))
 		if err != nil {
 			slog.Error("backend-api: authclient dial",
 				"addr", cfg.BackendAPI.AuthMasterAddr, "err", err)
@@ -164,6 +172,27 @@ func main() {
 		}
 		defer func() { _ = authcl.Close() }()
 		slog.Info("backend-api: authclient connected", "addr", cfg.BackendAPI.AuthMasterAddr)
+	}
+
+	// The auth service's client listener, for the password tests: they run
+	// the way a login does. Dialled on first use, so an auth pod of an older
+	// release, which refuses backend-api there, does not hold backend-api down
+	// during a rollout. Without the master listener those routes answer 503.
+	var loginAuth backendapi.LoginAuth
+	if addr := cfg.AuthService.ClientAddr(); addr != "" && cfg.BackendAPI.AuthMasterAddr != "" {
+		var loginTLS *tls.Config
+		if cfg.InternalTLS.Enabled {
+			loginTLS, err = mtls.ClientConfig(cfg.InternalTLS.Cert, cfg.InternalTLS.Key, cfg.InternalTLS.CA, cfg.InternalTLS.ServerName, cfg.InternalTLS.SessionCacheSize, cfg.InternalTLS.SessionCacheTTL)
+			if err != nil {
+				slog.Error("backend-api: auth client-listener mtls config failed", "err", err)
+				os.Exit(1)
+			}
+		}
+		lazy := backendapi.NewLazyLoginAuth(func() (*loginauth.Client, error) {
+			return loginauth.Dial(addr, loginTLS, loginauth.OptionsFrom(cfg.AuthClient))
+		})
+		defer func() { _ = lazy.Close() }()
+		loginAuth = lazy
 	}
 
 	var ftsClient ftsproto.Client
@@ -177,7 +206,7 @@ func main() {
 				os.Exit(1)
 			}
 		}
-		ftsClient = ftsproto.NewPool(cfg.FTS.Addr, ftsTLS, cfg.FTS.MaxConns, 10*time.Second)
+		ftsClient = ftsproto.NewPool(cfg.FTS.Addr, ftsTLS, cfg.FTS.MaxConns, cfg.FTS.DialTimeout())
 		defer ftsClient.Close() //nolint:errcheck
 		if ftsChain, err = ftsquery.NewChain(cfg.FTS); err != nil {
 			slog.Error("backend-api: fts language chain", "err", err)
@@ -207,11 +236,23 @@ func main() {
 		}
 	}
 	_, peerPort, _ := net.SplitHostPort(listen)
-	router := backendapi.NewDirectorRouter(cfg.BackendRegister.DirectorAddr, cfg.BackendRegister.Tag, peerTLS)
+	router := backendapi.NewDirectorRouter(cfg.BackendRegister.DirectorAddr, cfg.BackendRegister.Tag, peerTLS,
+		time.Duration(cfg.DirectorService.PeerDialTimeout)*time.Second)
 
 	apiToken, apiNets, err := cfg.BackendAPI.Gate()
 	if err != nil {
 		slog.Error("backend-api refuses to start", "err", err)
+		os.Exit(1)
+	}
+	saveCfg, welcomeTexts, closeSave, err := writeWiring(cfg, ftsClient)
+	if err != nil {
+		slog.Error("backend-api: quota services or welcome text", "err", err)
+		os.Exit(1)
+	}
+	defer closeSave()
+	sieveStore, err := backend.BuildScriptStore(cfg, locker)
+	if err != nil {
+		slog.Error("backend-api: sieve script store", "err", err)
 		os.Exit(1)
 	}
 	srv := backendapi.New(backendapi.Options{
@@ -226,6 +267,7 @@ func main() {
 		NamespaceMailboxes: nsOverrides,
 		Namespaces:         cfg.Namespaces,
 		Locker:             locker,
+		Sieve:              sieve.RulesFrom(cfg.Sieve, sieveStore),
 		SpecialUseDefaults: cfg.Protocol.IMAP.SpecialUseDefaults,
 		MetadataDict:       dicts["metadata"],
 		QuotaDict:          dicts["quota"],
@@ -233,17 +275,29 @@ func main() {
 		QuotaCloneDicts:    cfg.Quota.CloneDicts,
 		WardenAddr:         cfg.WardenService.ClientAddr(),
 		WardenTLS:          wardenTLS,
+		WardenDialTimeout:  time.Duration(cfg.WardenService.ClientDialTimeout) * time.Second,
 		PodIP:              os.Getenv("POD_IP"),
 		Router:             router,
 		PeerTLS:            peerTLS,
 		PeerPort:           peerPort,
 		AuthClient:         authcl,
+		LoginAuth:          loginAuth,
 		MailboxByDriver: func(driver string) mailbox.MailboxBackend {
 			return mailboxbuild.ByDriver(driver, cfg.Storage, locker)
 		},
 		FTSClient: ftsClient,
 		FTSChain:  ftsChain,
-		Crypt:     mailboxbuild.CryptLayer(cfg.Storage),
+		Search:    backend.SearchOptions(cfg, ftsClient, ftsChain),
+		POP3UIDL: pop3.UIDLSettings{
+			Format: cfg.Protocol.POP3.UIDLFormat, ReuseXUIDL: cfg.Protocol.POP3.ReuseXUIDL,
+			Duplicates: cfg.Protocol.POP3.UIDLDuplicates, Save: cfg.Protocol.POP3.SaveUIDL,
+		},
+		Crypt:   mailboxbuild.CryptLayer(cfg.Storage),
+		Save:    saveCfg,
+		Welcome: welcomeTexts,
+		// The namespaces' rules ride in Namespaces; this is their commit size.
+		AutoexpungeBatch:     cfg.Storage.AutoexpungeBatch,
+		AutoexpungeStampSkew: time.Duration(cfg.Storage.AutoexpungeRenameStampSkew) * time.Second,
 	})
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -286,10 +340,7 @@ func openDicts(specs map[string]config.DictConfig) map[string]dict.Dict {
 
 func buildLocksClient(cfg *config.Config) (locks.Locker, error) {
 	lc := cfg.LocksClient
-	// The deadline has to cover the startup wait as well as one dial: a 10s
-	// context would cancel the wait at 10s and report a timeout instead of the
-	// service still being absent.
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second+lc.StartupWait())
+	ctx, cancel := context.WithTimeout(context.Background(), lc.StartupDeadline())
 	defer cancel()
 	switch lc.Mode {
 	case "":
@@ -317,7 +368,7 @@ func buildLocksClient(cfg *config.Config) (locks.Locker, error) {
 }
 
 // runTelemetry serves /healthz, /readyz and /metrics beside the admin API.
-func runTelemetry(cfg config.TelemetryConfig) {
+func runTelemetry(cfg config.TelemetryConfig) *telemetry.Server {
 	tel := telemetry.NewWithOptions(telemetry.Options{
 		Addr: telemetry.Addr(cfg.Listen),
 		Pprof: telemetry.PprofOptions{
@@ -330,6 +381,7 @@ func runTelemetry(cfg config.TelemetryConfig) {
 		slog.Error("telemetry: listen failed", "err", err)
 		os.Exit(1)
 	}
+	return tel
 }
 
 // buildIndex takes the index options every other binary takes: the admin API
@@ -357,4 +409,43 @@ func ownerLookup(authcl *authclient.Client, resolver *mailbox.Resolver) func(con
 		userdbinfo.Apply(ui, pui, owner)
 		return ui, nil
 	}
+}
+
+// writeWiring is saveConfig's wiring and the welcome texts, whose default is
+// checked here at start; every call reads the files.
+func writeWiring(cfg *config.Config, ftsClient ftsproto.Client) (mailops.Config, *welcome.Texts, func(), error) {
+	texts, err := welcome.New(cfg.Welcome.MessageFile)
+	if err != nil {
+		return mailops.Config{}, nil, func() {}, err
+	}
+	save, closeSave, err := saveConfig(cfg, ftsClient)
+	return save, texts, closeSave, err
+}
+
+// saveConfig is message/save's wiring, as a delivery has it: the quota
+// services and the thread recorder the backend builds, and the FTS hook. The
+// returned func flushes the quota clone.
+func saveConfig(cfg *config.Config, ftsClient ftsproto.Client) (mailops.Config, func(), error) {
+	warner, clone, err := backend.QuotaServices(cfg)
+	if err != nil {
+		return mailops.Config{}, func() {}, err
+	}
+	var recorder *threads.Recorder
+	if cfg.Threading.Enabled {
+		recorder = threads.NewRecorder(threads.NewCache(cfg.Threading.CacheIdle(),
+			threads.WithTailSize(cfg.Threading.ThreadingTailSize), threads.WithMaxThread(cfg.Threading.ThreadingMaxThread)))
+	}
+	return mailops.Config{
+		FTS:          ftsClient,
+		FTSAutoindex: cfg.FTS.Autoindex,
+		FTSMaxRecent: cfg.FTS.AutoindexMaxRecentMsgs,
+		Quota: mailops.QuotaConfig{
+			Engine:   cfg.Quota.Enabled,
+			Policy:   cfg.Quota.QuotaPolicy(),
+			MailSize: quota.ParseSize(cfg.Quota.MailSize),
+			Warner:   warner,
+			Clone:    clone,
+		},
+		Threads: recorder,
+	}, clone.Close, nil
 }

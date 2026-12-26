@@ -59,14 +59,17 @@ jobs:
           ## job and builds no image. The rest of hack/ holds Go programs the
           ## gate itself runs, and stays code.
           TOOLING_RE='^hack/(stand|sandbox)/'
-          ## code: lint and test run. tooling: the scripts' own job runs.
-          ## image: a push to develop builds and publishes an image.
+          ## code: lint and test run. tooling: the scripts' own job runs, also
+          ## beside code, as only it builds hack/stand/schedwait, a module of
+          ## its own. image: a push to develop builds and publishes an image.
           classify() {
-            local changed="$1" code_hits rest
+            local changed="$1" code_hits rest tools
             code_hits=$(printf '%s\n' "${changed}" | code_files)
             rest=$(printf '%s\n' "${code_hits}" | grep -vE "${TOOLING_RE}" | grep -v '^$' || true)
+            tools=false
+            if printf '%s\n' "${code_hits}" | grep -qE "${TOOLING_RE}"; then tools=true; fi
             if [ -n "${rest}" ]; then
-              echo "code=true" >> "$GITHUB_OUTPUT"; echo "tooling=false" >> "$GITHUB_OUTPUT"; echo "image=true" >> "$GITHUB_OUTPUT"
+              echo "code=true" >> "$GITHUB_OUTPUT"; echo "tooling=${tools}" >> "$GITHUB_OUTPUT"; echo "image=true" >> "$GITHUB_OUTPUT"
             elif [ -n "${code_hits}" ]; then
               echo "code=false" >> "$GITHUB_OUTPUT"; echo "tooling=true" >> "$GITHUB_OUTPUT"; echo "image=false" >> "$GITHUB_OUTPUT"
               echo "::notice::only stand and sandbox scripts changed; their own checks run instead of lint and test, and no image is built"
@@ -91,7 +94,7 @@ jobs:
               echo "image=true" >> "$GITHUB_OUTPUT"
             fi
             TREE=$(git rev-parse "${GITHUB_SHA}^{tree}")
-            HIT=$(curl -fsS -H "Authorization: Bearer ${GH_TOKEN}" \
+            HIT=$(printf 'Authorization: Bearer %s\n' "${GH_TOKEN}" | curl -fsS -H @- \
               "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/artifacts?name=gated-tree-${TREE}&per_page=20" |
               jq -r '[.artifacts[] | select(.expired | not)][0].workflow_run.id // empty') || HIT=""
             if [ -n "${HIT}" ]; then
@@ -236,6 +239,26 @@ jobs:
     permissions:
       checks: write
       contents: read
+    env:
+      ## The packages tested under the race detector, and only there: the plain
+      ## pass leaves them out, so no package runs twice. These are the packages
+      ## where a handle is shared between goroutines, and a plain run cannot see
+      ## a data race at all -- a test asserting that a cache is safe passed for
+      ## a day while the fields inside it were unguarded (#1626). LMTP and the
+      ## tier-to-tier protocol joined when the backend began delivering a
+      ## transaction's recipients in parallel and lmtp-login began sharing a
+      ## backend connection across messages (#2724): two races in their tests
+      ## had passed this gate unseen (reviewer, 2026-12-02).
+      RACE_PACKAGES: >-
+        ./internal/storage/... ./internal/imap/... ./internal/msgcache/...
+        ./internal/lmtp/... ./internal/lmtplogin/... ./internal/loginproto/...
+      ## Tests in those packages that cannot run under the detector: they
+      ## measure allocations, and the detector allocates on its own. They get a
+      ## plain call of their own, and the step that makes it fails on any other
+      ## test the race pass did not run.
+      PLAIN_ONLY_TESTS: >-
+        internal/lmtp:TestADeliveryCostsNothingAFolderMessage
+        internal/storage/mailboxbase:TestAWalkCostsWhatTheBudgetWeighs
     steps:
       - name: Checkout
         uses: actions/checkout@v7.0.1
@@ -265,24 +288,29 @@ jobs:
           command -v go-junit-report >/dev/null || \
             go install github.com/jstemmer/go-junit-report/v2@v2.1.0
 
+      - name: Split the tests into a plain and a race pass
+        run: bash hack/ci/test-passes.sh plan "$RUNNER_TEMP/passes"
+
       - name: Run tests
         run: |
           set -o pipefail
-          go test -v ./... 2>&1 | tee /tmp/test-output.log | go-junit-report -set-exit-code > /tmp/test-results.xml
+          # shellcheck disable=SC2046 # one package per word
+          go test -v $(cat "$RUNNER_TEMP/passes/plain.pkgs") 2>&1 | tee /tmp/test-output.log
 
-      ## Storage and IMAP under the race detector. Not the whole tree: these are
-      ## the packages where a handle is shared between goroutines, and the plain
-      ## run above cannot see a data race at all -- a test asserting that a
-      ## cache is safe passed for a day while the fields inside it were
-      ## unguarded (#1626). Half a minute of runner time buys the only check
-      ## that can fail on it.
-      ##
-      ## LMTP and the tier-to-tier protocol joined when the backend began
-      ## delivering a transaction's recipients in parallel and lmtp-login
-      ## began sharing a backend connection across messages (#2724): two races
-      ## in their tests had passed this gate unseen (reviewer, 2026-12-02).
-      - name: Run storage, IMAP, cache and LMTP tests under the race detector
-        run: go test -race -count=1 ./internal/storage/... ./internal/imap/... ./internal/msgcache/... ./internal/lmtp/... ./internal/lmtplogin/... ./internal/loginproto/...
+      ## Results come from the Go cache: a cached result is the same code and
+      ## tests under the same detector, so only the packages a change reaches
+      ## run again, and an unchanged package also runs again once the runner's
+      ## cache prune (ci-develop.yml) has deleted its entry.
+      - name: Run the race packages under the race detector
+        run: |
+          set -o pipefail
+          # shellcheck disable=SC2086 # the patterns are a word list
+          go test -race -v ${RACE_PACKAGES} 2>&1 | tee -a /tmp/test-output.log "$RUNNER_TEMP/passes/race.log"
+
+      - name: Run the race packages' tests the detector cannot run
+        run: |
+          set -o pipefail
+          bash hack/ci/test-passes.sh plain-only "$RUNNER_TEMP/passes" "$RUNNER_TEMP/passes/race.log" 2>&1 | tee -a /tmp/test-output.log
 
       ## The flatcurve FTS engine is cgo + libxapian and only builds with the
       ## "flatcurve" tag; the runner installs libxapian-dev / g++ on demand.
@@ -298,8 +326,14 @@ jobs:
           # Only the smoketest rows the tag adds: the untagged run above has the rest.
           CGO_ENABLED=1 go test -tags flatcurve -run '^TestFTS' ./app/smoketest/
 
+      - name: Convert the test output for the report
+        if: always()
+        run: |
+          [ -f /tmp/test-output.log ] || exit 0
+          go-junit-report -in /tmp/test-output.log > /tmp/test-results.xml
+
       - name: Publish test results
-        uses: dorny/test-reporter@d1b5dff021aa968b288b02285a8bf47471c5928a # v3
+        uses: dorny/test-reporter@cfe4f467e06cc05e761e95598cef167f4cdde525 # v3
         if: always()
         with:
           name: Go Tests

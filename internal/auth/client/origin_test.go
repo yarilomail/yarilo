@@ -34,7 +34,7 @@ func TestTheAuthLineCarriesTheClientConnection(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := make(chan string, 1)
-			c, err := New(serveOneAuthLine(t, got), nil, Options{})
+			c, err := New(serveOneAuthLine(t, got), nil, testOptions)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -113,7 +113,7 @@ func TestTheHandshakeSendsTheClientPID(t *testing.T) {
 			}
 		}
 	}()
-	c, err := New(ln.Addr().String(), nil, Options{})
+	c, err := New(ln.Addr().String(), nil, testOptions)
 	if err != nil {
 		t.Fatal(err)
 	}

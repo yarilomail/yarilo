@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	authclient "github.com/yarilomail/yarilo/v2/internal/auth/client"
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 	"github.com/yarilomail/yarilo/v2/pkg/sqlvars"
@@ -54,7 +56,7 @@ func TestAProtocolRuleHoldsForJMAPBasicAndBearer(t *testing.T) {
 			chain := append([]protocol.Passdb{alicePassword{}}, oauthChain(t)...)
 			go protocol.NewServer(chain, protocol.WithUserdb(ruled{off})).Serve(ctx, ln) //nolint:errcheck
 			t.Cleanup(func() { cancel(); ln.Close() })                                   //nolint:errcheck
-			cl, err := authclient.Dial(ln.Addr().String(), nil)
+			cl, err := authclient.Dial(ln.Addr().String(), nil, authclient.OptionsFrom(config.Defaults().AuthClient))
 			if err != nil {
 				t.Fatal(err)
 			}

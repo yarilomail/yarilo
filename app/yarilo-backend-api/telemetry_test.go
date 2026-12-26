@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -16,15 +15,8 @@ import (
 // The admin API answers /metrics from its own process, and the counters an
 // admin command moves are in that page (#1999).
 func TestTheAdminAPIServesItsOwnMetrics(t *testing.T) {
-	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	_ = ln.Close()
-
-	t.Setenv("TELEMETRY_LISTEN", addr)
-	runTelemetry(config.TelemetryConfig{})
+	t.Setenv("TELEMETRY_LISTEN", "127.0.0.1:0")
+	addr := runTelemetry(config.TelemetryConfig{}).Addr()
 
 	var body string
 	deadline := time.Now().Add(5 * time.Second)

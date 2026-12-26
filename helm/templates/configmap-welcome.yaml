@@ -1,0 +1,24 @@
+{{- with (.Values.components.welcome | default dict).messages }}
+{{- /* Welcome texts, <name>.eml each, mounted read-only at /etc/yarilo/welcome
+       in the backend API container. A null entry is dropped. */}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "yarilo.fullname" $ }}-welcome
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "yarilo.labels" $ | nindent 4 }}
+data:
+  {{- range $name, $content := . }}
+  {{- if $content }}
+  {{- if hasSuffix ".eml" $name }}
+  {{- fail (printf "components.welcome.messages: %q: write the name without .eml; the chart adds it" $name) }}
+  {{- end }}
+  {{- if not (regexMatch "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$" $name) }}
+  {{- fail (printf "components.welcome.messages: %q is not default or a domain: lower-case letters, digits, '.' and '-'" $name) }}
+  {{- end }}
+  {{ $name }}.eml: |
+    {{- $content | nindent 4 }}
+  {{- end }}
+  {{- end }}
+{{- end }}

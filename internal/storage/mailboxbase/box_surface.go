@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/yarilomail/yarilo/v2/internal/msgcache"
 	"github.com/yarilomail/yarilo/v2/internal/storage/idxrebuild"
@@ -130,15 +131,90 @@ func (b *Box) DeleteEmpty(f *mailbox.Folder, name string) error {
 
 // Rename moves the folder and then its index state and identity; once the
 // store has moved it, an index left behind is logged, not returned.
+// Rename renames one folder in the store and the index. A child its parent's
+// rename already moved in a store that nests it is where it goes on disk; its
+// index still is not, and goes now (#2929).
 func (b *Box) Rename(oldName, newName string) error {
-	if err := b.store.Rename(oldName, newName); err != nil {
+	if err := b.store.Rename(oldName, newName); err != nil && !b.movedWithParent(oldName, newName) {
 		return err
 	}
 	if err := b.index.RenameFolder(oldName, newName); err != nil {
 		slog.Warn("mailbox: folder index not moved with the folder", "user", b.store.Username(),
 			"from", oldName, "to", newName, "err", err)
+		return nil
+	}
+	b.stampRename(newName)
+	return nil
+}
+
+// stampRename records when the folder was renamed, as the reference does on
+// every rename: an expunge rule counts a message's age from it, so a folder
+// renamed into a rule's place is not emptied at once.
+func (b *Box) stampRename(name string) {
+	rs, ok := b.index.(mailbox.RenameStamped)
+	if !ok {
+		return
+	}
+	f, err := b.index.OpenFolder(name, 0)
+	if err == nil {
+		err = rs.SetRenameStamp(f.ID, uint32(renameNow().Unix()))
+	}
+	if err != nil {
+		slog.Warn("mailbox: folder rename not stamped in its index", "user", b.store.Username(),
+			"folder", name, "err", err)
+	}
+}
+
+// renameNow is the rename's time. Test seam.
+var renameNow = time.Now
+
+// RenameStamp is when the folder was last renamed, from an index that keeps it.
+func (b *Box) RenameStamp(folderID uint64) (uint32, bool) {
+	if rs, ok := b.index.(mailbox.RenameStamped); ok {
+		return rs.RenameStamp(folderID)
+	}
+	return 0, false
+}
+
+// SetRenameStamp records it, for an index that keeps it.
+func (b *Box) SetRenameStamp(folderID uint64, at uint32) error {
+	if rs, ok := b.index.(mailbox.RenameStamped); ok {
+		return rs.SetRenameStamp(folderID, at)
 	}
 	return nil
+}
+
+// OldestMessages reads the folder's first n records in uid order; an index
+// that cannot read part of a folder reads all of it.
+func (b *Box) OldestMessages(folderID uint64, n int) ([]*mailbox.MessageMeta, error) {
+	if o, ok := b.index.(mailbox.OldestReader); ok {
+		return o.OldestMessages(folderID, n)
+	}
+	msgs, err := ReadMessages(b.index, folderID, mailbox.SeqSet{{From: 1, To: 0}})
+	if err != nil || len(msgs) <= n {
+		return msgs, err
+	}
+	return msgs[:n], nil
+}
+
+// movedWithParent reports a folder the store holds under newName and no
+// longer under oldName.
+func (b *Box) movedWithParent(oldName, newName string) bool {
+	gone, err := b.store.FolderExists(oldName)
+	if err != nil || gone {
+		return false
+	}
+	there, err := b.store.FolderExists(newName)
+	return err == nil && there
+}
+
+// HierarchySeparator is the store's (mailbox.HierarchySeparated); empty for a
+// store that does not say.
+func (b *Box) HierarchySeparator() string {
+	if hs, ok := mailbox.Driver(b.store).(mailbox.HierarchySeparated); ok {
+		return hs.HierarchySeparator()
+	}
+	return ""
 }
 
 func (b *Box) Metadata(folderID uint64) (mailbox.FolderMetadata, error) {

@@ -17,7 +17,9 @@ import (
 //	usage    per-folder size + rollup, independent of userdb.
 //	iterate  thin wrapper over pkg/authclient.Client.IterateUsers;
 //	         503 when AuthClient is not configured.
+//	create   the mailbox structure of a user the userdb knows.
 func (s *Server) registerUserRoutes() {
+	s.mux.Handle("POST /api/backend/user/create", s.middleware(s.handleUserCreate))
 	s.mux.Handle("POST /api/backend/user/info", s.middleware(s.handleUserInfo))
 	s.mux.Handle("POST /api/backend/user/usage", s.middleware(s.handleUserUsage))
 	s.mux.Handle("POST /api/backend/user/iterate", s.middleware(s.handleUserIterate))

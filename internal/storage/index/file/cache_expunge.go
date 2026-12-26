@@ -6,7 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"time"
+
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
@@ -158,7 +159,7 @@ func (u *userIndex) holdCachePair(path, folder string) (func(), error) {
 	}
 	unlockPath := mailindex.LockCachePath(path, false)
 	// Renewed until the pair is released (#2835).
-	h, err := locks.Take(locks.WithSite(context.Background(), site), u.b.locker, key, u.owner, 30*time.Second, 35*time.Second)
+	h, err := locks.Take(locks.WithSite(context.Background(), site), u.b.locker, key, u.owner, locktimes.Get().MailTTL, locktimes.Get().MailWait)
 	if err != nil {
 		unlockPath()
 		return nil, fmt.Errorf("fileindex/%s %s: %w", site, folder, err)

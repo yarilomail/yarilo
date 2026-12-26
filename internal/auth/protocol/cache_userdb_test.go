@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -29,7 +30,7 @@ var cacheDrivers = []cacheDriver{
 		m := miniredis.RunT(t)
 		rdb := redis.NewClient(&redis.Options{Addr: m.Addr()})
 		t.Cleanup(func() { rdb.Close() }) //nolint:errcheck
-		return NewRedisCache(rdb, "t:", []byte("digest-key"), ttl, neg)
+		return NewRedisCache(rdb, "t:", []byte("digest-key"), ttl, neg, 500*time.Millisecond)
 	}},
 }
 
@@ -130,25 +131,60 @@ func TestUserdbCacheRemovedUserAfterFlush(t *testing.T) {
 	})
 }
 
-// A userdb that fails is answered from an expired entry when there is one,
-// and fails when there is none.
-func TestUserdbCacheExpiredEntryAnswersAFailure(t *testing.T) {
+// A userdb that cannot be reached is answered from an expired entry within
+// the outage window; any other failure, a user with no entry, and an entry
+// past the window are not.
+func TestUserdbCacheExpiredEntryAnswersAnOutage(t *testing.T) {
+	unreachable := fmt.Errorf("dial: %w", ErrUnreachable)
+	for _, tc := range []struct {
+		name   string
+		err    error
+		outage time.Duration
+		want   bool
+	}{
+		{"unreachable, inside the window", unreachable, time.Hour, true},
+		{"a failure the backend answered", errors.New("syntax error in query"), time.Hour, false},
+		{"unreachable, window off", unreachable, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eachDriver(t, func(t *testing.T, mk func(ttl, neg time.Duration) *Cache) {
+				udb := &askedUserdb{users: map[string]*UserInfo{"alice@example.com": {Username: "alice@example.com", Home: "/h/a"}}}
+				c := mk(time.Millisecond, 0)
+				c.SetOutageTTL(tc.outage)
+				if _, err := lookupUserdbCached(c, udb, "alice@example.com", lmtpVars); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(5 * time.Millisecond)
+				udb.mu.Lock()
+				udb.err = tc.err
+				udb.mu.Unlock()
+				ui, err := lookupUserdbCached(c, udb, "alice@example.com", lmtpVars)
+				if got := err == nil && ui != nil && ui.Home == "/h/a"; got != tc.want {
+					t.Errorf("expired entry answered %v (%+v %v), want %v", got, ui, err, tc.want)
+				}
+				if _, err := lookupUserdbCached(c, udb, "bob@example.com", lmtpVars); err == nil {
+					t.Error("failure without an entry answered")
+				}
+			})
+		})
+	}
+}
+
+// Past the outage window an entry is gone: an unreachable userdb fails.
+func TestUserdbCacheOutageWindowEnds(t *testing.T) {
 	eachDriver(t, func(t *testing.T, mk func(ttl, neg time.Duration) *Cache) {
 		udb := &askedUserdb{users: map[string]*UserInfo{"alice@example.com": {Username: "alice@example.com", Home: "/h/a"}}}
 		c := mk(time.Millisecond, 0)
+		c.SetOutageTTL(time.Millisecond)
 		if _, err := lookupUserdbCached(c, udb, "alice@example.com", lmtpVars); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(1100 * time.Millisecond) // the redis driver keeps a key at least a second
 		udb.mu.Lock()
-		udb.err = errors.New("db down")
+		udb.err = fmt.Errorf("dial: %w", ErrUnreachable)
 		udb.mu.Unlock()
-		ui, err := lookupUserdbCached(c, udb, "alice@example.com", lmtpVars)
-		if err != nil || ui == nil || ui.Home != "/h/a" {
-			t.Errorf("failure with an expired entry: %+v %v, want the entry", ui, err)
-		}
-		if _, err := lookupUserdbCached(c, udb, "bob@example.com", lmtpVars); err == nil {
-			t.Error("failure without an entry answered")
+		if ui, err := lookupUserdbCached(c, udb, "alice@example.com", lmtpVars); err == nil {
+			t.Errorf("past the window: %+v, want the failure", ui)
 		}
 	})
 }
@@ -177,9 +213,9 @@ func TestAZeroLifetimeReadsNothingWrittenBefore(t *testing.T) {
 			m := miniredis.RunT(t)
 			rdb := redis.NewClient(&redis.Options{Addr: m.Addr()})
 			t.Cleanup(func() { rdb.Close() }) //nolint:errcheck
-			return NewRedisCache(rdb, "t:", []byte("k"), time.Hour, time.Hour)
+			return NewRedisCache(rdb, "t:", []byte("k"), time.Hour, time.Hour, 500*time.Millisecond)
 		}, func(_ *testing.T, w *Cache, ttl, neg time.Duration) *Cache {
-			return NewRedisCache(w.rds.rdb, "t:", []byte("k"), ttl, neg)
+			return NewRedisCache(w.rds.rdb, "t:", []byte("k"), ttl, neg, 500*time.Millisecond)
 		}},
 	}
 	for _, s := range setups {

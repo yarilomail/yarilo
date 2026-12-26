@@ -27,6 +27,11 @@ scenarios.
   to be scheduled and to be Ready; both go into the run's row. A StatefulSet
   stops a pod before it starts its successor, so a few seconds a pod are the
   design; time pending is a wait for CPU.
+- A backend pod the rollout left on an older revision and not Ready is
+  deleted, and the step waits for its replacement: an `OrderedReady`
+  StatefulSet never replaces such a pod (#2129). The run's log gets a
+  `-- replaced <pod>` line. The step then passes only when the backends and
+  every Deployment settle and no pod is stale, even though helm's wait failed.
 
 ## A red run
 
@@ -63,6 +68,11 @@ on a failed arm keeps the stand as the snapshot shows it.
 | `YARILO_ARM_BLOCKPROFILE` | 0 | the profiling overlay; this makes the arm a latency arm, not a throughput one |
 | `YARILO_ARM_CHART` | this checkout | a checkout whose `helm/` and `helm_values/` the arm deploys; checked clean and named in the arm's output as `-- chart:` |
 | `YARILO_ARM_CLIENTS` | 50 | imaptest clients, as in `hack/imaptest/job.yaml`; imaptest runs a closed loop, so fewer clients do not by themselves unload the node (docs-internal#421) |
+| `YARILO_ARM_IMAPTEST_IMAGE` | job.yaml's | the imaptest image, by digest; `compress-window.sh` sets the 0kaba0hub/imaptest build, whose client keeps its plan while COMPRESS is pending and goes on after a refused one (docs-internal#435, #439) |
+| `YARILO_ARM_COMPRESS` | 0 | the percentage of imaptest's plan that sends `COMPRESS DEFLATE`, once a connection; 100 compresses every session |
+| `YARILO_ARM_OVERLAY_FILE` | - | the file for the `login-memory` overlay, which the COMPRESS window writes into its own directory; no other overlay reads it |
+| `YARILO_ARM_LOGIN_MID` | 0 | also reads the login path's `/metrics` at 30 s and 60 s into the run, as `loginmetrics-<arm>-<type>-mid{30,60}-<pod>.txt`: sessions and memory are gauges, gone by the run's end |
+| `YARILO_ARM_LOGIN_SAMPLE` | 0 | also reads the imap-login pods' `/metrics` every that many seconds through the run, for the most one pod held over the whole arm; the COMPRESS window sets 5 |
 
 ### What an arm captures
 
@@ -142,6 +152,53 @@ the ones allowed for it. An overlay is never deployed on its own.
 - `blockprofile-auth248`: the block profile overlay with auth as 2.4.8
   deployed it on the stand, one replica and the in-process cache, so a B arm
   can be read with the 2.4.8 auth topology (docs-internal#421).
+
+## The COMPRESS window
+
+```
+screen -dmS compress bash -lc 'cd ~/stand && KUBECONFIG=~/.kube/sbox.yaml \
+  bash hack/stand/compress-window.sh <image-tag> <out-dir> > <out-dir>.out 2>&1'
+```
+
+`bash -lc`: kubectl and helm live in `~/bin` on the runner, which only a login
+shell puts on `PATH`. The window checks every command it calls before its
+first step and names the one missing.
+
+Four arms on one image, one storage type (`YARILO_COMPRESS_TYPE`, mdbox):
+N without the multiplexed backend stream (the `compress-off` overlay), M with
+it and imaptest plain, C with it and imaptest sending `COMPRESS DEFLATE` on
+every connection, and Cp, C again with the login pod's memory limit cut so the
+guard crosses its line. Cp's limit comes from C: the guard's line
+(`YARILO_COMPRESS_SHARE`, 0.8, of a `GOMEMLIMIT` that is 90 % of the
+container's limit) is set at `YARILO_COMPRESS_CPRIME_FACTOR` (0.85) of the most
+C held on one pod. The window writes it as the `login-memory` overlay into its
+own directory (`values-login-memory.yaml`) and hands it to the arm through
+`YARILO_ARM_OVERLAY_FILE`. Each arm reads the login metrics at 30 s and 60 s
+and the imap-login restart counts before and after; `compress-report.sh`
+writes `report.txt`:
+
+- per arm, the imap-login pods' CPU over the run and per login, the guard's
+  `NO [LIMIT]` count (`no_limit`), and the compressor's bytes and ratio;
+- at 30 s and 60 s, sessions, compressed sessions, the memory the Go runtime
+  holds summed and per session, and the most one pod holds of its `GOMEMLIMIT`;
+- one compressed session's memory: C less M at the same second, over C's
+  compressed sessions, for each second on its own;
+- for C and Cp, the restarts the arm added and any container whose last end
+  was not a plain exit, and the sessions that went on uncompressed;
+- the room the guard's line leaves under the container's limit, in MiB and in
+  compressed sessions at that second's figure, on C's limit and on Cp's.
+
+With `YARILO_ARM_LOGIN_SAMPLE` the report also has, per arm, the sample over
+the run where one pod held the most, the sessions and compressed sessions at
+it, and the COMPRESS answers, OK and refused.
+
+`YARILO_COMPRESS_ARMS` runs some of the arms (`C Cp`), in the window's order;
+`YARILO_COMPRESS_CPRIME_LIMIT_MIB` gives Cp's limit instead of the one derived
+from C, which the window still writes beside it. At the end the window writes
+the report and puts the stand back on its own values; a failed arm stops it
+with a snapshot in `snap-<arm>` and leaves the stand as it is.
+
+Lines with `Error` or `BYE` in an arm's imaptest log go to `errors-<arm>.txt`.
 
 ## The MAILCRYPT window
 
@@ -245,6 +302,22 @@ KUBECONFIG=~/.kube/sbox.yaml bash hack/stand/accept.sh <image-tag> <out-dir>
 for a run that compares one stand setting with another. The tooling line of
 the run names it.
 
+`ACCEPT_CHART=<checkout>` deploys that checkout's `helm/` and
+`helm_values/` instead of this one's, as `YARILO_ARM_CHART` does for an arm:
+an image older than a chart key does not start with the newer chart
+(`config: unknown key(s)`). The checkout must be clean. The run prints the
+chart's commit and the image tag before the deploy. Without it nothing
+changes.
+
+`MX_PROBE_IMAGE` (`alpine:3.25`) is the image of the pod that sends the
+letters of the policyd rows to relay-mx. The script does not attach to the
+pod: it waits up to `MX_PROBE_WAIT` seconds (120) for the pod to end, reads
+the transcript from its log and deletes the pod.
+
+Without `kubectl` in `PATH` the script stops at once with exit 2 and says
+so; on the runner `kubectl` is `~/bin/kubectl`, which a non-login ssh shell
+does not have in `PATH`.
+
 What a rollout after a merge must pass, judged and written as `PASS`/`FAIL`/`SKIP`
 lines in `<out-dir>/verdict.txt`; the script exits 1 when any fails. `SKIP` is a
 criterion that cannot run yet, with its reason, counted apart. On the
@@ -253,15 +326,20 @@ issue it verifies.
 
 | Criterion | How |
 |:---|:---|
-| smoketest: `SMOKE_CHECKS` passed, 0 failed, and skipped exactly the oauth2 rows named in `SMOKE_OAUTH2_SKIPS`, on mdbox, maildir, sdbox; the verdict reads `60 passed, 0 failed, 3 skipped (oauth2)`, and any other skip fails however the counts add up | `hack/smoketest/run.sh` per type, without the OAuth2 overlay |
+| smoketest: `SMOKE_CHECKS` passed, 0 failed, and skipped exactly the oauth2 rows named in `SMOKE_OAUTH2_SKIPS` and the rows the run makes later, named in `SMOKE_LATER_SKIPS`, on mdbox, maildir, sdbox; the verdict reads `70 passed, 0 failed, 4 skipped (oauth2, and the rows run later)`, and any other skip fails however the counts add up | `hack/smoketest/run.sh` per type, without the OAuth2 overlay |
+| smoketest rows run after the load: exactly the `SMOKE_LATER_SKIPS` rows ran, by name, and passed; the warden unblock row fails one login on purpose, so it runs after imaptest and the JMAP load, and clears the penalty by a good login when it fails | `hack/smoketest/run.sh` with `-only=warden -warden-unblock` |
 | disk = index on maildir and sdbox | file count against `yarctl backend folder info` |
 | mail between mailboxes reaches the relay as its sender | from the runner with `curl`: u1→u51, u51→u101, u101→u1 over SMTP 587 and over JMAP (`Email/set` and `EmailSubmission/set` with `"emailId":"#d"` in one request, a Bcc to the third user), each with its own password, then u1→u51 over both logged in as `u1@d00001.test*<submission_relay_master_user>`; every copy must reach INBOX without a Bcc header and is expunged, and relay-mta's `sasl_username` lines since the first send must be exactly the senders, never the master user (#2273). The master password is read from Secret `yarilo-submission-relay` and given to `curl` on stdin, never as an argument; sent messages and replies are in `<out-dir>/cross/` |
 | SRS domain is the forwarder's seal domain | relay-postsrsd's `SRS_DOMAIN` equals arc-milter's `SEAL_DOMAIN`: bounces of forwarded mail come back through the one, the forwarded copy is sealed with the other. DKIM does not sign a forward (dkim-milter#42). SKIP while `yarilo-relay` has no relay-fwd-out |
+| policyd: a send over the limit of u41@d00001.test is refused | `yarctl policyd reset --send` for u41 (`send_limit` 3), then four messages from u41 to u2 over SMTP 587 with `curl -v`: the first three reach u2's INBOX and are expunged, the fourth gets `450 4.7.1` from relay-mta through submission. Transcripts in `<out-dir>/policyd/` |
+| policyd: a message to limit40@d00001.test counts on u40@d00001.test | `reset --receive` for u40, then one letter to `limit40` (an alias of u40) to relay-mx `:10025` with a PROXY header for 203.0.113.7, from a pod with the label `job-name=smoketest`; the receive counter of u40 in `yarctl policyd status -O json` after the letter is the one before plus 1, and the letter reaches u40: INBOX or Junk, because rspamd files a letter from 203.0.113.7 (no reverse DNS) into Junk |
+| policyd: a receive over the limit of u40@d00001.test at relay-mx is refused | `reset --receive` for u40 (`receive_limit` 3), then four letters to u40 the same way: the first three get `250` and reach u40 (INBOX or Junk), the fourth gets `450 4.7.1` at RCPT TO |
+| policyd: reset frees the mailbox | after `reset --send` u41 sends one message again, after `reset --receive` u40 receives one letter again |
 | spam into Junk, clean mail into INBOX | two messages to u2 by LMTP, one carrying `X-Spam: Yes`; waits up to 60 s for the first in Junk and the second in INBOX, then neither may be in the other folder; the stand's `spam-junk` global Sieve script does the filing |
 | imaptest 0 errors, 0 stalled lines, per type | `hack/imaptest/job.yaml`, one type at a time |
 | an aged sdbox and maildir mailbox survive an open | the run makes the account: `u149@d00003.test` and `u98@d00002.test`, emptied, 30 messages delivered, one open, the message files set two days back (mtime, as the #2172 sweep judged; the stand keeps no old account after a window); 20+ such files, counted right before and after an IMAP SELECT; a preparation that did not take fails the row with its reason |
 | a passdb nologin refused as a wrong password | `nologin@d00001.test` (`mailbox.nologin = 1`, set by `hack/db/seed-sandbox.sh`) logs in over IMAP with its password and with a wrong one; both answer the same `NO` (#2229) |
-| a per-protocol rule: IMAP refused as a wrong password, POP3 in | `ruleimap@d00001.test` (`mailbox.imap_enabled = 0`; the stand's password query reads it through `CASE %s`) answers IMAP with its password exactly as with a wrong one, and logs in over POP3 (#2227) |
+| a per-protocol rule: IMAP refused as a wrong password, POP3 in | `ruleimap@d00001.test` (`mailbox.imap_enabled = 0`; the stand's password query reads one column per login service through `CASE %s`: `imap_enabled`, `pop3_enabled`, `sieve_enabled`, `submission_enabled`, `smtp_enabled` for Postfix, `jmap_enabled`, all 1 by default) answers IMAP with its password exactly as with a wrong one, and logs in over POP3 (#2227) |
 | a per-protocol rule: delivery refused as an unknown recipient | `rulelmtp@d00001.test` (`mailbox.lmtp_enabled = 0`; the stand's user query reads it through `CASE %s`) and a nonexistent address in one LMTP transaction: the login proxy takes both RCPTs, the backend answers both after DATA with the same reply but for the address (`550 5.1.1 … No such user here`), so nothing is stored; the probe's own IMAP login succeeds (#2227) |
 | no new vanished-and-present uid | QRESYNC on u53–u70@d00002.test before and after (#2176) |
 | no pod restarted or replaced | pod uids and restart counts at the start, once every Deployment has rolled out and no pod is terminating, and at the end; Job pods (smoketest, imaptest) left out |
@@ -385,6 +463,74 @@ One run on one image, never alongside a window arm; bash 5, so the runner.
 
 It prints `push_latency` (count, lost, p50, p99 and max in milliseconds). A
 lost event fails the run. The stand-runs row takes p99 under 1 s as its bar.
+
+## Backend restart under JMAP push
+
+```
+KUBECONFIG=~/.kube/sbox.yaml SURV_DELETE=force bash hack/stand/survival-jmap.sh ~/windows/<name>
+```
+
+The JMAP job of `hack/loadtest/jmap-job.yaml` runs on one store's accounts
+with EventSource and WebSocket clients, and the backend pod the director pins
+the first account to is deleted `SURV_RESTART_AT` seconds in. It runs on the
+image that is deployed: deploy with `stand_deploy` first. One run on one
+image; bash 5, so the runner.
+
+| knob | default | what it changes |
+|:---|:---|:---|
+| `SURV_DELETE` | `graceful` | `graceful`: the pod gets SIGTERM and its grace; `force`: deleted with no grace |
+| `SURV_RESTART_AT` | 30 | seconds into the run the pod is deleted |
+| `SURV_RANGE` | `d00001.test:21:25` | the store and accounts, as one `JMAP_RANGES` entry of accept.sh |
+| `SURV_DURATION` | 90 | seconds of load |
+| `SURV_PUSH_EVENTSOURCE`, `SURV_PUSH_WEBSOCKET` | 4, 4 | push streams held for the run |
+| `SURV_PUSH_PING` | `10s` | the ping the push clients ask for |
+| `SURV_CLIENT_TIMEOUT` | 75 | the load clients' own timeout, seconds; the run refuses a value not above `jmap_login_service.backend_retry_window` read from ConfigMap `yarilo` |
+
+It prints the job's rows (count, errors, max ms; `push <kind> tail` is the
+time since each stream's last event when the run ended), jmap-login's
+`push_backend_silent_total`, `push_reconnects_total` and
+`request_retries_total` before and after, when the new pod was Ready, and the
+directors' answers for the account, the request rows' errors on a line of
+their own, and each 502 jmap-login gave (its `backend unreachable` lines) with
+its time and error. The verdict reads the rows, not the job's status: it exits 1 when
+the job hung or ended without a summary, a stream has no tail row, or a tail
+row has an error. Request errors do not change the exit status. `push <kind> gap` errors
+right after a forced delete are expected: the proxy notices a silent backend
+after `push_backend_silence`, longer than two pings.
+
+## A silent peer and the kernel
+
+```
+bash hack/stand/tcp-dead.sh ~/windows/<name>
+```
+
+How long the Linux kernel keeps a TCP connection to a peer that went silent,
+every packet dropped both ways, as a pod gone without FIN or RST. It builds
+`hack/stand/tcpdead` as a static binary and runs it once in a throwaway
+`alpine` container of the project's tag, with `NET_ADMIN` and `NET_RAW` only and
+the binary mounted read-only. The container has its own network namespace;
+the DROP rules go on its `lo`. On the runner, which has docker; not on the stand.
+
+| knob | default | what it changes |
+|:---|:---|:---|
+| `TCPDEAD_RUN_LIMIT` | `240s` | how long one case waits for the kernel to close |
+| `TCPDEAD_TOTAL_LIMIT` | `300s` | how long the whole run may take |
+| `TCPDEAD_CHECK_TIMEOUT` | `2s` | after each DROP rule a new connection to the port must time out within this, or the row is a setup failure |
+| `TCPDEAD_IMAGE` | the project's `alpine` tag | the container image |
+
+It prints the kernel, `tcp_retries2` and `tcp_keepalive_*`, and one row per
+case and socket setup: closed after how long and with which error, or not
+closed within the run limit, or `setup failed: …`; any setup failure exits 1.
+Only the read deadline of the run limit is "not closed"; any other error,
+`ETIMEDOUT` from the kernel included, is a close. Every row also prints how
+long it ran. The cases: a request the peer acknowledged and
+never answered; a POST with `Expect: 100-continue` on a pooled connection
+after the peer went silent; a GET on one; and D, a live peer that keeps the
+connection and reads nothing while the client writes past the buffers (no DROP
+rule; the row says how much was written and when the last write went through). The setups: Go's default keepalive
+(15/15/9, what jmap-login's backend connections have today), keepalive 5/2/3,
+`TCP_USER_TIMEOUT` 10 s with Go's keepalive, `TCP_USER_TIMEOUT` 10 s
+without keepalive, and `TCP_USER_TIMEOUT` 10 s with keepalive 10/10/9.
 
 ## The thread merge
 

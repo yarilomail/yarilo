@@ -5,6 +5,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes/locktimestest"
+
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/locks/lockstest"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
@@ -14,11 +17,9 @@ import (
 // until it ends: the hold is renewed (#2835). Before, the lock expired under
 // the first writer and let the second in.
 func TestAnACLHoldPastItsTTLKeepsTheSecondWriterOut(t *testing.T) {
-	ttl, wait := aclLockTTL, aclLockWait
-	aclLockTTL, aclLockWait = 300*time.Millisecond, 5*time.Second
-	t.Cleanup(func() { aclLockTTL, aclLockWait = ttl, wait })
+	locktimestest.With(t, func(lt *locktimes.Times) { lt.MailTTL, lt.MailWait = 300*time.Millisecond, 5*time.Second })
 
-	dial := lockstest.Server(t)
+	dial := lockstest.WarmServer(t)
 	home := t.TempDir()
 	first := New(home, "", "maildir", "/", "", "u", locks.Owner("u", "s1"), Policy{}, dial())
 	second := New(home, "", "maildir", "/", "", "u", locks.Owner("u", "s2"), Policy{}, dial())
@@ -31,7 +32,7 @@ func TestAnACLHoldPastItsTTLKeepsTheSecondWriterOut(t *testing.T) {
 	go func() {
 		done <- first.Update("Work", func(mailbox.ACL) (mailbox.ACL, error) {
 			close(inFirst)
-			time.Sleep(4 * aclLockTTL)
+			time.Sleep(4 * locktimes.Get().MailTTL)
 			mu.Lock()
 			firstEnd = time.Now()
 			mu.Unlock()

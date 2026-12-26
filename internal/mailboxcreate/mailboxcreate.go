@@ -71,20 +71,31 @@ func Ensure(t Target, boxes map[string]mailbox.AutoMailbox, existing []mailbox.F
 // One makes rel when it is configured and absent, for a SELECT or STATUS that
 // names it before any LIST did.
 func One(t Target, boxes map[string]mailbox.AutoMailbox, rel string) bool {
+	made, _ := OneErr(t, boxes, rel)
+	return made
+}
+
+// OneErr is One that also answers why a configured mailbox was not made.
+func OneErr(t Target, boxes map[string]mailbox.AutoMailbox, rel string) (bool, error) {
 	mb, ok := boxes[rel]
 	if !ok || mb.Auto == mailbox.AutoNo || mb.Auto == "" {
-		return false
+		return false, nil
 	}
 	if exists, err := t.Store.FolderExists(rel); err != nil || exists {
-		return false
+		return false, err
 	}
-	return createOne(t, rel, mb)
+	err := createOneErr(t, rel, mb)
+	return err == nil, err
 }
 
 func createOne(t Target, rel string, mb mailbox.AutoMailbox) bool {
+	return createOneErr(t, rel, mb) == nil
+}
+
+func createOneErr(t Target, rel string, mb mailbox.AutoMailbox) error {
 	if err := folder(t.Store.ListFolders, t.Store.Create, t.Box, rel, t.Limit); err != nil {
 		slog.Warn("mailboxcreate: configured mailbox not created", "user", t.Store.Username(), "folder", rel, "err", err)
-		return false
+		return err
 	}
 	if t.Created != nil {
 		t.Created(rel)
@@ -94,7 +105,7 @@ func createOne(t Target, rel string, mb mailbox.AutoMailbox) bool {
 			slog.Warn("mailboxcreate: configured mailbox not subscribed", "user", t.Store.Username(), "folder", rel, "err", err)
 		}
 	}
-	return true
+	return nil
 }
 
 func autoNames(boxes map[string]mailbox.AutoMailbox) []string {

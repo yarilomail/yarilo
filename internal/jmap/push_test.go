@@ -524,23 +524,11 @@ func TestPushOffAnswersNoContent(t *testing.T) {
 // A pod shutting down ends its streams, or Shutdown waits them out.
 func TestShutdownEndsTheStreams(t *testing.T) {
 	f := pushServer(t, testPoll, 0)
-	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	_ = ln.Close()
-	f.s.opts.Addr = addr
+	bound := bindZero(&f.s.opts)
 	ctx, cancel := context.WithCancel(context.Background())
 	served := make(chan error, 1)
 	go func() { served <- f.s.Serve(ctx) }()
-	for i := 0; i < 300; i++ {
-		if c, err := new(net.Dialer).DialContext(ctx, "tcp", addr); err == nil {
-			_ = c.Close()
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	addr := boundAddr(t, bound, served)
 	f.ts = &httptest.Server{URL: "http://" + addr}
 	st := f.open(t, "types=Email", "")
 	time.Sleep(2 * testPoll)

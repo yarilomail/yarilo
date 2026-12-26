@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	yauth "github.com/yarilomail/yarilo/v2/internal/auth/client"
+
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 	"github.com/yarilomail/yarilo/v2/internal/jmap"
 	"github.com/yarilomail/yarilo/v2/internal/lmtp"
@@ -47,6 +49,7 @@ func (s *localStand) withManageSieve(t *testing.T) {
 		MaxScripts:    16,
 		MaxStorage:    1 << 22,
 		AuthAddr:      auth,
+		AuthClient:    yauth.OptionsFrom(config.Defaults().AuthClient),
 	})
 	bln, bport := s.listen(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -58,6 +61,7 @@ func (s *localStand) withManageSieve(t *testing.T) {
 		LocalIP:         "127.0.0.1",
 		StarttlsTLS:     standTLS(t),
 		AuthAddr:        auth,
+		AuthClient:      yauth.OptionsFrom(config.Defaults().AuthClient),
 		AuthMaxAttempts: 3,
 		SieveExtensions: sieveExtensions(),
 		ProxyTimeout:    30 * time.Second,

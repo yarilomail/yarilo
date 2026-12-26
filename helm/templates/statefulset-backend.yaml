@@ -249,6 +249,7 @@ spec:
                 fieldRef:
                   fieldPath: status.podIP
             {{- include "yarilo.adminBackendEnv" $root | nindent 12 }}
+            {{- include "yarilo.adminPolicydEnv" $root | nindent 12 }}
             {{- if $root.Values.components.director.enabled }}
             {{- include "yarilo.adminDirectorEnv" $root | nindent 12 }}
             {{- end }}
@@ -338,6 +339,7 @@ spec:
         - name: tmp
           emptyDir: {{ include "yarilo.tmpEmptyDir" $ }}
         {{- include "yarilo.sieveGlobalVolume" . | nindent 8 }}
+        {{- include "yarilo.welcomeVolume" . | nindent 8 }}
         {{- include "yarilo.imapsieveVolume" . | nindent 8 }}
         # shared readiness signal (#788): protocol containers touch, sidecar reads
         - name: ready

@@ -1,13 +1,14 @@
 package jmaplogin
 
 import (
+	"context"
+	"crypto/tls"
 	"encoding/base64"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httputil"
-	"net/url"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/yarilomail/yarilo/v2/pkg/jmapcore"
@@ -44,8 +45,9 @@ var hopHeaders = []string{hdrForwarded, hdrSessionID, hdrProxyTTL,
 	"X-Forwarded-For", "X-Forwarded-Port", "X-Forwarded-Proto"}
 
 // stripClientIdentity removes everything the backend would otherwise read as
-// this proxy's word.
+// this proxy's word, and the client's credentials, which stay at the proxy.
 func stripClientIdentity(h http.Header) {
+	h.Del("Authorization")
 	for _, name := range hopHeaders {
 		h.Del(name)
 	}
@@ -62,45 +64,72 @@ type backendProxy struct {
 	localIP   string
 	tickets   bool
 	transport http.RoundTripper
+	timing    Timing
+	router    Router
+	// password says whether the backend gets the user's password, which a
+	// push stream is never reconnected with (docs-internal#550).
+	password bool
+	// maxSizeRequest caps one client WebSocket message, as a request body.
+	maxSizeRequest int64
+	clock          clock
 }
 
 func newBackendProxy(opts Options) *backendProxy {
 	scheme := "http"
 	tr := &http.Transport{
-		MaxIdleConnsPerHost:   32,
-		IdleConnTimeout:       90 * time.Second,
-		ResponseHeaderTimeout: 60 * time.Second,
+		MaxIdleConnsPerHost:   opts.Timing.BackendIdleConns,
+		IdleConnTimeout:       opts.Timing.BackendIdleConnTimeout,
+		ResponseHeaderTimeout: opts.Timing.BackendResponseHeaderTimeout,
+		// A request body goes only after the backend's 100 Continue, which is
+		// what lets a failed attempt be repeated (retryTransport).
+		ExpectContinueTimeout: opts.Timing.BackendResponseHeaderTimeout,
 	}
+	dial := backendDialer{timeout: opts.Timing.BackendDialTimeout, userTimeout: opts.Timing.BackendUserTimeout, tls: opts.BackendTLS}
+	tr.DialContext = dial.plain
 	if opts.BackendTLS != nil {
 		scheme = "https"
 		tr.TLSClientConfig = opts.BackendTLS
+		tr.DialTLSContext = dial.withTLS
 	}
-	return &backendProxy{scheme: scheme, localIP: opts.LocalIP, transport: tr}
+	return &backendProxy{scheme: scheme, localIP: opts.LocalIP, transport: tr, timing: opts.Timing,
+		router: opts.Router, password: opts.PasswordToBackend, maxSizeRequest: opts.MaxSizeRequest, clock: realClock{}}
 }
 
-func (p *backendProxy) serve(w http.ResponseWriter, r *http.Request, backend, username, sessionID, clientIP string, password []byte) {
-	target := &url.URL{Scheme: p.scheme, Host: backend}
+// leg is one client request's route and identity, which every attempt and
+// every reconnect to a backend carries.
+type leg struct {
+	r                             *http.Request
+	backend                       string
+	username, sessionID, clientIP string
+	password                      []byte
+}
+
+// setHeaders writes the login to backend contract on an outgoing request.
+func (p *backendProxy) setHeaders(h http.Header, l leg) {
+	stripClientIdentity(h)
+	h.Set(hdrForwarded, forwardedValue(l.r, l.clientIP, p.localIP))
+	h.Set(hdrSessionID, l.sessionID)
+	h.Set(hdrProxyTTL, firstHopTTL)
+	h.Set(hdrUser, l.username)
+	if p.tickets {
+		h.Set(hdrTickets, "1")
+	}
+	if len(l.password) > 0 {
+		h.Set(jmapcore.HdrPassword, base64.StdEncoding.EncodeToString(l.password))
+	}
+}
+
+func (p *backendProxy) serve(w http.ResponseWriter, r *http.Request, l leg) {
 	rp := &httputil.ReverseProxy{
-		Transport: p.transport,
+		Transport: &retryTransport{p: p, l: l},
 		Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.Out.URL.Scheme = target.Scheme
-			pr.Out.URL.Host = target.Host
-			pr.Out.Host = target.Host
-			stripClientIdentity(pr.Out.Header)
-			pr.Out.Header.Set(hdrForwarded, forwardedValue(r, clientIP, p.localIP))
-			pr.Out.Header.Set(hdrSessionID, sessionID)
-			pr.Out.Header.Set(hdrProxyTTL, firstHopTTL)
-			pr.Out.Header.Set(hdrUser, username)
-			if p.tickets {
-				pr.Out.Header.Set(hdrTickets, "1")
-			}
-			if len(password) > 0 {
-				pr.Out.Header.Set(jmapcore.HdrPassword, base64.StdEncoding.EncodeToString(password))
-			}
+			pr.Out.URL.Scheme = p.scheme
+			pr.Out.URL.Host = l.backend
+			pr.Out.Host = l.backend
+			p.setHeaders(pr.Out.Header, l)
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
-			slog.Warn("jmap-login: backend unreachable", "backend", backend, "user", username, "err", err)
-			jmapcore.WriteProblem(w, http.StatusBadGateway, "Backend unavailable")
+			writeBackendError(w, l, err)
 		},
 	}
 	rp.ServeHTTP(w, r)
@@ -131,4 +160,60 @@ func clientPort(r *http.Request) string {
 		return "0"
 	}
 	return port
+}
+
+// backendDialer bounds a connection to a backend, the TLS handshake included,
+// by one timeout: a crashed pod leaves an address nothing answers on, and the
+// retry starts only when an attempt fails.
+type backendDialer struct {
+	timeout     time.Duration
+	userTimeout time.Duration
+	tls         *tls.Config
+}
+
+// dialer bounds a backend that is gone or stops reading: unacknowledged or
+// untaken data past userTimeout drops the connection, and keepalive at the
+// same pace finds one gone while it is waited on (#2988).
+func (d backendDialer) dialer() *net.Dialer {
+	if d.userTimeout <= 0 {
+		return &net.Dialer{}
+	}
+	ut := d.userTimeout
+	return &net.Dialer{
+		KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: ut, Interval: ut},
+		Control: func(_, _ string, rc syscall.RawConn) error {
+			var serr error
+			if err := rc.Control(func(fd uintptr) { serr = setUserTimeout(fd, ut) }); err != nil {
+				return err
+			}
+			return serr
+		},
+	}
+}
+
+func (d backendDialer) plain(ctx context.Context, network, addr string) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, d.timeout)
+	defer cancel()
+	return d.dialer().DialContext(ctx, network, addr)
+}
+
+func (d backendDialer) withTLS(ctx context.Context, network, addr string) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, d.timeout)
+	defer cancel()
+	raw, err := d.dialer().DialContext(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	cfg := d.tls.Clone()
+	if cfg.ServerName == "" {
+		if host, _, err := net.SplitHostPort(addr); err == nil {
+			cfg.ServerName = host
+		}
+	}
+	c := tls.Client(raw, cfg)
+	if err := c.HandshakeContext(ctx); err != nil {
+		_ = raw.Close()
+		return nil, err
+	}
+	return c, nil
 }

@@ -26,11 +26,13 @@ type Renewal struct {
 }
 
 // Renew starts renewing a session registered with a warden whose session TTL
-// is ttl. beat sends one HEARTBEAT; reregister sends the CONNECT again.
+// is ttl. beat sends one HEARTBEAT; reregister sends the CONNECT again. A TTL
+// the warden did not name renews nothing.
 func Renew(ttl time.Duration, beat func() (bool, error), reregister func() error) *Renewal {
 	r := &Renewal{interval: ttl / 3, beat: beat, reregister: reregister}
 	if r.interval <= 0 {
-		r.interval = DefaultSessionTTL / 3
+		renewals.WithLabelValues("no_ttl").Inc()
+		return nil
 	}
 	r.mu.Lock()
 	r.timer = time.AfterFunc(r.interval, r.tick)

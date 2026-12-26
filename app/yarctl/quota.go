@@ -123,7 +123,7 @@ func printQuotaUsage() {
 
 Commands:
   show   <user>                     - current usage and configured limits
-  recalc <user>                     - rescan all folders and rewrite counters (yarctl quota recalc)
+  recalc <user>                     - rescan all folders and rewrite counters
   clone  list                       - configured quota_clone backends
   clone  get <backend> <user>       - mirrored usage a clone backend holds
                                       (advisory mirror; 'quota show' is authoritative)

@@ -106,11 +106,15 @@ const (
 
 // Options configures Server behaviour.
 type Options struct {
-	UserExpire   time.Duration // how long a user→backend mapping lives; default 900s
-	PingInterval time.Duration // idle time before sending PING; default 30s
-	PingTimeout  time.Duration // time to wait for PONG before closing; default 10s
+	UserExpire   time.Duration // how long a user→backend mapping lives
+	PingInterval time.Duration // idle time before sending PING
+	PingTimeout  time.Duration // time to wait for PONG before closing
+	// Times are the director's own time bounds, all from the config.
+	Times Times
+	// Limits are the director's own counts and limits, all from the config.
+	Limits Limits
 	// WriteTimeout bounds a single push/response write so a stuck client
-	// can't stall the broadcast fan-out. 0 = 10s; negative = no deadline.
+	// can't stall the broadcast fan-out. 0 or negative: no deadline.
 	WriteTimeout time.Duration
 	// PeerTLS, LocalIP, LocalPort identify and secure this node's ring
 	// connections - see StartMembership.
@@ -259,12 +263,7 @@ func (o *Options) domainRebalanceCooldown() time.Duration { return max(o.DomainR
 
 func (o *Options) pingInterval() time.Duration { return o.PingInterval }
 
-func (o *Options) pingTimeout() time.Duration {
-	if o.PingTimeout <= 0 {
-		return 10 * time.Second
-	}
-	return o.PingTimeout
-}
+func (o *Options) pingTimeout() time.Duration { return o.PingTimeout }
 
 // writeTimeout is the per-write deadline; 0 is none.
 func (o *Options) writeTimeout() time.Duration {
@@ -418,6 +417,12 @@ type backendLease struct {
 
 // NewWithOptions creates a director server with custom options.
 func NewWithOptions(opts Options) *Server {
+	if err := opts.Times.check(); err != nil {
+		panic(err)
+	}
+	if err := opts.Limits.check(); err != nil {
+		panic(err)
+	}
 	hf, hfExplicit := opts.effectiveHashFormat()
 	s := &Server{
 		ring:            ring.New(hf),
@@ -440,6 +445,7 @@ func NewWithOptions(opts Options) *Server {
 	s.membership.seedPollInterval = opts.SeedPollInterval
 	s.membership.seedPollIdleInterval = opts.SeedPollIdleInterval
 	s.membership.tombstoneTTL = opts.TombstoneTTL
+	s.membership.probeTimeout = opts.Times.PeerProbeTimeout
 	return s
 }
 
@@ -1036,7 +1042,7 @@ func (s *Server) handleBackendUp(c *client, fields []string) {
 	if len(fields) >= 4 {
 		tag = fields[3]
 	}
-	vhosts := ring.DefaultVhosts
+	vhosts := s.opts.Limits.BackendDefaultVhosts
 	if len(fields) >= 5 {
 		if v, err := strconv.Atoi(fields[4]); err == nil {
 			vhosts = v
@@ -1384,11 +1390,6 @@ func (s *Server) reconcileSessions(c *client, live map[string]bool) {
 	s.updateMetrics()
 }
 
-// unknownClientCommandLogEvery bounds the log line per verb: a pod that keeps
-// sending something we do not know would otherwise fill the log with one line
-// per attempt.
-const unknownClientCommandLogEvery = time.Minute
-
 func (s *Server) noteUnknownClientCommand(verb string) {
 	if !plausibleEventKind(verb) {
 		verb = "malformed"
@@ -1398,7 +1399,9 @@ func (s *Server) noteUnknownClientCommand(verb string) {
 	s.unknownCmdMu.Lock()
 	last, seen := s.unknownCmdSeen[verb]
 	now := time.Now()
-	if seen && now.Sub(last) < unknownClientCommandLogEvery {
+	// One line per verb per interval: a pod that keeps sending something we
+	// do not know would otherwise fill the log with one line per attempt.
+	if seen && now.Sub(last) < s.opts.Times.RepeatErrorLogEvery {
 		s.unknownCmdMu.Unlock()
 		return
 	}
@@ -1466,16 +1469,11 @@ func (s *Server) kickSessionsForBackend(ip string) {
 				kickOne(rec)
 			}
 			if end < len(local) {
-				time.Sleep(kickBatchPause)
+				time.Sleep(s.opts.Times.KickBatchPause)
 			}
 		}
 	}()
 }
-
-// kickBatchPause is the delay between successive max_parallel_kicks batches
-// (#740). Fixed rather than configurable: it only shapes how the re-login
-// stampede is spread, and max_parallel_kicks is the operator-facing dial.
-const kickBatchPause = 100 * time.Millisecond
 
 // recordBackendSeen records a heartbeat for a backend under the #776 lease:
 // it refreshes the local last-seen time only on a STRICTLY newer per-origin
@@ -1525,10 +1523,7 @@ func (s *Server) StartSessionRefresh(ctx context.Context) {
 	if d := s.opts.domainExpire(); s.assignmentPolicy() == policyDomain && d > 0 && d < exp {
 		exp = d
 	}
-	tick := exp / 2
-	if tick < time.Second {
-		tick = time.Second
-	}
+	tick := max(exp/2, s.opts.Times.Tick)
 	go func() {
 		t := time.NewTicker(tick)
 		defer t.Stop()
@@ -1572,10 +1567,7 @@ func (s *Server) StartBackendExpiry(ctx context.Context) {
 		return
 	}
 	exp := s.opts.backendExpire()
-	tick := exp / 3
-	if tick < time.Second {
-		tick = time.Second
-	}
+	tick := max(exp/3, s.opts.Times.Tick)
 	go func() {
 		t := time.NewTicker(tick)
 		defer t.Stop()

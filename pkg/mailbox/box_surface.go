@@ -70,6 +70,9 @@ type EnvelopeCache interface {
 	StoreReferences(m *MessageMeta, refs []string)
 	StoreSentDate(m *MessageMeta, t time.Time)
 	StoreSizes(m *MessageMeta, size, vsize uint32)
+	// Preview is the cached preview text; an empty text is a hit.
+	Preview(m *MessageMeta) (string, bool)
+	StorePreview(m *MessageMeta, text string)
 	Close()
 }
 

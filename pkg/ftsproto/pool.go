@@ -36,12 +36,10 @@ type Pool struct {
 
 // NewPool returns a Client holding size connections to addr. A size below one
 // is treated as one, which behaves exactly like a single connection.
+// dialTimeout is fts_dial_timeout, which the config keeps positive.
 func NewPool(addr string, tlsCfg *tls.Config, size int, dialTimeout time.Duration) *Pool {
 	if size < 1 {
 		size = 1
-	}
-	if dialTimeout <= 0 {
-		dialTimeout = 10 * time.Second
 	}
 	p := &Pool{free: make(chan *Lazy, size), wait: dialTimeout}
 	for i := 0; i < size; i++ {

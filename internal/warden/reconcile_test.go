@@ -52,7 +52,7 @@ func TestReconcileNeverFreesALiveSlot(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rdb, prefix := reconcileRedis(t)
-			b := NewRedisBackend(rdb, prefix, prefix+"events:", time.Minute, time.Minute, ConnLimits{Default: tc.perIP}).(*redisBackend)
+			b := NewRedisBackend(rdb, prefix, prefix+"events:", tuning(time.Minute, time.Minute), ConnLimits{Default: tc.perIP}).(*redisBackend)
 			var held, most atomic.Int32
 			stop := make(chan struct{})
 			var wg sync.WaitGroup
@@ -114,7 +114,7 @@ func TestReconcileNeverFreesALiveSlot(t *testing.T) {
 // session left goes altogether.
 func TestReconcileTakesDownARealLeak(t *testing.T) {
 	rdb, prefix := reconcileRedis(t)
-	b := NewRedisBackend(rdb, prefix, prefix+"events:", time.Minute, time.Minute, ConnLimits{}).(*redisBackend)
+	b := NewRedisBackend(rdb, prefix, prefix+"events:", tuning(time.Minute, time.Minute), ConnLimits{}).(*redisBackend)
 	ctx := context.Background()
 	if ok, err := b.SessionConnect("s1", "u@d.test", "10.0.0.1", "imap"); !ok || err != nil {
 		t.Fatalf("connect: %v %v", ok, err)

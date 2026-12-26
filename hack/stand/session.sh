@@ -14,8 +14,11 @@
 # The conversation is written with printf %b; "-" takes it from stdin as it
 # is, bytes unchanged. done-regex is the line that answers the last command,
 # matched against the answer as sent, CR included; left out, it is the IMAP
-# tagged answer to the last command's tag. An empty one waits for the server
-# to close, as after a POP3 or LMTP QUIT. The replies go to stdout as the
+# tagged answer to the last command's tag. An empty one is refused: the nc in
+# the image is busybox's, which keeps running after the server closes until
+# its own input ends, so a wait for the close lasts the whole limit
+# (docs-internal#442). A conversation that ends in QUIT names the answer to it,
+# "^221 " for LMTP. The replies go to stdout as the
 # server sent them; stderr gets one line, "stand_session: <host>:<port>
 # <seconds>s", how long the conversation took from the first byte sent to the
 # last read.
@@ -31,6 +34,11 @@ stand_session() {
   fi
   if [ $# -ge 7 ]; then
     done_re=$7
+    if [ -z "$done_re" ]; then
+      echo "stand_session: an empty done-regex waits out the whole limit; name the answer to the last command" >&2
+      rm -rf "$dir"
+      return 2
+    fi
   else
     # The tag's line ends in CR LF on the wire; the CR is matched as sent.
     done_re="^$(tr -d '\r' <"$dir/conv" | awk 'NF { t = $1 } END { print t }') (OK|NO|BAD)( |"$'\r'"?\$)"
@@ -51,7 +59,7 @@ stand_session() {
     # The file itself, not a pipe: grep -q leaves at the match, and under a
     # caller's pipefail the writer of a long answer dying of SIGPIPE read as
     # no match (docs-internal#391).
-    if [ -n "$done_re" ] && grep -aqE "$done_re" "$dir/out"; then
+    if grep -aqE "$done_re" "$dir/out"; then
       break
     fi
     if [ "$SECONDS" -ge "$end" ]; then

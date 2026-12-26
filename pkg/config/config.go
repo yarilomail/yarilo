@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
+
 	"github.com/knadh/koanf/parsers/yaml"
 	"github.com/knadh/koanf/providers/file"
 	"github.com/knadh/koanf/v2"
@@ -79,6 +81,7 @@ type Config struct {
 	SASLLogin               SASLLoginConfig               `koanf:"sasl_login"`
 	Login                   LoginConfig                   `koanf:"login"`
 	Sieve                   SieveConfig                   `koanf:"sieve"`
+	Welcome                 WelcomeConfig                 `koanf:"welcome"`
 	ManageSieveLoginService ManageSieveLoginServiceConfig `koanf:"managesieve_login_service"`
 	Telemetry               TelemetryConfig               `koanf:"telemetry"`
 	Log                     LogConfig                     `koanf:"log"`
@@ -109,7 +112,9 @@ type MasterConfig struct {
 	// StopTimeout is how many seconds a component has to exit on SIGTERM
 	// before it is killed.
 	StopTimeout int `koanf:"master_stop_timeout"`
-	// The users of the four roles. None may be root.
+	// The users of the five roles, yarilo by default: the FreeBSD port makes
+	// that one user and may add one for the login proxies (bug 301181). None
+	// may be root.
 	User         string `koanf:"master_user"`
 	AuthUser     string `koanf:"master_auth_user"`
 	LoginUser    string `koanf:"master_login_user"`
@@ -127,6 +132,9 @@ type MasterConfig struct {
 
 // SieveConfig controls per-user Sieve email filtering (RFC 5228) in the LMTP delivery path.
 type SieveConfig struct {
+	// ScriptsLockTTL: seconds of lease of a user's Sieve scripts lock; a held
+	// lock renews it every third. Unset 5.
+	ScriptsLockTTL int `koanf:"sieve_scripts_lock_ttl"`
 	// Enabled activates Sieve script execution during LMTP delivery.
 	Enabled bool `koanf:"sieve_enabled"`
 	// MaxScriptSize is the maximum compiled script size in bytes. Default: 65536.
@@ -320,6 +328,9 @@ type SieveConfig struct {
 // DictServiceConfig points a session at yarilo-dict. The session names a dict;
 // the engines and their URIs live in the service's own Dicts section (#1733).
 type DictServiceConfig struct {
+	// DictFileLockWait: seconds a file dict's writer waits for the file's lock.
+	// Unset 30.
+	DictFileLockWait int `koanf:"dict_file_lock_wait"`
 	// DictAddr is the host:port of yarilo-dict. Empty means the process opens
 	// its own dicts, which only the dict service and the CLI do.
 	DictAddr string `koanf:"dict_addr"`
@@ -405,9 +416,18 @@ type NamespaceConfig struct {
 
 // NamespaceMailboxConfig is one configured mailbox: auto is no, create or
 // subscribe; special_use is its RFC 6154 attribute, personal namespace only.
+// Autoexpunge and AutoexpungeMaxMails are the folder's expunge rules; a name
+// with * or ? is a mask over the user's folders for them.
 type NamespaceMailboxConfig struct {
 	Auto       string `koanf:"auto"`
 	SpecialUse string `koanf:"special_use"`
+	// Autoexpunge: how long a message stays after it was saved, or after the
+	// folder's last rename if that is later; a number of seconds or a number
+	// with a unit (s, m, h, d, w or their words). Unset or 0 is off.
+	Autoexpunge string `koanf:"autoexpunge"`
+	// AutoexpungeMaxMails: the most messages the folder keeps, the oldest
+	// going first. Unset or 0 is off.
+	AutoexpungeMaxMails int `koanf:"autoexpunge_max_mails"`
 }
 
 // AutoMailboxes is the namespace's mailboxes block in the form sessions read.
@@ -418,7 +438,10 @@ func (ns NamespaceConfig) AutoMailboxes() map[string]mailbox.AutoMailbox {
 	out := make(map[string]mailbox.AutoMailbox, len(ns.Mailboxes))
 	for name, mb := range ns.Mailboxes {
 		mode, _ := mailbox.NormalizeAuto(mb.Auto)
-		out[name] = mailbox.AutoMailbox{Auto: mode, SpecialUse: strings.TrimSpace(mb.SpecialUse)}
+		// Load refused a value that does not parse.
+		age, _ := ParseInterval(mb.Autoexpunge)
+		out[name] = mailbox.AutoMailbox{Auto: mode, SpecialUse: strings.TrimSpace(mb.SpecialUse),
+			Autoexpunge: age, AutoexpungeMaxMails: uint32(max(mb.AutoexpungeMaxMails, 0))}
 	}
 	return out
 }
@@ -462,6 +485,12 @@ type GeneralConfig struct {
 	// StartupDialRetries is the maximum number of dial attempts when connecting
 	// to external dependencies (warden, Redis) at startup. Default 3.
 	StartupDialRetries int `koanf:"startup_dial_retries"`
+	// RepeatErrorLogEvery is the least time, in seconds, between two log lines
+	// for the same repeated error. Must be positive.
+	RepeatErrorLogEvery int `koanf:"repeat_error_log_every"`
+	// ShutdownTimeout bounds a process's drain of its in-flight requests on
+	// shutdown, seconds. Must be positive. Default 10.
+	ShutdownTimeout int `koanf:"shutdown_timeout"`
 }
 
 // SSLConfig is general.ssl: the server certificate and the TLS settings every listener
@@ -686,6 +715,13 @@ type ProtocolConfig struct {
 // limits are published in the session resource as well as enforced, since
 // clients batch against them (RFC 8620 §2).
 type JMAPProtocolConfig struct {
+	// LockTTL: seconds of lease of the upload store and EmailSubmission locks;
+	// a held lock renews it every third. Unset 15.
+	LockTTL int `koanf:"jmap_lock_ttl"`
+	// LockWait: seconds a request waits for one of them. Below LockTTL by
+	// default: a request is held for a live holder, not for the lease of one
+	// that died, and answers a temporary failure instead. Unset 10.
+	LockWait int `koanf:"jmap_lock_wait"`
 	// MailMaxUserIPConnections overrides general.limits for this protocol;
 	// unset takes general's, 0 is unlimited (#2457).
 	MailMaxUserIPConnections *int `koanf:"mail_max_userip_connections"`
@@ -853,6 +889,12 @@ type LMTPProxyConfig struct {
 	TimeoutAlias int `koanf:"timeout"`
 }
 
+// protocol.imap.compress_memory_guard values.
+const (
+	CompressMemoryGuardAuto     = "auto"
+	CompressMemoryGuardDisabled = "disabled"
+)
+
 // IMAPProtocolConfig is protocol.imap.
 type IMAPProtocolConfig struct {
 	// MailMaxUserIPConnections overrides general.limits for this protocol;
@@ -870,6 +912,21 @@ type IMAPProtocolConfig struct {
 	// IMAPQuota toggles the IMAP QUOTA extension (RFC 9208). Independent of
 	// the quota engine (enforcement). Default on.
 	IMAPQuota bool `koanf:"imap_quota"`
+	// CompressDeflate offers COMPRESS=DEFLATE (RFC 4978): the backend
+	// advertises it and parses the command, the login pod compresses. The
+	// client chooses whether to use it. Default on.
+	CompressDeflate bool `koanf:"compress_deflate"`
+	// CompressMemoryGuard is auto or disabled. auto: the login pod answers
+	// COMPRESS with NO [LIMIT] while the memory the Go runtime holds is above
+	// a share of its memory limit; the session goes on uncompressed.
+	CompressMemoryGuard string `koanf:"compress_memory_guard"`
+	// IMAPMetadata offers METADATA (RFC 5464) to IMAP clients. Off, a client
+	// is not told of it and its GETMETADATA and SETMETADATA reach
+	// /private/specialuse only; the store stays for the server's own uses.
+	IMAPMetadata bool `koanf:"imap_metadata"`
+	// IMAPMetadataNetworks, when not empty, limits IMAPMetadata to clients
+	// whose address is in one of these CIDRs or addresses.
+	IMAPMetadataNetworks []string `koanf:"imap_metadata_networks"`
 	// SpecialUseDefaults maps a folder name (case-sensitive) to its RFC 6154
 	// special-use attribute. Per-user CREATE (USE ...) overrides win via the
 	// on-disk special_use file.
@@ -1032,7 +1089,8 @@ type QuotaConfig struct {
 	// percentage scaling (human size). Empty / "0" = none.
 	StorageExtra string `koanf:"quota_storage_extra"`
 	// Grace is the storage overshoot allowed past the limit on inbound delivery
-	// (LMTP/LDA) only - never interactive IMAP (human size). Default "10M".
+	// (LMTP/LDA) only - never interactive IMAP: a size, or a percentage of the
+	// effective limit from 1 to 100 ("10%"). Default "10M".
 	// Canonical spelling; "quota_grace" is the pre-beta alias. The value is a
 	// size, so both spellings must reach the same resolve() branch -- an alias
 	// adopted after the sizes were resolved would leave the canonical field
@@ -1089,11 +1147,14 @@ type QuotaWarning struct {
 // QuotaPolicy builds the runtime quota.Policy from the config, parsing sizes
 // and applying percentage defaults.
 func (q QuotaConfig) QuotaPolicy() quota.Policy {
+	// A value the loader refused never reaches here.
+	graceBytes, gracePercent, _ := quota.ParseGrace(q.Grace)
 	return quota.Policy{
 		StoragePercentage:   q.StoragePercentage,
 		MessagePercentage:   q.MessagePercentage,
 		StorageExtra:        quota.ParseSize(q.StorageExtra),
-		StorageGrace:        quota.ParseSize(q.Grace),
+		StorageGrace:        graceBytes,
+		StorageGracePercent: gracePercent,
 		IgnoreUnlimited:     q.IgnoreUnlimited,
 		MailboxCount:        q.MailboxCount,
 		MailboxMessageCount: q.MailboxMessageCount,
@@ -1179,6 +1240,8 @@ type LoginConfig struct {
 	SessionGracePeriod int `koanf:"session_grace_period"`
 	// TransientRetries: extra attempts on a transient failure. Unset 3; 0 fails on the first.
 	TransientRetries int `koanf:"transient_retries"`
+	// TransientRetryBackoffMs is the pause between those attempts, milliseconds.
+	TransientRetryBackoffMs int `koanf:"transient_retry_backoff_ms"`
 	// TransientReloginCap: tagged NO [UNAVAILABLE] answers one connection takes before
 	// it is closed. Unset 3; 0 closes on the first.
 	TransientReloginCap int `koanf:"transient_relogin_cap"`
@@ -1254,6 +1317,15 @@ type WardenServiceConfig struct {
 	// channels. Empty = defaults "yarilo:warden:" / "yarilo:warden:events:".
 	KeyPrefix     string `koanf:"key_prefix"`
 	ChannelPrefix string `koanf:"channel_prefix"`
+	// Seconds unless named otherwise; every one must be positive.
+	RedisOpTimeout    int `koanf:"redis_op_timeout"`
+	RedisProbeTimeout int `koanf:"redis_probe_timeout"`
+	RedisScanCount    int `koanf:"redis_scan_count"`
+	SessionTTL        int `koanf:"session_ttl"`
+	SweepInterval     int `koanf:"sweep_interval"`
+	SubscriberOutbox  int `koanf:"subscriber_outbox"`
+	ClientDialTimeout int `koanf:"client_dial_timeout"`
+	ClientAttempts    int `koanf:"client_attempts"`
 }
 
 // Socket is the permission a unix:/path listen address gets.
@@ -1323,6 +1395,26 @@ func (c AuthServiceConfig) ClientAddr() string {
 // ThreadingConfig controls conversation threading: which messages a delivery
 // records as belonging together.
 type ThreadingConfig struct {
+	// ThreadingLockTTL: seconds of lease of the account's thread lock and of its
+	// merge lock; a held lock renews it every third. Unset 15.
+	ThreadingLockTTL int `koanf:"threading_lock_ttl"`
+	// ThreadingLockWait: seconds a save queues for the thread lock another save
+	// holds before it goes on without recording its thread. Unset 2.
+	ThreadingLockWait int `koanf:"threading_lock_wait"`
+	// ThreadingLockTimeout: seconds of one whole thread step, the wait and the
+	// work under the lock together; above ThreadingLockWait. Unset 10.
+	ThreadingLockTimeout int `koanf:"threading_lock_timeout"`
+	// ThreadingMergeLockWaitMs: milliseconds a save waits to merge the thread
+	// log; below ThreadingLockWait. Unset 100.
+	ThreadingMergeLockWaitMs int `koanf:"threading_merge_lock_wait_ms"`
+	// ThreadingBackfillTimeout: seconds yarilo-migrate gives one account's
+	// thread rebuild under the thread lock. Unset 1800.
+	ThreadingBackfillTimeout int `koanf:"threading_backfill_timeout"`
+	// ThreadingLateLockWaitMs: milliseconds a read waits for the thread lock to
+	// thread what a save left out; below ThreadingLockWait. Unset 1000.
+	ThreadingLateLockWaitMs int `koanf:"threading_late_lock_wait_ms"`
+	// ThreadingLateMax: messages one read threads at most. Unset 64.
+	ThreadingLateMax int `koanf:"threading_late_max"`
 	// Enabled turns on the delivery-time write of the threading sidecar.
 	//
 	// On by default: the readers landed (Thread/get, Thread/changes,
@@ -1359,11 +1451,42 @@ func (c ThreadingConfig) CacheIdle() time.Duration {
 // call it, and the master ADDRESS is already spelled four times across
 // sections (#994) without this making it worse.
 type AuthClientConfig struct {
-	// PoolSize: pooled master-protocol connections (#1402); Close waits up to 1 s per busy slot.
+	// PoolSize: pooled master-protocol connections (#1402); Close waits PoolCloseWaitMs per busy slot.
 	// Unset 4; 0 dials per lookup.
 	PoolSize int `koanf:"auth_client_pool_size"`
 	// PoolIdleTimeoutSecs closes a pooled connection unused this long. Unset 300; 0 never.
 	PoolIdleTimeoutSecs int `koanf:"auth_client_pool_idle_timeout"`
+
+	// How a process waits on yarilo-auth, seconds: one VERIFY or CONSUME, one
+	// AUTH or other request, one connection attempt, one socket write.
+	VerifyTimeout  int `koanf:"auth_client_verify_timeout"`
+	RequestTimeout int `koanf:"auth_client_request_timeout"`
+	DialTimeout    int `koanf:"auth_client_dial_timeout"`
+	WriteTimeout   int `koanf:"auth_client_write_timeout"`
+	// TCP keepalive of a connection to yarilo-auth: idle and interval in
+	// seconds, and the probes before it is torn down.
+	KeepAliveIdle     int `koanf:"auth_client_keepalive_idle"`
+	KeepAliveInterval int `koanf:"auth_client_keepalive_interval"`
+	KeepAliveCount    int `koanf:"auth_client_keepalive_count"`
+	// Redial after a lost connection, and the wait for yarilo-auth at startup:
+	// from the minimum, doubling, up to the maximum, milliseconds.
+	ReconnectBackoffMinMs int `koanf:"auth_client_reconnect_backoff_min_ms"`
+	ReconnectBackoffMaxMs int `koanf:"auth_client_reconnect_backoff_max_ms"`
+	StartupBackoffMinMs   int `koanf:"auth_client_startup_backoff_min_ms"`
+	StartupBackoffMaxMs   int `koanf:"auth_client_startup_backoff_max_ms"`
+	// A pooled master connection idle for PoolProbeAfterSecs is probed before
+	// use; it must stay below pool_idle_timeout. Closing waits PoolCloseWaitMs
+	// for each slot still in use.
+	PoolProbeAfterSecs int `koanf:"auth_client_pool_probe_after"`
+	PoolCloseWaitMs    int `koanf:"auth_client_pool_close_wait_ms"`
+}
+
+// WelcomeConfig is the welcome message user/welcome adds to an INBOX.
+type WelcomeConfig struct {
+	// MessageFile is the text, RFC 5322 with %u, %n and %d; %d in the path
+	// picks a domain's file, "default" standing for a domain with none. Read by
+	// the backend API at each call. Empty turns the welcome off.
+	MessageFile string `koanf:"welcome_message_file"`
 }
 
 // PoolIdleTimeout reports the eviction period; 0 never evicts.
@@ -1386,6 +1509,12 @@ type LocksClientConfig struct {
 	// WaitPoolSize: connections for waiting acquires, sized for concurrent waiters.
 	// Must be positive.
 	WaitPoolSize int `koanf:"locks_client_wait_pool_size"`
+	// WaitDeadlineMargin, seconds: how long past its wait limit a waiting
+	// lock request keeps its connection open for the answer. Must be positive.
+	WaitDeadlineMargin int `koanf:"locks_client_wait_deadline_margin"`
+	// DialTimeoutSeconds: how long the first connection may take after the
+	// startup wait ends. Must be positive (#3018).
+	DialTimeoutSeconds int `koanf:"locks_client_dial_timeout"`
 }
 
 // StartupWait is how long a process waits at startup for auth to answer; 0
@@ -1400,12 +1529,29 @@ func (c LocksClientConfig) StartupWait() time.Duration {
 	return time.Duration(c.StartupWaitSeconds) * time.Second
 }
 
+// StartupDeadline bounds the whole first connection to yarilo-locks: the
+// startup wait plus one dial after it.
+func (c LocksClientConfig) StartupDeadline() time.Duration {
+	return c.StartupWait() + time.Duration(c.DialTimeoutSeconds)*time.Second
+}
+
+// DialTimeout is fts_dial_timeout as a duration.
+func (c FTSConfig) DialTimeout() time.Duration {
+	return time.Duration(c.DialTimeoutSeconds) * time.Second
+}
+
 // FTSConfig configures full-text search: the engine selection, the
 // yarilo-fts service topology and the indexing/search behaviour. The engine
 // is required when enabled - startup fails fast on a missing or unknown name
 // so the active engine is always stated in config. See https://doc.yarilomail.org/latest/features/fts.html.
 type FTSConfig struct {
-	Enabled bool `koanf:"enabled"`
+	// IndexLockTTL: seconds of lease of a user's FTS index lock in yarilo-fts;
+	// a held lock renews it every third. Unset 300.
+	IndexLockTTL int `koanf:"fts_index_lock_ttl"`
+	// IndexLockWait: seconds an index pass waits for it before it is reported
+	// busy and left to the background retry. Unset 30.
+	IndexLockWait int  `koanf:"fts_index_lock_wait"`
+	Enabled       bool `koanf:"enabled"`
 	// Engine selects the active FTS engine: "flatcurve" (Xapian, cgo image)
 	// or "bleve" (a follow-up stream). No implicit default.
 	Engine string `koanf:"fts_engine"`
@@ -1437,6 +1583,9 @@ type FTSConfig struct {
 	// folders is queued, not parallel, until this is above one. Connections are
 	// opened on demand. Default 4.
 	MaxConns int `koanf:"fts_max_conns"`
+	// DialTimeoutSeconds bounds one connection to yarilo-fts and the wait for
+	// a free one in the pool. Must be positive (#3020).
+	DialTimeoutSeconds int `koanf:"fts_dial_timeout"`
 	// IndexWorkers is how many mailboxes yarilo-fts indexes at once. The engine
 	// holds one mutex per user, so raising this parallelises across users, not
 	// across one user's mailboxes: a second worker on the same user would wait
@@ -1884,6 +2033,34 @@ type DirectorServiceConfig struct {
 	FlushProgram string `koanf:"flush_program"`
 	// FlushProgramTimeoutSeconds bounds one flush_program run (#1352). Must be positive.
 	FlushProgramTimeoutSeconds int `koanf:"flush_program_timeout"`
+
+	// Time bounds of the director's own work. Seconds unless the key ends in
+	// _ms; each must be positive.
+	BackendSyncCooldown      int `koanf:"backend_sync_cooldown"`        // least time between two backend snapshot pulls on one ring connection
+	BackendTombTTL           int `koanf:"backend_tomb_ttl"`             // how long a removed backend blocks a stale snapshot, on top of backend_expire
+	FlushWaitDelay           int `koanf:"flush_wait_delay"`             // how long a killed flush_program may still hold its output pipes
+	KickBatchPauseMs         int `koanf:"kick_batch_pause_ms"`          // pause between two max_parallel_kicks batches
+	PeerReconnectBackoffMin  int `koanf:"peer_reconnect_backoff_min"`   // first wait before polling the seeds again after a failed join
+	PeerReconnectBackoffMax  int `koanf:"peer_reconnect_backoff_max"`   // the wait doubles up to this; not below peer_reconnect_backoff_min
+	PeerReconnectFirstWaitMs int `koanf:"peer_reconnect_first_wait_ms"` // wait after a seed answered with this director itself
+	LeaveFlushMs             int `koanf:"leave_flush_ms"`               // time given to the leave announcement before the drain on shutdown
+	PeerDialTimeout          int `koanf:"peer_dial_timeout"`            // dial to a ring peer, and to the director from a login process
+	DialBackTimeout          int `koanf:"dial_back_timeout"`            // the whole dial-back exchange that checks a joining peer
+	PeerFetchTimeout         int `koanf:"peer_fetch_timeout"`           // admin API read of a peer's ring status
+	PeerReadDeadline         int `koanf:"peer_read_deadline"`           // reading a joining peer's answer to the challenge
+	PeerWriteDeadline        int `koanf:"peer_write_deadline"`          // one line or PING written to a ring peer
+	PeerQuitWriteDeadline    int `koanf:"peer_quit_write_deadline"`     // the QUIT written before a deliberate close; not above peer_write_deadline
+	TickMs                   int `koanf:"tick_ms"`                      // least period of the session refresh and backend expiry passes, and the pause between ring retries
+	UserKillTickMinMs        int `koanf:"user_kill_tick_min_ms"`        // least period of the user-kill sweep
+	PeerProbeTimeoutMs       int `koanf:"peer_probe_timeout_ms"`        // one probe of a neighbour whose connection dropped, dial and handshake
+
+	// Counts and limits of the director's own work; each must be positive.
+	PeerDialAttempts         int `koanf:"peer_dial_attempts"`          // dials of the right neighbour before it is skipped as dead
+	PeerProbeAttempts        int `koanf:"peer_probe_attempts"`         // probes of a neighbour whose connection dropped before it is declared dead
+	BackendSyncMismatchTicks int `koanf:"backend_sync_mismatch_ticks"` // anti-entropy ticks a backend-set mismatch must last before a snapshot is pulled
+	RingSeenWindow           int `koanf:"ring_seen_window"`            // ring events remembered per generation to drop duplicates
+	DomainAssignAttempts     int `koanf:"domain_assign_attempts"`      // picks under the domain policy when a move races the claim
+	BackendDefaultVhosts     int `koanf:"backend_default_vhosts"`      // ring weight of a backend that names none; 1 to 100
 }
 
 // IMAPLoginServiceConfig configures the yarilo-imap-login proxy.
@@ -1939,6 +2116,47 @@ type JMAPLoginServiceConfig struct {
 	// ClientIPHeader names the header a proxy in general.haproxy's trusted
 	// networks puts the client address in; empty reads none.
 	ClientIPHeader string `koanf:"client_ip_header"`
+
+	// HTTPReadHeaderTimeout, HTTPTimeout and HTTPIdleTimeout bound the client
+	// side, seconds: a request's headers, a request's read and its response's
+	// write, and a kept-alive connection with no request.
+	HTTPReadHeaderTimeout int `koanf:"http_read_header_timeout"`
+	HTTPTimeout           int `koanf:"http_timeout"`
+	HTTPIdleTimeout       int `koanf:"http_idle_timeout"`
+	// BackendIdleConnTimeout, BackendResponseHeaderTimeout and
+	// BackendIdleConns shape the pool to the backends: seconds an idle
+	// connection is kept, seconds to wait for a response's headers, idle
+	// connections kept to each backend.
+	BackendIdleConnTimeout       int `koanf:"backend_idle_conn_timeout"`
+	BackendResponseHeaderTimeout int `koanf:"backend_response_header_timeout"`
+	BackendIdleConns             int `koanf:"backend_idle_conns"`
+	// BackendRetryWindow is how long a request that never reached its backend
+	// keeps being tried against the backend the director names, seconds; 0
+	// turns the retry off (docs-internal#550).
+	BackendRetryWindow int `koanf:"backend_retry_window"`
+	// BackendDialTimeout bounds a connection to a backend, the TLS handshake
+	// included, seconds: a crashed pod leaves an address nothing answers on.
+	BackendDialTimeout int `koanf:"backend_dial_timeout"`
+	// BackendUserTimeout is how long data to a backend may stay unacknowledged
+	// or untaken before the kernel drops the connection, seconds; it is also
+	// the keepalive idle and interval. 0 leaves the kernel's own (#2988).
+	BackendUserTimeout int `koanf:"backend_user_timeout"`
+	// PushBackendPing is how often the backend leg of a push stream is asked
+	// for a sign of life, seconds; PushBackendSilence is how long it may stay
+	// silent before it is taken as lost and reconnected.
+	PushBackendPing    int `koanf:"push_backend_ping"`
+	PushBackendSilence int `koanf:"push_backend_silence"`
+	// PushReconnectWindow is how long an EventSource or WebSocket whose backend
+	// went away keeps being reconnected, seconds; 0 closes it at once.
+	PushReconnectWindow int `koanf:"push_reconnect_window"`
+	// ShutdownPollMs is how often a draining jmap-login closes the connections
+	// that have sent no request, milliseconds.
+	ShutdownPollMs int `koanf:"shutdown_poll_ms"`
+	// KickRetryMs is the pause before a dropped kick source, warden or the
+	// director, is dialled again, milliseconds.
+	KickRetryMs int `koanf:"kick_retry_ms"`
+	// CORSMaxAge is how long a browser may keep a preflight answer, seconds.
+	CORSMaxAge int `koanf:"cors_max_age"`
 }
 
 // POP3LoginServiceConfig mirrors IMAPLoginServiceConfig for the POP3 proxy.
@@ -2067,9 +2285,27 @@ type LMTPLoginServiceConfig struct {
 // CLI surfaces both through nested subcommands (`yarctl
 // director ...` vs `yarctl backend ...`).
 type BackendAPIConfig struct {
-	Listen      string   `koanf:"listen"`              // "127.0.0.1:9105" default
-	Token       string   `koanf:"token" secret:"true"` // Bearer token; supports ${ENV_VAR} via koanf
-	AllowedNets []string `koanf:"allowed_nets"`        // CIDRs allowed to call the API
+	// IndexRebuildLockTTL: seconds of lease of the folder lock an index rebuild
+	// holds; a held lock renews it every third. Unset 90.
+	IndexRebuildLockTTL int `koanf:"index_rebuild_lock_ttl"`
+	// IndexRebuildLockWait: seconds a rebuild waits for the folder lock; above
+	// storage.mail_lock_ttl, the lease of the sessions it waits on. Unset 60.
+	IndexRebuildLockWait int `koanf:"index_rebuild_lock_wait"`
+	// CryptJobLockTTL: seconds of lease of a user's crypt job lock and of the
+	// folder locks the split takes; a held lock renews it every third. Unset 60.
+	CryptJobLockTTL int `koanf:"crypt_job_lock_ttl"`
+	// CryptJobLockWait: seconds a crypt job waits for a running one; above
+	// CryptJobLockTTL. Unset 80.
+	CryptJobLockWait int `koanf:"crypt_job_lock_wait"`
+	// UserLockTTL: seconds of lease of the lock on one user's account a user
+	// command holds. Unset 30.
+	UserLockTTL int `koanf:"user_lock_ttl"`
+	// UserLockWait: seconds a user command waits for it; above UserLockTTL.
+	// Unset 35.
+	UserLockWait int      `koanf:"user_lock_wait"`
+	Listen       string   `koanf:"listen"`              // "127.0.0.1:9105" default
+	Token        string   `koanf:"token" secret:"true"` // Bearer token; supports ${ENV_VAR} via koanf
+	AllowedNets  []string `koanf:"allowed_nets"`        // CIDRs allowed to call the API
 	// AuthDisabled is the only way to run the API without a token.
 	AuthDisabled bool `koanf:"auth_disabled"`
 
@@ -2336,6 +2572,23 @@ type OAuth2LocalKey struct {
 type AuthPenaltyConfig struct {
 	// Enabled toggles the feature. Default false.
 	Enabled bool `koanf:"enabled"`
+	// Delays are the seconds a login waits at penalty count 1, 2, …; the last
+	// one holds past the end. Their number caps the count and their sum is how
+	// long a penalty entry lives.
+	Delays []int `koanf:"delays"`
+}
+
+// MaxCount is the highest penalty count: one per delay.
+func (c AuthPenaltyConfig) MaxCount() int { return len(c.Delays) }
+
+// Decay is how long a penalty entry lives after its last update: the sum of
+// the delays.
+func (c AuthPenaltyConfig) Decay() int {
+	sum := 0
+	for _, d := range c.Delays {
+		sum += d
+	}
+	return sum
 }
 
 // AuthTokenConfig configures the one-time session token that yarilo-auth
@@ -2464,6 +2717,25 @@ type AuthCacheConfig struct {
 	NegativeTTLSeconds      int `koanf:"auth_cache_negative_ttl"`
 	NegativeTTLSecondsAlias int `koanf:"negative_ttl_seconds"`
 
+	// OutageTTLSeconds is how long past its lifetime a positive entry may
+	// still answer while the passdb or userdb cannot be reached: a transport
+	// failure, a timeout, HTTP 5xx or 429, a lost SQL connection. A refusal,
+	// a wrong password and a negative entry never answer from it, a bearer
+	// token never past its own expiry, a master login never. Default 1800;
+	// 0 turns the fallback off.
+	OutageTTLSeconds int `koanf:"auth_cache_outage_ttl"`
+
+	// BackendLookupTimeout bounds one login's query to an SQL passdb or
+	// userdb, seconds; it must stay below the caller's VERIFY wait so an
+	// expired entry can still answer. Default 3.
+	BackendLookupTimeout int `koanf:"backend_lookup_timeout"`
+	// BackendUnreachableHold is how long a backend that gave no answer is left
+	// alone, seconds: its lookups go to the outage path, one per hold goes to
+	// the backend as the probe. Default 5.
+	BackendUnreachableHold int `koanf:"backend_unreachable_hold"`
+	// RedisOpTimeoutMs bounds one operation of the redis driver, milliseconds.
+	RedisOpTimeoutMs int `koanf:"redis_op_timeout_ms"`
+
 	// Driver is where the cache lives (#2789): "memory", in this process, as
 	// it always was; or "redis", one cache for every yarilo-auth replica, in
 	// the token store's Redis (auth.token.backend must be redis). Default
@@ -2558,6 +2830,47 @@ type PassdbEntry struct {
 
 // StorageConfig is the storage section: the mailbox driver and where mail lives.
 type StorageConfig struct {
+	// MailLockTTL: seconds of lease of a lock on a user's stored mail (the sdbox
+	// and mdbox folder locks, the mdbox map lock, the message cache lock, the
+	// ACL file lock); a held lock renews it every third. Unset 30.
+	MailLockTTL int `koanf:"mail_lock_ttl"`
+	// MailLockWait: seconds a writer waits for one of those locks; above
+	// MailLockTTL, so a waiter outlasts a holder that died. Unset 35.
+	MailLockWait int `koanf:"mail_lock_wait"`
+	// MaildirUIDListLockWait: seconds a writer waits for a maildir folder's
+	// uidlist file lock, and for the shared crypt lock on it. Unset 10.
+	MaildirUIDListLockWait int `koanf:"maildir_uidlist_lock_wait"`
+	// MaildirCryptSwapLockWait: seconds the maildir crypt swap waits for the
+	// folder's crypt lock. Unset 2.
+	MaildirCryptSwapLockWait int `koanf:"maildir_crypt_swap_lock_wait"`
+	// IndexStumpLockWaitMs: milliseconds a reader waits for an index's stump
+	// lock. Unset 500.
+	IndexStumpLockWaitMs int `koanf:"index_stump_lock_wait_ms"`
+	// IndexLogLockWait: seconds a writer waits for an index's mutation log
+	// lock. Unset 10.
+	IndexLogLockWait int `koanf:"index_log_lock_wait"`
+	// IndexGUIDRebuildLockWait: seconds a GUID store rebuild waits for the
+	// index's lock. Unset 60.
+	IndexGUIDRebuildLockWait int `koanf:"index_guid_rebuild_lock_wait"`
+	// MdboxRebuildLockTTL: seconds of lease of the map lock an mdbox storage
+	// rebuild holds; a held lock renews it every third. Unset 90.
+	MdboxRebuildLockTTL int `koanf:"mdbox_rebuild_lock_ttl"`
+	// MdboxRebuildLockWait: seconds the rebuild waits for it; above
+	// MdboxRebuildLockTTL. Unset 95.
+	MdboxRebuildLockWait int `koanf:"mdbox_rebuild_lock_wait"`
+	// VirtualSyncLockTTL: seconds of lease of a virtual folder's sync lock; a
+	// held lock renews it every third. Unset 30.
+	VirtualSyncLockTTL int `koanf:"virtual_sync_lock_ttl"`
+	// VirtualSyncLockWait: seconds a session waits for another session's sync
+	// of the same virtual folder. Unset 10.
+	VirtualSyncLockWait int `koanf:"virtual_sync_lock_wait"`
+	// AutoexpungeBatch: messages a folder's expunge rule removes in one
+	// commit; a folder with more goes over several. Unset 1000.
+	AutoexpungeBatch int `koanf:"autoexpunge_batch"`
+	// AutoexpungeRenameStampSkew: seconds a folder's rename time may lie
+	// ahead of the clock and still count for its age rule; a time further
+	// ahead is not trusted. 0 trusts none ahead. Unset 60.
+	AutoexpungeRenameStampSkew int `koanf:"autoexpunge_rename_stamp_skew"`
 	// MailDriver names the mailbox storage driver (maildir / mdbox / sdbox).
 	// Canonical spelling; "mailbox" is the pre-beta alias.
 	MailDriver  string `koanf:"mail_driver"`
@@ -2923,8 +3236,11 @@ func Defaults() *Config {
 				MaxBodyValueBytesRaw: "256K",
 			},
 			IMAP: IMAPProtocolConfig{
-				IDSend:    "name *",
-				IMAPQuota: true,
+				IDSend:              "name *",
+				IMAPQuota:           true,
+				CompressDeflate:     true,
+				CompressMemoryGuard: CompressMemoryGuardAuto,
+				IMAPMetadata:        true,
 				// Conventional special-use mappings.
 				// Operators override via yarilo.yaml; per-user CREATE USE
 				// overrides via the on-disk special_use file.
@@ -2964,15 +3280,17 @@ func Defaults() *Config {
 			// What the code takes for an empty value, written here so the
 			// defaults read as the binary behaves; the code keeps its own
 			// fallback for a StorageConfig built without Defaults.
-			MailDriver:                "maildir",
-			MaildirRoot:               "/var/mail/vhosts",
-			MailHome:                  "%d/%u",
-			MailFsync:                 "optimized",
-			LockMethod:                "flock",
-			MdboxMapFormat:            "v2",
-			MailCachePurgeMinSizeRaw:  "32k",
-			MailIndexIdleCacheSizeRaw: "64M",
-			MaildirSyncOnSelect:       true,
+			MailDriver:                 "maildir",
+			MaildirRoot:                "/var/mail/vhosts",
+			AutoexpungeBatch:           1000,
+			AutoexpungeRenameStampSkew: 60,
+			MailHome:                   "%d/%u",
+			MailFsync:                  "optimized",
+			LockMethod:                 "flock",
+			MdboxMapFormat:             "v2",
+			MailCachePurgeMinSizeRaw:   "32k",
+			MailIndexIdleCacheSizeRaw:  "64M",
+			MaildirSyncOnSelect:        true,
 			// Both are documented as defaulting to true and neither was
 			// defaulted, so ByDriver passed false and every folder name went
 			// to disk as modified-UTF-7 with no NFC normalisation -- the
@@ -3017,7 +3335,7 @@ func Defaults() *Config {
 			Listen:             "127.0.0.1:9100",
 			SocketMode:         "0660",
 			MasterSocketMode:   "0660",
-			MasterSessionUsers: []string{"yarilo-delivery"},
+			MasterSessionUsers: []string{"yarilo"},
 			Shutdown:           ShutdownConfig{},
 		},
 		Auth: AuthConfig{
@@ -3141,6 +3459,7 @@ func Defaults() *Config {
 	}
 	c.Threading.Enabled = true
 	c.Threading.ThreadingCacheIdle = 300
+	setLockTimeDefaults(c)
 	c.Threading.ThreadingTailSizeRaw = "128k"
 	c.Threading.ThreadingMaxThread = 1000
 	c.Storage.LockStaleTimeout = 180
@@ -3160,7 +3479,21 @@ func Defaults() *Config {
 	c.LocksClient.StartupWaitSeconds = 30
 	c.AuthClient.PoolSize = 4
 	c.AuthClient.PoolIdleTimeoutSecs = 300
+	c.AuthClient.VerifyTimeout = 5
+	c.AuthClient.RequestTimeout = 30
+	c.AuthClient.DialTimeout = 5
+	c.AuthClient.WriteTimeout = 5
+	c.AuthClient.KeepAliveIdle = 15
+	c.AuthClient.KeepAliveInterval = 15
+	c.AuthClient.KeepAliveCount = 4
+	c.AuthClient.ReconnectBackoffMinMs = 200
+	c.AuthClient.ReconnectBackoffMaxMs = 5000
+	c.AuthClient.StartupBackoffMinMs = 100
+	c.AuthClient.StartupBackoffMaxMs = 3200
+	c.AuthClient.PoolProbeAfterSecs = 75
+	c.AuthClient.PoolCloseWaitMs = 1000
 	c.Login.TransientRetries = 3
+	c.Login.TransientRetryBackoffMs = 150
 	c.Login.TransientReloginCap = 3
 	c.Login.LookupHoldMax = 20
 	c.Login.LookupHoldBackoffMs = 150
@@ -3212,6 +3545,10 @@ func Defaults() *Config {
 	c.Auth.InternalFailureDelayMs = 2000
 	c.Auth.Cache.TTLSeconds = 1800
 	c.Auth.Cache.NegativeTTLSeconds = 0
+	c.Auth.Cache.OutageTTLSeconds = 1800
+	c.Auth.Cache.BackendLookupTimeout = 3
+	c.Auth.Cache.BackendUnreachableHold = 5
+	c.Auth.Cache.RedisOpTimeoutMs = 500
 	c.Auth.Cache.Driver = "memory"
 	c.Auth.Cache.KeyPrefix = "yarilo:authcache:"
 	c.Quota.CloneFlushDelay = 10
@@ -3226,6 +3563,23 @@ func Defaults() *Config {
 	c.BackendRegister.Vhosts = 100
 	c.General.HAProxy.Timeout = 3
 	c.General.StartupDialRetries = 3
+	c.General.RepeatErrorLogEvery = 60
+	c.General.ShutdownTimeout = 10
+	c.JMAPLoginService.HTTPReadHeaderTimeout = 10
+	c.JMAPLoginService.HTTPTimeout = 60
+	c.JMAPLoginService.HTTPIdleTimeout = 120
+	c.JMAPLoginService.BackendIdleConnTimeout = 90
+	c.JMAPLoginService.BackendResponseHeaderTimeout = 50
+	c.JMAPLoginService.BackendIdleConns = 32
+	c.JMAPLoginService.BackendRetryWindow = 45
+	c.JMAPLoginService.BackendDialTimeout = 5
+	c.JMAPLoginService.BackendUserTimeout = 20
+	c.JMAPLoginService.PushBackendPing = 10
+	c.JMAPLoginService.PushBackendSilence = 25
+	c.JMAPLoginService.PushReconnectWindow = 120
+	c.JMAPLoginService.ShutdownPollMs = 20
+	c.JMAPLoginService.KickRetryMs = 2000
+	c.JMAPLoginService.CORSMaxAge = 86400
 	c.SASLLogin.HAProxyTimeout = 3
 	c.ManageSieveLoginService.HAProxyTimeout = 3
 	c.Protocol.JMAP.MaxConcurrentRequests = 10
@@ -3257,6 +3611,29 @@ func Defaults() *Config {
 	c.DirectorService.DomainExpire = 900
 	c.DirectorService.DomainRebalanceInterval = 60
 	c.DirectorService.FlushProgramTimeoutSeconds = 10
+	c.DirectorService.BackendSyncCooldown = 10
+	c.DirectorService.BackendTombTTL = 300
+	c.DirectorService.FlushWaitDelay = 2
+	c.DirectorService.KickBatchPauseMs = 100
+	c.DirectorService.PeerReconnectBackoffMin = 2
+	c.DirectorService.PeerReconnectBackoffMax = 30
+	c.DirectorService.PeerReconnectFirstWaitMs = 500
+	c.DirectorService.LeaveFlushMs = 500
+	c.DirectorService.PeerDialTimeout = 10
+	c.DirectorService.DialBackTimeout = 3
+	c.DirectorService.PeerFetchTimeout = 3
+	c.DirectorService.PeerReadDeadline = 10
+	c.DirectorService.PeerWriteDeadline = 5
+	c.DirectorService.PeerQuitWriteDeadline = 2
+	c.DirectorService.TickMs = 1000
+	c.DirectorService.UserKillTickMinMs = 100
+	c.DirectorService.PeerProbeTimeoutMs = 2000
+	c.DirectorService.PeerDialAttempts = 3
+	c.DirectorService.PeerProbeAttempts = 3
+	c.DirectorService.BackendSyncMismatchTicks = 2
+	c.DirectorService.RingSeenWindow = 4096
+	c.DirectorService.DomainAssignAttempts = 3
+	c.DirectorService.BackendDefaultVhosts = 100
 	c.Master = MasterConfig{
 		Components:     []string{"locks", "auth", "warden", "dict", "imap", "pop3", "lmtp", "submission", "managesieve", "imap-login", "pop3-login", "lmtp-login", "submission-login", "managesieve-login"},
 		LibexecDir:     "/usr/local/libexec/yarilo",
@@ -3266,21 +3643,33 @@ func Defaults() *Config {
 		SyslogFacility: "mail",
 		StopTimeout:    60,
 		User:           "yarilo",
-		AuthUser:       "yarilo-auth",
-		LoginUser:      "yarilo-login",
-		DeliveryUser:   "yarilo-delivery",
-		LogUser:        "yarilo-log",
+		AuthUser:       "yarilo",
+		LoginUser:      "yarilo",
+		DeliveryUser:   "yarilo",
+		LogUser:        "yarilo",
 		TelemetryPort:  18079,
 	}
 	c.DictService.DictMaxConns = 8
 	c.DictService.SocketMode = "0660"
 	c.LocksClient.WaitPoolSize = 64
+	c.LocksClient.WaitDeadlineMargin = 5
+	c.LocksClient.DialTimeoutSeconds = 10
 	c.WardenService.Conns = 4
 	c.WardenService.EventQueueSize = 4096
+	c.WardenService.RedisOpTimeout = 3
+	c.WardenService.RedisProbeTimeout = 2
+	c.WardenService.RedisScanCount = 256
+	c.WardenService.SessionTTL = 90
+	c.WardenService.SweepInterval = 15
+	c.WardenService.SubscriberOutbox = 64
+	c.WardenService.ClientDialTimeout = 5
+	c.WardenService.ClientAttempts = 2
+	c.Auth.Penalty.Delays = []int{2, 4, 8, 15}
 	c.Quota.StoragePercentage = 100
 	c.Quota.MessagePercentage = 100
 	c.Quota.WarningExecTimeout = 10
 	c.FTS.MaxConns = 4
+	c.FTS.DialTimeoutSeconds = 10
 	c.FTS.PrefetchDepth = 1
 	c.FTS.IndexWorkers = 1
 	c.FTS.CommitLimit = 500
@@ -3355,6 +3744,8 @@ func Load(path string) (*Config, error) {
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
+	// Every lock of the process takes its lease and wait from here on.
+	locktimes.Set(cfg.LockTimes())
 	return cfg, nil
 }
 
@@ -3416,6 +3807,9 @@ func (cfg *Config) validate() error {
 	if err := checkNumbers(cfg); err != nil {
 		return err
 	}
+	if err := validateWelcome(cfg); err != nil {
+		return err
+	}
 	if err := validateSQLQueryVars(cfg.Auth); err != nil {
 		return err
 	}
@@ -3424,6 +3818,10 @@ func (cfg *Config) validate() error {
 	}
 	if err := foldNamespaceLocations(cfg.Namespaces); err != nil {
 		return err
+	}
+	if cfg.Storage.AutoexpungeRenameStampSkew < 0 {
+		return fmt.Errorf("config: storage.autoexpunge_rename_stamp_skew %d is below 0: it is how many seconds a folder's rename time may lie ahead of the clock",
+			cfg.Storage.AutoexpungeRenameStampSkew)
 	}
 	if err := validateMailDriver(cfg.Storage.MailDriver); err != nil {
 		return err
@@ -3559,6 +3957,15 @@ func (cfg *Config) validate() error {
 	}
 	if err := checkMechanisms(cfg); err != nil {
 		return err
+	}
+	if err := checkIMAPMetadata(cfg); err != nil {
+		return err
+	}
+	switch cfg.Protocol.IMAP.CompressMemoryGuard {
+	case CompressMemoryGuardAuto, CompressMemoryGuardDisabled:
+	default:
+		return fmt.Errorf("config: protocol.imap.compress_memory_guard: %q is neither %q nor %q",
+			cfg.Protocol.IMAP.CompressMemoryGuard, CompressMemoryGuardAuto, CompressMemoryGuardDisabled)
 	}
 	if p := cfg.Storage.MailCachePurgeDeletePercentage; p > 100 {
 		return fmt.Errorf("config: storage.mail_cache_purge_delete_percentage: %d is more than every message", p)
@@ -3925,6 +4332,9 @@ func validateNamespaceMailboxes(namespaces []NamespaceConfig, i int) error {
 			return fmt.Errorf("config: namespace %d (prefix %q) mailbox %q has auto %s, but the namespace "+
 				"has no store of its own to create it in", i, ns.Prefix, name, mode)
 		}
+		if err := validateAutoexpunge(shapes, i, ns, name, mb, mode, primary); err != nil {
+			return err
+		}
 		attr := strings.TrimSpace(mb.SpecialUse)
 		if attr == "" {
 			continue
@@ -3937,6 +4347,36 @@ func validateNamespaceMailboxes(namespaces []NamespaceConfig, i int) error {
 			return fmt.Errorf("config: namespace %d (prefix %q) mailbox %q has special_use %s; special_use "+
 				"is kept for the personal namespace only", i, ns.Prefix, name, attr)
 		}
+	}
+	return nil
+}
+
+// validateAutoexpunge refuses an expunge rule that does not parse, one in a
+// namespace with no store of its own, and a mask that would also be made.
+func validateAutoexpunge(shapes []mailbox.NamespaceShape, i int, ns NamespaceConfig, name string,
+	mb NamespaceMailboxConfig, mode string, primary bool) error {
+	age, err := ParseInterval(mb.Autoexpunge)
+	if err != nil {
+		return fmt.Errorf("config: namespace %d (prefix %q) mailbox %q autoexpunge: %w", i, ns.Prefix, name, err)
+	}
+	if mb.AutoexpungeMaxMails < 0 {
+		return fmt.Errorf("config: namespace %d (prefix %q) mailbox %q has autoexpunge_max_mails %d; "+
+			"0 is off, above 0 the most messages the folder keeps", i, ns.Prefix, name, mb.AutoexpungeMaxMails)
+	}
+	if age == 0 && mb.AutoexpungeMaxMails == 0 {
+		return nil
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(ns.Location)), "virtual:") {
+		return fmt.Errorf("config: namespace %d (prefix %q) mailbox %q has an autoexpunge rule, but a "+
+			"virtual mailbox holds no messages of its own to expunge", i, ns.Prefix, name)
+	}
+	if !primary && !namespaceHoldsItsOwnStore(shapes, i, ns) {
+		return fmt.Errorf("config: namespace %d (prefix %q) mailbox %q has an autoexpunge rule, but the "+
+			"namespace has no store of its own", i, ns.Prefix, name)
+	}
+	if mailbox.IsAutoexpungeMask(name) && mode != mailbox.AutoNo {
+		return fmt.Errorf("config: namespace %d (prefix %q) mailbox %q is a mask for its autoexpunge rule "+
+			"and has auto %s; a mask names no one folder to make, so set auto: no", i, ns.Prefix, name, mode)
 	}
 	return nil
 }
@@ -4255,7 +4695,7 @@ func (cfg *Config) SubmissionHostname() string {
 // rendered at. Raised in the same commit that starts reading a key the chart
 // did not render before, together with the entry in schemaAdditions below and
 // the bump in values.yaml.
-const minConfigSchema = 40
+const minConfigSchema = 43
 
 // schemaAdditions names what each schema version started rendering, so a
 // warning can say which settings are being defaulted rather than only that a
@@ -4312,6 +4752,9 @@ var schemaAdditions = map[int][]string{
 	36: {"storage.mail_index_keep_idle", "storage.mail_index_keep_users", "storage.mail_index_keep_folders"},
 	37: {"auth.cache.driver", "auth.cache.key_prefix", "auth.cache.digest_key"},
 	40: {"auth.mechanisms", "login.login_greeting_timeout"},
+	41: {"protocol.imap.compress_deflate", "protocol.imap.compress_memory_guard"},
+	42: {"storage.autoexpunge_batch", "storage.autoexpunge_rename_stamp_skew"},
+	43: {"protocol.imap.imap_metadata", "protocol.imap.imap_metadata_networks"},
 	39: {"storage.mail_crypt.password_derivations"},
 	38: {"storage.mail_crypt.keys", "storage.mail_crypt.key_type", "storage.mail_crypt.user_key",
 		"storage.mail_crypt.server_public_key", "storage.mail_crypt.server_private_keys"},

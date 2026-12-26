@@ -23,9 +23,12 @@ type Cache struct {
 	curSize int64
 	ttl     time.Duration
 	negTTL  time.Duration
-	entries map[string]*list.Element
-	lru     *list.List
-	hmacKey []byte
+	// outageTTL is auth_cache_outage_ttl: how long past ttl a positive entry
+	// may still answer a login whose passdb is unreachable. 0: never.
+	outageTTL time.Duration
+	entries   map[string]*list.Element
+	lru       *list.List
+	hmacKey   []byte
 	// rds is the redis driver; nil is the in-process one (#2789).
 	rds *redisCache
 	// telemetry counters
@@ -49,6 +52,11 @@ type CacheEntry struct {
 	// removes the entry (#2807).
 	target  string
 	expires time.Time
+	// staleUntil is how long a positive entry is kept past expires, for an
+	// outage to read: expires plus auth_cache_outage_ttl, never past notAfter.
+	staleUntil time.Time
+	// notAfter is the credential's own end, a token's expiry; zero for none.
+	notAfter time.Time
 	// userdb marks a userdb result (#2789): ui is the record, nil for a user
 	// the userdb does not know.
 	userdb bool
@@ -115,7 +123,16 @@ func (c *Cache) Lookup(key, password string) (*CacheEntry, bool) {
 		return nil, false
 	}
 	if c.rds != nil {
-		return c.redisLookup(key, password)
+		e, hit := c.redisLookup(key, password)
+		// This pod's own count: the entries are shared, the lookups are not.
+		c.mu.Lock()
+		if hit {
+			c.hits++
+		} else {
+			c.misses++
+		}
+		c.mu.Unlock()
+		return e, hit
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -128,8 +145,11 @@ func (c *Cache) Lookup(key, password string) (*CacheEntry, bool) {
 		return nil, false
 	}
 	e := el.Value.(*CacheEntry) //nolint:errcheck // map+LRU only ever hold *CacheEntry
-	if time.Now().After(e.expires) {
-		c.removeElement(el)
+	if now := time.Now(); now.After(e.expires) {
+		// A positive entry stays for an outage to read until staleUntil.
+		if !now.Before(e.staleUntil) {
+			c.removeElement(el)
+		}
 		c.misses++
 		cacheLookups.WithLabelValues("expired").Inc()
 		c.observeSize()
@@ -242,11 +262,7 @@ func (c *Cache) insert(key, username, target, password string, result Result, re
 	// Negative entries remember which password failed, so only that
 	// password short-circuits on lookup.
 	e.pwdMAC = c.macPassword(password)
-	if result == ResultOK {
-		e.expires = time.Now().Add(c.ttl)
-	} else {
-		e.expires = time.Now().Add(c.negTTL)
-	}
+	e.expires, e.staleUntil, e.notAfter = c.lifetimes(result, req.NotAfter)
 
 	size := estimateEntrySize(key, e)
 	// Evict from the back of the LRU until the new entry fits.
@@ -266,6 +282,93 @@ func (c *Cache) insert(key, username, target, password string, result Result, re
 	c.entries[key] = el
 	c.curSize += size
 	c.observeSize()
+}
+
+// SetOutageTTL sets auth_cache_outage_ttl: how long past its lifetime a
+// positive entry may answer a login whose passdb is unreachable. 0 turns
+// that off.
+func (c *Cache) SetOutageTTL(d time.Duration) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.outageTTL = max(d, 0)
+}
+
+// lifetimes returns when an entry of that result stops answering a login,
+// how long it is kept for an outage, and the credential's own end. A
+// negative entry is never kept for an outage, and nothing answers past
+// notAfter.
+func (c *Cache) lifetimes(result Result, notAfter time.Time) (expires, staleUntil, end time.Time) {
+	now := time.Now()
+	if result != ResultOK {
+		expires = now.Add(c.negTTL)
+		return expires, expires, notAfter
+	}
+	expires = now.Add(c.ttl)
+	staleUntil = expires.Add(c.outageTTL)
+	if !notAfter.IsZero() {
+		if notAfter.Before(expires) {
+			expires = notAfter
+		}
+		if notAfter.Before(staleUntil) {
+			staleUntil = notAfter
+		}
+	}
+	return expires, staleUntil, notAfter
+}
+
+// Outage results, the result label of yarilo_auth_cache_outage_answers_total.
+const (
+	outageOK           = "ok"
+	outageMismatch     = "refused_mismatch"
+	outageNegative     = "refused_negative"
+	outageTooOld       = "refused_too_old"
+	outageTokenExpired = "refused_token_expired"
+	outageNoEntry      = "no_entry"
+)
+
+// LookupOutage answers a login whose passdb could not be reached from an
+// expired positive entry: the password must match its digest, the entry
+// must be within auth_cache_outage_ttl past its lifetime, and a token's own
+// expiry must not have passed. It never answers with a negative entry, so an
+// outage confirms no failure the passdb did not just give. The string is the
+// outcome, for the counter; empty when the setting is off.
+func (c *Cache) LookupOutage(key, password string) (*CacheEntry, string) {
+	if c == nil || c.outageTTL <= 0 || c.ttl <= 0 {
+		return nil, ""
+	}
+	if c.rds != nil {
+		return c.redisLookupOutage(key, password)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	el, ok := c.entries[key]
+	if !ok {
+		return nil, outageNoEntry
+	}
+	e := el.Value.(*CacheEntry) //nolint:errcheck // map+LRU only ever hold *CacheEntry
+	if e.userdb {
+		return nil, outageNoEntry
+	}
+	if e.Result != ResultOK {
+		return nil, outageNegative
+	}
+	if len(e.pwdMAC) == 0 || !hmac.Equal(e.pwdMAC, c.macPassword(password)) {
+		return nil, outageMismatch
+	}
+	now := time.Now()
+	if !e.notAfter.IsZero() && !now.Before(e.notAfter) {
+		return nil, outageTokenExpired
+	}
+	if !now.Before(e.staleUntil) {
+		c.removeElement(el)
+		c.observeSize()
+		return nil, outageTooOld
+	}
+	c.lru.MoveToFront(el)
+	return e, outageOK
 }
 
 // removeElement removes el from both indices and adjusts curSize.
@@ -289,7 +392,7 @@ func (c *Cache) Remove(key string) bool {
 		return false
 	}
 	if c.rds != nil {
-		ctx, cancel := opCtx()
+		ctx, cancel := c.rds.opCtx()
 		defer cancel()
 		n, _ := c.rds.rdb.Del(ctx, c.rds.loginKey(key)).Result()
 		return n > 0
@@ -355,6 +458,10 @@ func (c *Cache) ClearByUserMask(masks []string) uint32 {
 }
 
 // userMaskMatch implements `*` / `?` glob matching.
+// UserMaskMatch is the cache flush's user mask: `*` and `?` as globs, any
+// other mask the name itself.
+func UserMaskMatch(mask, name string) bool { return userMaskMatch(mask, name) }
+
 func userMaskMatch(mask, name string) bool {
 	if mask == "*" {
 		return true

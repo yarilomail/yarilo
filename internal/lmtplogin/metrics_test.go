@@ -4,6 +4,9 @@ import (
 	"testing"
 	"time"
 
+	ymaster "github.com/yarilomail/yarilo/v2/pkg/authclient"
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	dto "github.com/prometheus/client_model/go"
 )
 
@@ -31,11 +34,13 @@ func TestRcptRecordsEachPhase(t *testing.T) {
 
 	stub, backendAddr := newStubBackend(t)
 	proxyAddr := startLMTPLogin(t, testOpts(Options{
-		Hostname:         "test.local",
-		BackendAddr:      backendAddr,
-		AuthMasterAddr:   startTestAuth(t),
-		WardenAddr:       startTestWarden(t),
-		ConcurrencyLimit: 5,
+		Hostname:          "test.local",
+		BackendAddr:       backendAddr,
+		AuthMasterAddr:    startTestAuth(t),
+		AuthMasterClient:  ymaster.SettingsFrom(config.Defaults().AuthClient),
+		WardenAddr:        startTestWarden(t),
+		WardenDialTimeout: time.Second,
+		ConcurrencyLimit:  5,
 	}))
 	mta := dialMTA(t, proxyAddr)
 	mta.lmtpHandshake(t)

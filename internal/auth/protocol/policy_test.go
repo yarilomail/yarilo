@@ -263,8 +263,9 @@ func TestWire_Policy_TarpitDelaysPreChain(t *testing.T) {
 func startTestServer(t *testing.T, srv *Server) (string, func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	addr := freeAddr(t)
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	srvLn := listenLocal(t)
+	addr := srvLn.Addr().String()
+	go srv.Serve(ctx, srvLn) //nolint:errcheck
 	time.Sleep(20 * time.Millisecond)
 	return addr, cancel
 }

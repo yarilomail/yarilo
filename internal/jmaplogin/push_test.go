@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yarilomail/yarilo/v2/pkg/config"
 )
 
 // streamBackend sends a state event every interval until the client goes.
@@ -39,12 +41,7 @@ func streamBackend(t *testing.T, interval time.Duration) string {
 // startServer runs the proxy on a real socket and returns it with its URL.
 func startServer(t *testing.T, opts Options) (*Server, string) {
 	t.Helper()
-	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	opts.Addr = ln.Addr().String()
-	_ = ln.Close()
+	bound := bindZero(&opts)
 	if opts.Auth == nil {
 		opts.Auth = fakeAuth{users: map[string]string{"u1": "pw"}}
 	}
@@ -53,21 +50,19 @@ func startServer(t *testing.T, opts Options) (*Server, string) {
 	done := make(chan error, 1)
 	go func() { done <- s.Serve(ctx) }()
 	t.Cleanup(func() { cancel(); <-done })
-	for i := 0; i < 300; i++ {
-		if c, err := new(net.Dialer).DialContext(ctx, "tcp", opts.Addr); err == nil {
-			_ = c.Close()
-			return s, "http://" + opts.Addr
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("proxy never accepted")
-	return nil, ""
+	return s, "http://" + boundAddr(t, bound, done)
 }
 
 // openStream returns a channel of event ids, closed when the stream ends.
 func openStream(t *testing.T, base string) <-chan string {
 	t.Helper()
-	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, base+eventSourcePath+"?types=*", nil)
+	return openStreamQuery(t, base, "")
+}
+
+// openStreamQuery is openStream with more of the query, each part led by &.
+func openStreamQuery(t *testing.T, base, query string) <-chan string {
+	t.Helper()
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, base+eventSourcePath+"?types=*"+query, nil)
 	req.Header.Set("Authorization", basic("u1", "pw"))
 	resp, err := (&http.Client{Transport: &http.Transport{}}).Do(req)
 	if err != nil {
@@ -122,10 +117,9 @@ func TestStreamPassesThroughEventByEvent(t *testing.T) {
 }
 
 func TestStreamOutlivesTheProxyTimeouts(t *testing.T) {
-	old := serverTimeout
-	serverTimeout = 300 * time.Millisecond
-	t.Cleanup(func() { serverTimeout = old })
-	_, base := startServer(t, Options{Router: StaticRouter{Addr: streamBackend(t, 100*time.Millisecond)}})
+	tm := TimingFrom(config.Defaults())
+	tm.Timeout = 300 * time.Millisecond
+	_, base := startServer(t, Options{Router: StaticRouter{Addr: streamBackend(t, 100*time.Millisecond)}, Timing: tm})
 	ids := openStream(t, base)
 	time.Sleep(time.Second)
 	// What arrived before the timeout is buffered; only a later event counts.
@@ -180,7 +174,7 @@ func TestDirectorKickEndsTheStream(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			t.Cleanup(cancel)
-			s.WatchKicks(ctx, Kicks{DirectorAddr: fakeDirector(t, push)})
+			s.WatchKicks(ctx, Kicks{DirectorAddr: fakeDirector(t, push), DirectorDialTimeout: 5 * time.Second})
 			if !ended(ids, 2*time.Second) {
 				t.Error("the stream outlived the director's kick")
 			}
@@ -194,7 +188,7 @@ func TestDirectorKickOfAnotherUserKeepsTheStream(t *testing.T) {
 	ids := openStream(t, base)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	s.WatchKicks(ctx, Kicks{DirectorAddr: fakeDirector(t, "USER-KICKED\tu2\treason=move")})
+	s.WatchKicks(ctx, Kicks{DirectorAddr: fakeDirector(t, "USER-KICKED\tu2\treason=move"), DirectorDialTimeout: 5 * time.Second})
 	if ended(ids, 500*time.Millisecond) {
 		t.Error("u2's kick ended u1's stream")
 	}

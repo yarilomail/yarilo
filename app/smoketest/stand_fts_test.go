@@ -67,6 +67,7 @@ func TestFTSAndConsistencyRowsAgainstTheServers(t *testing.T) {
 		{"one lmtp delivery seen by every reader", func() error { return checkConsistencyReaders(standUser, standPass) }},
 		{"imap<->jmap identity", func() error { return checkConsistencyIdentity(standUser, standPass) }},
 		{"imap<->jmap message-id", func() error { return checkConsistencyMessageID(standUser, standPass) }},
+		{"imap preview <-> jmap preview", func() error { return checkConsistencyPreview(standUser, standPass) }},
 		{"imap flag -> jmap keyword", func() error { return checkConsistencyFlagsIMAPToJMAP(standUser, standPass) }},
 		{"jmap keyword -> imap flag", func() error { return checkConsistencyFlagsJMAPToIMAP(standUser, standPass) }},
 		{"jmap changes", func() error { return checkConsistencyChanges(standUser, standPass) }},

@@ -18,16 +18,17 @@ const kickChannel = "kick:" + service
 // eventSourcePath is the backend's push stream (RFC 8620 §7.3).
 const eventSourcePath = "/jmap/eventsource/"
 
-// kickRetry is the pause before a dropped kick source is dialled again.
-const kickRetry = 2 * time.Second
-
 // Kicks are where kicks arrive from; an empty address leaves that source off.
 type Kicks struct {
-	WardenAddr   string
-	WardenTLS    *tls.Config
-	DirectorAddr string
-	DirectorTLS  *tls.Config
-	LocalIP      string
+	WardenAddr string
+	WardenTLS  *tls.Config
+	// WardenDialTimeout is warden_service.client_dial_timeout.
+	WardenDialTimeout time.Duration
+	DirectorAddr      string
+	DirectorTLS       *tls.Config
+	// DirectorDialTimeout bounds the dial to the director.
+	DirectorDialTimeout time.Duration
+	LocalIP             string
 }
 
 // kickUser closes every connection accounted as user: a push stream is one of
@@ -87,7 +88,7 @@ func (s *Server) WatchKicks(ctx context.Context, k Kicks) {
 
 func (s *Server) wardenKicks(ctx context.Context, k Kicks) {
 	for ctx.Err() == nil {
-		ac, err := warden.Dial(k.WardenAddr, k.WardenTLS, 5*time.Second)
+		ac, err := warden.Dial(k.WardenAddr, k.WardenTLS, k.WardenDialTimeout)
 		if err == nil {
 			var ch <-chan string
 			if ch, err = ac.Subscribe(ctx, kickChannel); err == nil {
@@ -101,7 +102,7 @@ func (s *Server) wardenKicks(ctx context.Context, k Kicks) {
 			return
 		}
 		slog.Warn("jmap-login: warden kick subscription down, retrying", "err", err)
-		sleep(ctx, kickRetry)
+		sleep(ctx, s.opts.Timing.KickRetry)
 	}
 }
 
@@ -110,9 +111,9 @@ func (s *Server) directorKicks(ctx context.Context, k Kicks) {
 		var c *proto.Conn
 		var err error
 		if k.DirectorTLS != nil {
-			c, err = proto.DialTLS(k.DirectorAddr, k.LocalIP, 0, k.DirectorTLS)
+			c, err = proto.DialTLS(k.DirectorAddr, k.LocalIP, 0, k.DirectorTLS, k.DirectorDialTimeout)
 		} else {
-			c, err = proto.Dial(k.DirectorAddr, k.LocalIP, 0)
+			c, err = proto.Dial(k.DirectorAddr, k.LocalIP, 0, k.DirectorDialTimeout)
 		}
 		if err == nil {
 			stop := context.AfterFunc(ctx, func() { _ = c.Close() })
@@ -124,7 +125,7 @@ func (s *Server) directorKicks(ctx context.Context, k Kicks) {
 			return
 		}
 		slog.Warn("jmap-login: director kick watch down, retrying", "err", err)
-		sleep(ctx, kickRetry)
+		sleep(ctx, s.opts.Timing.KickRetry)
 	}
 }
 

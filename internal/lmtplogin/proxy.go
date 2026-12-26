@@ -52,6 +52,8 @@ type Options struct {
 	DirectorAddr string
 	// DirectorTLS is the mTLS config for connecting to yarilo-director.
 	DirectorTLS *tls.Config
+	// DirectorDialTimeout bounds the dial to yarilo-director.
+	DirectorDialTimeout time.Duration
 	// DirectorTag restricts LOOKUP to backends with this tag. "" = the untagged
 	// pool, not "any tag" - there is no full-ring mode.
 	DirectorTag string
@@ -69,6 +71,8 @@ type Options struct {
 	AuthMasterPool *authclient.Pool
 	// AuthMasterTLS optionally wraps the auth master dialer with mTLS.
 	AuthMasterTLS *tls.Config
+	// AuthMasterClient sets how the master client connects (auth_client settings).
+	AuthMasterClient authclient.Settings
 
 	// WardenAddr is the yarilo-warden address for per-recipient CONNECT /
 	// DISCONNECT and the optional cluster-wide concurrency gate. Empty
@@ -77,6 +81,8 @@ type Options struct {
 	WardenAddr string
 	// WardenTLS optionally wraps the warden dialer with mTLS.
 	WardenTLS *tls.Config
+	// WardenDialTimeout is warden_service.client_dial_timeout.
+	WardenDialTimeout time.Duration
 
 	// ConcurrencyLimit is the maximum number of concurrent in-flight
 	// deliveries to the same recipient across the cluster. -1 means
@@ -408,7 +414,7 @@ func (s *session) wardenConnect(user string) (string, error) {
 			return "", s.wardenErr
 		}
 		start := time.Now()
-		c, err := warden.Dial(s.opts.WardenAddr, s.opts.WardenTLS, 5*time.Second)
+		c, err := warden.Dial(s.opts.WardenAddr, s.opts.WardenTLS, s.opts.WardenDialTimeout)
 		observeRcptPhase(phaseWardenDial, start)
 		if err != nil {
 			s.wardenErr = fmt.Errorf("lmtplogin/warden: dial: %w", err)
@@ -491,7 +497,7 @@ func (s *session) ensureAuthClient() (*authclient.Client, error) {
 	if s.authErr != nil {
 		return nil, s.authErr
 	}
-	c, err := authclient.DialContext(context.Background(), s.opts.AuthMasterAddr, s.opts.AuthMasterTLS)
+	c, err := authclient.DialContext(context.Background(), s.opts.AuthMasterAddr, s.opts.AuthMasterTLS, s.opts.AuthMasterClient)
 	if err != nil {
 		s.authErr = fmt.Errorf("lmtplogin/auth: dial master: %w", err)
 		return nil, s.authErr
@@ -621,9 +627,9 @@ func (s *session) directorLookupOnce(username, tag string) (proto.LookupResult, 
 		var err error
 		start := time.Now()
 		if s.opts.DirectorTLS != nil {
-			s.dirConn, err = proto.DialTLS(s.opts.DirectorAddr, s.opts.LocalIP, 0, s.opts.DirectorTLS)
+			s.dirConn, err = proto.DialTLS(s.opts.DirectorAddr, s.opts.LocalIP, 0, s.opts.DirectorTLS, s.opts.DirectorDialTimeout)
 		} else {
-			s.dirConn, err = proto.Dial(s.opts.DirectorAddr, s.opts.LocalIP, 0)
+			s.dirConn, err = proto.Dial(s.opts.DirectorAddr, s.opts.LocalIP, 0, s.opts.DirectorDialTimeout)
 		}
 		observeRcptPhase(phaseDirectorDial, start)
 		if err != nil {

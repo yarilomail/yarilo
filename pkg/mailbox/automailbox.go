@@ -1,6 +1,9 @@
 package mailbox
 
-import "strings"
+import (
+	"strings"
+	"time"
+)
 
 // Auto modes a configured mailbox can take: nothing, created, or created and
 // subscribed in the same step.
@@ -14,7 +17,19 @@ const (
 type AutoMailbox struct {
 	Auto       string
 	SpecialUse string
+	// Autoexpunge is how long a message stays after it was saved, or after the
+	// folder's last rename if that is later; 0 is off.
+	Autoexpunge time.Duration
+	// AutoexpungeMaxMails is the most messages the folder keeps; 0 is off.
+	AutoexpungeMaxMails uint32
 }
+
+// HasAutoexpunge says the entry carries an expunge rule.
+func (a AutoMailbox) HasAutoexpunge() bool { return a.Autoexpunge > 0 || a.AutoexpungeMaxMails > 0 }
+
+// IsAutoexpungeMask is a configured name that stands for every folder it
+// matches, as the reference reads one with * or ?.
+func IsAutoexpungeMask(name string) bool { return strings.ContainsAny(name, "*?") }
 
 // DefaultMailboxes are a personal namespace's mailboxes when the configuration
 // names none: the four special-use folders, made and subscribed.

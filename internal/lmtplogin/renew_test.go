@@ -6,6 +6,9 @@ import (
 	"testing"
 	"time"
 
+	ymaster "github.com/yarilomail/yarilo/v2/pkg/authclient"
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	"github.com/yarilomail/yarilo/v2/internal/warden"
 )
 
@@ -38,11 +41,13 @@ func TestALongLMTPTransactionStaysCounted(t *testing.T) {
 
 	_, backendAddr := newStubBackend(t)
 	proxyAddr := startLMTPLogin(t, testOpts(Options{
-		Hostname:         "test.local",
-		BackendAddr:      backendAddr,
-		AuthMasterAddr:   startTestAuth(t),
-		WardenAddr:       ln.Addr().String(),
-		ConcurrencyLimit: 1,
+		Hostname:          "test.local",
+		BackendAddr:       backendAddr,
+		AuthMasterAddr:    startTestAuth(t),
+		AuthMasterClient:  ymaster.SettingsFrom(config.Defaults().AuthClient),
+		WardenAddr:        ln.Addr().String(),
+		WardenDialTimeout: time.Second,
+		ConcurrencyLimit:  1,
 	}))
 
 	first := dialMTA(t, proxyAddr)

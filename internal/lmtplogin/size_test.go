@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 // lineOf reads one whole reply and returns its last line.
@@ -38,6 +39,7 @@ func TestTheProxyOffersAndEnforcesTheMailSize(t *testing.T) {
 	proxyAddr := startLMTPLogin(t, testOpts(Options{
 		Hostname: "test.local", BackendAddr: backendAddr, AuthMasterAddr: authAddr,
 		WardenAddr: startTestWarden(t), ConcurrencyLimit: 5, MaxMessageBytes: limit,
+		WardenDialTimeout: time.Second,
 	}))
 
 	t.Run("LHLO offers SIZE", func(t *testing.T) {

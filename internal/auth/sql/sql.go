@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"strings"
+	"time"
 
 	"github.com/emersion/go-sasl"
 
@@ -79,6 +81,8 @@ type Config struct {
 	// Pool bounds the connection pool. The zero value still yields a
 	// bounded, reusing pool.
 	Pool sqlpool.Config
+	// LookupTimeout bounds one login's query (auth.cache.backend_lookup_timeout).
+	LookupTimeout time.Duration
 }
 
 // Passdb is an SQL-backed passdb (and optional userdb) entry.
@@ -90,6 +94,7 @@ type Passdb struct {
 	iterateQuery  string
 	defaultScheme string
 	filter        protocol.UsernameFilter
+	lookupTimeout time.Duration
 }
 
 // New opens an SQL passdb.
@@ -97,6 +102,9 @@ func New(c Config) (*Passdb, error) {
 	drv, ok := sqlDriverName(c.Driver)
 	if !ok {
 		return nil, fmt.Errorf("auth/sql: unsupported driver %q (want sqlite|mysql|postgres)", c.Driver)
+	}
+	if c.LookupTimeout <= 0 {
+		return nil, fmt.Errorf("auth/sql: lookup timeout %v must be positive", c.LookupTimeout)
 	}
 	if drv == "sqlite" {
 		if err := sqlitefile.Create(c.DSN); err != nil {
@@ -156,6 +164,7 @@ func New(c Config) (*Passdb, error) {
 		iterateQuery:  c.IterateQuery,
 		defaultScheme: c.DefaultPassScheme,
 		filter:        c.UsernameFilter,
+		lookupTimeout: c.LookupTimeout,
 	}, nil
 }
 
@@ -179,7 +188,7 @@ func (p *Passdb) Authenticate(req *protocol.Request) (protocol.Result, error) {
 	}
 	query, args := substituteVars(p.driver, p.passwordQuery, req.Username, req.Vars())
 
-	row, err := scanRowByName(p.db, query, args...)
+	row, err := scanRowByName(p.db, p.lookupTimeout, query, args...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return protocol.ResultNext, nil
 	}
@@ -284,7 +293,7 @@ func (p *Passdb) lookupSCRAM(username string, v sqlvars.Vars, parse func(string)
 		return nil, nil
 	}
 	query, args := substituteVars(p.driver, p.passwordQuery, username, v)
-	row, err := scanRowByName(p.db, query, args...)
+	row, err := scanRowByName(p.db, p.lookupTimeout, query, args...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -316,7 +325,7 @@ func (p *Passdb) LookupCredentialsFor(username string, v sqlvars.Vars) (bool, er
 		return false, nil
 	}
 	query, args := substituteVars(p.driver, p.passwordQuery, username, v)
-	_, err := scanRowByName(p.db, query, args...)
+	_, err := scanRowByName(p.db, p.lookupTimeout, query, args...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -325,7 +334,7 @@ func (p *Passdb) LookupCredentialsFor(username string, v sqlvars.Vars) (bool, er
 
 func (p *Passdb) lookupUser(username string, v sqlvars.Vars) (home, mailLoc string, err error) {
 	query, args := substituteVars(p.driver, p.userQuery, username, v)
-	row, err := scanRowByName(p.db, query, args...)
+	row, err := scanRowByName(p.db, p.lookupTimeout, query, args...)
 	if err != nil {
 		return "", "", err
 	}
@@ -368,20 +377,22 @@ func ipInAllowNets(remoteIP string, nets []string) bool {
 // scanRowByName executes query+args and returns the first row as a
 // column-name → string map (integer/bool columns normalised to strings
 // via stringify). Returns sql.ErrNoRows when no rows.
-func scanRowByName(db *sql.DB, query string, args ...any) (map[string]string, error) {
-	rows, err := db.QueryContext(context.Background(), query, args...)
+func scanRowByName(db *sql.DB, timeout time.Duration, query string, args ...any) (map[string]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, err
+		return nil, reachErr(err)
 	}
 	defer rows.Close()
 
 	cols, err := rows.Columns()
 	if err != nil {
-		return nil, err
+		return nil, reachErr(err)
 	}
 	if !rows.Next() {
 		if err := rows.Err(); err != nil {
-			return nil, err
+			return nil, reachErr(err)
 		}
 		return nil, sql.ErrNoRows
 	}
@@ -456,3 +467,31 @@ func schemaFor(driver string) (string, bool) {
 // DriverName satisfies protocol.DriverName so passdb metrics carry the SQL
 // dialect ("mysql" | "postgres" | "sqlite") rather than a generic label.
 func (p *Passdb) DriverName() string { return p.driver }
+
+// LookupPassdb satisfies protocol.PassdbLookup: password_query for the user,
+// answered as its password scheme and the extra columns a login forwards. A
+// disabled row is answered with enabled=n, so a test shows why logins fail.
+func (p *Passdb) LookupPassdb(username string, v sqlvars.Vars) (*protocol.PassdbAnswer, error) {
+	if !p.filter.Accepts(username) {
+		return nil, nil
+	}
+	query, args := substituteVars(p.driver, p.passwordQuery, username, v)
+	row, err := scanRowByName(p.db, p.lookupTimeout, query, args...)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	a := &protocol.PassdbAnswer{Fields: map[string]string{}}
+	if stored := row["password"]; stored != "" {
+		a.Scheme, _ = scheme.SplitWithDefault(stored, p.defaultScheme)
+	}
+	for k, val := range row {
+		// userdb_ columns are the userdb's, as on the other two drivers.
+		if k != "password" && val != "" && !strings.HasPrefix(k, "userdb_") {
+			a.Fields[k] = val
+		}
+	}
+	return a, nil
+}

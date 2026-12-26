@@ -67,7 +67,7 @@ func countingAuthServer(t *testing.T, mechs []string) (addr string, conns, hands
 // the service carries under a login storm (#1733).
 func TestTheMechanismListIsReadOncePerConnection(t *testing.T) {
 	addr, conns, handshakes, auths, _ := countingAuthServer(t, []string{"PLAIN", "LOGIN", "SCRAM-SHA-256"})
-	c, err := Dial(addr, nil)
+	c, err := Dial(addr, nil, testOptions)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
@@ -112,7 +112,7 @@ func TestTheMechanismListIsReadOncePerConnection(t *testing.T) {
 // id at once instead of holding it until the deadline (#1733).
 func TestAnAbandonedRelayIsCancelled(t *testing.T) {
 	addr, _, _, _, cancels := countingAuthServer(t, []string{"SCRAM-SHA-256"})
-	c, err := Dial(addr, nil)
+	c, err := Dial(addr, nil, testOptions)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}

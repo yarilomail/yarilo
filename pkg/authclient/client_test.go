@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 	"github.com/yarilomail/yarilo/v2/pkg/authclient"
 )
@@ -46,18 +48,17 @@ func (n *nonIteratorUserdb) Lookup(username string) (*protocol.UserInfo, error) 
 // spawnMaster brings up a yarilo-auth master server on a random
 // local port and returns its address. The server runs until the
 // test finishes via t.Cleanup.
-func spawnMaster(t *testing.T, userdb protocol.Userdb) string {
+func spawnMaster(t *testing.T, userdb protocol.Userdb, opts ...protocol.MasterServerOption) string {
 	t.Helper()
-	srv := protocol.NewMasterServer(userdb)
+	srv := protocol.NewMasterServer(userdb, opts...)
 	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
 	addr := ln.Addr().String()
-	ln.Close()
 
 	ctx, cancel := context.WithCancel(context.Background())
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	go srv.Serve(ctx, ln) //nolint:errcheck
 
 	// Wait briefly for the real listener to come up after the
 	// probe-close above released the port.
@@ -76,7 +77,7 @@ func spawnMaster(t *testing.T, userdb protocol.Userdb) string {
 
 func dial(t *testing.T, addr string) *authclient.Client {
 	t.Helper()
-	c, err := authclient.Dial(addr, nil)
+	c, err := authclient.Dial(addr, nil, authclient.SettingsFrom(config.Defaults().AuthClient))
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
 	}
@@ -86,7 +87,7 @@ func dial(t *testing.T, addr string) *authclient.Client {
 
 func TestClient_DialConsumesHandshake(t *testing.T) {
 	addr := spawnMaster(t, nil)
-	c, err := authclient.Dial(addr, nil)
+	c, err := authclient.Dial(addr, nil, authclient.SettingsFrom(config.Defaults().AuthClient))
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
 	}
@@ -189,11 +190,11 @@ func TestClient_UserdbInternalFieldsNeverArriveOverWire(t *testing.T) {
 	}
 }
 
-func TestClient_PassdbReturnsErrNotImplemented(t *testing.T) {
+func TestClient_PassdbLookupUnsupported(t *testing.T) {
 	c := dial(t, spawnMaster(t, &stubIteratorUserdb{}))
-	_, err := c.PassdbLookup(context.Background(), "alice")
-	if !errors.Is(err, authclient.ErrNotImplemented) {
-		t.Errorf("got %v, want ErrNotImplemented", err)
+	_, err := c.PassdbLookup(context.Background(), "alice", "", "", "")
+	if !errors.Is(err, authclient.ErrPassdbLookupUnsupported) {
+		t.Errorf("got %v, want ErrPassdbLookupUnsupported", err)
 	}
 }
 
@@ -302,7 +303,7 @@ func TestClient_ContextDeadlinePropagates(t *testing.T) {
 }
 
 func TestClient_DialRejectsBadAddress(t *testing.T) {
-	_, err := authclient.Dial("127.0.0.1:1", nil) // port 1 - refused
+	_, err := authclient.Dial("127.0.0.1:1", nil, authclient.SettingsFrom(config.Defaults().AuthClient)) // port 1 - refused
 	if err == nil {
 		t.Fatal("expected Dial to fail against a port that refuses connections")
 	}

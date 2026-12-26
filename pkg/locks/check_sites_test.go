@@ -46,13 +46,14 @@ var checkedSteps = []checkedStep{
 	{"internal/storage/mailbox/dboxv2/sdbox.go", "userMailbox.Move", "os.Rename"},
 	{"internal/storage/mailbox/dboxv2/sdbox.go", "userMailbox.RestoreMoved", "os.Rename"},
 	{"internal/storage/mailbox/dboxv2/sdbox.go", "userMailbox.createOnDisk", "os.MkdirAll"},
-	{"internal/storage/mailbox/dboxv2/sdbox.go", "userMailbox.deleteOnDiskHeld", "os.RemoveAll"},
+	{"internal/storage/mailbox/dboxv2/sdbox.go", "userMailbox.deleteOnDiskHeld", "mailbox.RemoveDboxFolder"},
+	{"internal/storage/mailbox/dboxv2/sdbox.go", "userMailbox.ensureUIDValidity", "os.Link"},
 	{"internal/storage/mailbox/dboxv2/sdbox.go", "userMailbox.ensureUIDValidity", "os.Rename"},
 	{"internal/storage/mailbox/dboxv2/sdbox.go", "userMailbox.removeLocked", "os.Remove"},
 	{"internal/storage/mailbox/dboxv2/sdbox.go", "userMailbox.renameOnDisk", "os.Rename"},
 	{"internal/storage/mailbox/maildir/rewrite.go", "userMailbox.swapHeld", "os.Rename"},
 	{"internal/storage/mailbox/mdbox/mdbox.go", "userMailbox.createOnDisk", "os.MkdirAll"},
-	{"internal/storage/mailbox/mdbox/mdbox.go", "userMailbox.deleteOnDiskHeld", "os.RemoveAll"},
+	{"internal/storage/mailbox/mdbox/mdbox.go", "userMailbox.deleteOnDiskHeld", "mailbox.RemoveDboxFolder"},
 	{"internal/storage/mailbox/mdbox/mdbox.go", "userMailbox.placeSized", "f.WriteAt"},
 	{"internal/storage/mailbox/mdbox/split.go", "userMailbox.writeSplitJournal", "os.Rename"},
 	{"internal/storage/mailbox/mdbox/mdbox.go", "userMailbox.renameOnDisk", "os.Rename"},
@@ -71,6 +72,9 @@ var checkedSteps = []checkedStep{
 	{"internal/userstate/threads/threads.go", "Compact", "os.Rename"},
 	{"internal/userstate/uidvalidity/uidvalidity.go", "Allocator.read", "os.Rename"},
 	{"internal/userstate/uidvalidity/uidvalidity.go", "Allocator.write", "os.Rename"},
+	{"internal/backendapi/welcome.go", "Server.saveWelcome", "ops.Save"},
+	{"internal/welcome/welcome.go", "Send", ""},
+	{"internal/welcome/welcome.go", "write", "tx.Commit"},
 }
 
 // Packages that take a lock and write through another package's checked

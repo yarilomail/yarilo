@@ -8,6 +8,9 @@ import (
 	"testing"
 	"time"
 
+	ymaster "github.com/yarilomail/yarilo/v2/pkg/authclient"
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 )
 
@@ -54,10 +57,11 @@ func deliverWithin(t *testing.T, proxyAddr, rcpt string, limit time.Duration) {
 // at the default.
 func TestProxyTimeoutReachesTheBackendCall(t *testing.T) {
 	proxyAddr := startLMTPLogin(t, testOpts(Options{
-		Hostname:       "test.local",
-		BackendAddr:    silentBackend(t),
-		AuthMasterAddr: startTestAuth(t),
-		ProxyTimeout:   300 * time.Millisecond,
+		Hostname:         "test.local",
+		BackendAddr:      silentBackend(t),
+		AuthMasterAddr:   startTestAuth(t),
+		AuthMasterClient: ymaster.SettingsFrom(config.Defaults().AuthClient),
+		ProxyTimeout:     300 * time.Millisecond,
 	}))
 	deliverWithin(t, proxyAddr, "alice@example.com", 5*time.Second)
 }

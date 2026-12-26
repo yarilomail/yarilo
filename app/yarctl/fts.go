@@ -50,7 +50,7 @@ func parseUserArg(fs *flag.FlagSet, args []string) (string, error) {
 }
 
 func printFTSUsage() {
-	fmt.Println(`yarctl fts <command>
+	fmt.Println(`yarctl backend fts <command>
 
 Commands:
   status   <user> --folder NAME     - per-mailbox indexing checkpoint

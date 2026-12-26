@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	yauth "github.com/yarilomail/yarilo/v2/internal/auth/client"
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	"github.com/yarilomail/yarilo/v2/internal/warden"
 )
 
@@ -69,12 +72,11 @@ func startWarden(t *testing.T, max int) string {
 		t.Fatal(err)
 	}
 	addr := ln.Addr().String()
-	ln.Close()
 
 	srv := warden.NewServer(max)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
+	go srv.Serve(ctx, ln) //nolint:errcheck
 	time.Sleep(20 * time.Millisecond)
 	return addr
 }
@@ -203,9 +205,11 @@ func buildWardenLoginServerAuth(t *testing.T, wardenAddr, authAddr string) (logi
 		Protocol:       ProtocolIMAP,
 		DirectorAddr:   dirAddr,
 		WardenAddr:     wardenAddr,
+		WardenClient:   warden.PoolOptions{DialTimeout: time.Second, Attempts: 2, SessionTTL: time.Minute},
 		WardenConns:    4,
 		WardenFailOpen: false,
 		AuthAddr:       authAddr,
+		AuthClient:     yauth.OptionsFrom(config.Defaults().AuthClient),
 	}))
 	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
@@ -340,6 +344,7 @@ func TestLogin_Warden_FailOpen_WhenUnreachable(t *testing.T) {
 		WardenAddr:     "127.0.0.1:1", // unreachable
 		WardenFailOpen: true,
 		AuthAddr:       authAddr,
+		AuthClient:     yauth.OptionsFrom(config.Defaults().AuthClient),
 	}))
 	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
@@ -380,6 +385,7 @@ func TestLogin_Warden_FailClosed_WhenUnreachable(t *testing.T) {
 		WardenAddr:     "127.0.0.1:1", // unreachable
 		WardenFailOpen: false,
 		AuthAddr:       authAddr,
+		AuthClient:     yauth.OptionsFrom(config.Defaults().AuthClient),
 	}))
 	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {

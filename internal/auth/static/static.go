@@ -174,3 +174,25 @@ func (db *DB) scram(parse func(string) (*sasl.ScramCredentials, bool)) *sasl.Scr
 
 // DriverName satisfies protocol.DriverName for passdb metrics.
 func (db *DB) DriverName() string { return "static" }
+
+// LookupPassdb satisfies protocol.PassdbLookup: the shared credential's scheme
+// and the passdb-side fields rendered for the user.
+func (db *DB) LookupPassdb(username string, _ sqlvars.Vars) (*protocol.PassdbAnswer, error) {
+	if !db.filter.Accepts(username) {
+		return nil, nil
+	}
+	a := &protocol.PassdbAnswer{Fields: map[string]string{}}
+	if !db.nopassword && db.password != "" {
+		a.Scheme, _ = scheme.SplitWithDefault(db.password, db.defaultScheme)
+	}
+	if db.nopassword {
+		a.Fields["nopassword"] = "y"
+	}
+	for k, v := range db.fields {
+		if v == "" || strings.HasPrefix(k, userdbFieldPrefix) {
+			continue
+		}
+		a.Fields[k] = mailbox.ExpandVars(v, username)
+	}
+	return a, nil
+}

@@ -91,7 +91,7 @@ func main() {
 	var authMasterPool *authclient.Pool
 	if cfg.AuthService.MasterAddr != "" {
 		authMasterPool = authclient.NewPool(cfg.AuthService.MasterAddr, intTLS,
-			cfg.AuthClient.PoolSize, cfg.AuthClient.PoolIdleTimeout())
+			cfg.AuthClient.PoolSize, cfg.AuthClient.PoolIdleTimeout(), authclient.SettingsFrom(cfg.AuthClient))
 		defer authMasterPool.Close() //nolint:errcheck
 	}
 
@@ -130,20 +130,23 @@ func main() {
 // options maps the loaded config onto the proxy's settings.
 func options(cfg *config.Config, hostname string, intTLS *tls.Config, authMasterPool *authclient.Pool) lmtplogin.Options {
 	return lmtplogin.Options{
-		Hostname:         hostname,
-		BackendAddr:      cfg.LMTPLoginService.BackendAddr,
-		DirectorAddr:     cfg.LMTPLoginService.DirectorAddr,
-		DirectorTLS:      intTLS,
-		BackendTLS:       intTLS,
-		DirectorTag:      cfg.LMTPLoginService.DirectorTag,
-		BackendPort:      cfg.LMTPLoginService.BackendPort,
-		LocalIP:          os.Getenv("POD_IP"),
-		AuthMasterAddr:   cfg.AuthService.MasterAddr,
-		AuthMasterPool:   authMasterPool,
-		AuthMasterTLS:    intTLS,
-		WardenAddr:       cfg.WardenService.ClientAddr(),
-		WardenTLS:        intTLS,
-		ConcurrencyLimit: cfg.Protocol.LMTP.UserConcurrencyLimit,
+		Hostname:            hostname,
+		BackendAddr:         cfg.LMTPLoginService.BackendAddr,
+		DirectorAddr:        cfg.LMTPLoginService.DirectorAddr,
+		DirectorTLS:         intTLS,
+		DirectorDialTimeout: time.Duration(cfg.DirectorService.PeerDialTimeout) * time.Second,
+		BackendTLS:          intTLS,
+		DirectorTag:         cfg.LMTPLoginService.DirectorTag,
+		BackendPort:         cfg.LMTPLoginService.BackendPort,
+		LocalIP:             os.Getenv("POD_IP"),
+		AuthMasterAddr:      cfg.AuthService.MasterAddr,
+		AuthMasterPool:      authMasterPool,
+		AuthMasterTLS:       intTLS,
+		AuthMasterClient:    authclient.SettingsFrom(cfg.AuthClient),
+		WardenAddr:          cfg.WardenService.ClientAddr(),
+		WardenTLS:           intTLS,
+		WardenDialTimeout:   time.Duration(cfg.WardenService.ClientDialTimeout) * time.Second,
+		ConcurrencyLimit:    cfg.Protocol.LMTP.UserConcurrencyLimit,
 		// Inbound client-IP forwarding (#742): a Postfix relay in front conveys
 		// the original SMTP client's IP via PROXY protocol and/or XCLIENT.
 		HAProxy:         cfg.Services.LMTPLogin.HAProxy,

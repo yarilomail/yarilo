@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
+
 	"github.com/yarilomail/yarilo/v2/internal/backend"
 	"github.com/yarilomail/yarilo/v2/internal/fts/buildmail"
 	"github.com/yarilomail/yarilo/v2/internal/fts/decoder"
@@ -88,7 +90,7 @@ func main() {
 	// One pool per process, shared by every resolution: the dial costs about
 	// seven times the lookup it carries (#1402).
 	authPool := authclient.NewPool(fc.AuthMasterAddr, authTLS,
-		cfg.AuthClient.PoolSize, cfg.AuthClient.PoolIdleTimeout())
+		cfg.AuthClient.PoolSize, cfg.AuthClient.PoolIdleTimeout(), authclient.SettingsFrom(cfg.AuthClient))
 	defer authPool.Close() //nolint:errcheck
 
 	chain, err := language.NewMultiChain(languagesOr(fc.Languages, "en"), fc.LanguageFilters, fc.LanguageFiltersOverride,
@@ -214,16 +216,8 @@ func userResolver(masterAddr string, resolver *mailbox.Resolver, pool *authclien
 	}
 }
 
-// lockWaitLimit is how long a pass queues for the user's index before it is
-// reported busy, leaving the background retry to carry it (retry.go).
-var lockWaitLimit = 30 * time.Second
-
-// The walk's length is the account's folder count, so the hold is renewed
-// rather than sized: a lapse mid-walk would admit the next writer.
-var (
-	lockTTL        = 5 * time.Minute
-	lockRenewEvery = time.Minute
-)
+// A pass queues fts.fts_index_lock_wait, then reports busy for the retry
+// (retry.go); the hold is renewed, not sized, as the walk grows per folder.
 
 // lockMailbox wraps every index write in the cross-process mailbox lock
 // (project rule). nil locker (locks disabled in config) runs direct.
@@ -242,7 +236,7 @@ func lockMailbox(locker locks.Locker) func(user, folder string, fn func() error)
 		// Queued and renewed: one hold covers a whole-user walk, and giving
 		// up on the first try failed a rescan behind a job (#1986).
 		err := locks.WithLockWaiting(ctx, locker, key, locks.Owner(user, locks.NewID()),
-			lockTTL, lockRenewEvery, lockWaitLimit, func(context.Context) error {
+			locktimes.Get().FTSIndexTTL, locktimes.Renew(locktimes.Get().FTSIndexTTL), locktimes.Get().FTSIndexWait, func(context.Context) error {
 				ftsservice.ObserveLockWait(time.Since(t0))
 				return fn()
 			})
@@ -250,7 +244,7 @@ func lockMailbox(locker locks.Locker) func(user, folder string, fn func() error)
 			// Either shape of "the wait limit ran out": the client reports the
 			// deadline, or cuts the connection first. retry.go keys on ErrBusy.
 			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, locks.ErrBusy) {
-				return fmt.Errorf("fts: lock %s: %w after %s", key, locks.ErrBusy, lockWaitLimit)
+				return fmt.Errorf("fts: lock %s: %w after %s", key, locks.ErrBusy, locktimes.Get().FTSIndexWait)
 			}
 			return err
 		}
@@ -260,10 +254,7 @@ func lockMailbox(locker locks.Locker) func(user, folder string, fn func() error)
 
 func buildLocker(cfg *config.Config) locks.Locker {
 	lc := cfg.LocksClient
-	// The deadline has to cover the startup wait as well as one dial: a 10s
-	// context would cancel the wait at 10s and report a timeout instead of the
-	// service still being absent.
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second+lc.StartupWait())
+	ctx, cancel := context.WithTimeout(context.Background(), lc.StartupDeadline())
 	defer cancel()
 	var (
 		l   locks.Locker

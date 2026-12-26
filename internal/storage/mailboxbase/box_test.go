@@ -19,13 +19,13 @@ import (
 )
 
 // openBox is one account through both halves at once.
-func openBox(t *testing.T, user string) (*mailboxbase.Box, *mailbox.Folder) {
+func openBox(t testing.TB, user string) (*mailboxbase.Box, *mailbox.Folder) {
 	return openBoxLocked(t, user, nil)
 }
 
 // openBoxLocked builds the store with the lock client the deployment gives it,
 // which is where the lock comes from (#1794).
-func openBoxLocked(t *testing.T, user string, lk locks.Locker) (*mailboxbase.Box, *mailbox.Folder) {
+func openBoxLocked(t testing.TB, user string, lk locks.Locker) (*mailboxbase.Box, *mailbox.Folder) {
 	t.Helper()
 	home := t.TempDir()
 	info := &mailbox.UserInfo{Username: user, Home: home, Driver: "maildir"}
@@ -359,6 +359,11 @@ func TestWriteFlagsSettlesInStorage(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Committed first, as every caller does: the write lands the set the
+	// index holds.
+	if err := box.UpdateFlags(f.ID, uid, mailbox.FlagsUpdate{Mode: mailbox.FlagsAdd, Flags: []string{`\Seen`}}); err != nil {
+		t.Fatal(err)
+	}
 	results := box.WriteFlags(f, "INBOX", []mailbox.FlagWrite{
 		{UID: uid, Filename: name, Flags: []string{`\Seen`}},
 	})

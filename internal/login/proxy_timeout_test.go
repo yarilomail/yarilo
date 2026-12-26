@@ -8,10 +8,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	authclient "github.com/yarilomail/yarilo/v2/internal/auth/client"
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
+	"github.com/yarilomail/yarilo/v2/internal/warden"
 )
 
 func TestTheProxyTimeoutIsTheUsersElseTheConfiguredOne(t *testing.T) {
@@ -110,7 +113,9 @@ func loginOnce(t *testing.T, authAddr, backend string, timeout time.Duration) (s
 		opts: testOpts(Options{
 			Protocol:            ProtocolIMAP,
 			AuthAddr:            authAddr,
+			AuthClient:          authclient.OptionsFrom(config.Defaults().AuthClient),
 			WardenAddr:          wardenAddr,
+			WardenClient:        warden.PoolOptions{DialTimeout: time.Second, Attempts: 2, SessionTTL: time.Minute},
 			WardenConns:         4,
 			BackendAddr:         backend,
 			ProxyTimeout:        timeout,

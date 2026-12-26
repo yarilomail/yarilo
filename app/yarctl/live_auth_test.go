@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 	"github.com/yarilomail/yarilo/v2/internal/auth/scheme"
 	"github.com/yarilomail/yarilo/v2/internal/backendapi"
@@ -121,12 +123,12 @@ func flushAPI(t *testing.T, opts ...protocol.MasterServerOption) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = ln.Close() })
 	addr := ln.Addr().String()
-	_ = ln.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	go protocol.NewMasterServer(nil, opts...).ListenAndServe(ctx, addr, nil) //nolint:errcheck
-	c, err := authclient.DialWaiting(ctx, addr, nil, 2*time.Second)
+	go protocol.NewMasterServer(nil, opts...).Serve(ctx, ln) //nolint:errcheck
+	c, err := authclient.DialWaiting(ctx, addr, nil, 2*time.Second, authclient.SettingsFrom(config.Defaults().AuthClient))
 	if err != nil {
 		t.Fatalf("auth master never listened: %v", err)
 	}

@@ -75,7 +75,7 @@ func TestBuildLocksClientDisabled(t *testing.T) {
 func TestBuildLocksClientEmbedded(t *testing.T) {
 	sock := startEmbeddedServer(t)
 	cfg := &config.Config{
-		LocksClient: config.LocksClientConfig{Mode: "embedded", Socket: sock},
+		LocksClient: config.LocksClientConfig{Mode: "embedded", Socket: sock, DialTimeoutSeconds: config.Defaults().LocksClient.DialTimeoutSeconds},
 	}
 	lk, err := buildLocksClient(cfg)
 	if err != nil {
@@ -119,7 +119,7 @@ func TestBuildLocksClientUnknownMode(t *testing.T) {
 func TestServerCloseIdempotent(t *testing.T) {
 	sock := startEmbeddedServer(t)
 	cfg := &config.Config{
-		LocksClient: config.LocksClientConfig{Mode: "embedded", Socket: sock},
+		LocksClient: config.LocksClientConfig{Mode: "embedded", Socket: sock, DialTimeoutSeconds: config.Defaults().LocksClient.DialTimeoutSeconds},
 	}
 	lk, err := buildLocksClient(cfg)
 	if err != nil {

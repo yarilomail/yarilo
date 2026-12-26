@@ -1,0 +1,54 @@
+2 M1e C6b1fea65
+N          000000000000014A
+From: a@d00001.test
+To: u2@d00001.test
+Date: Mon, 14 Dec 2026 10:00:00 +0000
+Message-ID: <v14@d00001.test>
+Subject: vector 14
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="b1"
+
+--b1
+Content-Type: application/pdf
+Content-Disposition: attachment; filename="x.pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjQK
+--b1--
+
+
+R6b1fea65
+V159
+G28183f1c65ea1f6b760000004ba6af2e
+BPreviewVectors
+
+N          0000000000000191
+From: a@d00001.test
+To: u2@d00001.test
+Date: Mon, 14 Dec 2026 10:00:00 +0000
+Message-ID: <v15@d00001.test>
+Subject: vector 15
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="b1"
+
+--b1
+Content-Type: message/rfc822
+
+From: b@d00001.test
+Subject: inner
+Content-Type: text/plain
+
+inner message text
+--b1
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+outer text
+--b1--
+
+
+R6b1fea65
+V1a7
+Ge0ba5e2465ea1f6b7d0000004ba6af2e
+BPreviewVectors
+

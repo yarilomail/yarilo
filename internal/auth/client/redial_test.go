@@ -85,11 +85,11 @@ func (fa *flakyAuth) handle(c net.Conn) {
 func TestRedialRecoversFromAnOutageLongerThanTheBudget(t *testing.T) {
 	fa := newFlakyAuth(t)
 
-	c, err := New(fa.addr, nil, Options{
+	c, err := New(fa.addr, nil, optsWith(Options{
 		RequestTimeout: 400 * time.Millisecond,
 		DialTimeout:    400 * time.Millisecond,
 		WriteTimeout:   200 * time.Millisecond,
-	})
+	}))
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}

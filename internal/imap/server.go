@@ -12,9 +12,11 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/yarilomail/yarilo/v2/internal/mailcrypt"
@@ -34,6 +36,7 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/loginproto"
 	"github.com/yarilomail/yarilo/v2/internal/mailboxcreate"
 	"github.com/yarilomail/yarilo/v2/internal/msgcache"
+	"github.com/yarilomail/yarilo/v2/internal/preview"
 	"github.com/yarilomail/yarilo/v2/internal/quotawarn"
 	"github.com/yarilomail/yarilo/v2/internal/sieve"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailops"
@@ -72,12 +75,16 @@ type Options struct {
 	// carry a valid YARILO preamble.
 	AuthAddr string
 	AuthTLS  *tls.Config
+	// AuthClient sets how the yarilo-auth client waits (auth_client settings).
+	AuthClient authrelay.Options
 	// PreambleTLS terminates internal mTLS on the data path from login to backend.
 	PreambleTLS *tls.Config
 	// MasterAddr is the yarilo-auth master-protocol address used for userdb
 	// lookups after token verification.
 	MasterAddr string
 	MasterTLS  *tls.Config
+	// MasterClient sets how the master client connects (auth_client settings).
+	MasterClient authclient.Settings
 	// MasterPool serves the session userdb lookup from a shared connection
 	// instead of dialling one per session (#1419).
 	MasterPool         *authclient.Pool
@@ -119,6 +126,14 @@ type Options struct {
 	// advertised (the lib needs them to parse the commands) but every op
 	// returns "metadata storage disabled".
 	MetadataDict dict.Dict
+	// MetadataOffForClients hides METADATA from every client
+	// (protocol.imap.imap_metadata false): CAPABILITY leaves it out and
+	// GETMETADATA and SETMETADATA reach /private/specialuse only. The dict
+	// stays for the server's own uses.
+	MetadataOffForClients bool
+	// MetadataNetworks, when not empty, offers METADATA only to clients whose
+	// address is in one of them (protocol.imap.imap_metadata_networks).
+	MetadataNetworks []netip.Prefix
 
 	// SieveEngine runs imapsieve scripts (RFC 6785) on APPEND, COPY/MOVE and
 	// flag changes. Nil disables imapsieve.
@@ -144,11 +159,21 @@ type Options struct {
 	FTS FTSOptions
 	// QuotaClone mirrors usage to external dicts. Nil = disabled.
 	QuotaClone *quota.Clone
+	// AutoexpungeBatch is how many messages a folder's expunge rule removes
+	// in one commit, at the end of a session.
+	AutoexpungeBatch int
+	// AutoexpungeStampSkew is how far ahead a rename time may lie and count.
+	AutoexpungeStampSkew time.Duration
 
 	// IMAPQuota toggles the IMAP QUOTA extension (RFC 9208): capability plus
 	// GETQUOTA/GETQUOTAROOT. Query only, no enforcement. When false the
 	// capability is not advertised and GETQUOTA returns NO.
 	IMAPQuota bool
+
+	// CompressDeflate offers COMPRESS=DEFLATE (RFC 4978) on sessions a login
+	// pod proxies over the multiplexed stream: the login pod compresses, this
+	// server parses the command.
+	CompressDeflate bool
 
 	// ACLEnabled exposes RFC 4314 server-side ACL. Storage is the
 	// per-mailbox yarilo-acl file in each folder's index directory. When
@@ -347,6 +372,7 @@ func New(opts Options) *Server {
 		imaplib.CapCreateSpecialUse: {},
 		imaplib.CapObjectID:         {}, // RFC 8474 - MAILBOXID / EMAILID / THREADID
 		imaplib.CapNotify:           {}, // RFC 5465 - event notifications
+		imaplib.CapPreview:          {}, // RFC 8970 - FETCH PREVIEW, the text JMAP gives
 		imaplib.CapBinary:           {},
 		imaplib.CapQResync:          {},
 		// RFC 5256. Both algorithms are computed per command from headers,
@@ -363,6 +389,10 @@ func New(opts Options) *Server {
 	}
 	if opts.IMAPQuota {
 		caps[imaplib.CapQuota] = struct{}{}
+	}
+	// Offered per session, on a multiplexed stream only (CompressAvailable).
+	if opts.CompressDeflate {
+		caps[imaplib.CapCompressDeflate] = struct{}{}
 	}
 	// Announced only when there is something to answer with: ID is served by
 	// the parser now, and an empty imap_id_send answers NIL.
@@ -424,8 +454,10 @@ func (s *Server) wrapProxy(ln net.Listener) net.Listener {
 			Listener:        ln,
 			AuthAddr:        s.opts.AuthAddr,
 			AuthTLS:         s.opts.AuthTLS,
+			AuthClient:      s.opts.AuthClient,
 			MasterAddr:      s.opts.MasterAddr,
 			MasterTLS:       s.opts.MasterTLS,
+			MasterClient:    s.opts.MasterClient,
 			MasterPool:      s.opts.MasterPool,
 			ExpectedService: "imap",
 			TLSConfig:       s.opts.PreambleTLS,
@@ -464,6 +496,7 @@ var testSessionID string
 
 func (s *Server) newSession(c *imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
 	sess := &session{srv: s, imapConn: c, enabledCaps: c.EnabledCaps}
+	sess.metadataOn = s.metadataForClient(remoteIP(c.NetConn()))
 	if pc := unwrapPreambleConn(c.NetConn()); pc != nil {
 		sess.sid = pc.SessionID
 		if sess.sid == "" {
@@ -491,6 +524,10 @@ func (s *Server) newSession(c *imapserver.Conn) (imapserver.Session, *imapserver
 			return nil, nil, err
 		}
 		sess.unlockUserKey(pc.TakePassword())
+		if pc.Muxed() {
+			sess.mux = pc
+			c.OnTaggedResponse(sess.taggedResponseWritten)
+		}
 		return &timedSession{s: sess}, &imapserver.GreetingData{PreAuth: true}, nil
 	}
 	return &timedSession{s: sess}, &imapserver.GreetingData{PreAuth: false}, nil
@@ -520,6 +557,11 @@ type session struct {
 	imapConn *imapserver.Conn
 	userInfo *mailbox.UserInfo
 	sid      string // cross-service correlation ID from login-proxy
+	// mux is the multiplexed stream to the login pod, nil on a plain one.
+	mux *loginproto.PreambleConn
+	// compressHanded: a COMPRESS was handed to the login pod, which from then
+	// on needs to know where each tagged reply ends.
+	compressHanded atomic.Bool
 	// inboxGUID* caches the INBOX identity for server-wide annotations.
 	inboxGUIDVal [16]byte
 	inboxGUIDOK  bool
@@ -628,6 +670,9 @@ type session struct {
 	// specialUse persists per-user RFC 6154 overrides set via CREATE
 	// (USE ...) and resolves folder→attr for LIST. Personal namespace only.
 	specialUse *specialuse.Store
+	// metadataOn: METADATA is offered to this client, decided once from its
+	// address when the connection opens.
+	metadataOn bool
 
 	statsDeleted    int
 	statsExpunged   int
@@ -760,6 +805,7 @@ func (s *session) Close() error {
 		})
 		slog.Info("imap: logout", "sid", s.sid, "user", s.userInfo.Username, "stats", msg)
 	}
+	s.autoexpunge()
 	if s.srv.opts.MetadataDict != nil && s.userInfo != nil {
 		dict.ReleaseUser(s.srv.opts.MetadataDict, s.metadataOps())
 	}
@@ -3201,10 +3247,11 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 	// Once per command: it is a property of the request, not of each message.
 	// \Seen takes the s right; without it the body is served, the flag kept.
 	markSeen := !s.readOnly && setsSeen(opts) && s.requireRightOnSelected(mailbox.RightWriteSeen) == nil
-	// ENVELOPE and BODYSTRUCTURE from the index cache, once per FETCH (#1030);
-	// a nil handle answers every call as a miss, so a fault only costs a parse.
+	// ENVELOPE, BODYSTRUCTURE and PREVIEW from the index cache, once per FETCH
+	// (#1030); a nil handle answers every call as a miss, so a fault only costs
+	// a parse. PREVIEW (LAZY) has nothing else to answer from but NIL.
 	var envCache mailbox.EnvelopeCache = (*msgcache.Handle)(nil)
-	if opts.Envelope || opts.BodyStructure != nil {
+	if opts.Envelope || opts.BodyStructure != nil || opts.Preview != nil {
 		envCache = openEnvCache(s.folderMailbox(), s.folder.ID, mailbox.EnvelopeCacheOptions{
 			Locker:    s.srv.opts.Locker,
 			User:      s.userInfo.Username,
@@ -3417,6 +3464,32 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 				mark("bodystructure", ferr)
 			}
 		}
+		if opts.Preview != nil {
+			// RFC 8970: the cached text answers both forms. On a miss LAZY
+			// gets NIL and no disk read (§4.1); the plain form makes the text
+			// and caches it, the record JMAP reads too. A message with no
+			// preview has an empty text, never NIL (§3.2).
+			if text, ok := envCache.Preview(m); ok {
+				mw.WritePreview(&text)
+			} else if opts.Preview.Lazy {
+				mw.WritePreview(nil)
+			} else if !s.readableSelected(m) {
+				mark("preview", errNoRecordAddress)
+			} else if rc, ferr := msgBody.open(); ferr == nil {
+				rd := &missReader{r: rc}
+				text, _ := preview.Generate(rd)
+				rerr := rd.missed(m)
+				rc.Close()
+				if rerr != nil {
+					mark("preview", rerr)
+				} else {
+					mw.WritePreview(&text)
+					envCache.StorePreview(m, text)
+				}
+			} else {
+				mark("preview", ferr)
+			}
+		}
 		for _, section := range opts.BodySection {
 			if !s.readableSelected(m) {
 				if slog.Default().Enabled(context.Background(), slog.LevelDebug) &&
@@ -3511,12 +3584,12 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 				mark("binary[]", rerr)
 				break
 			}
-			decoded, derr := binarySection(body, section.Part)
+			decoded, derr := imaptext.BinarySection(body, section.Part)
 			if derr != nil {
 				binaryErr = derr
 				continue
 			}
-			decoded = binaryPartial(decoded, section.Partial)
+			decoded = imaptext.BinaryPartial(decoded, section.Partial)
 			s.statsFetchBody++
 			s.statsFetchBodyB += int64(len(decoded))
 			bw := mw.WriteBinarySection(section, int64(len(decoded)))
@@ -3539,7 +3612,7 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 				mark("binary.size[]", rerr)
 				break
 			}
-			decoded, derr := binarySection(body, section.Part)
+			decoded, derr := imaptext.BinarySection(body, section.Part)
 			if derr != nil {
 				binaryErr = derr
 				continue
@@ -3572,10 +3645,10 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 			Text: fmt.Sprintf("Message UID %d could not be read: %v", readUID, readErr)}
 	}
 	switch {
-	case errors.Is(binaryErr, errUnknownCTE):
+	case errors.Is(binaryErr, imaptext.ErrUnknownCTE):
 		return &imaplib.Error{Type: imaplib.StatusResponseTypeNo, Code: imaplib.ResponseCodeUnknownCTE,
 			Text: "Unknown Content-Transfer-Encoding"}
-	case errors.Is(binaryErr, errInvalidMIME):
+	case errors.Is(binaryErr, imaptext.ErrInvalidMIME):
 		return &imaplib.Error{Type: imaplib.StatusResponseTypeNo, Code: imaplib.ResponseCodeParse,
 			Text: "Invalid data in MIME part"}
 	}
@@ -3852,74 +3925,53 @@ func (s *session) Copy(numSet imaplib.NumSet, dest string) (*imaplib.CopyData, e
 		copyUIDToClientSeq[km.uid] = uint32(i + 1)
 	}
 	numSet = resolveStar(numSet, msgs, copyUIDToClientSeq)
-	var srcUIDs, dstUIDs imaplib.UIDSet
-	var count int
-	type copiedMsg struct {
-		uid      uint32
-		filename string
-	}
-	var copied []copiedMsg
-	var saves []*mailbox.MessageMeta
 	var selected []*mailbox.MessageMeta
-	var batchBytes, largest int64
 	for _, m := range msgs {
 		seqNum, ok := copyUIDToClientSeq[m.UID]
 		if !ok || !numSetContains(numSet, seqNum, imaplib.UID(m.UID)) {
 			continue
 		}
 		selected = append(selected, m)
-		size := int64(mailops.UsageDelta(m))
-		batchBytes += size
-		largest = max(largest, size)
 	}
-	// One count for the batch, as the reference takes its limits once per copy.
+	// The selected-message read: a virtual record reads its copy (as the
+	// reference does), whose stored body is not the selected folder's.
+	virtual := s.isVirtualSelected()
+	done, err := s.ops.CopyIn(mailops.CopyRequest{
+		Src: s.folderMailbox(), Dst: destH.mailbox(), SrcName: s.folder.Name, DstName: destRel,
+		DstFolder: destFolder, Msgs: selected, Read: s.fetchSelected,
+		Seal: func(m *mailbox.MessageMeta) bool { return m.VirtualBacking == 0 || !virtual },
+	})
 	var refused *mailops.RefusedError
-	if errors.As(s.ops.Quota.CheckBatch(dest, batchBytes, int64(len(selected)), largest), &refused) {
+	var readErr *mailops.ReadError
+	switch {
+	case errors.As(err, &refused):
 		return nil, s.quotaRefusal(refused)
+	case errors.As(err, &readErr) && s.expungedUnderUs(readErr.Msg, readErr.Err):
+		// RFC 2180 §4.4.1: a failed COPY leaves the destination as it was.
+		saves := make([]*mailbox.MessageMeta, len(done))
+		for i, c := range done {
+			saves[i] = c.Saved.Meta
+		}
+		s.undoCopies(destH, destRel, destFolder, saves)
+		return nil, &imaplib.Error{Type: imaplib.StatusResponseTypeNo,
+			Code: imaplib.ResponseCode("EXPUNGEISSUED"),
+			Text: "Some of the requested messages no longer exist."}
+	case errors.Is(err, mailbox.ErrFolderGone):
+		return nil, tryCreate(err)
+	case err != nil:
+		return nil, fmt.Errorf("imap/copy: %w", err)
 	}
-	for _, m := range selected {
-		// The selected-message read: a virtual record reads its copy (as the reference does).
-		rc, fetchErr := s.fetchSelected(m)
-		if fetchErr != nil && s.expungedUnderUs(m, fetchErr) {
-			// RFC 2180 §4.4.1: a failed COPY leaves the destination as it was.
-			s.undoCopies(destH, destRel, destFolder, saves)
-			return nil, &imaplib.Error{Type: imaplib.StatusResponseTypeNo,
-				Code: imaplib.ResponseCode("EXPUNGEISSUED"),
-				Text: "Some of the requested messages no longer exist."}
-		}
-		if fetchErr != nil {
-			return nil, fmt.Errorf("imap/copy fetch: %w", fetchErr)
-		}
-		data, readErr := io.ReadAll(rc)
-		rc.Close()
-		if readErr != nil {
-			return nil, fmt.Errorf("imap/copy read: %w", readErr)
-		}
-		// Under folder keys a copy between one user's folders re-wraps the
-		// stored body's header for the destination (MAILCRYPT §14.5).
-		var sealed *mailcrypt.Sealed
-		if m.VirtualBacking == 0 || !s.isVirtualSelected() {
-			var sealErr error
-			if sealed, sealErr = s.ops.SealedCopy(s.folderMailbox(), s.folder.Name, m, data, destH.mailbox(), destRel); sealErr != nil {
-				return nil, fmt.Errorf("imap/copy re-wrap: %w", sealErr)
-			}
-		}
-		// RFC 8474 §5.1: the copy keeps the source's EMAILID.
-		saved, saveErr := s.ops.Save(destH.mailbox(), destRel, destFolder, mailops.SaveRequest{
-			Body: bytes.NewReader(data), Size: int64(len(data)), Flags: m.Flags, Keywords: m.Keywords,
-			Received: m.InternalDate, GUID: m.GUID, QuotaChecked: true, Sealed: sealed,
-		})
-		if errors.Is(saveErr, mailbox.ErrFolderGone) {
-			return nil, tryCreate(saveErr)
-		}
-		if saveErr != nil {
-			return nil, fmt.Errorf("imap/copy: %w", saveErr)
-		}
-		count++
-		srcUIDs.AddNum(imaplib.UID(m.UID))
-		dstUIDs.AddNum(imaplib.UID(saved.Meta.UID))
-		copied = append(copied, copiedMsg{uid: saved.Meta.UID, filename: saved.Filename})
-		saves = append(saves, saved.Meta)
+	var srcUIDs, dstUIDs imaplib.UIDSet
+	count := len(done)
+	type copiedMsg struct {
+		uid      uint32
+		filename string
+	}
+	copied := make([]copiedMsg, 0, len(done))
+	for _, c := range done {
+		srcUIDs.AddNum(imaplib.UID(c.Src.UID))
+		dstUIDs.AddNum(imaplib.UID(c.Saved.Meta.UID))
+		copied = append(copied, copiedMsg{uid: c.Saved.Meta.UID, filename: c.Saved.Filename})
 	}
 	// imapsieve (RFC 6785): COPY cause fires on the destination mailbox for each
 	// copied message, after the copy is recorded (so COPYUID reflects the initial
@@ -4003,6 +4055,9 @@ func (s *session) GetMetadata(folder string, entries []string, opts *imaplib.Get
 		maxSize = opts.MaxSize
 	}
 	out := map[string]*[]byte{}
+	if !s.metadataOn {
+		return s.getOpenMetadata(h, folder, guid, entries, depth, maxSize, out)
+	}
 	for _, entry := range entries {
 		scope, attrName, err := mailbox.ParseAttrEntry(entry)
 		if root, ok := mailbox.ParseAttrScopeRoot(entry); ok {
@@ -4030,6 +4085,10 @@ func (s *session) collectMetadata(
 	out map[string]*[]byte,
 ) error {
 	if folder != "" && mailbox.ServerSubtree(attrName) {
+		return nil
+	}
+	if isSpecialUseEntry(folder, scope, attrName) {
+		s.putSpecialUse(folder, requestedEntry, maxSize, out)
 		return nil
 	}
 	ctx := context.Background()
@@ -4078,12 +4137,18 @@ func (s *session) collectMetadata(
 			continue
 		}
 		entryName := mailbox.TrimAttrPrefix(k, stripPrefix)
-		if entryName == "" || folder != "" && mailbox.ServerSubtree(entryName) {
+		if entryName == "" || folder != "" && mailbox.ServerSubtree(entryName) || isSpecialUseEntry(folder, scope, entryName) {
 			continue
 		}
 		out[mailbox.FormatAttrEntry(scope, entryName)] = &v
 	}
-	return it.Err()
+	if err := it.Err(); err != nil {
+		return err
+	}
+	if attrName == "" && isSpecialUseEntry(folder, scope, specialUseAttrName) {
+		s.putSpecialUse(folder, metadataOpenEntryName, maxSize, out)
+	}
+	return nil
 }
 
 // SetMetadata implements RFC 5464 SETMETADATA. A nil value in entries
@@ -4093,6 +4158,13 @@ func (s *session) SetMetadata(folder string, entries map[string]*[]byte) error {
 	slog.Debug("imap: command", "sid", s.sid, "cmd", "SetMetadata")
 	if s.srv.opts.MetadataDict == nil {
 		return &imaplib.Error{Type: imaplib.StatusResponseTypeNo, Text: "Metadata storage not configured"}
+	}
+	if !s.metadataOn {
+		for entry := range entries {
+			if !metadataOpenEntry(folder, entry) {
+				return errMetadataNotOffered
+			}
+		}
 	}
 	h, guid, err := s.metadataResolve(folder)
 	if err != nil {
@@ -4112,6 +4184,10 @@ func (s *session) SetMetadata(folder string, entries map[string]*[]byte) error {
 		if folder != "" && mailbox.ServerSubtree(attrName) {
 			_ = tx.Rollback()
 			return &imaplib.Error{Type: imaplib.StatusResponseTypeNo, Text: "Entry " + entry + " is reserved"}
+		}
+		if isSpecialUseEntry(folder, scope, attrName) {
+			_ = tx.Rollback()
+			return errSpecialUseReadOnly
 		}
 		key := s.metadataKey(h, folder, guid, scope, attrName)
 		if value == nil {
@@ -4480,55 +4556,9 @@ func listMatch(name string, patterns []string, sep byte) bool {
 	return false
 }
 
-// matchPattern is the RFC 9051 6.3.9 wildcard match.
-//
-// Case-sensitive, except that INBOX is matched case-insensitively -- the one
-// name RFC 9051 5.1 says is. Folding everything would have been a quiet
-// behaviour change riding in with the rewrite: mailbox names are
-// case-sensitive here and ValidateFolderName says so, so LIST "" "work" must
-// not return "Work".
-//
-// sep == 0 makes "%" equivalent to "*": with no hierarchy separator there is no
-// level for it to stop at.
+// matchPattern is the RFC 9051 6.3.9 wildcard match (mailbox.MatchPattern).
 func matchPattern(name, pattern string, sep byte) bool {
-	if strings.EqualFold(name, "INBOX") && strings.EqualFold(pattern, "INBOX") {
-		return true
-	}
-
-	var match func(n, p int) bool
-	match = func(n, p int) bool {
-		for p < len(pattern) {
-			switch pattern[p] {
-			case '*':
-				// Spans everything, including separators.
-				for i := n; i <= len(name); i++ {
-					if match(i, p+1) {
-						return true
-					}
-				}
-				return false
-			case '%':
-				// Stops at the separator: try every split up to the next one.
-				for i := n; i <= len(name); i++ {
-					if i > n && sep != 0 && name[i-1] == sep {
-						break
-					}
-					if match(i, p+1) {
-						return true
-					}
-				}
-				return false
-			default:
-				if n >= len(name) || name[n] != pattern[p] {
-					return false
-				}
-				n++
-				p++
-			}
-		}
-		return n == len(name)
-	}
-	return match(0, 0)
+	return mailbox.MatchPattern(name, pattern, sep)
 }
 
 func hasFlag(flags []string, f string) bool {

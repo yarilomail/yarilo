@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
-	"time"
 )
 
 // RingTopology is the cross-replica view (#833): every reachable replica's own
@@ -91,12 +90,10 @@ func (s *Server) apiListenPort() int {
 	return p
 }
 
-const peerFetchTimeout = 3 * time.Second
-
 // fetchPeerRing GETs a peer's single-replica ring status over plain HTTP (the
 // admin API is not under internal_tls) with the shared Bearer token.
 func (s *Server) fetchPeerRing(apiAddr string) (*RingStatus, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), peerFetchTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), s.opts.Times.PeerFetchTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+apiAddr+"/api/director/ring", nil)
 	if err != nil {
@@ -105,7 +102,7 @@ func (s *Server) fetchPeerRing(apiAddr string) (*RingStatus, error) {
 	if s.apiToken != "" {
 		req.Header.Set("Authorization", "Bearer "+s.apiToken)
 	}
-	client := &http.Client{Timeout: peerFetchTimeout}
+	client := &http.Client{Timeout: s.opts.Times.PeerFetchTimeout}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("director/topology: get %s: %w", apiAddr, err)

@@ -25,7 +25,7 @@ func (s *Server) apiBackendAdd(w http.ResponseWriter, r *http.Request) {
 		IP     string `json:"ip"`
 		Port   int    `json:"port"`
 		Tag    string `json:"tag"`
-		Vhosts *int   `json:"vhosts"` // left out: ring.DefaultVhosts; 0 takes no traffic
+		Vhosts *int   `json:"vhosts"` // left out: the configured default; 0 takes no traffic
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		apiError(w, "invalid body", http.StatusBadRequest)
@@ -35,7 +35,7 @@ func (s *Server) apiBackendAdd(w http.ResponseWriter, r *http.Request) {
 		apiError(w, "ip and port required", http.StatusBadRequest)
 		return
 	}
-	vhosts := ring.DefaultVhosts
+	vhosts := s.opts.Limits.BackendDefaultVhosts
 	if req.Vhosts != nil {
 		vhosts = *req.Vhosts
 	}

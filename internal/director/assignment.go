@@ -231,6 +231,10 @@ func (s *Server) recordDomain(user, addr string) bool {
 	return true
 }
 
+// domainAssignPicked is a test seam between a pick of assignAndPin and its
+// claim, where a racing move lands.
+var domainAssignPicked = func(*Server, string) {}
+
 // assignAndPin resolves an UNPINNED user via the policy, records the pin, and
 // propagates USER-ASSIGN - the SINGLE owner of initial placement (#797). Every
 // fresh-assignment caller (login LOOKUP, admin apiMap under least_sessions
@@ -248,7 +252,8 @@ func (s *Server) assignAndPin(user, tag, reqProto string) *ring.Backend {
 			return nil
 		}
 		addr = net.JoinHostPort(b.IP, strconv.Itoa(b.Port))
-		if s.recordDomain(user, addr) || try == 2 {
+		domainAssignPicked(s, user)
+		if s.recordDomain(user, addr) || try == s.opts.Limits.DomainAssignAttempts-1 {
 			break
 		}
 	}
