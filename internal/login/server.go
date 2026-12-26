@@ -1025,7 +1025,7 @@ func (s *Server) handleConn(conn net.Conn) {
 	proto := string(s.opts.Protocol)
 	sessionsGauge.WithLabelValues(proto).Inc()
 	switch {
-	case est.bs.demux != nil && s.resumeOn():
+	case est.bs.demux != nil && s.resumeOn() && est.ticket != "":
 		s.proxyResumable(authRd, authConn, est.bs, sess, est, log)
 	case est.bs.demux != nil:
 		s.proxyMux(authRd, authConn, est.bs, pre.username)
@@ -1188,6 +1188,9 @@ func (s *Server) openBackendSession(pre *preamble, authResult *authclient.AuthRe
 
 	rd := bufio.NewReaderSize(conn, 4096)
 
+	// Without a ticket the session cannot be resumed, so its snapshots would be
+	// work for nothing.
+	snap := s.resumeOn() && authResult.ResumeTicket != ""
 	// The backend's PreambleListener reads this line and calls yarilo-auth VERIFY.
 	pre2 := loginproto.Preamble{
 		Addr:      clientIP,
@@ -1197,8 +1200,8 @@ func (s *Server) openBackendSession(pre *preamble, authResult *authclient.AuthRe
 		User:  authUser,
 		Token: authResult.Token,
 		Helo:  heloDomain(pre.ehloLine),
-		Mux:   s.compressOffered() || s.resumeOn(),
-		Snap:  s.resumeOn(),
+		Mux:   s.compressOffered() || snap,
+		Snap:  snap,
 	}
 	// Only the user's own password opens the user's key: a master login
 	// carries the master's, and a relayed mechanism none. A master login by

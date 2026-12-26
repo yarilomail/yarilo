@@ -150,11 +150,21 @@ func readCmd(t *testing.T, rd *bufio.Reader) string {
 // selectThenBreak is backend A: SELECT gets a view and a snapshot, then the
 // next command breaks the leg (optionally after writing part of a reply).
 func selectThenBreak(partial func(t *testing.T, c net.Conn)) legScript {
+	return selectThenBreakFrom(true, partial)
+}
+
+// selectThenBreakFrom is selectThenBreak from a backend that sends RESUME-OK,
+// or, with resumeOK false, from one of a release that does not resume.
+func selectThenBreakFrom(resumeOK bool, partial func(t *testing.T, c net.Conn)) legScript {
 	return func(t *testing.T, pre loginproto.Preamble, c net.Conn, rd *bufio.Reader) {
 		if !pre.Snap || !pre.Mux {
 			t.Errorf("first preamble %v: want MUX and SNAP", pre)
 		}
-		greetResumable(t, c)
+		if resumeOK {
+			greetResumable(t, c)
+		} else {
+			data(t, c, "* PREAUTH [CAPABILITY IMAP4rev1] ready\r\n")
+		}
 		if l := readCmd(t, rd); l != "s1 SELECT INBOX" {
 			t.Errorf("backend A got %q", l)
 		}
@@ -329,18 +339,18 @@ func TestIdleIsStartedAgainUnseen(t *testing.T) {
 func TestWhatCannotBeResumedEndsWithBye(t *testing.T) {
 	for _, tc := range []struct {
 		name, reason, ticket string
-		refuse               bool
+		refuse, oldBackend   bool
 		partial              func(t *testing.T, c net.Conn)
 	}{
-		{"view open", dropViewOpen, "tkt1", false, func(t *testing.T, c net.Conn) { ctl(t, c, loginproto.ControlView) }},
-		{"no ticket", dropNotResumable, "", false, nil},
-		{"ticket refused", dropCredential, "tkt1", true, nil},
-		{"mid-line, no LIT", dropMidLine, "tkt1", false, func(t *testing.T, c net.Conn) { data(t, c, "* 1 FET") }},
+		{"view open", dropViewOpen, "tkt1", false, false, func(t *testing.T, c net.Conn) { ctl(t, c, loginproto.ControlView) }},
+		{"backend of an older release", dropNotResumable, "tkt1", false, true, nil},
+		{"ticket refused", dropCredential, "tkt1", true, false, nil},
+		{"mid-line, no LIT", dropMidLine, "tkt1", false, false, func(t *testing.T, c net.Conn) { data(t, c, "* 1 FET") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			auth := &resumeAuth{ticket: tc.ticket}
 			auth.refuse.Store(tc.refuse)
-			backend, _ := scriptedBackends(t, selectThenBreak(tc.partial),
+			backend, _ := scriptedBackends(t, selectThenBreakFrom(!tc.oldBackend, tc.partial),
 				func(t *testing.T, pre loginproto.Preamble, c net.Conn, rd *bufio.Reader) {
 					t.Errorf("%s: a second leg was opened", tc.name)
 				})
@@ -369,30 +379,37 @@ func TestWhatCannotBeResumedEndsWithBye(t *testing.T) {
 	}
 }
 
-// With the window off the pod asks for no snapshots, and a break ends the
-// session as before.
-func TestWindowZeroAsksForNoSnapshots(t *testing.T) {
-	auth := &resumeAuth{ticket: "tkt1"}
-	pres := make(chan loginproto.Preamble, 1)
-	backend, _ := scriptedBackends(t, func(t *testing.T, pre loginproto.Preamble, c net.Conn, rd *bufio.Reader) {
-		pres <- pre
-		data(t, c, "* PREAUTH ready\r\n")
-		readCmd(t, rd) // then the leg breaks
-	})
-	s := resumeServer(t, backend, auth.start(t), 0)
-	if s.resumeOn() {
-		t.Fatal("resume on with the window 0")
-	}
-	c := loginSession(t, s)
-	if pre := <-pres; pre.Snap {
-		t.Fatalf("preamble %v asks for snapshots", pre)
-	}
-	c.send("n1 NOOP")
-	if rest, err := io.ReadAll(c.rd); err != nil {
-		t.Fatalf("after the break: %q, %v; want the session closed", rest, err)
-	}
-	if auth.resumes.Load() != 0 {
-		t.Fatal("RESUME asked with the window 0")
+// With the window off, or no ticket from the auth service, the pod asks for
+// no snapshots, and a break ends the session as before.
+func TestNoResumeAsksForNoSnapshots(t *testing.T) {
+	for _, tc := range []struct {
+		name, ticket string
+		window       time.Duration
+	}{
+		{"window 0", "tkt1", 0},
+		{"no ticket", "", 2 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			auth := &resumeAuth{ticket: tc.ticket}
+			pres := make(chan loginproto.Preamble, 1)
+			backend, _ := scriptedBackends(t, func(t *testing.T, pre loginproto.Preamble, c net.Conn, rd *bufio.Reader) {
+				pres <- pre
+				data(t, c, "* PREAUTH ready\r\n")
+				readCmd(t, rd) // then the leg breaks
+			})
+			s := resumeServer(t, backend, auth.start(t), tc.window)
+			c := loginSession(t, s)
+			if pre := <-pres; pre.Snap || pre.Mux {
+				t.Fatalf("preamble %v asks for snapshots or the stream", pre)
+			}
+			c.send("n1 NOOP")
+			if rest, err := io.ReadAll(c.rd); err != nil {
+				t.Fatalf("after the break: %q, %v; want the session closed", rest, err)
+			}
+			if auth.resumes.Load() != 0 {
+				t.Fatal("RESUME asked")
+			}
+		})
 	}
 }
 
