@@ -12,7 +12,7 @@ import (
 // The leg to a backend carries login.backend_user_timeout as its
 // TCP_USER_TIMEOUT and keepalive pace; 0 leaves the kernel's own.
 func TestTheBackendLegCarriesTheUserTimeout(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}

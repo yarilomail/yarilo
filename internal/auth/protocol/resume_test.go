@@ -177,11 +177,12 @@ func TestTheTicketIsBoundToThePeerRole(t *testing.T) {
 // the client shows a certificate with common name cn.
 func peerOver(t *testing.T, cn string) string {
 	t.Helper()
-	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{selfCert(t, "auth")},
-		ClientAuth: tls.RequireAnyClientCert, MinVersion: tls.VersionTLS13})
+	raw, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
+	ln := tls.NewListener(raw, &tls.Config{Certificates: []tls.Certificate{selfCert(t, "auth")},
+		ClientAuth: tls.RequireAnyClientCert, MinVersion: tls.VersionTLS13})
 	defer ln.Close()
 	got := make(chan string, 1)
 	go func() {
@@ -191,19 +192,19 @@ func peerOver(t *testing.T, cn string) string {
 			return
 		}
 		defer c.Close()
-		if err := c.(*tls.Conn).Handshake(); err != nil {
+		if err := c.(*tls.Conn).HandshakeContext(context.Background()); err != nil {
 			got <- "handshake: " + err.Error()
 			return
 		}
 		got <- peerIdentity(&syncConn{Conn: c})
 	}()
-	c, err := tls.Dial("tcp", ln.Addr().String(), &tls.Config{Certificates: []tls.Certificate{selfCert(t, cn)},
-		InsecureSkipVerify: true, MinVersion: tls.VersionTLS13}) //nolint:gosec // a test peer
+	c, err := (&tls.Dialer{Config: &tls.Config{Certificates: []tls.Certificate{selfCert(t, cn)},
+		InsecureSkipVerify: true, MinVersion: tls.VersionTLS13}}).DialContext(t.Context(), "tcp", ln.Addr().String()) //nolint:gosec // a test peer
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	if err := c.Handshake(); err != nil {
+	if err := c.(*tls.Conn).HandshakeContext(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	return <-got
@@ -238,17 +239,18 @@ func TestATicketHoldsOnlyForItsRole(t *testing.T) {
 	ts := &memTokens{toks: map[string][3]string{}}
 	srv := NewServer([]Passdb{&resumePassdb{fields: map[string]string{}}}, WithTokenStore(ts),
 		WithResume([]byte("k"), &liveSet{live: map[string]bool{"alice/s1": true}}))
-	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{selfCert(t, "auth")},
-		ClientAuth: tls.RequireAnyClientCert, MinVersion: tls.VersionTLS13})
+	raw, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
+	ln := tls.NewListener(raw, &tls.Config{Certificates: []tls.Certificate{selfCert(t, "auth")},
+		ClientAuth: tls.RequireAnyClientCert, MinVersion: tls.VersionTLS13})
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go srv.Serve(ctx, ln) //nolint:errcheck
 	dial := func(cn string) *varsSession {
-		c, err := tls.Dial("tcp", ln.Addr().String(), &tls.Config{Certificates: []tls.Certificate{selfCert(t, cn)},
-			InsecureSkipVerify: true, MinVersion: tls.VersionTLS13}) //nolint:gosec // a test peer
+		c, err := (&tls.Dialer{Config: &tls.Config{Certificates: []tls.Certificate{selfCert(t, cn)},
+			InsecureSkipVerify: true, MinVersion: tls.VersionTLS13}}).DialContext(t.Context(), "tcp", ln.Addr().String()) //nolint:gosec // a test peer
 		if err != nil {
 			t.Fatal(err)
 		}

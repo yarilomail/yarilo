@@ -12,7 +12,7 @@ import (
 // The socket carries the user timeout and the keepalive pace; 0 leaves the
 // kernel's 0 and Go's own 15 s keepalive.
 func TestTheSocketCarriesTheUserTimeout(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,7 +26,7 @@ func TestTheSocketCarriesTheUserTimeout(t *testing.T) {
 		{"7 s", 7 * time.Second, 7000, 1, 7, 7},
 		{"off", 0, 0, 1, 15, 15},
 	} {
-		c, err := Dialer(tc.ut).Dial("tcp", ln.Addr().String())
+		c, err := Dialer(tc.ut).DialContext(t.Context(), "tcp", ln.Addr().String())
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}

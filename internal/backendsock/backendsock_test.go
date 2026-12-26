@@ -9,7 +9,7 @@ import (
 // The user timeout is the keepalive idle and interval and is set through
 // Control; 0 is the plain dialer. A connection made with it works.
 func TestDialerTakesTheUserTimeout(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +37,7 @@ func TestDialerTakesTheUserTimeout(t *testing.T) {
 		if d.KeepAliveConfig != tc.ka || (d.Control != nil) != tc.control {
 			t.Errorf("%s: keepalive %+v control %v, want %+v and %v", tc.name, d.KeepAliveConfig, d.Control != nil, tc.ka, tc.control)
 		}
-		c, err := d.Dial("tcp", ln.Addr().String())
+		c, err := d.DialContext(t.Context(), "tcp", ln.Addr().String())
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}

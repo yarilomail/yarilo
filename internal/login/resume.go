@@ -390,7 +390,7 @@ func (r *resumable) tagged(tag string) {
 func (r *resumable) pump() error {
 	for {
 		err := r.carry()
-		if err == nil || errors.Is(err, errClientGone) {
+		if errors.Is(err, errClientGone) {
 			return err
 		}
 		if !r.resume(err) {

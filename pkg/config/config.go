@@ -899,14 +899,14 @@ const (
 type IMAPProtocolConfig struct {
 	// MailMaxUserIPConnections overrides general.limits for this protocol;
 	// unset takes general's, 0 is unlimited (#2457).
-	MailMaxUserIPConnections *int   `koanf:"mail_max_userip_connections"`
-	IdleNotifyInterval       int    `koanf:"imap_idle_notify_interval"` // seconds; 0 = disabled
-	MaxLineLength            int    `koanf:"imap_max_line_length"`      // bytes; 0 = unlimited
+	MailMaxUserIPConnections *int `koanf:"mail_max_userip_connections"`
+	IdleNotifyInterval       int  `koanf:"imap_idle_notify_interval"` // seconds; 0 = disabled
+	MaxLineLength            int  `koanf:"imap_max_line_length"`      // bytes; 0 = unlimited
 	// ResumeStateMaxSize bounds, in bytes, the session state a backend sends
 	// a login pod to resume the session elsewhere; a larger state makes the
 	// session not resumable until it is smaller again.
-	ResumeStateMaxSize int `koanf:"imap_resume_state_max_size"`
-	IDSend                   string `koanf:"imap_id_send"`              // ID pairs; * = default; empty = disabled
+	ResumeStateMaxSize int    `koanf:"imap_resume_state_max_size"`
+	IDSend             string `koanf:"imap_id_send"` // ID pairs; * = default; empty = disabled
 	// IDRetain keeps what a client says in ID before login and hands it to the
 	// auth service as client_id, which the policy server sees as device_id.
 	IDRetain          bool     `koanf:"imap_id_retain"`
