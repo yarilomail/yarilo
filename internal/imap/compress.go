@@ -27,7 +27,7 @@ func (s *session) Compress(tag, _ string) error {
 
 // taggedResponseWritten tells the login pod a tagged reply has ended, where it
 // resets the dictionary. Before any COMPRESS there is nothing to reset.
-func (s *session) taggedResponseWritten() {
+func (s *session) taggedResponseWritten(string) {
 	if !s.compressHanded.Load() {
 		return
 	}
