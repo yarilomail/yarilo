@@ -83,11 +83,14 @@ finish() {
   bash "$HERE/compress-report.sh" "$W" "$TYPE" > "$W/report.txt" 2>&1 || p "report FAILED"
   p "back to the stand's own values on $TAG"
   mkdir -p "$W/deploy-back"
-  stand_deploy "$W/deploy-back" "$TAG" "$REPO/helm" -f "$REPO/helm_values/values-sandbox.yaml" > "$W/back.txt" 2>&1 || p "back FAILED"
+  local back_rc=0
+  stand_deploy "$W/deploy-back" "$TAG" "$REPO/helm" -f "$REPO/helm_values/values-sandbox.yaml" > "$W/back.txt" 2>&1 || { p "back FAILED"; back_rc=1; }
   stand_round_end || p "round void: containerd restarted"
   p "done"
+  # A stand not back on its values is a red step for the chain that runs next (#3025).
+  return "$back_rc"
 }
-has Cp || { finish; exit 0; }
+has Cp || { finish; exit; }
 
 # Cp's limit: the guard's line (the share of GOMEMLIMIT, itself 90 % of the
 # container limit) set at CPRIME_FACTOR of the most C held on one pod, so the
