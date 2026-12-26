@@ -221,6 +221,21 @@ Order: **lint → test → build & push → release**.
 
 Never push directly to `main`. Feature branch → PR → user merges.
 
+## Commit messages
+
+- Subjects are conventional commits: `<type>(<area>): <change>`, the type one
+  of `feat`, `fix`, `docs`, `refactor`, `perf`, `test`, `chore`, `ci`, for
+  example `fix(backend): dial the auth relay with the startup wait`. The area
+  is optional.
+- The release notes are built from these subjects by `cliff.toml`: a subject
+  without a type is left out of them, and `ci:` commits are left out on
+  purpose.
+- A security fix carries a `SECURITY:` paragraph in its body; the notes then
+  list it under Security, apart from Bug Fixes.
+- The gate job Commit subjects checks every commit of a pull request into
+  `develop` against this rule (`hack/ci/commit-subjects.sh`); merge commits
+  are not checked.
+
 ---
 
 ## Helm chart

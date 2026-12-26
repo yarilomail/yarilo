@@ -18,6 +18,10 @@ updates:
       - dependency-name: modernc.org/libc
     labels:
       - dependencies
+    ## Commit subjects follow the rule in CLAUDE.md, which the gate checks.
+    commit-message:
+      prefix: chore
+      include: scope
     open-pull-requests-limit: 5
 
   - package-ecosystem: github-actions
@@ -30,6 +34,10 @@ updates:
       timezone: UTC
     labels:
       - dependencies
+    ## Commit subjects follow the rule in CLAUDE.md, which the gate checks.
+    commit-message:
+      prefix: chore
+      include: scope
     open-pull-requests-limit: 5
 
   - package-ecosystem: helm
@@ -42,6 +50,10 @@ updates:
       timezone: UTC
     labels:
       - dependencies
+    ## Commit subjects follow the rule in CLAUDE.md, which the gate checks.
+    commit-message:
+      prefix: chore
+      include: scope
     open-pull-requests-limit: 5
 
   ## The Go base image is pinned, so something has to move it (#1497).
@@ -65,4 +77,8 @@ updates:
           - version-update:semver-minor
     labels:
       - dependencies
+    ## Commit subjects follow the rule in CLAUDE.md, which the gate checks.
+    commit-message:
+      prefix: chore
+      include: scope
     open-pull-requests-limit: 5
