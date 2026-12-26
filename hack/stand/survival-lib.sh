@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Shared by the backend-restart scenarios survival-jmap.sh and
+# survival-imap.sh; sourced, after NS is set.
+
+kube() { kubectl -n "$NS" --request-timeout=60s "$@"; }
+
+# svc_addr is a client Service's address: the load balancer's, else the first
+# externalIPs entry (as accept.sh).
+svc_addr() {
+  local out lb ext
+  out=$(kube get svc "$1" -o jsonpath='{.status.loadBalancer.ingress[0].ip}{"|"}{.spec.externalIPs[0]}' || true)
+  case "$out" in *"|"*) lb=${out%%|*} ext=${out#*|} ;; *) lb="" ext="" ;; esac
+  printf '%s' "${lb:-$ext}"
+}
+
+director_pin() {
+  kube exec "$1" -- yarctl -O json director map --user "$2" 2>/dev/null |
+    sed -n 's/.*"backend": *"\([^"]*\)".*/\1/p' || true
+}
+
+# pod_of names the pod holding a backend address, empty when none does.
+pod_of() { kube get pods -o wide --no-headers | awk -v ip="${1%%:*}" '$6 == ip {print $1}' | head -1; }
+
+# login_counters prints the series of one login component's metrics that match
+# a pattern, each summed over its pods.
+login_counters() {
+  local p port
+  for p in $(kube get pods -l app.kubernetes.io/component="$1" -o name | sed 's#pod/##'); do
+    for port in $(kube get pod "$p" -o jsonpath='{range .spec.containers[*].ports[*]}{.containerPort}{"\n"}{end}' | grep -E '^80[0-9]{2}$' | sort -u); do
+      kubectl --request-timeout=20s get --raw "/api/v1/namespaces/$NS/pods/$p:$port/proxy/metrics" 2>/dev/null |
+        grep -E "$2" || true
+    done
+  done | awk '{ s[$1] += $2 } END { for (k in s) print k, s[k] }' | sort
+}
+
+# survival_rows prints the job summary's rows: operation, count, errors, max ms,
+# and the first error under its row.
+survival_rows() {
+  awk '/^  "commands": \{/ { in_cmds = 1; next }
+       in_cmds && /^  \}/ { in_cmds = 0 }
+       in_cmds && /^    "[^"]*": \{/ { op = $0; sub(/^    "/, "", op); sub(/": \{.*/, "", op); fe = "" }
+       in_cmds && /^      "count": / { n = $2; sub(/,$/, "", n) }
+       in_cmds && /^      "errors": / { e = $2; sub(/,$/, "", e) }
+       in_cmds && /^      "firstError": / { fe = $0; sub(/^      "firstError": /, "", fe); sub(/,$/, "", fe) }
+       in_cmds && /^      "maxMs": / { m = $2; sub(/,$/, "", m); printf "%-28s %6s %6s %10s\n", op, n, e, m; if (fe != "") printf "%-28s first error %s\n", "", fe }' "$1"
+}
+
+# survival_counters prints each series' value before and after; a series not
+# there before was 0.
+survival_counters() {
+  awk 'FILENAME == ARGV[1] { b[$1] = $2; next }
+       { print $1, ($1 in b ? b[$1] : 0), $2; seen[$1] = 1; n++ }
+       END { for (k in b) if (!(k in seen)) { print k, b[k], "gone"; n++ }; if (!n) print "none" }' "$1" "$2"
+}

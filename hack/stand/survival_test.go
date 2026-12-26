@@ -74,26 +74,38 @@ const survivalSummary = `{"time":"2026-12-23T22:33:55Z","level":"INFO","msg":"lo
 }
 `
 
-func survivalFuncs(t *testing.T) string {
+// scriptFuncs returns the named functions of a script, for a test to run alone.
+func scriptFuncs(t *testing.T, file string, names ...string) string {
 	t.Helper()
-	raw, err := os.ReadFile("survival-jmap.sh")
+	raw, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var fns []string
-	for _, name := range []string{"survival_rows", "survival_counters", "survival_request_errors", "survival_verdict", "survival_window", "survival_replies"} {
+	for _, name := range names {
 		fn := regexp.MustCompile(`(?ms)^` + name + `\(\) \{.*?^\}`).FindString(string(raw))
 		if fn == "" {
-			t.Fatalf("survival-jmap.sh has no %s", name)
+			t.Fatalf("%s has no %s", file, name)
 		}
 		fns = append(fns, fn)
 	}
 	return strings.Join(fns, "\n")
 }
 
+func survivalFuncs(t *testing.T) string {
+	t.Helper()
+	return scriptFuncs(t, "survival-lib.sh", "survival_rows", "survival_counters") + "\n" +
+		scriptFuncs(t, "survival-jmap.sh", "survival_request_errors", "survival_verdict", "survival_window", "survival_replies")
+}
+
 func survivalRun(t *testing.T, script string) string {
 	t.Helper()
-	out, err := exec.CommandContext(t.Context(), "bash", "-c", "set -Eeuo pipefail\n"+survivalFuncs(t)+"\n"+script).CombinedOutput()
+	return runFuncs(t, survivalFuncs(t), script)
+}
+
+func runFuncs(t *testing.T, funcs, script string) string {
+	t.Helper()
+	out, err := exec.CommandContext(t.Context(), "bash", "-c", "set -Eeuo pipefail\n"+funcs+"\n"+script).CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
