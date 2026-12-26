@@ -222,6 +222,9 @@ func main() {
 		} else {
 			slog.Warn("yarilo-auth issues no resume tickets: warden_service.listen is empty, so no session can be checked as live")
 		}
+	} else if cfg.Login.BackendResumeWindow > 0 {
+		slog.Warn("yarilo-auth issues no resume tickets: auth_service.resume_ticket_key is empty, so no IMAP session is resumed although login.backend_resume_window is set",
+			"backend_resume_window", cfg.Login.BackendResumeWindow)
 	} else {
 		slog.Info("yarilo-auth issues no resume tickets: auth_service.resume_ticket_key is empty")
 	}

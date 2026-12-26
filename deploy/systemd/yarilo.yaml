@@ -109,6 +109,9 @@ jmap_login_service:
 jmap_service:
   auth_master_addr: unix:/run/yarilo/auth/auth-master.sock
 
+## IMAP session resume needs resume_ticket_key, a secret of your own (for
+## example `openssl rand -base64 36`); without it a backend restart closes the
+## IMAP sessions and yarilo-auth says so at start.
 auth_service:
   listen: unix:/run/yarilo/auth/auth-client.sock
   addr: unix:/run/yarilo/auth/auth-client.sock
