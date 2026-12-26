@@ -6,9 +6,7 @@ short-description; the repo avatar is uploaded once in the Docker Hub UI from
 docs/icon.png (SVG is not accepted). Category: Networking (+ Security).
 -->
 
-<table><tr>
-<td><img src="https://raw.githubusercontent.com/yarilomail/yarilo/main/docs/icon.png" width="180" alt="yarilo logo"/></td>
-<td>
+![yarilo logo](https://raw.githubusercontent.com/yarilomail/yarilo/main/docs/icon-180.png)
 
 # yarilo
 
@@ -18,9 +16,6 @@ docs/icon.png (SVG is not accepted). Category: Networking (+ Security).
 
 **Source:** https://github.com/yarilomail/yarilo
 **License:** AGPL-3.0 · **Platform:** `linux/amd64`
-
-</td>
-</tr></table>
 
 ## Architecture
 
