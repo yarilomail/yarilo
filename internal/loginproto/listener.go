@@ -75,6 +75,22 @@ type PreambleConn struct {
 	// mux frames every write when the login pod offered the multiplexed
 	// stream; nil writes plain.
 	mux *muxWriter
+
+	// Snap says the login pod asks for session snapshots; Resume is the
+	// snapshot to open the session from, and Cont the FETCH to continue, when
+	// the login pod resumes a session that broke on another backend.
+	Snap   bool
+	Resume []byte
+	Cont   *FetchCont
+}
+
+// SkipData drops the next n bytes of data the session writes, so a FETCH
+// reply that is written again starts where the client's copy stopped. Plain
+// streams only drop when muxed: a resume runs on the multiplexed stream only.
+func (c *PreambleConn) SkipData(n int64) {
+	if c.mux != nil {
+		c.mux.skip(n)
+	}
 }
 
 // TakePassword hands the preamble's password over once and forgets it: the
@@ -597,6 +613,7 @@ func (l *PreambleListener) handshake(c net.Conn) (*PreambleConn, error) {
 	}
 	if pre.Mux {
 		pc.mux = &muxWriter{w: c}
+		pc.Snap, pc.Resume, pc.Cont = pre.Snap, pre.Resume, pre.Cont
 	}
 	return pc, nil
 }

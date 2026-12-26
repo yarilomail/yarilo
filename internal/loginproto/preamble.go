@@ -3,10 +3,12 @@
 // POP3/SMTP exchange starts. The backend reads the line, calls yarilo-auth VERIFY,
 // and enters pre-authenticated state.
 //
-// Wire format: YARILO\tADDR=<ip>\tSESSION=<id>\tUSER=<user>\tTOKEN=<tok>[\tHELO=<domain>][\tPASS=<base64>][\tMUX=1]\n
+// Wire format: YARILO\tADDR=<ip>\tSESSION=<id>\tUSER=<user>\tTOKEN=<tok>[\tHELO=<domain>][\tPASS=<base64>][\tMUX=1][\tSNAP=1][\tRESUME=<base64>][\tCONT=<uid>:<skip>:<base64>]\n
 // TAB-delimited, LF-terminated, no CRLF, no xtext encoding (no special characters).
 // PASS, the login password base64-encoded, is sent under user_key: password
-// only, on the internal mTLS channel (MAILCRYPT §14.4).
+// only, on the internal mTLS channel (MAILCRYPT §14.4). SNAP asks an IMAP
+// backend for snapshots of the session; RESUME opens the session from one,
+// and CONT continues a FETCH whose reply broke (docs-internal#635).
 package loginproto
 
 import (
@@ -15,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 
 	"github.com/yarilomail/yarilo/v2/pkg/lineio"
@@ -35,13 +38,56 @@ type Preamble struct {
 	Password []byte
 	// Mux offers the multiplexed backend stream (IMAP only).
 	Mux bool
+	// Snap asks for session snapshots on the multiplexed stream, so the
+	// session can be resumed on another backend (IMAP only).
+	Snap bool
+	// Resume is an encoded Snapshot: the backend opens the session from it
+	// instead of a new one.
+	Resume []byte
+	// Cont continues a FETCH whose reply broke on the last backend; with
+	// Resume only.
+	Cont *FetchCont
+}
+
+// FetchCont is a FETCH to run again from the message whose reply broke: the
+// messages before UID are skipped, and the first Skip bytes of that message's
+// reply, which the client already has, are not sent again.
+type FetchCont struct {
+	UID     uint32
+	Skip    int64
+	Command []byte // the command line as the client sent it, CRLF included
+}
+
+func (c *FetchCont) format() string {
+	return fmt.Sprintf("%d:%d:%s", c.UID, c.Skip, base64.StdEncoding.EncodeToString(c.Command))
+}
+
+func parseFetchCont(v string) (*FetchCont, error) {
+	parts := strings.SplitN(v, ":", 3)
+	if len(parts) != 3 {
+		return nil, errors.New("loginproto: CONT has no three parts")
+	}
+	uid, err := strconv.ParseUint(parts[0], 10, 32)
+	if err != nil || uid == 0 {
+		return nil, errors.New("loginproto: CONT uid")
+	}
+	skip, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil || skip < 0 {
+		return nil, errors.New("loginproto: CONT skip")
+	}
+	cmd, err := base64.StdEncoding.DecodeString(parts[2])
+	if err != nil || len(cmd) == 0 {
+		return nil, errors.New("loginproto: CONT command")
+	}
+	return &FetchCont{UID: uint32(uid), Skip: skip, Command: cmd}, nil
 }
 
 // LogValue keeps the token and the password out of every log line a
 // Preamble reaches.
 func (p Preamble) LogValue() slog.Value {
 	return slog.GroupValue(slog.String("addr", p.Addr), slog.String("session", p.SessionID),
-		slog.String("user", p.User), slog.Bool("password", len(p.Password) > 0), slog.Bool("mux", p.Mux))
+		slog.String("user", p.User), slog.Bool("password", len(p.Password) > 0), slog.Bool("mux", p.Mux),
+		slog.Bool("snap", p.Snap), slog.Int("resume", len(p.Resume)), slog.Bool("cont", p.Cont != nil))
 }
 
 // String is LogValue's text, for a %v that would otherwise print the fields.
@@ -77,6 +123,17 @@ func (p Preamble) Format() string {
 	}
 	if p.Mux {
 		b.WriteString("\tMUX=1")
+	}
+	if p.Snap {
+		b.WriteString("\tSNAP=1")
+	}
+	if len(p.Resume) > 0 {
+		b.WriteString("\tRESUME=")
+		b.WriteString(base64.StdEncoding.EncodeToString(p.Resume))
+	}
+	if p.Cont != nil {
+		b.WriteString("\tCONT=")
+		b.WriteString(p.Cont.format())
 	}
 	b.WriteByte('\n')
 	return b.String()
@@ -124,7 +181,27 @@ func ParseLine(line string) (Preamble, error) {
 			p.Password = pw
 		case "MUX":
 			p.Mux = v == "1"
+		case "SNAP":
+			p.Snap = v == "1"
+		case "RESUME":
+			st, err := base64.StdEncoding.DecodeString(v)
+			if err != nil || len(st) == 0 {
+				return Preamble{}, errors.New("loginproto: RESUME does not decode")
+			}
+			p.Resume = st
+		case "CONT":
+			c, err := parseFetchCont(v)
+			if err != nil {
+				return Preamble{}, err
+			}
+			p.Cont = c
 		}
+	}
+	if p.Cont != nil && len(p.Resume) == 0 {
+		return Preamble{}, errors.New("loginproto: CONT without RESUME")
+	}
+	if (p.Snap || len(p.Resume) > 0) && !p.Mux {
+		return Preamble{}, errors.New("loginproto: SNAP or RESUME without MUX")
 	}
 	return p, nil
 }
