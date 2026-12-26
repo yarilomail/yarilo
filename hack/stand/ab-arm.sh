@@ -414,18 +414,63 @@ step "deploy"
 echo "== arm $ARM: $TAG types=[$TYPES] fill=$FILL clients=$CLIENTS imaptest=${IMAPTEST_IMAGE:-job.yaml}"
 . "$REPO/hack/stand/deploy.sh"
 mkdir -p "$OUT/deploy-$ARM"
+helm_args=(-f "$CHART/helm_values/values-sandbox.yaml" ${overlay_args[@]+"${overlay_args[@]}"})
+
+# spec.loadBalancerClass cannot change on a live Service, and a deploy across a
+# change of it fails half applied: such a Service is deleted, helm makes it
+# again. Only name and class leave the render; it carries Secrets.
+service_lb_class() {
+  helm --kubeconfig="$KCFG" template yarilo "$CHART/helm" -n "$NS" "${helm_args[@]}" --set image.tag="$TAG" |
+    awk '
+      function flush() { if (kind == "Service" && name != "") print name "\t" cls }
+      /^---/ { flush(); kind = ""; name = ""; cls = ""; sect = ""; next }
+      /^kind:/ { kind = $2; next }
+      /^[a-zA-Z]/ { sect = $1; next }
+      sect == "metadata:" && /^  name:/ && name == "" { name = $2; gsub(/"/, "", name); next }
+      sect == "spec:" && /^  loadBalancerClass:/ { cls = $2; gsub(/"/, "", cls); next }
+      END { flush() }
+    '
+}
+want_lb=$(service_lb_class) || { echo "ab-arm: the chart did not render" >&2; exit 1; }
+have_lb=$(kube get svc -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.loadBalancerClass}{"\n"}{end}')
+lb_changed=$(awk -F'\t' 'FNR == NR { want[$1] = $2; next } ($1 in want) && want[$1] != $2 { print $1 }' \
+  <(printf '%s\n' "$want_lb") <(printf '%s\n' "$have_lb"))
+for svc in $lb_changed; do
+  kube delete svc "$svc" --wait=true > /dev/null || { echo "ab-arm: Service $svc could not be deleted" >&2; exit 1; }
+done
+
+deploy_rc=0
 # GOMAXPROCS in the yarilo-lmtp container alone: the chart's extraEnv reaches
 # every container, and the LMTP pair counts the CPU of every tier
 # (docs-internal#318). Empty means absent, and the deploy removes it then.
 STAND_LMTP_GOMAXPROCS="${YARILO_ARM_LMTP_GOMAXPROCS:-}" \
-stand_deploy "$OUT/deploy-$ARM" "$TAG" "$CHART/helm" \
-  -f "$CHART/helm_values/values-sandbox.yaml" ${overlay_args[@]+"${overlay_args[@]}"} ||
-  { echo "ab-arm: the deploy did not settle ($OUT/deploy-$ARM/deploy.txt)" >&2; exit 1; }
+stand_deploy "$OUT/deploy-$ARM" "$TAG" "$CHART/helm" "${helm_args[@]}" || deploy_rc=$?
+echo "-- Services deleted for a changed loadBalancerClass: $(echo ${lb_changed:-none})" | tee -a "$OUT/deploy-$ARM/deploy.txt"
+[ "$deploy_rc" = 0 ] || { echo "ab-arm: the deploy did not settle ($OUT/deploy-$ARM/deploy.txt)" >&2; exit 1; }
 
 deadline=$(( $(date +%s) + 600 ))
 until [ "$(kube get pods --no-headers | grep -cv 'Running\|Completed')" = "0" ]; do
   [ "$(date +%s)" -lt "$deadline" ] || { echo "ab-arm: pods did not settle" >&2; exit 1; }
   sleep 10
+done
+
+# A Service made again is a new object, and its address answers later than the
+# pods are Ready: load before then counts as failed logins.
+ports_wait="${YARILO_ARM_PORTS_WAIT:-300}"
+for svc in $lb_changed; do
+  addrs=$(kube get svc "$svc" -o jsonpath='{.spec.externalIPs[*]} {.status.loadBalancer.ingress[*].ip}')
+  ports=$(kube get svc "$svc" -o jsonpath='{.spec.ports[*].port}')
+  [ -n "${addrs// /}" ] || { echo "ab-arm: Service $svc has no address" >&2; exit 1; }
+  deadline=$(( $(date +%s) + ports_wait ))
+  for a in $addrs; do
+    for p in $ports; do
+      until timeout 3 bash -c "exec 9<>/dev/tcp/$a/$p" 2>/dev/null; do
+        [ "$(date +%s)" -lt "$deadline" ] || { echo "ab-arm: $svc $a:$p does not answer" >&2; exit 1; }
+        sleep 5
+      done
+      echo "-- $svc $a:$p answers" | tee -a "$OUT/deploy-$ARM/deploy.txt"
+    done
+  done
 done
 
 # The arm's lmtp GOMAXPROCS, read from the StatefulSet after the deploy made it
@@ -453,6 +498,12 @@ if [ -n "$wrong" ]; then
   echo "ab-arm: not every backend runs $TAG:" >&2
   printf '%s\n' "$wrong" >&2
   exit 1
+fi
+
+# A deploy probe: the arm's deploy and checks, then no load.
+if [ "${YARILO_ARM_DEPLOY_ONLY:-0}" = "1" ]; then
+  echo "== arm $ARM: deploy only, no load"
+  exit 0
 fi
 
 # Every pod with its uid and each container's restart count, once the deploy
