@@ -175,6 +175,7 @@ data:
         imap_idle_notify_interval: {{ .Values.protocol.imap.imap_idle_notify_interval }}
         imap_quota: {{ .Values.protocol.imap.imap_quota }}
         imap_max_line_length: {{ .Values.protocol.imap.imap_max_line_length | int64 }}
+        imap_resume_state_max_size: {{ .Values.protocol.imap.imap_resume_state_max_size | int64 }}
         compress_deflate: {{ .Values.protocol.imap.compress_deflate }}
         compress_memory_guard: {{ .Values.protocol.imap.compress_memory_guard | quote }}
         imap_metadata: {{ .Values.protocol.imap.imap_metadata }}
@@ -1497,6 +1498,9 @@ data:
       session_sync_interval: {{ .Values.login.sessionSyncIntervalSeconds }}
       login_proxy_timeout: {{ .Values.login.login_proxy_timeout | int64 }}
       login_greeting_timeout: {{ .Values.login.login_greeting_timeout | int64 }}
+      backend_resume_window: {{ .Values.login.backend_resume_window | int64 }}
+      backend_user_timeout: {{ .Values.login.backend_user_timeout | int64 }}
+      resume_held_commands: {{ .Values.login.resume_held_commands | int64 }}
     sasl_login:
       haproxy_timeout: {{ .Values.components.saslLogin.haproxy_timeout }}
       {{- if .Values.components.saslLogin.enabled }}

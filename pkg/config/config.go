@@ -902,6 +902,10 @@ type IMAPProtocolConfig struct {
 	MailMaxUserIPConnections *int   `koanf:"mail_max_userip_connections"`
 	IdleNotifyInterval       int    `koanf:"imap_idle_notify_interval"` // seconds; 0 = disabled
 	MaxLineLength            int    `koanf:"imap_max_line_length"`      // bytes; 0 = unlimited
+	// ResumeStateMaxSize bounds, in bytes, the session state a backend sends
+	// a login pod to resume the session elsewhere; a larger state makes the
+	// session not resumable until it is smaller again.
+	ResumeStateMaxSize int `koanf:"imap_resume_state_max_size"`
 	IDSend                   string `koanf:"imap_id_send"`              // ID pairs; * = default; empty = disabled
 	// IDRetain keeps what a client says in ID before login and hands it to the
 	// auth service as client_id, which the policy server sees as device_id.
@@ -1253,6 +1257,19 @@ type LoginConfig struct {
 	// client is told the service is unavailable. Must be positive (owner,
 	// 2026-12-05; #2830).
 	LoginGreetingTimeout int `koanf:"login_greeting_timeout"`
+	// BackendResumeWindow is how long, in seconds from the moment a broken
+	// backend leg is found, the login pod tries to resume an IMAP session on
+	// the backend the director names. 0 turns resume off: a break ends the
+	// session.
+	BackendResumeWindow int `koanf:"backend_resume_window"`
+	// BackendUserTimeout bounds, in seconds, how long data to a backend may
+	// stay unacknowledged (TCP_USER_TIMEOUT where the system has it) and paces
+	// keepalive on an idle leg, so a node gone without a FIN is found. 0
+	// leaves the kernel's own.
+	BackendUserTimeout int `koanf:"backend_user_timeout"`
+	// ResumeHeldCommands is how many commands a client may send while its
+	// session waits for a resume; one more ends the session. Must be positive.
+	ResumeHeldCommands int `koanf:"resume_held_commands"`
 }
 
 // SASLLoginConfig configures yarilo-sasl-login: a fronting MTA (Postfix)
@@ -3603,6 +3620,10 @@ func Defaults() *Config {
 	c.Auth.Token.TTLSeconds = 60
 	c.Login.LoginProxyTimeout = 30
 	c.Login.LoginGreetingTimeout = 10
+	c.Login.BackendResumeWindow = 120
+	c.Login.BackendUserTimeout = 20
+	c.Login.ResumeHeldCommands = 32
+	c.Protocol.IMAP.ResumeStateMaxSize = 64 << 10
 	c.DirectorService.PingInterval = 30
 	c.DirectorService.PingTimeout = 10
 	c.DirectorService.SeedPollIdleInterval = 2
@@ -4695,7 +4716,7 @@ func (cfg *Config) SubmissionHostname() string {
 // rendered at. Raised in the same commit that starts reading a key the chart
 // did not render before, together with the entry in schemaAdditions below and
 // the bump in values.yaml.
-const minConfigSchema = 43
+const minConfigSchema = 44
 
 // schemaAdditions names what each schema version started rendering, so a
 // warning can say which settings are being defaulted rather than only that a
@@ -4754,6 +4775,8 @@ var schemaAdditions = map[int][]string{
 	40: {"auth.mechanisms", "login.login_greeting_timeout"},
 	41: {"protocol.imap.compress_deflate", "protocol.imap.compress_memory_guard"},
 	42: {"storage.autoexpunge_batch", "storage.autoexpunge_rename_stamp_skew"},
+	44: {"login.backend_resume_window", "login.backend_user_timeout", "login.resume_held_commands",
+		"protocol.imap.imap_resume_state_max_size"},
 	43: {"protocol.imap.imap_metadata", "protocol.imap.imap_metadata_networks"},
 	39: {"storage.mail_crypt.password_derivations"},
 	38: {"storage.mail_crypt.keys", "storage.mail_crypt.key_type", "storage.mail_crypt.user_key",

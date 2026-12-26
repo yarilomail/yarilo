@@ -44,6 +44,8 @@ func offKeys(cfg *Config) []intKey {
 		{"jmap_login_service.backend_retry_window", &cfg.JMAPLoginService.BackendRetryWindow},
 		{"jmap_login_service.push_reconnect_window", &cfg.JMAPLoginService.PushReconnectWindow},
 		{"jmap_login_service.backend_user_timeout", &cfg.JMAPLoginService.BackendUserTimeout},
+		{"login.backend_resume_window", &cfg.Login.BackendResumeWindow},
+		{"login.backend_user_timeout", &cfg.Login.BackendUserTimeout},
 		{"warden_service.shutdown.session_grace_period", &cfg.WardenService.Shutdown.SessionGracePeriod},
 		{"locks_service.shutdown.session_grace_period", &cfg.LocksService.Shutdown.SessionGracePeriod},
 		{"director_service.shutdown.session_grace_period", &d.Shutdown.SessionGracePeriod},
@@ -196,6 +198,7 @@ func requiredKeys(cfg *Config) []intKey {
 		{"auth_client.auth_client_pool_close_wait_ms", &cfg.AuthClient.PoolCloseWaitMs},
 		{"login.transient_retry_backoff_ms", &cfg.Login.TransientRetryBackoffMs},
 		{"login.login_proxy_timeout", &cfg.Login.LoginProxyTimeout},
+		{"login.resume_held_commands", &cfg.Login.ResumeHeldCommands},
 		{"login.login_greeting_timeout", &cfg.Login.LoginGreetingTimeout},
 		{"director_service.ping_interval", &d.PingInterval},
 		{"director_service.ping_timeout", &d.PingTimeout},
@@ -291,6 +294,9 @@ func checkNumbers(cfg *Config) error {
 		return err
 	}
 	if err := checkJMAPLoginTimes(cfg); err != nil {
+		return err
+	}
+	if err := checkLoginResume(cfg); err != nil {
 		return err
 	}
 	for path, v := range map[string]float64{"sieve.sieve_spamtest_max_value": cfg.Sieve.SpamMaxValue,

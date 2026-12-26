@@ -12,7 +12,7 @@ hostname: ""
 ## the binary compares it against what it needs and says which settings it will
 ## be defaulting silently. The chart version cannot do this job: it does not
 ## move on develop (#1528).
-config_schema_version: 43
+config_schema_version: 44
 
 ## Size limit of the /tmp emptyDir in every pod; empty: none. Past it kubelet
 ## evicts the pod. storage.mail_temp_dir lives there, with its
@@ -109,6 +109,24 @@ login:
   ## not answered: the greeting carries the service's mechanism list, so it
   ## waits for it. Past it the client is told the service is unavailable.
   login_greeting_timeout: 10
+  ## Seconds, from the moment a broken backend leg is found, that an IMAP
+  ## session is kept while the login pod resumes it on the backend the
+  ## director names; the client sees no break. At least
+  ## components.director.backend_expire plus
+  ## backend_register.readiness_touch_interval with director routing, and
+  ## above readiness_touch_interval plus backend_user_timeout. 0 turns resume
+  ## off. Never under storage.mail_crypt user_key: password.
+  backend_resume_window: 120
+  ## Seconds data to a backend may stay unacknowledged before the leg counts
+  ## as broken, and the keepalive pace on an idle leg, so a node gone without
+  ## a FIN is found. Linux bounds both; FreeBSD has no TCP_USER_TIMEOUT and
+  ## uses keepalive only (an idle leg found in about ten times this, a leg
+  ## with data in flight at the kernel's retransmit limit). 0 leaves the
+  ## kernel's own.
+  backend_user_timeout: 20
+  ## Commands a client may send while its session waits for a resume; one
+  ## more ends the session.
+  resume_held_commands: 32
   ## How often (seconds) a login proxy sends the director the full list of
   ## sessions it is running, so a director that missed a SESSION-CLOSE stops
   ## counting a session nobody has. Announcing opens and closes alone leaves a
@@ -2646,6 +2664,11 @@ protocol:
     # mail_max_userip_connections: 10
     imap_idle_notify_interval: 120
     imap_max_line_length: 65536
+    ## Bytes of session state a backend sends the login pod so the session can
+    ## be resumed on another backend (selected folder, the client's view, the
+    ## saved search result, NOTIFY). A larger state makes the session not
+    ## resumable until it is smaller again. From 1024 to 783360.
+    imap_resume_state_max_size: 65536
     imap_id_send: "name *"
     ## Keep the ID a client sends before login and pass it to the auth policy
     ## server as device_id.
