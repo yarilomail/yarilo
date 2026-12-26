@@ -498,6 +498,44 @@ row has an error. Request errors do not change the exit status. `push <kind> gap
 right after a forced delete are expected: the proxy notices a silent backend
 after `push_backend_silence`, longer than two pings.
 
+## Backend restart under IMAP IDLE
+
+```
+KUBECONFIG=~/.kube/sbox.yaml SURV_DELETE=force bash hack/stand/survival-imap.sh ~/windows/<name>
+```
+
+The IMAP job of `hack/loadtest/imap-job.yaml` runs on one store's accounts:
+the command mix and `SURV_IDLE` sessions held in IDLE, all on INBOX, so the
+mix's appends and expunges reach the IDLE sessions. The backend pod the
+director pins the first account to is deleted `SURV_RESTART_AT` seconds in. It
+runs on the image that is deployed: deploy with `stand_deploy` first. One run on
+one image; bash 5, so the runner. The IDLE clients need yarilo-loadtest 0.11.0
+or later (`-idle`).
+
+| knob | default | what it changes |
+|:---|:---|:---|
+| `SURV_DELETE` | `graceful` | `graceful`: the pod gets SIGTERM and its grace; `force`: deleted with no grace |
+| `SURV_RESTART_AT` | 30 | seconds into the run the pod is deleted |
+| `SURV_RANGE` | `d00001.test:26:30` | the store and accounts, apart from accept.sh's IMAP and JMAP ranges |
+| `SURV_CLIENTS` | 8 | mix sessions |
+| `SURV_MIX` | `append=20,fetch=30,fetch2=10,store=15,search=5,expunge=5,noop=5,list=5,status=5,select=5,logout=0` | the mix; no LOGOUT, so a session that logs in again is the server's doing |
+| `SURV_FILL` | 100 | messages each mix session keeps INBOX near |
+| `SURV_DURATION` | 180 | seconds of load |
+| `SURV_IDLE` | 8 | sessions held in IDLE |
+| `SURV_IDLE_REFRESH` | `20s` | how often an IDLE session ends its IDLE with DONE and starts another |
+| `SURV_CLIENT_TIMEOUT` | 150 | the load clients' own timeout, seconds; the run refuses a value not above `login.backend_resume_window` read from ConfigMap `yarilo` |
+
+It prints the job's rows (count, errors, max ms), then how many mix and IDLE
+sessions logged in again, how many IDLE sessions the server ended, the IDLE
+counts that fell with no EXPUNGE, and the command errors per row. Then
+imap-login's `sessions_resumed_total`, `sessions_dropped_total` per reason and
+`resume_seconds` count and sum before and after, its resume log lines (time,
+message, account, reason), when the new pod was Ready, and the directors'
+answers for the account. A release with no `login.backend_resume_window` is
+measured as it is: the line says the key is absent. The verdict exits 1 when
+the job hung, ended without a summary, or fewer IDLE sessions opened than
+`SURV_IDLE`; errors and drops are the measurement and do not change it.
+
 ## A silent peer and the kernel
 
 ```
