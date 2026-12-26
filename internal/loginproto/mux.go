@@ -223,6 +223,12 @@ func (d *Demux) Wait() error {
 // ReadLine reads data frames up to and including a LF, for the greeting the
 // login pod reads before it proxies. A control frame there is an error.
 func (d *Demux) ReadLine(maxLen int) (string, error) {
+	return d.ReadLineWith(maxLen, nil)
+}
+
+// ReadLineWith is ReadLine that hands control frames before the line to
+// onControl, which may refuse them; nil refuses every one.
+func (d *Demux) ReadLineWith(maxLen int, onControl func(msg string) error) (string, error) {
 	var line []byte
 	for {
 		if d.left == 0 {
@@ -231,7 +237,12 @@ func (d *Demux) ReadLine(maxLen int) (string, error) {
 				return "", err
 			}
 			if typ != FrameData {
-				return "", fmt.Errorf("loginproto: control %q before the greeting", msg)
+				if onControl == nil || len(line) > 0 {
+					return "", fmt.Errorf("loginproto: control %q before the greeting", msg)
+				}
+				if err := onControl(msg); err != nil {
+					return "", err
+				}
 			}
 			continue
 		}
