@@ -25,13 +25,19 @@ func (s *session) Compress(tag, _ string) error {
 	return s.mux.Control(loginproto.ControlCompress + " " + tag)
 }
 
-// taggedResponseWritten tells the login pod a tagged reply has ended, where it
-// resets the dictionary. Before any COMPRESS there is nothing to reset.
-func (s *session) taggedResponseWritten(string) {
-	if !s.compressHanded.Load() {
+// taggedResponseWritten tells the login pod a tagged reply has ended: it
+// resets the dictionary there and, when it resumes sessions, takes the
+// command off its list after the snapshot the reply left. Only such a login
+// pod reads the tag.
+func (s *session) taggedResponseWritten(tag string) {
+	msg := loginproto.ControlTagged
+	if s.snap.on {
+		s.sendSnapshot()
+		msg += " " + tag
+	} else if !s.compressHanded.Load() {
 		return
 	}
-	if err := s.mux.Control(loginproto.ControlTagged); err != nil {
+	if err := s.mux.Control(msg); err != nil {
 		slog.Debug("imap: tagged-reply marker not sent", "user", s.username(), "err", err)
 	}
 }

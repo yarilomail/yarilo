@@ -57,6 +57,9 @@ type Server struct {
 	srv          *imapserver.Server
 	opts         Options
 	wardenClient *imapWardenClient
+	// caps is what the server offers, against which a resumed session's
+	// extensions are checked.
+	caps imaplib.CapSet
 }
 
 // Options configures the IMAP server.
@@ -90,6 +93,9 @@ type Options struct {
 	MasterPool         *authclient.Pool
 	DisablePlainAuth   bool
 	IdleNotifyInterval time.Duration
+	// ResumeStateMaxSize bounds a session snapshot, sent or taken
+	// (protocol.imap.imap_resume_state_max_size).
+	ResumeStateMaxSize int
 	MaxLineLength      int
 	ConnLimit          *connlimit.Limiter
 	IDSend             string
@@ -400,6 +406,7 @@ func New(opts Options) *Server {
 		caps[imaplib.CapID] = struct{}{}
 	}
 
+	s.caps = caps
 	s.srv = imapserver.New(&imapserver.Options{
 		NewSession:   s.newSession,
 		Caps:         caps,
@@ -523,12 +530,19 @@ func (s *Server) newSession(c *imapserver.Conn) (imapserver.Session, *imapserver
 		}); err != nil {
 			return nil, nil, err
 		}
-		sess.unlockUserKey(pc.TakePassword())
+		pw := pc.TakePassword()
+		sess.unlockUserKey(pw)
+		gd := &imapserver.GreetingData{PreAuth: true}
 		if pc.Muxed() {
 			sess.mux = pc
 			c.OnTaggedResponse(sess.taggedResponseWritten)
+			rs, err := sess.startSnapshots(pc, len(pw) > 0)
+			if err != nil {
+				return nil, nil, err
+			}
+			gd.Resume = rs
 		}
-		return &timedSession{s: sess}, &imapserver.GreetingData{PreAuth: true}, nil
+		return &timedSession{s: sess}, gd, nil
 	}
 	return &timedSession{s: sess}, &imapserver.GreetingData{PreAuth: false}, nil
 }
@@ -559,6 +573,8 @@ type session struct {
 	sid      string // cross-service correlation ID from login-proxy
 	// mux is the multiplexed stream to the login pod, nil on a plain one.
 	mux *loginproto.PreambleConn
+	// snap is the snapshot bookkeeping for a login pod that resumes sessions.
+	snap snapState
 	// compressHanded: a COMPRESS was handed to the login pod, which from then
 	// on needs to know where each tagged reply ends.
 	compressHanded atomic.Bool
@@ -1214,6 +1230,7 @@ func remoteIP(c net.Conn) string {
 
 func (s *session) Select(name string, opts *imaplib.SelectOptions) (*imaplib.SelectData, error) {
 	slog.Debug("imap: command", "sid", s.sid, "cmd", "Select")
+	s.viewChanging()
 	tSelect := time.Now()
 	h, rel, err := s.dispatch(name)
 	if err != nil {
@@ -1263,6 +1280,7 @@ func (s *session) Select(name string, opts *imaplib.SelectOptions) (*imaplib.Sel
 	s.folder = f
 	s.folderNS = h
 	s.readOnly = opts != nil && opts.ReadOnly
+	s.snap.selected = name
 	s.backingOf = nil // another selection, another set of backing folders
 	// A selection starts $ empty (RFC 5182 §2.1).
 	s.savedSearchUIDs = nil
@@ -1337,6 +1355,8 @@ func (s *session) refuseReadOnly() error {
 
 func (s *session) Unselect() error {
 	slog.Debug("imap: command", "sid", s.sid, "cmd", "Unselect")
+	s.viewChanged()
+	s.snap.selected = ""
 	s.folder = nil
 	s.folderNS = nil
 	s.readOnly = false
@@ -2389,6 +2409,7 @@ func (s *session) appendError(err error) error {
 // responses are suppressed unless a SELECTED or SELECTED-DELAYED filter
 // re-enables specific events (RFC 5465 §5).
 func (s *session) Notify(w *imapserver.UpdateWriter, options *imaplib.NotifyOptions) error {
+	s.notifySet(options)
 	s.notifyActive = false
 	s.selNew, s.selExpunge, s.selFlagChange, s.selImmediateExpunge = false, false, false, false
 	s.stopNotifyWatch()
@@ -2521,6 +2542,7 @@ func (s *session) Poll(w *imapserver.UpdateWriter, allowExpunge bool) error {
 			if !allowExpunge {
 				continue
 			}
+			s.viewChanging()
 			if err := w.WriteExpungeUID(uint32(i+1), imaplib.UID(uid)); err != nil {
 				return err
 			}
@@ -2569,6 +2591,7 @@ func (s *session) Poll(w *imapserver.UpdateWriter, allowExpunge bool) error {
 				mbFlags = append(mbFlags, imaplib.Flag(kw))
 				s.knownKeywords[kw] = struct{}{}
 			}
+			s.viewChanging()
 			if err := w.WriteMailboxFlags(mbFlags); err != nil {
 				return err
 			}
@@ -2589,6 +2612,7 @@ func (s *session) Poll(w *imapserver.UpdateWriter, allowExpunge bool) error {
 			}
 			// The writer adds MODSEQ once the client enabled CONDSTORE (RFC 7162 3.2.4).
 			allFlags = s.withRecent(allFlags, p.uid)
+			s.viewChanging()
 			if err := w.WriteMessageFlagsModSeq(p.seq, imaplib.UID(p.uid), allFlags, p.ci.modseq); err != nil {
 				return err
 			}
@@ -2639,11 +2663,13 @@ func (s *session) Poll(w *imapserver.UpdateWriter, allowExpunge bool) error {
 				mbFlags = append(mbFlags, imaplib.Flag(kw))
 				s.knownKeywords[kw] = struct{}{}
 			}
+			s.viewChanging()
 			if err := w.WriteMailboxFlags(mbFlags); err != nil {
 				return err
 			}
 		}
 		if added > 0 {
+			s.viewChanging()
 			if err := w.WriteNumMessages(uint32(len(s.knownMsgs))); err != nil {
 				return err
 			}
@@ -2691,6 +2717,7 @@ func (s *session) announceNewKeywords(w *imapserver.FetchWriter, keywords []stri
 		mbFlags = append(mbFlags, imaplib.Flag(kw))
 		s.knownKeywords[kw] = struct{}{}
 	}
+	s.viewChanging()
 	return w.WriteMailboxFlags(mbFlags)
 }
 
@@ -2726,7 +2753,7 @@ func (s *session) Idle(w *imapserver.UpdateWriter, stop <-chan struct{}) error {
 				events = ch
 				// "+ idling" went out before the subscription: a change in
 				// between raised no event.
-				if err := s.refreshIdleCount(w, false); err != nil {
+				if err := s.idleRefresh(w, false); err != nil {
 					return err
 				}
 			}
@@ -2759,11 +2786,11 @@ func (s *session) Idle(w *imapserver.UpdateWriter, stop <-chan struct{}) error {
 				events = nil // subscription dropped; keep heartbeat going
 				continue
 			}
-			if err := s.refreshIdleCount(w, true); err != nil {
+			if err := s.idleRefresh(w, true); err != nil {
 				return err
 			}
 		case <-tickC:
-			if err := w.WriteNumMessages(s.folder.Messages); err != nil {
+			if err := w.WriteNumMessages(s.idleCount()); err != nil {
 				return err
 			}
 		}
@@ -2849,6 +2876,7 @@ func (s *session) Expunge(w *imapserver.ExpungeWriter, uids *imaplib.UIDSet) err
 		s.statsExpunged++
 		expunge_count++
 		seq := seqOf[m.UID]
+		s.viewChanging()
 		if err := w.WriteExpunge(seq); err != nil {
 			return err
 		}
@@ -2896,6 +2924,7 @@ func (s *session) Search(kind imapserver.NumKind, criteria *imaplib.SearchCriter
 	criteria = s.substituteSearchRes(criteria)
 	if opts != nil && opts.ReturnSave {
 		s.savedSearchUIDs = nil
+		s.viewChanged()
 	}
 	if s.folder == nil {
 		return nil, &imaplib.Error{Type: imaplib.StatusResponseTypeNo, Text: "No mailbox selected"}
@@ -3090,6 +3119,7 @@ func (s *session) Search(kind imapserver.NumKind, criteria *imaplib.SearchCriter
 	if opts != nil && opts.ReturnSave {
 		if kind == imapserver.NumKindUID {
 			s.savedSearchUIDs = uidHits
+			s.viewChanged()
 		} else {
 			// Sequence-number SEARCH still saves UIDs (RFC 5182 §2.1). The
 			// set is the one the scan above answered with: a second scan
@@ -3099,6 +3129,7 @@ func (s *session) Search(kind imapserver.NumKind, criteria *imaplib.SearchCriter
 				saved.AddNum(imaplib.UID(uid))
 			}
 			s.savedSearchUIDs = saved
+			s.viewChanged()
 		}
 	}
 	return data, nil
@@ -3162,6 +3193,8 @@ func setsSeen(opts *imaplib.FetchOptions) bool {
 
 func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *imaplib.FetchOptions) error {
 	slog.Debug("imap: command", "sid", s.sid, "cmd", "Fetch")
+	s.fetchStarts(opts)
+	defer s.fetchEnds()
 	numSet = s.resolveSearchRes(numSet)
 	if s.folder == nil {
 		return &imaplib.Error{Type: imaplib.StatusResponseTypeNo, Text: "No mailbox selected"}
@@ -3293,6 +3326,9 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 	// Announced for every message in the list, not only the ones the filters
 	// below will return: FLAGS names what the mailbox supports, so a keyword
 	// belonging to a message that is skipped is still true of the mailbox.
+	if markSeen {
+		s.viewChanging()
+	}
 	if opts.Flags || markSeen {
 		var kws []string
 		for _, fe := range fetchList {
@@ -3325,6 +3361,9 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imaplib.NumSet, opts *
 		}
 		seqNum := fe.seqNum
 		if !numSetContains(numSet, seqNum, imaplib.UID(m.UID)) {
+			continue
+		}
+		if s.fetchMessage(m.UID) {
 			continue
 		}
 		mw := w.CreateMessage(seqNum)
@@ -3839,6 +3878,7 @@ func (s *session) Store(w *imapserver.FetchWriter, numSet imaplib.NumSet, storeF
 			return err
 		}
 		for _, p := range pending {
+			s.viewChanging()
 			mw := w.CreateMessage(p.seqNum)
 			mw.WriteFlags(s.withRecent(toImapFlags(append(p.newFlags, p.newKW...)), p.uid))
 			mw.WriteUID(imaplib.UID(p.uid))
@@ -4422,6 +4462,7 @@ func (s *session) Move(w *imapserver.MoveWriter, numSet imaplib.NumSet, dest str
 		}
 		expunged++
 		seqNum := seqOf[h.Src.UID]
+		s.viewChanging()
 		if err := w.WriteExpunge(seqNum); err != nil {
 			return err
 		}

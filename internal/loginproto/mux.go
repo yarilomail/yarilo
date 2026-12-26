@@ -90,13 +90,21 @@ var framePool = sync.Pool{New: func() any {
 type muxWriter struct {
 	mu sync.Mutex
 	w  io.Writer
-	// skipping is how many more data bytes are dropped (SkipData).
-	skipping int64
+	// skipping is how many more data bytes are dropped (SkipData), and
+	// discarding drops every data byte until it is turned off (DiscardData).
+	skipping   int64
+	discarding bool
 }
 
 func (m *muxWriter) skip(n int64) {
 	m.mu.Lock()
-	m.skipping = n
+	m.skipping, m.discarding = n, false
+	m.mu.Unlock()
+}
+
+func (m *muxWriter) discard(on bool) {
+	m.mu.Lock()
+	m.discarding = on
 	m.mu.Unlock()
 }
 
@@ -116,6 +124,9 @@ func (m *muxWriter) data(p []byte) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	n := 0
+	if m.discarding {
+		return len(p), nil
+	}
 	if m.skipping > 0 {
 		d := int(min(int64(len(p)), m.skipping))
 		m.skipping -= int64(d)

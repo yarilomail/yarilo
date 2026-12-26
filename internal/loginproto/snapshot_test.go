@@ -13,8 +13,8 @@ func fullSnapshot() *Snapshot {
 	return &Snapshot{
 		Seq: 7, Enabled: []string{"CONDSTORE", "QRESYNC"}, Selected: "INBOX/Sub folder", Examine: true,
 		UIDValidity: 1798000000, ViewModSeq: 1<<40 + 3, ViewUIDNext: 4242, ViewCount: 4000,
-		Flags: []string{`\Seen`, `\Answered`, "$Label1"}, PermanentFlags: []string{`\Seen`, `\*`},
-		SearchRes: "1:5,9,100:200", Notify: "SET (SELECTED (MessageNew MessageExpunge))", Idle: true, IdleTag: "a17",
+		Keywords: []string{"$Label1", "Junk"}, SearchRes: "1:5,9,100:200", Recent: "4240:4241", ClaimsRecent: true,
+		Notify: `{"Status":false,"Items":[{"MailboxSpec":"selected"}]}`,
 	}
 }
 

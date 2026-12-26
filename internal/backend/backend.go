@@ -323,6 +323,7 @@ func New(cfg *config.Config) (*Server, error) {
 			MasterTLS:          authTLS,
 			MasterClient:       authclient.SettingsFrom(cfg.AuthClient),
 			IdleNotifyInterval: time.Duration(p.IdleNotifyInterval) * time.Second,
+			ResumeStateMaxSize: p.ResumeStateMaxSize,
 			MaxLineLength:      p.MaxLineLength,
 			ConnLimit:          imapConnLimiter,
 			// warden push of the SELECTed mailbox, used by `yarctl who`

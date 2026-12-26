@@ -2,6 +2,7 @@ package loginproto
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -82,6 +83,21 @@ type PreambleConn struct {
 	Snap   bool
 	Resume []byte
 	Cont   *FetchCont
+}
+
+// DiscardData drops every data byte the session writes until SkipData or
+// DiscardData(false): what a FETCH continued from a resume writes before the
+// message whose reply broke.
+func (c *PreambleConn) DiscardData(on bool) {
+	if c.mux != nil {
+		c.mux.discard(on)
+	}
+}
+
+// Unread puts b in front of what the session reads next: a FETCH to continue
+// from a resume runs as the client's first command.
+func (c *PreambleConn) Unread(b []byte) {
+	c.br = bufio.NewReader(io.MultiReader(bytes.NewReader(b), c.br))
 }
 
 // SkipData drops the next n bytes of data the session writes, so a FETCH

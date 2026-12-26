@@ -28,16 +28,18 @@ type Snapshot struct {
 	ViewUIDNext uint32
 	// ViewCount is the message count the client knows.
 	ViewCount uint32
-	// Flags and PermanentFlags are as last sent to the client.
-	Flags, PermanentFlags []string
+	// Keywords are the keywords the client was told of in FLAGS.
+	Keywords []string
 	// SearchRes is the saved search result ($) as a UID set, empty for none.
 	SearchRes string
-	// Notify is the NOTIFY command's arguments as the client sent them, empty
+	// Recent is the \Recent set of this session as a UID set, and
+	// ClaimsRecent whether the session claims new arrivals as recent: a FETCH
+	// written again must show the same FLAGS.
+	Recent       string
+	ClaimsRecent bool
+	// Notify is the NOTIFY SET in force as JSON (imap.NotifyOptions), empty
 	// for none.
 	Notify string
-	// Idle says IDLE was running; IdleTag is its command's tag.
-	Idle    bool
-	IdleTag string
 }
 
 // ErrSnapshot is a snapshot that does not decode.
@@ -46,12 +48,12 @@ var ErrSnapshot = errors.New("loginproto: snapshot does not decode")
 const (
 	snapFlagSelected = 1 << iota
 	snapFlagExamine
-	snapFlagIdle
+	snapFlagClaimsRecent
 )
 
 // Encode writes s in the current version.
 func (s *Snapshot) Encode() []byte {
-	b := make([]byte, 0, 128+len(s.Selected)+len(s.SearchRes)+len(s.Notify))
+	b := make([]byte, 0, 128+len(s.Selected)+len(s.SearchRes)+len(s.Recent)+len(s.Notify))
 	b = append(b, SnapshotVersion)
 	b = binary.AppendUvarint(b, s.Seq)
 	var fl byte
@@ -61,8 +63,8 @@ func (s *Snapshot) Encode() []byte {
 	if s.Examine {
 		fl |= snapFlagExamine
 	}
-	if s.Idle {
-		fl |= snapFlagIdle
+	if s.ClaimsRecent {
+		fl |= snapFlagClaimsRecent
 	}
 	b = append(b, fl)
 	b = appendList(b, s.Enabled)
@@ -71,11 +73,10 @@ func (s *Snapshot) Encode() []byte {
 	b = binary.AppendUvarint(b, s.ViewModSeq)
 	b = binary.AppendUvarint(b, uint64(s.ViewUIDNext))
 	b = binary.AppendUvarint(b, uint64(s.ViewCount))
-	b = appendList(b, s.Flags)
-	b = appendList(b, s.PermanentFlags)
+	b = appendList(b, s.Keywords)
 	b = appendString(b, s.SearchRes)
+	b = appendString(b, s.Recent)
 	b = appendString(b, s.Notify)
-	b = appendString(b, s.IdleTag)
 	return b
 }
 
@@ -95,11 +96,10 @@ func DecodeSnapshot(b []byte) (*Snapshot, error) {
 	s.ViewModSeq = r.uvarint()
 	s.ViewUIDNext = r.uint32()
 	s.ViewCount = r.uint32()
-	s.Flags = r.list()
-	s.PermanentFlags = r.list()
+	s.Keywords = r.list()
 	s.SearchRes = r.string()
+	s.Recent = r.string()
 	s.Notify = r.string()
-	s.IdleTag = r.string()
 	if r.err == nil && len(r.b) != 0 {
 		r.err = errors.New("trailing bytes")
 	}
@@ -107,7 +107,7 @@ func DecodeSnapshot(b []byte) (*Snapshot, error) {
 		return nil, fmt.Errorf("%w: %v", ErrSnapshot, r.err)
 	}
 	s.Examine = fl&snapFlagExamine != 0
-	s.Idle = fl&snapFlagIdle != 0
+	s.ClaimsRecent = fl&snapFlagClaimsRecent != 0
 	if (fl&snapFlagSelected != 0) != (s.Selected != "") {
 		return nil, fmt.Errorf("%w: selected flag and folder disagree", ErrSnapshot)
 	}
