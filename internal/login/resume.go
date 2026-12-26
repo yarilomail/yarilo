@@ -1,0 +1,871 @@
+package login
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	authclient "github.com/yarilomail/yarilo/v2/internal/auth/client"
+	"github.com/yarilomail/yarilo/v2/internal/login/leg"
+	"github.com/yarilomail/yarilo/v2/internal/loginproto"
+	"github.com/yarilomail/yarilo/v2/pkg/lineio"
+)
+
+// IMAP session resume (docs-internal#635): when the leg to the backend breaks,
+// the session is opened again on the backend the director names, from the
+// last snapshot the backend sent, and the client sees no break.
+
+// Reasons a broken session is not resumed (§4.2), the dropped counter's label.
+const (
+	dropPassword     = "password"
+	dropNotResumable = "not_resumable"
+	dropNoSnapshot   = "no_snapshot"
+	dropViewOpen     = "view_open"
+	dropMidLine      = "mid_line"
+	dropWindow       = "window"
+	dropHeldFull     = "held_full"
+	dropCredential   = "credential"
+	dropRefused      = "refused"
+)
+
+// resumeOn says this pod asks IMAP backends for snapshots.
+func (s *Server) resumeOn() bool {
+	return (s.opts.Protocol == ProtocolIMAP || s.opts.Protocol == ProtocolIMAPS) &&
+		s.opts.BackendResumeWindow > 0 && !s.opts.PasswordToBackend
+}
+
+// replayable are the commands sent again after a resume; any other in flight
+// at the break is answered NO [UNAVAILABLE] (§5).
+var replayable = map[string]bool{
+	"FETCH": true, "UID FETCH": true, "SEARCH": true, "UID SEARCH": true, "STATUS": true, "NOOP": true,
+	"LIST": true, "LSUB": true, "NAMESPACE": true, "CAPABILITY": true, "ID": true, "GETQUOTA": true,
+	"GETQUOTAROOT": true, "GETMETADATA": true, "CHECK": true,
+}
+
+// resumeCmd is one client command on its way through the pod.
+type resumeCmd struct {
+	tag, name string
+	// complete says every byte of it was read from the client.
+	complete bool
+	// raw is the command as the client sent it while it may be sent again:
+	// a replayable command, or one held during a resume; nil past the bound.
+	raw []byte
+	// literal says it carries a literal; held, such a command is not kept.
+	literal bool
+	// held says part of it arrived while a resume ran: it never reached a
+	// backend whole.
+	held bool
+	// refuse says it ends with NO from this pod.
+	refuse   bool
+	idleDone bool
+	// sent says part of it reached a backend before the break.
+	sent bool
+}
+
+func (c *resumeCmd) keep(b []byte, bound int) {
+	if c.raw == nil && !c.held && !replayable[c.name] {
+		return
+	}
+	if len(c.raw)+len(b) > bound {
+		c.raw, c.refuse = nil, true
+		return
+	}
+	c.raw = append(c.raw, b...)
+}
+
+// resumable is an IMAP session whose backend leg can be replaced.
+type resumable struct {
+	s    *Server
+	m    *muxSession
+	sess *liveSession
+	log  *slog.Logger
+
+	authUser, sessID, tag, clientIP, localIP, ticket string
+
+	mu       sync.Mutex
+	conn     net.Conn
+	resuming bool
+	ended    bool
+	heldFull bool
+	inflight []*resumeCmd
+	held     []*resumeCmd
+	// syncTag is the command waiting for the backend's "+" to send its
+	// literal; syncCh says go on (true) or give up (false).
+	syncTag string
+	syncCh  chan bool
+
+	// What follows belongs to the backend-to-client goroutine.
+	canResume bool
+	noSnap    string
+	snap      []byte
+	snapParts []string
+	viewOpen  bool
+	byeSeen   bool
+	lex       replyLexer
+	// litUID is the message LIT named for the next reply; respUID the one of
+	// the reply being sent, and respBytes how much of it the client has.
+	litUID    uint32
+	respUID   uint32
+	respBytes int64
+	// swallow is how many "+" continuations of commands this pod sent again
+	// are kept from the client.
+	swallow int
+	// dropping says the line being read is a swallowed continuation.
+	dropping bool
+}
+
+// replyLexer follows the backend's stream as lines and literals, without
+// parsing the replies: a line that ends with {n} is followed by n bytes.
+type replyLexer struct {
+	lineStart bool
+	inLit     int64
+	tail      []byte
+}
+
+func newReplyLexer() replyLexer { return replyLexer{lineStart: true, tail: make([]byte, 0, 32)} }
+
+// literalAtEnd is n when a line's tail, CRLF stripped, ends in {n} or ~{n}.
+func literalAtEnd(tail []byte) (int64, bool) {
+	t := bytes.TrimRight(tail, "\r\n")
+	if len(t) < 3 || t[len(t)-1] != '}' {
+		return 0, false
+	}
+	i := bytes.LastIndexByte(t, '{')
+	if i < 0 {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(string(bytes.TrimSuffix(t[i+1:len(t)-1], []byte("+"))), 10, 64)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+// proxyResumable carries a session that can survive its backend.
+func (s *Server) proxyResumable(clientRd *bufio.Reader, client net.Conn, bs *backendSession, sess *liveSession, est *established, log *slog.Logger) {
+	m := &muxSession{s: s, user: est.user, client: client, demux: bs.demux, backend: bs.conn}
+	r := &resumable{s: s, m: m, sess: sess, log: log, authUser: est.user, sessID: sess.id, tag: est.tag,
+		clientIP: est.clientIP, localIP: est.localIP, ticket: est.ticket, conn: bs.conn,
+		canResume: bs.canResume, noSnap: bs.noSnap, lex: newReplyLexer()}
+	in := &inboundReader{rd: clientRd, inflating: &m.inflating}
+	defer in.close()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.end(r.pump())
+		r.end()
+		halfClose(client)
+	}()
+	err := r.up(bufio.NewReaderSize(in, 4096))
+	r.end()
+	if !errors.Is(err, io.EOF) && err != nil {
+		log.Debug("login: client leg ended", "err", err)
+	}
+	<-done
+}
+
+// end stops the session: the client is gone, or the session failed.
+func (r *resumable) end() {
+	r.mu.Lock()
+	if r.ended {
+		r.mu.Unlock()
+		return
+	}
+	r.ended = true
+	conn, ch := r.conn, r.syncCh
+	r.syncCh = nil
+	r.mu.Unlock()
+	if ch != nil {
+		close(ch)
+	}
+	if conn != nil {
+		conn.Close() //nolint:errcheck
+	}
+}
+
+// up reads the client's commands and sends them to the backend of the moment,
+// holding them while a resume runs.
+func (r *resumable) up(rd *bufio.Reader) error {
+	bound := lineio.MaxClient
+	for {
+		line, err := readRawLine(rd, bound)
+		if err != nil {
+			return err
+		}
+		if r.idleDone(line) {
+			continue
+		}
+		tag, name := commandName(line)
+		c := &resumeCmd{tag: tag, name: name}
+		for {
+			if !r.send(c, line, bound) {
+				return io.EOF
+			}
+			n, isLit := literalAtEnd(line)
+			if !isLit {
+				break
+			}
+			c.literal = true
+			if !bytes.Contains(line[bytes.LastIndexByte(line, '{'):], []byte("+}")) {
+				// A synchronizing literal goes on only after the backend's "+".
+				if !r.awaitContinuation(c) {
+					break
+				}
+			}
+			if err := r.sendLiteral(c, rd, n, bound); err != nil {
+				return err
+			}
+			if line, err = readRawLine(rd, bound); err != nil {
+				return err
+			}
+		}
+		r.completed(c)
+	}
+}
+
+// idleDone forwards a DONE that ends the IDLE in flight.
+func (r *resumable) idleDone(line []byte) bool {
+	if !bytes.EqualFold(bytes.TrimRight(line, "\r\n"), []byte("DONE")) {
+		return false
+	}
+	r.mu.Lock()
+	var idle *resumeCmd
+	for _, c := range r.inflight {
+		if c.name == "IDLE" && !c.idleDone {
+			idle = c
+		}
+	}
+	if idle == nil {
+		r.mu.Unlock()
+		return false
+	}
+	idle.idleDone = true
+	conn, held := r.conn, r.resuming
+	r.mu.Unlock()
+	if !held {
+		conn.Write(line) //nolint:errcheck
+	}
+	return true
+}
+
+// send hands b of command c to the backend, or holds it during a resume. It
+// reports false once the session has ended.
+func (r *resumable) send(c *resumeCmd, b []byte, bound int) bool {
+	r.mu.Lock()
+	if r.ended {
+		r.mu.Unlock()
+		return false
+	}
+	if r.resuming {
+		c.held = true
+	}
+	c.keep(b, bound)
+	if !c.held && !c.complete && !r.listed(c) {
+		r.inflight = append(r.inflight, c)
+	}
+	conn, held := r.conn, c.held
+	if !held {
+		c.sent = true
+	}
+	r.mu.Unlock()
+	if !held {
+		// A write to a leg that broke fails here or is lost with it; the
+		// backend-to-client goroutine sees the break and resumes.
+		conn.Write(b) //nolint:errcheck
+	}
+	return true
+}
+
+func (r *resumable) listed(c *resumeCmd) bool {
+	for _, x := range r.inflight {
+		if x == c {
+			return true
+		}
+	}
+	return false
+}
+
+// sendLiteral carries n literal bytes of c, kept for a replay within bound.
+func (r *resumable) sendLiteral(c *resumeCmd, rd *bufio.Reader, n int64, bound int) error {
+	buf := make([]byte, min(n, int64(32<<10)))
+	for n > 0 {
+		k, err := io.ReadFull(rd, buf[:min(n, int64(len(buf)))])
+		if k > 0 && !r.send(c, buf[:k], bound) {
+			return io.EOF
+		}
+		if err != nil {
+			return err
+		}
+		n -= int64(k)
+	}
+	return nil
+}
+
+// awaitContinuation waits for the backend's "+" for c's literal. A held
+// command gets none: it is refused, and the client sends no literal after NO.
+func (r *resumable) awaitContinuation(c *resumeCmd) bool {
+	r.mu.Lock()
+	if c.held || r.ended {
+		c.refuse = true
+		r.mu.Unlock()
+		return false
+	}
+	ch := make(chan bool, 1)
+	r.syncTag, r.syncCh = c.tag, ch
+	r.mu.Unlock()
+	ok := <-ch
+	r.mu.Lock()
+	if r.syncCh == ch {
+		r.syncTag, r.syncCh = "", nil
+	}
+	if !ok {
+		c.refuse = true
+	}
+	r.mu.Unlock()
+	return ok
+}
+
+// completed records that c was read whole: a held one waits for the resume.
+func (r *resumable) completed(c *resumeCmd) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c.complete = true
+	if !c.held {
+		return
+	}
+	r.drop(c)
+	if len(r.held) >= r.s.opts.ResumeHeldCommands {
+		r.heldFull = true
+		return
+	}
+	r.held = append(r.held, c)
+}
+
+func (r *resumable) drop(c *resumeCmd) {
+	for i, x := range r.inflight {
+		if x == c {
+			r.inflight = append(r.inflight[:i], r.inflight[i+1:]...)
+			return
+		}
+	}
+}
+
+// signalSync answers the command waiting for a continuation.
+func (r *resumable) signalSync(tag string, ok bool) {
+	r.mu.Lock()
+	ch := r.syncCh
+	if ch == nil || (tag != "" && r.syncTag != tag) {
+		r.mu.Unlock()
+		return
+	}
+	r.syncTag, r.syncCh = "", nil
+	r.mu.Unlock()
+	ch <- ok
+}
+
+// tagged takes the answered command off the list.
+func (r *resumable) tagged(tag string) {
+	r.signalSync(tag, false)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i, c := range r.inflight {
+		if c.tag == tag {
+			r.inflight = append(r.inflight[:i], r.inflight[i+1:]...)
+			return
+		}
+	}
+}
+
+// pump carries the backend's frames to the client, and resumes the session
+// when the leg breaks. It returns when the session is over.
+func (r *resumable) pump() error {
+	for {
+		err := r.carry()
+		if err == nil || errors.Is(err, errClientGone) {
+			return err
+		}
+		if !r.resume(err) {
+			return err
+		}
+	}
+}
+
+var errClientGone = errors.New("login: client gone")
+
+// carry runs one leg until it ends; errClientGone when the client went.
+func (r *resumable) carry() error {
+	m := r.m
+	for {
+		if err := m.awaitQuiet(); err != nil {
+			return err
+		}
+		typ, _, msg, err := m.demux.Next()
+		if err != nil {
+			return err
+		}
+		if typ == loginproto.FrameControl {
+			if err := r.control(msg); err != nil {
+				return err
+			}
+			continue
+		}
+		bp, _ := payloadPool.Get().(*[]byte)
+		p, err := m.demux.Data(*bp)
+		if err == nil {
+			if werr := r.forward(p); werr != nil {
+				err = fmt.Errorf("%w: %v", errClientGone, werr)
+			}
+		}
+		payloadPool.Put(bp)
+		if err != nil {
+			return err
+		}
+	}
+}
+
+func (r *resumable) control(msg string) error {
+	name, arg, _ := strings.Cut(msg, " ")
+	switch name {
+	case loginproto.ControlTagged:
+		r.m.dict = nil
+		if arg != "" {
+			r.tagged(arg)
+		}
+	case loginproto.ControlView:
+		r.viewOpen = true
+	case loginproto.ControlSnapPart:
+		r.snapParts = append(r.snapParts, arg)
+	case loginproto.ControlSnap:
+		b, err := base64.StdEncoding.DecodeString(strings.Join(append(r.snapParts, arg), ""))
+		r.snapParts = nil
+		if err != nil {
+			return fmt.Errorf("login: snapshot does not decode: %w", err)
+		}
+		r.snap, r.noSnap, r.viewOpen = b, "", false
+	case loginproto.ControlNoSnap:
+		r.snap, r.noSnap = nil, arg
+	case loginproto.ControlFetchMsg:
+		uid, err := strconv.ParseUint(arg, 10, 32)
+		if err != nil {
+			return fmt.Errorf("login: %q: %w", msg, err)
+		}
+		r.litUID = uint32(uid)
+	case loginproto.ControlCompress:
+		r.tagged(arg)
+		return r.m.compress(arg)
+	default:
+		return fmt.Errorf("%w %q", errUnknownControl, msg)
+	}
+	return nil
+}
+
+// forward sends backend data to the client, following it line by line: where
+// a reply starts, where a literal is, which "+" to keep back.
+func (r *resumable) forward(p []byte) error {
+	for len(p) > 0 {
+		l := &r.lex
+		var seg []byte
+		if l.inLit > 0 {
+			k := min(int64(len(p)), l.inLit)
+			seg, p = p[:k], p[k:]
+			l.inLit -= k
+			if err := r.out(seg); err != nil {
+				return err
+			}
+			continue
+		}
+		if l.lineStart {
+			l.lineStart = false
+			l.tail = l.tail[:0]
+			if r.dropping = p[0] == '+' && r.swallow > 0; r.dropping {
+				r.swallow--
+			} else {
+				r.respBytes, r.respUID, r.litUID = 0, r.litUID, 0
+				if p[0] == '+' {
+					r.signalSync("", true)
+				}
+				r.byeSeen = r.byeSeen || bytes.HasPrefix(p, []byte("* BYE"))
+			}
+		}
+		i := bytes.IndexByte(p, '\n')
+		if i < 0 {
+			seg, p = p, nil
+		} else {
+			seg, p = p[:i+1], p[i+1:]
+		}
+		l.tail = append(l.tail, seg[max(0, len(seg)-cap(l.tail)):]...)
+		if len(l.tail) > cap(l.tail) {
+			l.tail = l.tail[len(l.tail)-cap(l.tail):]
+		}
+		if err := r.out(seg); err != nil {
+			return err
+		}
+		if i >= 0 {
+			if n, ok := literalAtEnd(l.tail); ok {
+				l.inLit = n
+				l.tail = l.tail[:0]
+			} else {
+				l.lineStart = true
+				r.dropping = false
+			}
+		}
+	}
+	return nil
+}
+
+func (r *resumable) out(seg []byte) error {
+	if r.dropping {
+		return nil
+	}
+	r.respBytes += int64(len(seg))
+	return r.toClient(seg)
+}
+
+func (r *resumable) toClient(p []byte) error {
+	if r.m.on {
+		return r.m.deflate(p)
+	}
+	_, err := r.m.client.Write(p)
+	return err
+}
+
+// resume opens the session again after its leg broke, and says whether it did.
+func (r *resumable) resume(cause error) bool {
+	start := time.Now()
+	r.mu.Lock()
+	ended, kicked := r.ended, r.sess.kicked.Load()
+	r.mu.Unlock()
+	if ended || kicked || r.byeSeen || r.loggingOut() {
+		return false
+	}
+	reason, cont := r.resumeCheck()
+	if reason != "" {
+		r.giveUp(reason, cause)
+		return false
+	}
+	r.mu.Lock()
+	r.resuming = true
+	r.mu.Unlock()
+
+	st, addr, reason := r.reopen(cont)
+	if reason != "" {
+		r.giveUp(reason, cause)
+		return false
+	}
+	r.swap(st, addr, cont)
+	if reason := r.replay(cont); reason != "" {
+		r.giveUp(reason, cause)
+		return false
+	}
+	resumeSeconds.WithLabelValues(string(r.s.opts.Protocol)).Observe(time.Since(start).Seconds())
+	sessionsResumed.WithLabelValues(string(r.s.opts.Protocol)).Inc()
+	r.log.Info("login: session resumed", "user", r.authUser, "session", r.sessID, "backend", addr,
+		"wait_ms", time.Since(start).Milliseconds(), "cont", cont != nil, "err", cause)
+	return true
+}
+
+func (r *resumable) loggingOut() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, c := range r.inflight {
+		if c.name == "LOGOUT" {
+			return true
+		}
+	}
+	return false
+}
+
+// resumeCheck is why the session cannot be resumed, or the FETCH to continue.
+func (r *resumable) resumeCheck() (string, *loginproto.FetchCont) {
+	switch {
+	case r.noSnap == loginproto.NoSnapPassword:
+		return dropPassword, nil
+	case !r.canResume || r.ticket == "":
+		return dropNotResumable, nil
+	case r.snap == nil:
+		return dropNoSnapshot, nil
+	case r.viewOpen:
+		return dropViewOpen, nil
+	case r.lex.lineStart && !r.dropping:
+		return "", nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.respUID == 0 || len(r.inflight) == 0 {
+		return dropMidLine, nil
+	}
+	head := r.inflight[0]
+	if (head.name != "FETCH" && head.name != "UID FETCH") || !head.complete || head.raw == nil {
+		return dropMidLine, nil
+	}
+	return "", &loginproto.FetchCont{UID: r.respUID, Skip: r.respBytes, Command: head.raw}
+}
+
+// reopen tries the backend the director names, on the clock of §4.3, until
+// the window ends.
+func (r *resumable) reopen(cont *loginproto.FetchCont) (*leg.Start, string, string) {
+	s := r.s
+	deadline := time.Now().Add(s.opts.BackendResumeWindow)
+	for attempt := 0; ; attempt++ {
+		if attempt > 0 {
+			if time.Until(deadline) < s.opts.ResumePace {
+				return nil, "", dropWindow
+			}
+			time.Sleep(s.opts.ResumePace)
+		}
+		r.mu.Lock()
+		ended := r.ended
+		r.mu.Unlock()
+		if ended {
+			return nil, "", dropWindow
+		}
+		st, addr, final, err := r.attempt(cont)
+		if err == nil {
+			return st, addr, ""
+		}
+		if final != "" {
+			r.log.Info("login: resume refused", "user", r.authUser, "session", r.sessID, "reason", final, "err", err)
+			return nil, "", final
+		}
+		r.log.Debug("login: resume attempt failed", "user", r.authUser, "session", r.sessID, "attempt", attempt+1, "err", err)
+	}
+}
+
+// attempt is one try: a token, the backend's address, the leg. A non-empty
+// final reason ends the resume.
+func (r *resumable) attempt(cont *loginproto.FetchCont) (*leg.Start, string, string, error) {
+	s := r.s
+	cl, err := s.authClient()
+	if err != nil {
+		return nil, "", "", err
+	}
+	tok, err := cl.Resume(r.authUser, r.sessID, r.ticket, wardenService(s.opts.Protocol), r.clientIP, r.localIP)
+	var refused *authclient.ErrResumeRefused
+	if errors.As(err, &refused) {
+		return nil, "", dropCredential, err
+	}
+	if err != nil {
+		return nil, "", "", err
+	}
+	addr := s.opts.BackendAddr
+	if addr == "" {
+		if addr, err = s.directorLookup(r.authUser, r.tag); err != nil {
+			return nil, "", "", err
+		}
+		addr = s.applyBackendPort(addr)
+	}
+	conn, err := dialBackendFn(addr, s.opts.BackendTLS, time.Now().Add(s.opts.ResumePace), s.opts.BackendUserTimeout)
+	if err != nil {
+		s.reportUnreachable(addr)
+		return nil, addr, "", err
+	}
+	conn.SetDeadline(time.Now().Add(s.opts.ResumePace)) //nolint:errcheck
+	rd := bufio.NewReaderSize(conn, 4096)
+	st, err := leg.Resume(conn, rd, loginproto.Preamble{Addr: r.clientIP, SessionID: r.sessID, User: r.authUser,
+		Token: tok, Mux: true, Snap: true, Resume: r.snap, Cont: cont}, lineio.MaxClient)
+	var bye *leg.ErrRefused
+	if err != nil {
+		conn.Close() //nolint:errcheck
+		if errors.As(err, &bye) {
+			return nil, addr, dropRefused, err
+		}
+		return nil, addr, "", err
+	}
+	conn.SetDeadline(time.Time{}) //nolint:errcheck
+	r.mu.Lock()
+	r.conn = conn
+	r.mu.Unlock()
+	return st, addr, "", nil
+}
+
+// swap makes the new leg the session's: this pod's record, the director's
+// and warden's (§4.6).
+func (r *resumable) swap(st *leg.Start, addr string, cont *loginproto.FetchCont) {
+	r.mu.Lock()
+	conn := r.conn
+	r.mu.Unlock()
+	r.m.demux, r.m.backend = st.Demux, conn
+	r.canResume, r.noSnap = st.CanResume, st.NoSnap
+	r.viewOpen, r.snapParts, r.byeSeen = false, nil, false
+	if cont == nil {
+		r.lex = newReplyLexer()
+		r.respUID, r.respBytes, r.litUID = 0, 0, 0
+	}
+	ip, _, _ := net.SplitHostPort(addr)
+	s := r.s
+	s.announceMu.Lock()
+	s.sessMu.Lock()
+	r.sess.backendConn, r.sess.backendIP = conn, ip
+	s.sessMu.Unlock()
+	s.announceSessionLocked(r.sess)
+	s.announceMu.Unlock()
+	if s.opts.WardenAddr != "" {
+		if err := s.wardenClient().Backend(r.sessID, ip); err != nil {
+			r.log.Debug("login: warden backend push after resume", "err", err)
+		}
+	}
+}
+
+// replay settles the commands in flight and the held ones on the new leg,
+// then lets the client's commands through again (§5).
+func (r *resumable) replay(cont *loginproto.FetchCont) string {
+	r.mu.Lock()
+	list := append([]*resumeCmd(nil), r.inflight...)
+	conn := r.conn
+	syncTag := r.syncTag
+	r.mu.Unlock()
+	var refuse []*resumeCmd
+	for i, c := range list {
+		switch {
+		case cont != nil && i == 0:
+			// The backend runs it from where its reply broke.
+		case !c.complete && c.tag == syncTag:
+			r.signalSync(c.tag, false)
+			refuse = append(refuse, c)
+		case !c.complete:
+			// Still arriving: its rest is held and goes with the held ones.
+			r.mu.Lock()
+			c.held = true
+			r.drop(c)
+			r.mu.Unlock()
+		case c.name == "IDLE":
+			b := []byte(c.tag + " IDLE\r\n")
+			if c.idleDone {
+				b = append(b, "DONE\r\n"...)
+			}
+			r.swallow++
+			conn.Write(b) //nolint:errcheck
+		case c.raw != nil && !c.refuse:
+			r.swallow += syncLiterals(c.raw)
+			conn.Write(c.raw) //nolint:errcheck
+		default:
+			refuse = append(refuse, c)
+		}
+	}
+	for _, c := range refuse {
+		r.mu.Lock()
+		r.drop(c)
+		r.mu.Unlock()
+		if err := r.refuse(c.tag); err != nil {
+			return dropWindow
+		}
+	}
+	for {
+		r.mu.Lock()
+		if r.heldFull {
+			r.mu.Unlock()
+			return dropHeldFull
+		}
+		batch := r.held
+		r.held = nil
+		if len(batch) == 0 {
+			r.resuming = false
+			r.mu.Unlock()
+			return ""
+		}
+		for _, c := range batch {
+			if heldGoesOn(c) {
+				c.held = false
+				r.inflight = append(r.inflight, c)
+			}
+		}
+		r.mu.Unlock()
+		for _, c := range batch {
+			if !heldGoesOn(c) {
+				if err := r.refuse(c.tag); err != nil {
+					return dropWindow
+				}
+				continue
+			}
+			conn.Write(c.raw) //nolint:errcheck
+		}
+	}
+}
+
+// heldGoesOn says a held command is sent to the new backend: whole, with no
+// literal, and not begun on the old one unless it can be sent again.
+func heldGoesOn(c *resumeCmd) bool {
+	return !c.literal && !c.refuse && c.raw != nil && (!c.sent || replayable[c.name])
+}
+
+// refuse answers a command this pod could not carry across the break.
+func (r *resumable) refuse(tag string) error {
+	err := r.toClient([]byte(tag + " NO [UNAVAILABLE] Server restarted, command not completed\r\n"))
+	r.m.dict = nil
+	return err
+}
+
+// giveUp ends a session that is not resumed: BYE when a line can still be
+// sent, and the counter.
+func (r *resumable) giveUp(reason string, cause error) {
+	sessionsDropped.WithLabelValues(string(r.s.opts.Protocol), reason).Inc()
+	r.log.Info("login: session not resumed", "user", r.authUser, "session", r.sessID, "reason", reason, "err", cause)
+	if r.lex.lineStart && !r.dropping {
+		r.toClient([]byte("* BYE [UNAVAILABLE] Server restarting, please log in again\r\n")) //nolint:errcheck
+	}
+	r.end()
+	r.sess.clientConn.Close() //nolint:errcheck
+}
+
+// syncLiterals counts the synchronizing literals of a command as sent, each
+// of which the backend answers with "+".
+func syncLiterals(b []byte) int {
+	n := 0
+	for len(b) > 0 {
+		i := bytes.IndexByte(b, '\n')
+		if i < 0 {
+			break
+		}
+		line := b[:i+1]
+		b = b[i+1:]
+		size, ok := literalAtEnd(line)
+		if !ok {
+			continue
+		}
+		if !bytes.Contains(line[bytes.LastIndexByte(line, '{'):], []byte("+}")) {
+			n++
+		}
+		b = b[min(int64(len(b)), size):]
+	}
+	return n
+}
+
+// readRawLine reads one line as sent, LF included, within bound.
+func readRawLine(rd *bufio.Reader, bound int) ([]byte, error) {
+	var line []byte
+	for {
+		part, err := rd.ReadSlice('\n')
+		line = append(line, part...)
+		if err == nil {
+			return line, nil
+		}
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return line, err
+		}
+		if len(line) > bound {
+			return nil, fmt.Errorf("login: command line over %d bytes", bound)
+		}
+	}
+}
+
+// commandName is a command line's tag and name, UID with its command.
+func commandName(line []byte) (string, string) {
+	f := strings.Fields(string(bytes.TrimRight(line, "\r\n")))
+	if len(f) < 2 {
+		return "", ""
+	}
+	name := strings.ToUpper(f[1])
+	if name == "UID" && len(f) > 2 {
+		name += " " + strings.ToUpper(f[2])
+	}
+	return f[0], name
+}

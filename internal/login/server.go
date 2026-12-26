@@ -26,6 +26,7 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
 	"github.com/yarilomail/yarilo/v2/internal/backendsock"
 	"github.com/yarilomail/yarilo/v2/internal/cluster/proto"
+	"github.com/yarilomail/yarilo/v2/internal/login/leg"
 	"github.com/yarilomail/yarilo/v2/internal/loginproto"
 	"github.com/yarilomail/yarilo/v2/internal/warden"
 	"github.com/yarilomail/yarilo/v2/pkg/lineio"
@@ -218,6 +219,8 @@ type liveSession struct {
 	// can be announced again when the director that heard it dies (#1393).
 	backendIP string
 	proto     string
+	// kicked says close ended it on purpose: a broken leg is not resumed.
+	kicked atomic.Bool
 }
 
 // watchConn is the persistent director connection. LOOKUP rides it too, the
@@ -591,6 +594,9 @@ type established struct {
 	// everything keyed by identity reads it here, once (#1306).
 	user          string
 	releaseWarden func() // warden heartbeat-cancel + Disconnect; nil when warden is disabled
+	// tag, clientIP and localIP are what a resume asks the director and
+	// yarilo-auth with; ticket is the resume ticket of the login.
+	tag, clientIP, localIP, ticket string
 }
 
 func (s *Server) handleConn(conn net.Conn) {
@@ -924,7 +930,8 @@ func (s *Server) handleConn(conn net.Conn) {
 		s.observePhase(phaseBackendDial, backendDialStart)
 
 		committed = true
-		return outcomeDone, &established{bs: bs, user: authUser, releaseWarden: releaseWarden}
+		return outcomeDone, &established{bs: bs, user: authUser, releaseWarden: releaseWarden,
+			tag: tag, clientIP: clientIP, localIP: localIP, ticket: authResult.ResumeTicket}
 	}
 
 	// A transient failure returns to the pre-auth loop on the same connection,
@@ -1017,9 +1024,12 @@ func (s *Server) handleConn(conn net.Conn) {
 
 	proto := string(s.opts.Protocol)
 	sessionsGauge.WithLabelValues(proto).Inc()
-	if est.bs.demux != nil {
+	switch {
+	case est.bs.demux != nil && s.resumeOn():
+		s.proxyResumable(authRd, authConn, est.bs, sess, est, log)
+	case est.bs.demux != nil:
 		s.proxyMux(authRd, authConn, est.bs, pre.username)
-	} else {
+	default:
 		biProxy(authRd, authConn, backendRd, backendConn, func() { backendConn.Close() })
 	}
 	sessionsGauge.WithLabelValues(proto).Dec()
@@ -1122,6 +1132,10 @@ type backendSession struct {
 	refusal string
 	// demux reads the backend's stream when it took the multiplexed one.
 	demux *loginproto.Demux
+	// canResume says the backend sends snapshots and takes RESUME; noSnap is
+	// a NOSNAP it sent at the start.
+	canResume bool
+	noSnap    string
 }
 
 // openBackendSession brings a session up to the point the client may be told
@@ -1183,7 +1197,8 @@ func (s *Server) openBackendSession(pre *preamble, authResult *authclient.AuthRe
 		User:  authUser,
 		Token: authResult.Token,
 		Helo:  heloDomain(pre.ehloLine),
-		Mux:   s.compressOffered(),
+		Mux:   s.compressOffered() || s.resumeOn(),
+		Snap:  s.resumeOn(),
 	}
 	// Only the user's own password opens the user's key: a master login
 	// carries the master's, and a relayed mechanism none. A master login by
@@ -1200,10 +1215,11 @@ func (s *Server) openBackendSession(pre *preamble, authResult *authclient.AuthRe
 	// here instead is reported, not dropped in silence.
 	greetingStart := time.Now()
 	var demux *loginproto.Demux
-	var caps, refusal string
+	var caps, refusal, noSnap string
+	var canResume bool
 	var gerr error
 	if pre2.Mux {
-		demux, caps, gerr = readMuxGreeting(rd)
+		demux, caps, canResume, noSnap, gerr = readMuxGreeting(rd)
 	} else {
 		caps, refusal, gerr = readBackendGreeting(rd, s.opts.Protocol)
 	}
@@ -1244,7 +1260,8 @@ func (s *Server) openBackendSession(pre *preamble, authResult *authclient.AuthRe
 	// bounded by it (handleConn clears deadlines again before proxying anyway).
 	conn.SetDeadline(time.Time{}) //nolint:errcheck
 	ok = true
-	return &backendSession{conn: conn, rd: rd, addr: addr, caps: caps, refusal: refusal, demux: demux}, addr, nil
+	return &backendSession{conn: conn, rd: rd, addr: addr, caps: caps, refusal: refusal, demux: demux,
+		canResume: canResume, noSnap: noSnap}, addr, nil
 }
 
 // dialBackendWithReroute reports a dead backend and re-LOOKUPs once. The same
@@ -1561,6 +1578,7 @@ func (s *Server) kickUser(username, reason string) {
 // injected mid-literal would corrupt the stream the client is parsing.
 func (sess *liveSession) close(reason string) {
 	slog.Info("login: kicking session", "user", sess.user, "session", sess.id, "reason", reason)
+	sess.kicked.Store(true)
 	sess.backendConn.Close()
 	if sess.clientConn != nil {
 		sess.clientConn.Close()
@@ -1739,24 +1757,23 @@ func greetingCaps(line string) string {
 // readMuxGreeting reads an IMAP backend's greeting where the multiplexed
 // stream was offered: a backend that took it frames everything, one that does
 // not know it answers plain, starting with '*'.
-func readMuxGreeting(rd *bufio.Reader) (*loginproto.Demux, string, error) {
+func readMuxGreeting(rd *bufio.Reader) (*loginproto.Demux, string, bool, string, error) {
 	b, err := rd.Peek(1)
 	if err != nil {
-		return nil, "", err
+		return nil, "", false, "", err
 	}
 	if !loginproto.IsMuxed(b[0]) {
 		line, err := lineio.ReadLine(rd, lineio.MaxClient)
 		if err != nil {
-			return nil, "", err
+			return nil, "", false, "", err
 		}
-		return nil, greetingCaps(line), nil
+		return nil, greetingCaps(line), false, "", nil
 	}
-	d := loginproto.NewDemux(rd)
-	line, err := d.ReadLine(lineio.MaxClient)
+	st, err := leg.ReadStart(rd, lineio.MaxClient)
 	if err != nil {
-		return nil, "", err
+		return nil, "", false, "", err
 	}
-	return d, greetingCaps(line), nil
+	return st.Demux, greetingCaps(st.Greeting), st.CanResume, st.NoSnap, nil
 }
 
 // checkAllowNets reports whether clientIP is contained in any of the comma-separated
