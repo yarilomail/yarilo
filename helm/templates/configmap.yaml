@@ -1068,6 +1068,7 @@ data:
       socket_group: {{ .Values.components.auth.socket_group | quote }}
       master_socket_mode: {{ .Values.components.auth.master_socket_mode | quote }}
       master_socket_group: {{ .Values.components.auth.master_socket_group | quote }}
+      resume_ticket_key: "${AUTH_RESUME_TICKET_KEY}"
       master_session_users: {{ toJson .Values.components.auth.master_session_users }}
       shutdown:
         session_grace_period: {{ .Values.components.auth.shutdown.session_grace_period | int64 }}

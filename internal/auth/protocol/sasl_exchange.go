@@ -344,7 +344,7 @@ func (s *Server) advanceSCRAM(conn net.Conn, live *exchanges, id string, x *sasl
 	reply += "\tsession=" + x.session + "\tservice=" + x.service
 	if s.tokenStore != nil && x.session != "" {
 		if tok, terr := s.tokenStore.Issue(user, x.session, x.service); terr == nil {
-			reply += "\ttoken=" + tok
+			reply += "\ttoken=" + tok + s.resumeField(conn, user, x.session)
 		} else {
 			slog.Warn("auth: token issue failed", "err", terr, "mech", x.mech)
 		}

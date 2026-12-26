@@ -765,8 +765,10 @@ type Server struct {
 	policy               PolicyChecker
 	policyMode           PolicyMode
 	// sleep applies a policy tarpit; tests count it instead of waiting.
-	sleep            func(time.Duration)
-	tokenStore       TokenStore
+	sleep      func(time.Duration)
+	tokenStore TokenStore
+	// resume issues resume tickets and answers RESUME; nil does neither.
+	resume           *resumeConf
 	connUID          atomic.Uint64
 	pid              int
 	cookie           string
@@ -1245,6 +1247,16 @@ func (s *Server) handleConn(conn net.Conn) {
 			if len(fields) > 1 {
 				live.drop(fields[1])
 			}
+		case "RESUME":
+			args := fields
+			sem <- struct{}{}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer func() { <-sem }()
+				start := time.Now()
+				observeRequest("RESUME", s.handleResume(sc, args), start)
+			}()
 		case "CONSUME":
 			// Under the same bound as VERIFY: a delivery retires all its
 			// recipients' tokens at once, and they must not queue behind
@@ -1576,7 +1588,7 @@ func (s *Server) authenticatePassword(conn net.Conn, id, service, remoteIP, loca
 	reply := withOriginalUser(buildAuthOK(id, res), res, givenUser, givenTarget)
 	if s.tokenStore != nil && sessionID != "" {
 		if tok, terr := s.tokenStore.Issue(res.Username, sessionID, service); terr == nil {
-			reply += "\ttoken=" + tok
+			reply += "\ttoken=" + tok + s.resumeField(conn, res.Username, sessionID)
 		} else {
 			slog.Warn("auth: token issue failed", "err", terr)
 		}

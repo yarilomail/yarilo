@@ -1378,6 +1378,10 @@ type AuthServiceConfig struct {
 	SocketGroup       string `koanf:"socket_group"`
 	MasterSocketMode  string `koanf:"master_socket_mode"`
 	MasterSocketGroup string `koanf:"master_socket_group"`
+	// ResumeTicketKey signs the resume tickets a login pod opens a session
+	// again with when its backend goes away; every yarilo-auth replica needs
+	// the same one. Empty issues none, and no session is resumed.
+	ResumeTicketKey string `koanf:"resume_ticket_key" secret:"true"`
 	// MasterSessionUsers are the users, by name or uid, whose processes may
 	// issue a session on a unix:/path master listener; empty lets none.
 	MasterSessionUsers []string `koanf:"master_session_users"`
@@ -4056,6 +4060,7 @@ func expandEnv(cfg *Config) {
 	cfg.BackendAPI.Token = expand(cfg.BackendAPI.Token)
 	cfg.Auth.Token.RedisPassword = expand(cfg.Auth.Token.RedisPassword)
 	cfg.Auth.Cache.DigestKey = expand(cfg.Auth.Cache.DigestKey)
+	cfg.AuthService.ResumeTicketKey = expand(cfg.AuthService.ResumeTicketKey)
 	cfg.WardenService.RedisPassword = expand(cfg.WardenService.RedisPassword)
 	cfg.LocksService.RedisPassword = expand(cfg.LocksService.RedisPassword)
 	cfg.Auth.Token.SentinelPassword = expand(cfg.Auth.Token.SentinelPassword)
@@ -4776,7 +4781,7 @@ var schemaAdditions = map[int][]string{
 	41: {"protocol.imap.compress_deflate", "protocol.imap.compress_memory_guard"},
 	42: {"storage.autoexpunge_batch", "storage.autoexpunge_rename_stamp_skew"},
 	44: {"login.backend_resume_window", "login.backend_user_timeout", "login.resume_held_commands",
-		"protocol.imap.imap_resume_state_max_size"},
+		"protocol.imap.imap_resume_state_max_size", "auth_service.resume_ticket_key"},
 	43: {"protocol.imap.imap_metadata", "protocol.imap.imap_metadata_networks"},
 	39: {"storage.mail_crypt.password_derivations"},
 	38: {"storage.mail_crypt.keys", "storage.mail_crypt.key_type", "storage.mail_crypt.user_key",

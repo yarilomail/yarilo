@@ -53,6 +53,11 @@ spec:
                   name: {{ printf "%s-auth-cache-key" (include "yarilo.fullname" $) }}
                   key: key
             {{- end }}
+            - name: AUTH_RESUME_TICKET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ printf "%s-auth-resume-key" (include "yarilo.fullname" $) }}
+                  key: key
             - name: LOG_LEVEL
               value: {{ include "yarilo.logLevel" (dict "name" "yarilo-auth" "root" $) | quote }}
             {{- include "yarilo.dbEnv" . | nindent 12 }}

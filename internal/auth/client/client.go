@@ -55,6 +55,9 @@ type AuthResult struct {
 	Nologin   bool
 	AllowNets string
 	Token     string
+	// ResumeTicket opens the session again through Resume when its backend
+	// goes away; empty when the service issues none.
+	ResumeTicket string
 	// DirectorTag is the per-user director backend tag, if the passdb/userdb
 	// chain set one. Empty means the static director_tag config applies.
 	DirectorTag string
@@ -385,6 +388,47 @@ func (c *Client) Verify(token, username, sessionID string) (string, string, stri
 		return "", "", "", err
 	}
 	return parseVerifyResponse(line)
+}
+
+// ErrResumeRefused says yarilo-auth would not open the session again: the
+// ticket does not hold, the session is gone, or the user is no longer
+// admitted. Reason is the service's word for it.
+type ErrResumeRefused struct{ Reason string }
+
+func (e *ErrResumeRefused) Error() string { return "auth/client: resume refused: " + e.Reason }
+
+// Resume asks for a new one-time session token for a session whose backend
+// went away, with the ticket its login was given.
+func (c *Client) Resume(username, sessionID, ticket, service, remoteIP, localIP string) (string, error) {
+	if wireUnsafe(username, sessionID, ticket, service, remoteIP, localIP) {
+		return "", &ErrResumeRefused{Reason: "bad request"}
+	}
+	id := c.nextID()
+	req := fmt.Sprintf("RESUME\t%s\tuser=%s\tsession=%s\tticket=%s\tservice=%s\trip=%s\tlip=%s",
+		id, username, sessionID, ticket, service, remoteIP, localIP)
+	line, err := c.exchangeWithin(id, req, c.opts.VerifyTimeout, true)
+	if err != nil {
+		return "", err
+	}
+	fields := strings.Split(strings.TrimRight(line, "\n"), "\t")
+	switch fields[0] {
+	case "OK":
+		for _, f := range fields[2:] {
+			if tok, ok := strings.CutPrefix(f, "token="); ok && tok != "" {
+				return tok, nil
+			}
+		}
+		return "", errors.New("auth/client: resume answered without a token")
+	case "FAIL":
+		reason := ""
+		for _, f := range fields[2:] {
+			if r, ok := strings.CutPrefix(f, "reason="); ok {
+				reason = protocol.TabUnescape(r)
+			}
+		}
+		return "", &ErrResumeRefused{Reason: reason}
+	}
+	return "", fmt.Errorf("auth/client: resume: unexpected answer %q", fields[0])
 }
 
 // ErrNoUserdbRecord says yarilo-auth held the token but answered without the
@@ -847,7 +891,7 @@ func parseAuthResponse(line string) (*AuthResult, error) {
 	case "OK":
 		res := &AuthResult{Userdb: &protocol.AuthResponse{Result: protocol.AuthOK}}
 		for _, f := range fields[2:] {
-			if k, v, _ := strings.Cut(f, "="); k != "token" && k != "resp" {
+			if k, v, _ := strings.Cut(f, "="); k != "token" && k != "resp" && k != "resume" {
 				res.Fields = append(res.Fields, [2]string{k, protocol.TabUnescape(v)})
 			}
 			switch {
@@ -862,6 +906,8 @@ func parseAuthResponse(line string) (*AuthResult, error) {
 				res.AllowNets = f[len("allow_nets="):]
 			case strings.HasPrefix(f, "token="):
 				res.Token = f[len("token="):]
+			case strings.HasPrefix(f, "resume="):
+				res.ResumeTicket = f[len("resume="):]
 			case strings.HasPrefix(f, "master_user="), strings.HasPrefix(f, "login_user="):
 				// Who logged in through a master user, and as whom: the audit
 				// line names them, and under user_key: password such a login

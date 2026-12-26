@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -156,6 +157,8 @@ func main() {
 	// auth.mechanisms: the one list every surface offers from (#2830).
 	srvOpts = append(srvOpts, protocol.WithMechanisms(cfg.Auth.Mechanisms))
 
+	// wardenPool is the penalty's warden pool, shared with resume below.
+	var wardenPool *warden.Pool
 	// Auth-penalty: dial the warden service and route Lookup/Update
 	// through it. Startup connection failure is fatal (operator asked for
 	// the feature); per-request warden errors are log-only and fall back
@@ -191,10 +194,36 @@ func main() {
 		// reconnects, so there is no startup CrashLoop.
 		penaltyPool := warden.NewPool(cfg.WardenService.ClientAddr(), penaltyTLS, cfg.WardenService.Conns, warden.PoolOptionsFrom(cfg.WardenService))
 		defer penaltyPool.Close()
+		wardenPool = penaltyPool
 		srvOpts = append(srvOpts,
 			protocol.WithPenalty(penaltyPool, warden.PenaltyDelays(cfg.Auth.Penalty.Delays)),
 		)
 		slog.Info("yarilo-auth penalty enabled", "warden", cfg.WardenService.ClientAddr())
+	}
+
+	// Resume tickets need the session list to end a ticket with its session.
+	if key := cfg.AuthService.ResumeTicketKey; key != "" && !strings.Contains(key, "${") {
+		if wardenPool == nil && cfg.WardenService.Listen != "" {
+			var wtls *tls.Config
+			if cfg.InternalTLS.Enabled {
+				wtls, err = mtls.ClientConfig(cfg.InternalTLS.Cert, cfg.InternalTLS.Key, cfg.InternalTLS.CA,
+					cfg.InternalTLS.ServerName, cfg.InternalTLS.SessionCacheSize, cfg.InternalTLS.SessionCacheTTL)
+				if err != nil {
+					slog.Error("warden resume client tls config failed", "err", err)
+					os.Exit(1)
+				}
+			}
+			wardenPool = warden.NewPool(cfg.WardenService.ClientAddr(), wtls, cfg.WardenService.Conns, warden.PoolOptionsFrom(cfg.WardenService))
+			defer wardenPool.Close()
+		}
+		if wardenPool != nil {
+			srvOpts = append(srvOpts, protocol.WithResume([]byte(key), wardenPool))
+			slog.Info("yarilo-auth resume tickets enabled", "warden", cfg.WardenService.ClientAddr())
+		} else {
+			slog.Warn("yarilo-auth issues no resume tickets: warden_service.listen is empty, so no session can be checked as live")
+		}
+	} else {
+		slog.Info("yarilo-auth issues no resume tickets: auth_service.resume_ticket_key is empty")
 	}
 
 	// Policy server: HTTP hook into wforce or equivalent. URL="" disables.
