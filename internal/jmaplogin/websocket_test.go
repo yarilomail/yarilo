@@ -192,8 +192,9 @@ func TestAWebSocketOutlivesItsBackend(t *testing.T) {
 }
 
 // Legs that are not made again: no backend within the window, the window
-// off, the password mode. The client is closed with 1012 and a request held
-// for the new leg is answered; the backend sees no second leg.
+// off, session survival off with the window on, the password mode. The
+// client is closed with 1012 and a request held for the new leg is answered;
+// the backend sees no second leg.
 func TestAWebSocketThatCannotGoOnClosesWith1012(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -201,10 +202,12 @@ func TestAWebSocketThatCannotGoOnClosesWith1012(t *testing.T) {
 		password bool
 		refuse   bool
 		result   string
+		off      bool // session survival switched off, the windows left on
 	}{
-		{"no backend within the window", 300 * time.Millisecond, false, true, "gave_up"},
-		{"window off", 0, false, false, "not_tried"},
-		{"password mode", 2 * time.Second, true, false, "not_tried"},
+		{"no backend within the window", 300 * time.Millisecond, false, true, "gave_up", false},
+		{"window off", 0, false, false, "not_tried", false},
+		{"password mode", 2 * time.Second, true, false, "not_tried", false},
+		{"session survival off", 0, false, false, "not_tried", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, b := newWSBackend(t, "p1"), newWSBackend(t, "p2")
@@ -213,7 +216,11 @@ func TestAWebSocketThatCannotGoOnClosesWith1012(t *testing.T) {
 				next = refusedAddr(t)
 			}
 			rt := &seqRouter{addrs: []string{a.addr, next}}
-			_, base := startServer(t, Options{Router: rt, Timing: pushTiming(tc.window), PasswordToBackend: tc.password})
+			tm := pushTiming(tc.window)
+			if tc.off {
+				tm = survivalOffTiming()
+			}
+			_, base := startServer(t, Options{Router: rt, Timing: tm, PasswordToBackend: tc.password})
 			c := openUpgrade(t, base, nil)
 			moved := counterDelta(metricPushReconnects, "websocket", tc.result)
 			wsSend(t, c, request("r1", "c1"))

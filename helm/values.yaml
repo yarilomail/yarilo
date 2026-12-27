@@ -12,7 +12,7 @@ hostname: ""
 ## the binary compares it against what it needs and says which settings it will
 ## be defaulting silently. The chart version cannot do this job: it does not
 ## move on develop (#1528).
-config_schema_version: 44
+config_schema_version: 45
 
 ## Size limit of the /tmp emptyDir in every pod; empty: none. Past it kubelet
 ## evicts the pod. storage.mail_temp_dir lives there, with its
@@ -2702,6 +2702,13 @@ protocol:
     # mail_max_userip_connections: 10
     imap_idle_notify_interval: 120
     imap_max_line_length: 65536
+    ## IMAP session survival as a whole. false: IMAP works as before it,
+    ## whatever login.backend_resume_window says (no resume ticket, no
+    ## snapshots, a backend-removed kick closes the session). true with a
+    ## window of 0: that one part is off. login.backend_user_timeout is not
+    ## under this switch.
+    session_survival:
+      enabled: true
     ## Bytes of session state a backend sends the login pod so the session can
     ## be resumed on another backend (selected folder, the client's view, the
     ## saved search result, NOTIFY). A larger state makes the session not
@@ -2920,6 +2927,13 @@ protocol:
     ## Seconds between safety recomputes of a push stream's states, for events
     ## lost while the lock service was out of reach; 0 turns push off.
     jmap_push_poll: 60
+    ## jmap-login's request retry and push reconnect as a whole. false: no
+    ## request is tried again and a push stream whose backend went away
+    ## closes at once, whatever components.jmapLogin.backend_retry_window and
+    ## push_reconnect_window say. backend_user_timeout is not under this
+    ## switch.
+    session_survival:
+      enabled: true
     ## Seconds a JMAP WebSocket may answer nothing, a ping included, before it
     ## is closed; 0 turns WebSocket off.
     jmap_websocket_timeout: 1800

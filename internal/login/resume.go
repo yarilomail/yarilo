@@ -45,7 +45,7 @@ const clientEnded = "client_ended"
 // resumeOn says this pod asks IMAP backends for snapshots.
 func (s *Server) resumeOn() bool {
 	return (s.opts.Protocol == ProtocolIMAP || s.opts.Protocol == ProtocolIMAPS) &&
-		s.opts.BackendResumeWindow > 0 && !s.opts.PasswordToBackend
+		s.opts.SessionSurvival && s.opts.BackendResumeWindow > 0 && !s.opts.PasswordToBackend
 }
 
 // replayable are the commands sent again after a resume; any other in flight

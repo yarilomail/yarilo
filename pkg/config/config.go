@@ -783,6 +783,9 @@ type JMAPProtocolConfig struct {
 	// for events lost while the lock service was out of reach; 0 turns push
 	// off. Default 60.
 	PushPoll int `koanf:"jmap_push_poll"`
+	// SessionSurvival switches jmap-login's request retry and push
+	// reconnect; false works as before them, whatever the windows say.
+	SessionSurvival SessionSurvival `koanf:"session_survival"`
 	// WebSocketTimeout closes a WebSocket that answers nothing, a ping
 	// included, for this many seconds; 0 turns WebSocket off. Default 1800.
 	WebSocketTimeout int `koanf:"jmap_websocket_timeout"`
@@ -906,6 +909,9 @@ type IMAPProtocolConfig struct {
 	MailMaxUserIPConnections *int `koanf:"mail_max_userip_connections"`
 	IdleNotifyInterval       int  `koanf:"imap_idle_notify_interval"` // seconds; 0 = disabled
 	MaxLineLength            int  `koanf:"imap_max_line_length"`      // bytes; 0 = unlimited
+	// SessionSurvival switches IMAP session survival as a whole; false works
+	// as before it, whatever login.backend_resume_window says.
+	SessionSurvival SessionSurvival `koanf:"session_survival"`
 	// ResumeStateMaxSize bounds, in bytes, the session state a backend sends
 	// a login pod to resume the session elsewhere; a larger state makes the
 	// session not resumable until it is smaller again.
@@ -1236,6 +1242,11 @@ type QuotaStatusConfig struct {
 	// AuthMasterAddr is the auth master listener each recipient is looked up on;
 	// empty accepts every recipient, so the chart defaults it (#2160).
 	AuthMasterAddr string `koanf:"auth_master_addr"`
+}
+
+// SessionSurvival is the switch of a section that holds survival windows.
+type SessionSurvival struct {
+	Enabled bool `koanf:"enabled"`
 }
 
 // LoginConfig holds settings shared by every login proxy (imap/pop3/lmtp/
@@ -3705,6 +3716,7 @@ func Defaults() *Config {
 	c.AuthService.DialCheckTimeout = 5
 	c.AuthService.MaxConcurrentRequests = 256
 	c.Protocol.IMAP.SharedACLLookupTimeout = 10
+	c.Protocol.IMAP.SessionSurvival.Enabled = true
 	c.Protocol.IMAP.ResumeStateMaxSize = 64 << 10
 	c.DirectorService.PingInterval = 30
 	c.DirectorService.PingTimeout = 10
@@ -3790,6 +3802,7 @@ func Defaults() *Config {
 	c.Telemetry.LivenessWatchdog.FailureThreshold = 3
 	c.Protocol.LMTP.UserConcurrencyLimit = 10
 	c.Protocol.JMAP.PushPoll = 60
+	c.Protocol.JMAP.SessionSurvival.Enabled = true
 	c.Protocol.JMAP.WebSocketTimeout = 1800
 	c.Protocol.JMAP.WebSocketTicketTTL = 60
 	c.Protocol.JMAP.LimitRetryAfter = 10
@@ -4799,7 +4812,7 @@ func (cfg *Config) SubmissionHostname() string {
 // rendered at. Raised in the same commit that starts reading a key the chart
 // did not render before, together with the entry in schemaAdditions below and
 // the bump in values.yaml.
-const minConfigSchema = 44
+const minConfigSchema = 45
 
 // schemaAdditions names what each schema version started rendering, so a
 // warning can say which settings are being defaulted rather than only that a
@@ -4858,6 +4871,7 @@ var schemaAdditions = map[int][]string{
 	40: {"auth.mechanisms", "login.login_greeting_timeout"},
 	41: {"protocol.imap.compress_deflate", "protocol.imap.compress_memory_guard"},
 	42: {"storage.autoexpunge_batch", "storage.autoexpunge_rename_stamp_skew"},
+	45: {"protocol.imap.session_survival.enabled", "protocol.jmap.session_survival.enabled"},
 	44: {"login.backend_resume_window", "login.backend_user_timeout", "login.resume_held_commands",
 		"protocol.imap.imap_resume_state_max_size", "auth_service.resume_ticket_key",
 		"login.pre_auth_timeout", "login.auth_handshake_poll_ms", "login.client_gone_grace",

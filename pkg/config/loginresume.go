@@ -20,10 +20,14 @@ const preambleOtherFields = 4 << 10
 const resumeStateMaxSize = (lineio.MaxInternal - preambleOtherFields) / 4 * 3
 
 // checkLoginResume refuses resume settings that leave a resume no attempt, or
-// a state that cannot reach the backend; each rule names both keys.
+// a state that cannot reach the backend; each rule names both keys. The window
+// rules hold only while protocol.imap.session_survival.enabled is true.
 func checkLoginResume(c *Config) error {
 	l := c.Login
 	w, ut := l.BackendResumeWindow, l.BackendUserTimeout
+	if !c.Protocol.IMAP.SessionSurvival.Enabled {
+		w = 0
+	}
 	touch := c.BackendRegister.ReadinessTouchInterval
 	i := c.IMAPLoginService
 	directed := i.BackendAddr == "" && i.DirectorAddr != ""

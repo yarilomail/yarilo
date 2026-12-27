@@ -13,6 +13,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
+	"github.com/yarilomail/yarilo/v2/pkg/config"
 	"github.com/yarilomail/yarilo/v2/pkg/jmapcore"
 )
 
@@ -62,6 +63,16 @@ func pushTiming(window time.Duration) Timing {
 	return tm
 }
 
+// survivalOffTiming is protocol.jmap.session_survival.enabled false with
+// both windows at their defaults, read the way the service reads it.
+func survivalOffTiming() Timing {
+	c := config.Defaults()
+	c.Protocol.JMAP.SessionSurvival.Enabled = false
+	tm := TimingFrom(c)
+	tm.RetryPause = 10 * time.Millisecond
+	return tm
+}
+
 // The backend ends the stream: the proxy reopens it on the backend the
 // director names now with the last event id, and the client's stream goes on
 // with the new backend's state event. An event cut by the end is dropped.
@@ -85,7 +96,8 @@ func TestAnEventSourceStreamOutlivesItsBackend(t *testing.T) {
 }
 
 // Streams that are not reopened: one the client asked to close after the
-// state, one under the password mode, one with the window off; and one no
+// state, one under the password mode, one with the window off, one with
+// session survival off and the window on; and one no
 // backend takes within the window, which closes when it ends.
 func TestAnEventSourceStreamIsNotReopened(t *testing.T) {
 	for _, tc := range []struct {
@@ -95,11 +107,13 @@ func TestAnEventSourceStreamIsNotReopened(t *testing.T) {
 		window   time.Duration
 		next     string // "" is a backend that refuses
 		result   string // the reconnect counter that moves, "" none
+		off      bool   // session survival switched off, the windows left on
 	}{
-		{"closeafter=state", "&closeafter=state", false, 2 * time.Second, "live", ""},
-		{"password mode", "", true, 2 * time.Second, "live", "not_tried"},
-		{"window off", "", false, 0, "live", "not_tried"},
-		{"no backend within the window", "", false, 300 * time.Millisecond, "", "gave_up"},
+		{"closeafter=state", "&closeafter=state", false, 2 * time.Second, "live", "", false},
+		{"password mode", "", true, 2 * time.Second, "live", "not_tried", false},
+		{"window off", "", false, 0, "live", "not_tried", false},
+		{"no backend within the window", "", false, 300 * time.Millisecond, "", "gave_up", false},
+		{"session survival off", "", false, 0, "live", "not_tried", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newESBackend(t, false, "id: 1\nevent: state\ndata: {}\n\n")
@@ -108,8 +122,12 @@ func TestAnEventSourceStreamIsNotReopened(t *testing.T) {
 			if tc.next == "" {
 				next = refusedAddr(t)
 			}
+			tm := pushTiming(tc.window)
+			if tc.off {
+				tm = survivalOffTiming()
+			}
 			_, base := startServer(t, Options{Router: &seqRouter{addrs: []string{a.addr, next}},
-				Timing: pushTiming(tc.window), PasswordToBackend: tc.password})
+				Timing: tm, PasswordToBackend: tc.password})
 			counted := map[string]func() float64{}
 			for _, r := range []string{"reconnected", "gave_up", "not_tried"} {
 				counted[r] = counterDelta(metricPushReconnects, "eventsource", r)

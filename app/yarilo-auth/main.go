@@ -205,7 +205,7 @@ func main() {
 	}
 
 	// Resume tickets need the session list to end a ticket with its session.
-	if key := cfg.AuthService.ResumeTicketKey; key != "" && !strings.Contains(key, "${") {
+	if key, why := resumeTicketKey(cfg); key != "" {
 		if wardenPool == nil && cfg.WardenService.Listen != "" {
 			var wtls *tls.Config
 			if cfg.InternalTLS.Enabled {
@@ -225,11 +225,11 @@ func main() {
 		} else {
 			slog.Warn("yarilo-auth issues no resume tickets: warden_service.listen is empty, so no session can be checked as live")
 		}
-	} else if cfg.Login.BackendResumeWindow > 0 {
+	} else if why == ticketKeyEmpty && cfg.Login.BackendResumeWindow > 0 {
 		slog.Warn("yarilo-auth issues no resume tickets: auth_service.resume_ticket_key is empty, so no IMAP session is resumed although login.backend_resume_window is set",
 			"backend_resume_window", cfg.Login.BackendResumeWindow)
 	} else {
-		slog.Info("yarilo-auth issues no resume tickets: auth_service.resume_ticket_key is empty")
+		slog.Info("yarilo-auth issues no resume tickets: " + why)
 	}
 
 	// Policy server: HTTP hook into wforce or equivalent. URL="" disables.
@@ -460,4 +460,21 @@ func policyConfig(cfg *config.Config) policy.Config {
 		LogOnly:           p.LogOnly,
 		RequestAttributes: p.RequestAttributes,
 	}
+}
+
+const (
+	ticketKeyEmpty    = "auth_service.resume_ticket_key is empty"
+	ticketSurvivalOff = "protocol.imap.session_survival.enabled is false"
+)
+
+// resumeTicketKey is the key resume tickets are signed with, or "" and why
+// none are issued.
+func resumeTicketKey(cfg *config.Config) (key, why string) {
+	switch key = cfg.AuthService.ResumeTicketKey; {
+	case !cfg.Protocol.IMAP.SessionSurvival.Enabled:
+		return "", ticketSurvivalOff
+	case key == "" || strings.Contains(key, "${"):
+		return "", ticketKeyEmpty
+	}
+	return key, ""
 }
