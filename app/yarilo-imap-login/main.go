@@ -172,6 +172,7 @@ func main() {
 			BackendUserTimeout:    time.Duration(cfg.Login.BackendUserTimeout) * time.Second,
 			SessionSurvival:       cfg.Protocol.IMAP.SessionSurvival.Enabled,
 			BackendResumeWindow:   time.Duration(cfg.Login.BackendResumeWindow) * time.Second,
+			BackendLeaveWait:      time.Duration(cfg.Login.BackendLeaveWait) * time.Second,
 			ResumeHeldCommands:    cfg.Login.ResumeHeldCommands,
 			ResumePace:            time.Duration(cfg.BackendRegister.ReadinessTouchInterval) * time.Second,
 			LookupHoldBackoff:     time.Duration(cfg.Login.LookupHoldBackoffMs) * time.Millisecond,
@@ -246,6 +247,7 @@ func main() {
 			BackendUserTimeout:    time.Duration(cfg.Login.BackendUserTimeout) * time.Second,
 			SessionSurvival:       cfg.Protocol.IMAP.SessionSurvival.Enabled,
 			BackendResumeWindow:   time.Duration(cfg.Login.BackendResumeWindow) * time.Second,
+			BackendLeaveWait:      time.Duration(cfg.Login.BackendLeaveWait) * time.Second,
 			ResumeHeldCommands:    cfg.Login.ResumeHeldCommands,
 			ResumePace:            time.Duration(cfg.BackendRegister.ReadinessTouchInterval) * time.Second,
 		})

@@ -113,6 +113,9 @@ type resumable struct {
 	// leaving says the director removed the backend: the session leaves it at
 	// its next quiet point, its new commands held from the kick.
 	leaving atomic.Bool
+	// leaveTimer closes the removed backend's leg login.backend_leave_wait
+	// after the kick, one deadline for the whole wait (#3048). Under mu.
+	leaveTimer *time.Timer
 	// quiet says the backend-to-client goroutine waits for the backend's next
 	// frame between lines; a kick then wakes it by the read deadline. Under
 	// quietMu, which also orders the deadline against that goroutine.
@@ -511,8 +514,8 @@ func (r *resumable) noteLeg() {
 // closed by the caller. One that is resuming goes on with it. Otherwise the
 // client's new commands are held from now, as during a resume, and the
 // backend-to-client goroutine leaves the backend at the next quiet point; a
-// leg that breaks first is resumed from the break. The end of the backend
-// pod bounds the wait: there is no timer of its own.
+// leg that breaks first is resumed from the break. Past BackendLeaveWait
+// from the kick the leg is closed, which is such a break (#3048).
 func (r *resumable) leave() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -527,12 +530,31 @@ func (r *resumable) leave() bool {
 	r.resuming = true
 	r.leaving.Store(true)
 	r.log.Debug("login: leaving a removed backend at the next quiet point", "user", r.authUser, "session", r.sessID)
+	if wait := r.s.opts.BackendLeaveWait; wait > 0 {
+		conn := r.conn
+		r.leaveTimer = time.AfterFunc(wait, func() { r.leaveWaitOver(conn, wait) })
+	}
 	r.quietMu.Lock()
 	if r.quiet {
 		r.m.backend.SetReadDeadline(time.Now()) //nolint:errcheck
 	}
 	r.quietMu.Unlock()
 	return true
+}
+
+// leaveWaitOver closes the leg of the kick when the session is still on it,
+// so the session resumes as from a broken leg.
+func (r *resumable) leaveWaitOver(conn net.Conn, wait time.Duration) {
+	r.mu.Lock()
+	on := !r.ended && r.conn == conn && r.leaving.Load()
+	r.mu.Unlock()
+	if !on {
+		return
+	}
+	leaveWaitClosed.WithLabelValues(string(r.s.opts.Protocol)).Inc()
+	r.log.Debug("login: no quiet point within the leave wait, closing the removed backend's leg",
+		"user", r.authUser, "session", r.sessID, "wait_ms", wait.Milliseconds())
+	conn.Close() //nolint:errcheck
 }
 
 // awaitFrame waits, between lines, for the backend's next frame without
@@ -744,6 +766,10 @@ func (r *resumable) resume(cause error) bool {
 	start := time.Now()
 	r.mu.Lock()
 	ended, kicked := r.ended, r.sess.kicked.Load()
+	if r.leaveTimer != nil {
+		r.leaveTimer.Stop()
+		r.leaveTimer = nil
+	}
 	r.mu.Unlock()
 	skip := ""
 	switch {

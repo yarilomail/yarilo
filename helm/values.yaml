@@ -12,7 +12,7 @@ hostname: ""
 ## the binary compares it against what it needs and says which settings it will
 ## be defaulting silently. The chart version cannot do this job: it does not
 ## move on develop (#1528).
-config_schema_version: 45
+config_schema_version: 46
 
 ## Size limit of the /tmp emptyDir in every pod; empty: none. Past it kubelet
 ## evicts the pod. storage.mail_temp_dir lives there, with its
@@ -117,6 +117,12 @@ login:
   ## above readiness_touch_interval plus backend_user_timeout. 0 turns resume
   ## off. Never under storage.mail_crypt user_key: password.
   backend_resume_window: 120
+  ## Seconds, from a backend-removed kick, that an IMAP session with a
+  ## command other than IDLE in flight waits for a point to leave the removed
+  ## backend; then the login pod closes the leg and resumes the session as
+  ## after a break. Below backend_resume_window. 0 waits without a bound.
+  ## Not read with protocol.imap.session_survival.enabled false.
+  backend_leave_wait: 5
   ## Seconds data to a backend may stay unacknowledged before the leg counts
   ## as broken, and the keepalive pace on an idle leg, so a node gone without
   ## a FIN is found. Linux bounds both; FreeBSD has no TCP_USER_TIMEOUT and

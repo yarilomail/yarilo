@@ -28,6 +28,9 @@ func TestLoginResumeOutOfOrderIsRefused(t *testing.T) {
 		{"state bound over the preamble line", "protocol:\n  imap:\n    imap_resume_state_max_size: 783361\n",
 			[]string{"protocol.imap.imap_resume_state_max_size"}},
 		{"held commands zero", "login:\n  resume_held_commands: 0\n", []string{"login.resume_held_commands"}},
+		{"leave wait fills the window", "login:\n  backend_leave_wait: 120\n",
+			[]string{"login.backend_leave_wait", "login.backend_resume_window"}},
+		{"leave wait negative", "login:\n  backend_leave_wait: -1\n", []string{"login.backend_leave_wait"}},
 		{"window negative", "login:\n  backend_resume_window: -1\n", []string{"login.backend_resume_window"}},
 		{"user timeout negative", "login:\n  backend_user_timeout: -1\n", []string{"login.backend_user_timeout"}},
 	} {
@@ -55,6 +58,11 @@ func TestLoginResumeOutOfOrderIsRefused(t *testing.T) {
 		"protocol:\n  imap:\n    imap_resume_state_max_size: 1024\n",
 		"protocol:\n  imap:\n    imap_resume_state_max_size: 783360\n",
 		"login:\n  resume_held_commands: 1\n",
+		// Just inside, and off: 0 waits without a bound.
+		"login:\n  backend_leave_wait: 119\n",
+		"login:\n  backend_leave_wait: 0\n",
+		// The window off: the leave wait is not checked against it.
+		"login:\n  backend_resume_window: 0\n  backend_leave_wait: 300\n",
 	} {
 		if _, err := loadYAML(t, body); err != nil {
 			t.Errorf("%q: %v", body, err)
@@ -87,6 +95,7 @@ func TestLoginResumeWindowRulesFollowTheSwitch(t *testing.T) {
 		{"touch interval fills the window", "backend_register:\n  readiness_touch_interval: 100\n", false},
 		{"window below backend expire plus touch", directed + "login:\n  backend_resume_window: 34\n  backend_user_timeout: 0\n", false},
 		{"backend expire leaves no LOOKUP", directed + "director_service:\n  backend_expire: 116\n", false},
+		{"leave wait fills the window", "login:\n  backend_leave_wait: 120\n", false},
 		{"held commands zero", "login:\n  resume_held_commands: 0\n", true},
 	} {
 		if _, err := loadYAML(t, tc.body); err == nil {

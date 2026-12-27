@@ -135,6 +135,12 @@ var (
 		Name:      "resume_skipped_total",
 		Help:      "Broken backend legs of a resumable session that resume did not try, by protocol and reason: ended (the client is gone), kicked (closed on purpose), bye (the backend said BYE) or logout (LOGOUT in flight).",
 	}, []string{"protocol", "reason"})
+	leaveWaitClosed = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "yarilo",
+		Subsystem: "login",
+		Name:      "leave_wait_closed_total",
+		Help:      "Backend legs closed because a session the director moved off its backend had a command in flight past login.backend_leave_wait, by protocol (#3048).",
+	}, []string{"protocol"})
 	sessionsDropped = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "yarilo",
 		Subsystem: "login",

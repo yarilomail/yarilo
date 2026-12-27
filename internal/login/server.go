@@ -180,6 +180,10 @@ type Options struct {
 	// is kept while it is resumed elsewhere (login.backend_resume_window); 0
 	// ends the session at the break.
 	BackendResumeWindow time.Duration
+	// BackendLeaveWait bounds the wait of a session that a backend-removed
+	// kick finds with a command in flight (login.backend_leave_wait); 0 waits
+	// without a bound.
+	BackendLeaveWait time.Duration
 	// ResumeHeldCommands bounds the commands held while a resume waits
 	// (login.resume_held_commands).
 	ResumeHeldCommands int
