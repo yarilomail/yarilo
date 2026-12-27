@@ -47,8 +47,9 @@ func TestTransientReloginCap(t *testing.T) {
 func TestTransientReloginKeepsConnectionOpen(t *testing.T) {
 	// The greeting waits for the auth service's handshake (#2830): the
 	// service answers it, then goes away, so every login after is transient.
-	addr := reservedDeadAddr(t)
-	stopAuth := startAuthService(t, protocol.NewServer(nil), addr)
+	authLn := heldListener(t)
+	addr := authLn.Addr().String()
+	stopAuth := startAuthService(t, protocol.NewServer(nil), authLn)
 	s := &Server{
 		opts: testOpts(Options{
 			Protocol:            ProtocolIMAP,
@@ -113,7 +114,7 @@ func TestTransientReloginReleasesWardenSlot(t *testing.T) {
 
 	// A backend address that refuses connections, so bring-up fails after warden
 	// has already registered the session.
-	deadBackend := reservedDeadAddr(t)
+	deadBackend := deadBackendAddr(t)
 
 	s := &Server{
 		opts: testOpts(Options{
@@ -181,19 +182,6 @@ func readTagged(t *testing.T, rd *bufio.Reader, tag string) string {
 	}
 	t.Fatalf("no %q-tagged response", tag)
 	return ""
-}
-
-// reservedDeadAddr binds a port, closes it, and returns the address - almost
-// certainly free, so a dial to it is refused.
-func reservedDeadAddr(t *testing.T) string {
-	t.Helper()
-	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	addr := ln.Addr().String()
-	ln.Close()
-	return addr
 }
 
 // startWardenWithHandle runs an in-process warden and returns its address plus the

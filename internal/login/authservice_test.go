@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
-	"github.com/yarilomail/yarilo/v2/pkg/sockaddr"
 )
 
 // closeSignal is a listener that says when it has been closed.
@@ -23,18 +22,14 @@ func (l *closeSignal) Close() error {
 	return err
 }
 
-// startAuthService serves srv on addr as yarilo-auth does and returns the
+// startAuthService serves srv on ln as yarilo-auth does and returns the
 // function that stops it. The stop returns once Serve has returned and the
 // listener is closed: Serve closes it on a goroutine of its own and can
 // return before that goroutine ran, so its return alone does not say a dial
 // is refused. Close the clients' connections first: Serve waits for the
 // ones it is serving.
-func startAuthService(t *testing.T, srv *protocol.Server, addr string) (stop func()) {
+func startAuthService(t *testing.T, srv *protocol.Server, ln net.Listener) (stop func()) {
 	t.Helper()
-	ln, err := srv.Listen(addr, sockaddr.Perm{Mode: 0o600}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
 	cl := &closeSignal{Listener: ln, closed: make(chan struct{})}
 	ctx, cancel := context.WithCancel(context.Background())
 	served := make(chan struct{})
@@ -52,4 +47,18 @@ func startAuthService(t *testing.T, srv *protocol.Server, addr string) (stop fun
 	}
 	t.Cleanup(stop)
 	return stop
+}
+
+// heldListener is the auth service's address, held open from the start, so no
+// other listener of the test can take its port before the service serves it.
+// Until startAuthService serves it, a dial to it is accepted by the kernel and
+// then gets no answer.
+func heldListener(t *testing.T) net.Listener {
+	t.Helper()
+	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	return ln
 }

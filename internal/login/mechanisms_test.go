@@ -239,7 +239,8 @@ func TestTheGreetingWaitsForTheAuthService(t *testing.T) {
 			// Unreachable for the whole timeout: "unavailable", then the end.
 			logs.Reset()
 			before := testutil.ToFloat64(metricAuthWaitRefused.WithLabelValues(string(tc.p), "timeout"))
-			s := &Server{opts: withPoll(testOpts(Options{Protocol: tc.p, AuthAddr: reservedDeadAddr(t),
+			dead := deadBackendAddr(t)
+			s := &Server{opts: withPoll(testOpts(Options{Protocol: tc.p, AuthAddr: dead,
 				GreetingTimeout: 400 * time.Millisecond}), poll), sessions: make(map[string][]*liveSession)}
 			srv, cli := pipePair(t)
 			go s.handleConn(srv)
@@ -248,7 +249,7 @@ func TestTheGreetingWaitsForTheAuthService(t *testing.T) {
 			start := time.Now()
 			line, err := r.ReadString('\n')
 			if err != nil || !strings.HasPrefix(line, tc.unavail) || strings.Contains(line, "PLAIN") {
-				t.Fatalf("past the timeout: %q %v, want %q", line, err, tc.unavail)
+				t.Fatalf("past the timeout: %q %v, want %q\nthe auth service dialled: %s\nthe pod's log:\n%s", line, err, tc.unavail, dead, logs.String())
 			}
 			if waited := time.Since(start); waited < 300*time.Millisecond {
 				t.Fatalf("answered after %v, before the configured 400 ms", waited)
@@ -264,7 +265,12 @@ func TestTheGreetingWaitsForTheAuthService(t *testing.T) {
 			}
 
 			// The service answers within the timeout: the usual greeting.
-			addr := reservedDeadAddr(t)
+			// Its port is held open from the start, so until it serves, a dial
+			// is accepted and gets no answer: the service is not answering yet
+			// rather than refusing. Both claims hold either way: no greeting
+			// before it serves, the greeting after.
+			authLn := heldListener(t)
+			addr := authLn.Addr().String()
 			s = &Server{opts: withPoll(testOpts(Options{Protocol: tc.p, AuthAddr: addr, BackendAddr: "127.0.0.1:1",
 				GreetingTimeout: 3 * time.Second}), poll), sessions: make(map[string][]*liveSession)}
 			srv, cli = pipePair(t)
@@ -273,7 +279,7 @@ func TestTheGreetingWaitsForTheAuthService(t *testing.T) {
 			if n, _ := cli.Read(make([]byte, 1)); n != 0 {
 				t.Fatal("a greeting went out with the auth service unreachable")
 			}
-			stopAuth := startAuthService(t, protocol.NewServer([]protocol.Passdb{scramChain{}}, protocol.WithMechanisms([]string{"PLAIN"})), addr)
+			stopAuth := startAuthService(t, protocol.NewServer([]protocol.Passdb{scramChain{}}, protocol.WithMechanisms([]string{"PLAIN"})), authLn)
 			_ = cli.SetDeadline(time.Now().Add(5 * time.Second))
 			r = bufio.NewReader(cli)
 			text := readUntilJoined(t, r, tc.greetEnd)
@@ -328,7 +334,7 @@ func (s *syncBuffer) Reset() {
 // is turned away at once with the protocol's temporary refusal, and no
 // mechanism list (#2830).
 func TestTheWaitForTheAuthServiceIsBounded(t *testing.T) {
-	addr := reservedDeadAddr(t)
+	addr := deadBackendAddr(t)
 	for _, tc := range []struct {
 		p    Protocol
 		want string
