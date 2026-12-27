@@ -16,7 +16,7 @@ import (
 // builds completes it for submission-login only (#2133, #2132).
 func TestSubmissionBackendTerminatesInternalTLS(t *testing.T) {
 	ca := mtlstest.NewCA(t)
-	cfg := &config.Config{}
+	cfg := config.Defaults()
 	cfg.InternalTLS.Enabled = true
 	cfg.InternalTLS.Cert, cfg.InternalTLS.Key = ca.Role(t, mtls.RoleSubmission)
 	cfg.InternalTLS.CA = ca.CAFile

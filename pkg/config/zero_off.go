@@ -44,6 +44,9 @@ func offKeys(cfg *Config) []intKey {
 		{"jmap_login_service.backend_retry_window", &cfg.JMAPLoginService.BackendRetryWindow},
 		{"jmap_login_service.push_reconnect_window", &cfg.JMAPLoginService.PushReconnectWindow},
 		{"jmap_login_service.backend_user_timeout", &cfg.JMAPLoginService.BackendUserTimeout},
+		{"login.backend_resume_window", &cfg.Login.BackendResumeWindow},
+		{"login.backend_user_timeout", &cfg.Login.BackendUserTimeout},
+		{"login.backend_reroutes", &cfg.Login.BackendReroutes},
 		{"warden_service.shutdown.session_grace_period", &cfg.WardenService.Shutdown.SessionGracePeriod},
 		{"locks_service.shutdown.session_grace_period", &cfg.LocksService.Shutdown.SessionGracePeriod},
 		{"director_service.shutdown.session_grace_period", &d.Shutdown.SessionGracePeriod},
@@ -183,6 +186,7 @@ func requiredKeys(cfg *Config) []intKey {
 		{"auth.cache.redis_op_timeout_ms", &cfg.Auth.Cache.RedisOpTimeoutMs},
 		{"auth_client.auth_client_verify_timeout", &cfg.AuthClient.VerifyTimeout},
 		{"auth_client.auth_client_request_timeout", &cfg.AuthClient.RequestTimeout},
+		{"auth_client.auth_client_master_lookup_timeout", &cfg.AuthClient.MasterLookupTimeout},
 		{"auth_client.auth_client_dial_timeout", &cfg.AuthClient.DialTimeout},
 		{"auth_client.auth_client_write_timeout", &cfg.AuthClient.WriteTimeout},
 		{"auth_client.auth_client_keepalive_idle", &cfg.AuthClient.KeepAliveIdle},
@@ -196,7 +200,27 @@ func requiredKeys(cfg *Config) []intKey {
 		{"auth_client.auth_client_pool_close_wait_ms", &cfg.AuthClient.PoolCloseWaitMs},
 		{"login.transient_retry_backoff_ms", &cfg.Login.TransientRetryBackoffMs},
 		{"login.login_proxy_timeout", &cfg.Login.LoginProxyTimeout},
+		{"login.resume_held_commands", &cfg.Login.ResumeHeldCommands},
 		{"login.login_greeting_timeout", &cfg.Login.LoginGreetingTimeout},
+		{"login.pre_auth_timeout", &cfg.Login.PreAuthTimeout},
+		{"login.auth_handshake_poll_ms", &cfg.Login.AuthHandshakePollMs},
+		{"login.client_gone_grace", &cfg.Login.ClientGoneGrace},
+		{"login.director_lookup_timeout", &cfg.Login.DirectorLookupTimeout},
+		{"login.director_reconnect_backoff_min", &cfg.Login.DirectorReconnectBackoffMin},
+		{"login.director_reconnect_backoff_max", &cfg.Login.DirectorReconnectBackoffMax},
+		{"login.kick_reconnect_delay_ms", &cfg.Login.KickReconnectDelayMs},
+		{"login.preamble_read_timeout", &cfg.Login.PreambleReadTimeout},
+		{"login.compress_guard_refresh_ms", &cfg.Login.CompressGuardRefreshMs},
+		{"login.compress_quiet_ms", &cfg.Login.CompressQuietMs},
+		{"auth_service.sasl_exchange_ttl", &cfg.AuthService.SASLExchangeTTL},
+		{"auth_service.startup_retry_delay_ms", &cfg.AuthService.StartupRetryDelayMs},
+		{"auth_service.dial_check_timeout", &cfg.AuthService.DialCheckTimeout},
+		{"auth_service.max_concurrent_requests", &cfg.AuthService.MaxConcurrentRequests},
+		{"protocol.imap.shared_acl_lookup_timeout", &cfg.Protocol.IMAP.SharedACLLookupTimeout},
+		{"protocol.submission.client_idle_timeout", &cfg.Protocol.Submission.ClientIdleTimeout},
+		{"protocol.submission.write_timeout", &cfg.Protocol.Submission.WriteTimeout},
+		{"protocol.lmtp.userdb_lookup_timeout", &cfg.Protocol.LMTP.UserdbLookupTimeout},
+		{"protocol.lmtp.rate_counter_timeout", &cfg.Protocol.LMTP.RateCounterTimeout},
 		{"director_service.ping_interval", &d.PingInterval},
 		{"director_service.ping_timeout", &d.PingTimeout},
 		{"director_service.seed_poll_idle_interval", &d.SeedPollIdleInterval},
@@ -293,6 +317,9 @@ func checkNumbers(cfg *Config) error {
 	if err := checkJMAPLoginTimes(cfg); err != nil {
 		return err
 	}
+	if err := checkLoginResume(cfg); err != nil {
+		return err
+	}
 	for path, v := range map[string]float64{"sieve.sieve_spamtest_max_value": cfg.Sieve.SpamMaxValue,
 		"sieve.sieve_virustest_max_value": cfg.Sieve.VirusMaxValue} {
 		if v <= 0 {
@@ -318,6 +345,12 @@ func checkNumbers(cfg *Config) error {
 		if b.min > b.max {
 			return fmt.Errorf("config: auth_client.auth_client_%s_backoff_min_ms: %d is above auth_client_%s_backoff_max_ms %d", b.name, b.min, b.name, b.max)
 		}
+	}
+	if v := cfg.Login.CompressMemoryShare; v <= 0 || v > 1 {
+		return fmt.Errorf("config: login.compress_memory_share: %g; it must be above 0 and at most 1", v)
+	}
+	if l := cfg.Login; l.DirectorReconnectBackoffMin > l.DirectorReconnectBackoffMax {
+		return fmt.Errorf("config: login.director_reconnect_backoff_min: %d is above director_reconnect_backoff_max %d", l.DirectorReconnectBackoffMin, l.DirectorReconnectBackoffMax)
 	}
 	if d := cfg.DirectorService; d.PeerReconnectBackoffMin > d.PeerReconnectBackoffMax {
 		return fmt.Errorf("config: director_service.peer_reconnect_backoff_min: %d is above peer_reconnect_backoff_max %d", d.PeerReconnectBackoffMin, d.PeerReconnectBackoffMax)

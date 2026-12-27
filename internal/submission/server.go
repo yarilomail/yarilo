@@ -54,9 +54,11 @@ type Options struct {
 	AuthAddr string
 	AuthTLS  *tls.Config
 	// AuthClient sets how the yarilo-auth client waits (auth_client settings).
-	AuthClient       authrelay.Options
-	PreambleTLS      *tls.Config // internal mTLS on the data path (#824)
-	DisablePlainAuth bool
+	AuthClient  authrelay.Options
+	PreambleTLS *tls.Config // internal mTLS on the data path (#824)
+	// PreambleReadTimeout bounds the read of the preamble (login.preamble_read_timeout).
+	PreambleReadTimeout time.Duration
+	DisablePlainAuth    bool
 	// TLSConfig enables STARTTLS on plain-text listeners (port 587).
 	// For implicit TLS (port 465) the listener is wrapped in Serve(_, tlsCfg).
 	TLSConfig *tls.Config
@@ -75,10 +77,6 @@ type Options struct {
 	// when at least one OAuth provider is configured under auth.oauth2.
 	OAuth2Enabled bool
 }
-
-// clientIdleTimeout ends a session silent between commands, and with it the
-// relay transaction it holds open: no relay connection waits longer.
-const clientIdleTimeout = 5 * time.Minute
 
 // Server is the submission server (port 587 / 465).
 type Server struct {
@@ -104,8 +102,10 @@ func New(opts Options) *Server {
 	}
 	srv.MaxLineLength = opts.Config.MaxLineLength
 	srv.AllowInsecureAuth = !opts.DisablePlainAuth
-	srv.ReadTimeout = clientIdleTimeout
-	srv.WriteTimeout = 5 * time.Minute
+	// client_idle_timeout also ends the relay transaction the session holds:
+	// no relay connection waits longer.
+	srv.ReadTimeout = time.Duration(opts.Config.ClientIdleTimeout) * time.Second
+	srv.WriteTimeout = time.Duration(opts.Config.WriteTimeout) * time.Second
 	srv.TLSConfig = opts.TLSConfig
 	s.subSrv = srv
 	return s
@@ -130,7 +130,7 @@ func (s *Server) Serve(ln net.Listener, tlsCfg *tls.Config) error {
 	// decrypted SMTP stream; under TLS it mangled the ClientHello (#826).
 	// proxyproto stays below (PROXY header is pre-TLS).
 	if s.opts.AuthAddr != "" {
-		ln = &loginproto.PreambleListener{Listener: ln, AuthAddr: s.opts.AuthAddr, AuthTLS: s.opts.AuthTLS, AuthClient: s.opts.AuthClient, ExpectedService: "submission", TLSConfig: s.opts.PreambleTLS}
+		ln = &loginproto.PreambleListener{Listener: ln, AuthAddr: s.opts.AuthAddr, AuthTLS: s.opts.AuthTLS, AuthClient: s.opts.AuthClient, ExpectedService: "submission", TLSConfig: s.opts.PreambleTLS, ReadTimeout: s.opts.PreambleReadTimeout}
 	}
 	if s.workarounds != 0 {
 		ln = &workaroundListener{Listener: ln, workarounds: s.workarounds}
@@ -138,12 +138,7 @@ func (s *Server) Serve(ln net.Listener, tlsCfg *tls.Config) error {
 	return s.subSrv.Serve(ln)
 }
 
-func (s *Server) haproxyTimeout() time.Duration {
-	if s.opts.HAProxyTimeout > 0 {
-		return s.opts.HAProxyTimeout
-	}
-	return 3 * time.Second
-}
+func (s *Server) haproxyTimeout() time.Duration { return s.opts.HAProxyTimeout }
 
 func proxyPolicy(nets []*net.IPNet) proxyproto.ConnPolicyFunc {
 	return func(o proxyproto.ConnPolicyOptions) (proxyproto.Policy, error) {

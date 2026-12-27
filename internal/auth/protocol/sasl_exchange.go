@@ -60,10 +60,6 @@ type saslExchange struct {
 	loginUser *string
 }
 
-// SASLExchangeTTL bounds an unfinished conversation. The relay's connection is
-// one per mail process, so what is held on it is held that long (#1733).
-const SASLExchangeTTL = 30 * time.Second
-
 // exchanges holds the in-flight conversations of one connection. A conversation
 // spans several commands, so it cannot live in a handler's stack.
 type exchanges struct {
@@ -73,8 +69,12 @@ type exchanges struct {
 	now func() time.Time
 }
 
-func newExchanges() *exchanges {
-	return &exchanges{m: map[string]*saslExchange{}, ttl: SASLExchangeTTL, now: time.Now}
+// newExchanges keeps an unfinished conversation for ttl
+// (auth_service.sasl_exchange_ttl); 0 keeps it until it ends. The relay's
+// connection is one per mail process, so what is held on it is held that long
+// (#1733).
+func newExchanges(ttl time.Duration) *exchanges {
+	return &exchanges{m: map[string]*saslExchange{}, ttl: ttl, now: time.Now}
 }
 
 func (e *exchanges) put(id string, x *saslExchange) {
@@ -88,6 +88,9 @@ func (e *exchanges) put(id string, x *saslExchange) {
 // expireLocked drops conversations past their deadline. Done on every touch
 // rather than by a sweeper: the map is small and the cost is bounded by it.
 func (e *exchanges) expireLocked() {
+	if e.ttl <= 0 {
+		return
+	}
 	now := e.now()
 	for id, x := range e.m {
 		if now.After(x.deadline) {
@@ -344,7 +347,7 @@ func (s *Server) advanceSCRAM(conn net.Conn, live *exchanges, id string, x *sasl
 	reply += "\tsession=" + x.session + "\tservice=" + x.service
 	if s.tokenStore != nil && x.session != "" {
 		if tok, terr := s.tokenStore.Issue(user, x.session, x.service); terr == nil {
-			reply += "\ttoken=" + tok
+			reply += "\ttoken=" + tok + s.resumeField(conn, user, x.session)
 		} else {
 			slog.Warn("auth: token issue failed", "err", terr, "mech", x.mech)
 		}

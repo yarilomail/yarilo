@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -115,7 +116,8 @@ func main() {
 		combinedUserdb = protocol.UserdbChain(userdbs)
 	}
 
-	tokenStore, tokenRedis, tokenClose := buildTokenStore(cfg.Auth.Token, cfg.General.StartupDialRetries)
+	tokenStore, tokenRedis, tokenClose := buildTokenStore(cfg.Auth.Token, cfg.General.StartupDialRetries,
+		time.Duration(cfg.AuthService.StartupRetryDelayMs)*time.Millisecond, time.Duration(cfg.AuthService.DialCheckTimeout)*time.Second)
 	defer tokenClose()
 
 	// auth.cache.driver (#2789): memory is this process's cache, redis one
@@ -147,6 +149,8 @@ func main() {
 		protocol.WithFailureDelay(time.Duration(cfg.Auth.FailureDelaySeconds) * time.Second),
 		protocol.WithInternalFailureDelay(time.Duration(cfg.Auth.InternalFailureDelayMs) * time.Millisecond),
 		protocol.WithCache(authCache),
+		protocol.WithMaxConcurrentRequests(cfg.AuthService.MaxConcurrentRequests),
+		protocol.WithSASLExchangeTTL(time.Duration(cfg.AuthService.SASLExchangeTTL) * time.Second),
 	}
 	// Under user_key: password a login must bring the password that opens the
 	// user's key; SCRAM never does (MAILCRYPT §14.4).
@@ -156,6 +160,8 @@ func main() {
 	// auth.mechanisms: the one list every surface offers from (#2830).
 	srvOpts = append(srvOpts, protocol.WithMechanisms(cfg.Auth.Mechanisms))
 
+	// wardenPool is the penalty's warden pool, shared with resume below.
+	var wardenPool *warden.Pool
 	// Auth-penalty: dial the warden service and route Lookup/Update
 	// through it. Startup connection failure is fatal (operator asked for
 	// the feature); per-request warden errors are log-only and fall back
@@ -191,10 +197,39 @@ func main() {
 		// reconnects, so there is no startup CrashLoop.
 		penaltyPool := warden.NewPool(cfg.WardenService.ClientAddr(), penaltyTLS, cfg.WardenService.Conns, warden.PoolOptionsFrom(cfg.WardenService))
 		defer penaltyPool.Close()
+		wardenPool = penaltyPool
 		srvOpts = append(srvOpts,
 			protocol.WithPenalty(penaltyPool, warden.PenaltyDelays(cfg.Auth.Penalty.Delays)),
 		)
 		slog.Info("yarilo-auth penalty enabled", "warden", cfg.WardenService.ClientAddr())
+	}
+
+	// Resume tickets need the session list to end a ticket with its session.
+	if key := cfg.AuthService.ResumeTicketKey; key != "" && !strings.Contains(key, "${") {
+		if wardenPool == nil && cfg.WardenService.Listen != "" {
+			var wtls *tls.Config
+			if cfg.InternalTLS.Enabled {
+				wtls, err = mtls.ClientConfig(cfg.InternalTLS.Cert, cfg.InternalTLS.Key, cfg.InternalTLS.CA,
+					cfg.InternalTLS.ServerName, cfg.InternalTLS.SessionCacheSize, cfg.InternalTLS.SessionCacheTTL)
+				if err != nil {
+					slog.Error("warden resume client tls config failed", "err", err)
+					os.Exit(1)
+				}
+			}
+			wardenPool = warden.NewPool(cfg.WardenService.ClientAddr(), wtls, cfg.WardenService.Conns, warden.PoolOptionsFrom(cfg.WardenService))
+			defer wardenPool.Close()
+		}
+		if wardenPool != nil {
+			srvOpts = append(srvOpts, protocol.WithResume([]byte(key), wardenPool))
+			slog.Info("yarilo-auth resume tickets enabled", "warden", cfg.WardenService.ClientAddr())
+		} else {
+			slog.Warn("yarilo-auth issues no resume tickets: warden_service.listen is empty, so no session can be checked as live")
+		}
+	} else if cfg.Login.BackendResumeWindow > 0 {
+		slog.Warn("yarilo-auth issues no resume tickets: auth_service.resume_ticket_key is empty, so no IMAP session is resumed although login.backend_resume_window is set",
+			"backend_resume_window", cfg.Login.BackendResumeWindow)
+	} else {
+		slog.Info("yarilo-auth issues no resume tickets: auth_service.resume_ticket_key is empty")
 	}
 
 	// Policy server: HTTP hook into wforce or equivalent. URL="" disables.
@@ -377,7 +412,9 @@ func authLivenessCheck(cache *protocol.Cache, gate *telemetry.Gate) telemetry.Li
 
 // buildTokenStore creates the appropriate TokenStore based on config and returns
 // it along with a cleanup function. The caller must invoke cleanup on exit.
-func buildTokenStore(cfg config.AuthTokenConfig, dialRetries int) (protocol.TokenStore, redis.UniversalClient, func()) {
+// retryDelay paces the Redis ping at start and checkTimeout bounds each
+// (auth_service.startup_retry_delay_ms, dial_check_timeout).
+func buildTokenStore(cfg config.AuthTokenConfig, dialRetries int, retryDelay, checkTimeout time.Duration) (protocol.TokenStore, redis.UniversalClient, func()) {
 	ttl := time.Duration(cfg.TTLSeconds) * time.Second
 	if cfg.Backend == "redis" {
 		// Address present and parsable: CheckRole("yarilo-auth") at start.
@@ -387,8 +424,8 @@ func buildTokenStore(cfg config.AuthTokenConfig, dialRetries int) (protocol.Toke
 			os.Exit(1)
 		}
 		rdb := redisopt.Client(opt, cfg.Sentinel())
-		if err := retry.Do(context.Background(), dialRetries, time.Second, func() error {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := retry.Do(context.Background(), dialRetries, retryDelay, func() error {
+			ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
 			defer cancel()
 			return rdb.Ping(ctx).Err()
 		}); err != nil {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -57,7 +58,7 @@ func TestRefusalReasonsAreToldApart(t *testing.T) {
 // The refusal is counted where it happens, so an operator reading a bare 451
 // has a number even when the line is debug.
 func TestAMisdirectedConnectionIsCounted(t *testing.T) {
-	l := &PreambleListener{}
+	l := &PreambleListener{ReadTimeout: testPreambleRead}
 	before := counterFor(t, "no-preamble")
 	l.noteHandshakeFailure(nopConn{}, ErrNotYarilo)
 	if got := counterFor(t, "no-preamble") - before; got != 1 {
@@ -92,3 +93,6 @@ func TestAWrappedCauseKeepsItsReason(t *testing.T) {
 		t.Errorf("reason %q for a text-only match, want other", got)
 	}
 }
+
+// testPreambleRead is login.preamble_read_timeout at its default.
+const testPreambleRead = 5 * time.Second

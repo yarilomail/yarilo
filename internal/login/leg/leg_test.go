@@ -1,0 +1,102 @@
+package leg
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"net"
+	"strings"
+	"testing"
+
+	"github.com/yarilomail/yarilo/v2/internal/loginproto"
+)
+
+// farEnd writes what a backend writes on a multiplexed stream: the controls,
+// then the greeting, and keeps what the login pod sent.
+func farEnd(t *testing.T, controls []string, greeting string) (net.Conn, *bufio.Reader, chan string) {
+	t.Helper()
+	a, b := net.Pipe()
+	t.Cleanup(func() { a.Close(); b.Close() })
+	sent := make(chan string, 1)
+	go func() {
+		pc := loginproto.NewMuxPreambleConn(b, "u", "/h", "s")
+		rd := bufio.NewReader(b)
+		if line, err := rd.ReadString('\n'); err == nil {
+			sent <- line
+		} else {
+			sent <- ""
+		}
+		for _, c := range controls {
+			if err := pc.Control(c); err != nil {
+				return
+			}
+		}
+		fmt.Fprint(pc, greeting)
+	}()
+	return a, bufio.NewReader(a), sent
+}
+
+var resumeOK = fmt.Sprintf("%s %d", loginproto.ControlResumeOK, loginproto.SnapshotVersion)
+
+func resumePreamble() loginproto.Preamble {
+	return loginproto.Preamble{User: "u", SessionID: "s", Token: "t", Mux: true, Snap: true, Resume: []byte{1, 2, 3}}
+}
+
+// A resume is the session restored when the far end said RESUME-OK and greets
+// with PREAUTH; BYE is a refusal with its text; no RESUME-OK, another
+// snapshot version, or a plain stream is a far end that does not resume. The
+// preamble sent carries the snapshot.
+func TestResumeReadsTheFarEndsAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		controls []string
+		greeting string
+		want     error
+	}{
+		{"restored", []string{resumeOK}, "* PREAUTH [CAPABILITY IMAP4rev1] ready\r\n", nil},
+		{"refused", []string{resumeOK}, "* BYE [UNAVAILABLE] Session could not be resumed\r\n", &ErrRefused{}},
+		{"no RESUME-OK", nil, "* PREAUTH ready\r\n", ErrNotResumable},
+		{"other version", []string{loginproto.ControlResumeOK + " 99"}, "* PREAUTH ready\r\n", ErrNotResumable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, rd, sent := farEnd(t, tc.controls, tc.greeting)
+			st, err := Resume(conn, rd, resumePreamble(), 4096)
+			if line := <-sent; !strings.Contains(line, "\tRESUME=") {
+				t.Errorf("preamble sent %q, want RESUME", line)
+			}
+			var refused *ErrRefused
+			switch {
+			case tc.want == nil && (err != nil || !strings.HasPrefix(st.Greeting, "* PREAUTH")):
+				t.Fatalf("got %+v, %v", st, err)
+			case errors.As(tc.want, &refused) && !errors.As(err, &refused):
+				t.Fatalf("got %v, want a refusal", err)
+			case errors.Is(tc.want, ErrNotResumable) && !errors.Is(err, ErrNotResumable):
+				t.Fatalf("got %v, want ErrNotResumable", err)
+			}
+		})
+	}
+	a, b := net.Pipe()
+	defer a.Close()
+	go func() { bufio.NewReader(b).ReadString('\n'); fmt.Fprint(b, "* PREAUTH plain\r\n"); b.Close() }() //nolint:errcheck
+	if _, err := Resume(a, bufio.NewReader(a), resumePreamble(), 4096); !errors.Is(err, ErrNotResumable) {
+		t.Errorf("plain stream: %v, want ErrNotResumable", err)
+	}
+}
+
+// ReadStart takes RESUME-OK and NOSNAP before the greeting and refuses any
+// other control there.
+func TestReadStartTakesTheResumeControls(t *testing.T) {
+	conn, rd, sent := farEnd(t, []string{resumeOK, loginproto.ControlNoSnap + " password"}, "* PREAUTH ready\r\n")
+	go fmt.Fprint(conn, "YARILO\n") //nolint:errcheck
+	<-sent
+	st, err := ReadStart(rd, 4096)
+	if err != nil || !st.CanResume || st.NoSnap != "password" || st.Greeting != "* PREAUTH ready\r\n" {
+		t.Fatalf("got %+v, %v", st, err)
+	}
+	conn, rd, sent = farEnd(t, []string{"TAGGED a1"}, "* PREAUTH ready\r\n")
+	go fmt.Fprint(conn, "YARILO\n") //nolint:errcheck
+	<-sent
+	if _, err := ReadStart(rd, 4096); err == nil {
+		t.Fatal("a TAGGED before the greeting was taken")
+	}
+}

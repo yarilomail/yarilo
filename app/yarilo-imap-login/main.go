@@ -135,6 +135,7 @@ func main() {
 			os.Exit(1)
 		}
 		srv := login.New(login.Options{
+			Timing:                login.TimingFrom(cfg.Login),
 			GreetingTimeout:       time.Duration(cfg.Login.LoginGreetingTimeout) * time.Second,
 			PasswordToBackend:     cfg.Storage.MailCrypt.PasswordMode(),
 			Protocol:              login.ProtocolIMAPS,
@@ -168,6 +169,10 @@ func main() {
 			TransientRetryBackoff: time.Duration(cfg.Login.TransientRetryBackoffMs) * time.Millisecond,
 			TransientReloginCap:   cfg.Login.TransientReloginCap,
 			ProxyTimeout:          time.Duration(cfg.Login.LoginProxyTimeout) * time.Second,
+			BackendUserTimeout:    time.Duration(cfg.Login.BackendUserTimeout) * time.Second,
+			BackendResumeWindow:   time.Duration(cfg.Login.BackendResumeWindow) * time.Second,
+			ResumeHeldCommands:    cfg.Login.ResumeHeldCommands,
+			ResumePace:            time.Duration(cfg.BackendRegister.ReadinessTouchInterval) * time.Second,
 			LookupHoldBackoff:     time.Duration(cfg.Login.LookupHoldBackoffMs) * time.Millisecond,
 			HAProxy:               svcs.IMAPSLogin.HAProxy,
 			HAProxyTimeout:        haproxyTimeout,
@@ -197,6 +202,7 @@ func main() {
 			os.Exit(1)
 		}
 		srv := login.New(login.Options{
+			Timing:                login.TimingFrom(cfg.Login),
 			GreetingTimeout:       time.Duration(cfg.Login.LoginGreetingTimeout) * time.Second,
 			PasswordToBackend:     cfg.Storage.MailCrypt.PasswordMode(),
 			Protocol:              login.ProtocolIMAP,
@@ -236,6 +242,10 @@ func main() {
 			TransientRetryBackoff: time.Duration(cfg.Login.TransientRetryBackoffMs) * time.Millisecond,
 			TransientReloginCap:   cfg.Login.TransientReloginCap,
 			ProxyTimeout:          time.Duration(cfg.Login.LoginProxyTimeout) * time.Second,
+			BackendUserTimeout:    time.Duration(cfg.Login.BackendUserTimeout) * time.Second,
+			BackendResumeWindow:   time.Duration(cfg.Login.BackendResumeWindow) * time.Second,
+			ResumeHeldCommands:    cfg.Login.ResumeHeldCommands,
+			ResumePace:            time.Duration(cfg.BackendRegister.ReadinessTouchInterval) * time.Second,
 		})
 		loginServers = append(loginServers, srv)
 		go func(srv *login.Server, ln net.Listener) {

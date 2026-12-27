@@ -214,9 +214,7 @@ func lineWith(s, prefix string) string {
 //   - a service that answers within it gives the usual greeting, carrying
 //     its list; gone after that, a login gets the usual temporary refusal.
 func TestTheGreetingWaitsForTheAuthService(t *testing.T) {
-	prevPoll := authHandshakePoll
-	authHandshakePoll = 50 * time.Millisecond
-	t.Cleanup(func() { authHandshakePoll = prevPoll })
+	const poll = 50 * time.Millisecond
 	var logs syncBuffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
@@ -241,8 +239,8 @@ func TestTheGreetingWaitsForTheAuthService(t *testing.T) {
 			// Unreachable for the whole timeout: "unavailable", then the end.
 			logs.Reset()
 			before := testutil.ToFloat64(metricAuthWaitRefused.WithLabelValues(string(tc.p), "timeout"))
-			s := &Server{opts: testOpts(Options{Protocol: tc.p, AuthAddr: reservedDeadAddr(t),
-				GreetingTimeout: 400 * time.Millisecond}), sessions: make(map[string][]*liveSession)}
+			s := &Server{opts: withPoll(testOpts(Options{Protocol: tc.p, AuthAddr: reservedDeadAddr(t),
+				GreetingTimeout: 400 * time.Millisecond}), poll), sessions: make(map[string][]*liveSession)}
 			srv, cli := pipePair(t)
 			go s.handleConn(srv)
 			_ = cli.SetReadDeadline(time.Now().Add(3 * time.Second))
@@ -267,8 +265,8 @@ func TestTheGreetingWaitsForTheAuthService(t *testing.T) {
 
 			// The service answers within the timeout: the usual greeting.
 			addr := reservedDeadAddr(t)
-			s = &Server{opts: testOpts(Options{Protocol: tc.p, AuthAddr: addr, BackendAddr: "127.0.0.1:1",
-				GreetingTimeout: 3 * time.Second}), sessions: make(map[string][]*liveSession)}
+			s = &Server{opts: withPoll(testOpts(Options{Protocol: tc.p, AuthAddr: addr, BackendAddr: "127.0.0.1:1",
+				GreetingTimeout: 3 * time.Second}), poll), sessions: make(map[string][]*liveSession)}
 			srv, cli = pipePair(t)
 			go s.handleConn(srv)
 			_ = cli.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
@@ -342,8 +340,7 @@ func TestTheWaitForTheAuthServiceIsBounded(t *testing.T) {
 	} {
 		t.Run(string(tc.p), func(t *testing.T) {
 			// A short greeting timeout lets the waiting connection end with
-			// the row: left behind, it reads authHandshakePoll while the next
-			// test sets it.
+			// the row.
 			s := &Server{opts: testOpts(Options{Protocol: tc.p, AuthAddr: addr, AuthWaitLimit: 1,
 				GreetingTimeout: 500 * time.Millisecond}),
 				sessions: make(map[string][]*liveSession)}
@@ -378,9 +375,7 @@ func (refuseAll) Authenticate(string, string, string, string) (*protocol.AuthRes
 // goes away, answers "unavailable" past the timeout, and greets with the new
 // list once the service is back with another (#2830).
 func TestTheGreetingFollowsALiveAuthService(t *testing.T) {
-	prevPoll := authHandshakePoll
-	authHandshakePoll = 20 * time.Millisecond
-	t.Cleanup(func() { authHandshakePoll = prevPoll })
+	const poll = 20 * time.Millisecond
 	for _, tc := range []struct {
 		p                 Protocol
 		unavail, greetEnd string
@@ -395,8 +390,8 @@ func TestTheGreetingFollowsALiveAuthService(t *testing.T) {
 		t.Run(string(tc.p), func(t *testing.T) {
 			o := authtest.NewOutage(t, refuseAll{})
 			o.Start([]string{"PLAIN"})
-			s := &Server{opts: testOpts(Options{Protocol: tc.p, AuthAddr: o.Addr, BackendAddr: "127.0.0.1:1",
-				GreetingTimeout: 400 * time.Millisecond}), sessions: make(map[string][]*liveSession)}
+			s := &Server{opts: withPoll(testOpts(Options{Protocol: tc.p, AuthAddr: o.Addr, BackendAddr: "127.0.0.1:1",
+				GreetingTimeout: 400 * time.Millisecond}), poll), sessions: make(map[string][]*liveSession)}
 			t.Cleanup(s.closeAuthClient)
 			list := func() string {
 				t.Helper()
@@ -467,4 +462,10 @@ func TestTheWaitBoundCountsMemory(t *testing.T) {
 			t.Errorf("%s: %d, want %d", tc.name, got, tc.want)
 		}
 	}
+}
+
+// withPoll is o with the auth handshake asked again every poll.
+func withPoll(o Options, poll time.Duration) Options {
+	o.Timing.AuthHandshakePoll = poll
+	return o
 }

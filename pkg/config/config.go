@@ -801,6 +801,10 @@ type LMTPProtocolConfig struct {
 	MailMaxUserIPConnections *int `koanf:"mail_max_userip_connections"`
 	// Greeting shown in the 220 banner. Default: "Yarilo ready."
 	LoginGreeting string `koanf:"login_greeting"`
+	// UserdbLookupTimeout bounds, in seconds, a recipient's userdb lookup;
+	// RateCounterTimeout a call to the delivery rate counter.
+	UserdbLookupTimeout int `koanf:"userdb_lookup_timeout"`
+	RateCounterTimeout  int `koanf:"rate_counter_timeout"`
 	// AddReceivedHeader prepends a Received: header to delivered messages. Default: true.
 	AddReceivedHeader bool `koanf:"lmtp_add_received_header"`
 	// AddMessageID synthesises a Message-ID for a message that arrives without
@@ -899,10 +903,17 @@ const (
 type IMAPProtocolConfig struct {
 	// MailMaxUserIPConnections overrides general.limits for this protocol;
 	// unset takes general's, 0 is unlimited (#2457).
-	MailMaxUserIPConnections *int   `koanf:"mail_max_userip_connections"`
-	IdleNotifyInterval       int    `koanf:"imap_idle_notify_interval"` // seconds; 0 = disabled
-	MaxLineLength            int    `koanf:"imap_max_line_length"`      // bytes; 0 = unlimited
-	IDSend                   string `koanf:"imap_id_send"`              // ID pairs; * = default; empty = disabled
+	MailMaxUserIPConnections *int `koanf:"mail_max_userip_connections"`
+	IdleNotifyInterval       int  `koanf:"imap_idle_notify_interval"` // seconds; 0 = disabled
+	MaxLineLength            int  `koanf:"imap_max_line_length"`      // bytes; 0 = unlimited
+	// ResumeStateMaxSize bounds, in bytes, the session state a backend sends
+	// a login pod to resume the session elsewhere; a larger state makes the
+	// session not resumable until it is smaller again.
+	ResumeStateMaxSize int `koanf:"imap_resume_state_max_size"`
+	// SharedACLLookupTimeout bounds, in seconds, the lookup of who may see a
+	// shared folder.
+	SharedACLLookupTimeout int    `koanf:"shared_acl_lookup_timeout"`
+	IDSend                 string `koanf:"imap_id_send"` // ID pairs; * = default; empty = disabled
 	// IDRetain keeps what a client says in ID before login and hands it to the
 	// auth service as client_id, which the policy server sees as device_id.
 	IDRetain          bool     `koanf:"imap_id_retain"`
@@ -997,16 +1008,20 @@ type POP3ProtocolConfig struct {
 type SubmissionProtocolConfig struct {
 	// MailMaxUserIPConnections overrides general.limits for this protocol;
 	// unset takes general's, 0 is unlimited (#2457).
-	MailMaxUserIPConnections *int        `koanf:"mail_max_userip_connections"`
-	Hostname                 string      `koanf:"hostname"`
-	MaxMsgSize               int64       `koanf:"-"` // resolved from MaxMsgSizeRaw at load
-	MaxMsgSizeRaw            string      `koanf:"submission_max_mail_size"`
-	MaxLineLength            int         `koanf:"max_line_length"`
-	MaxRecipients            int         `koanf:"submission_max_recipients"` // 0 = unlimited
-	RecipientDelimiter       string      `koanf:"recipient_delimiter"`
-	Workarounds              []string    `koanf:"submission_client_workarounds"` // whitespace-before-path | mailbox-for-path
-	AddReceivedHeader        bool        `koanf:"submission_add_received_header"`
-	Relay                    RelayConfig `koanf:"relay"`
+	MailMaxUserIPConnections *int   `koanf:"mail_max_userip_connections"`
+	Hostname                 string `koanf:"hostname"`
+	MaxMsgSize               int64  `koanf:"-"` // resolved from MaxMsgSizeRaw at load
+	MaxMsgSizeRaw            string `koanf:"submission_max_mail_size"`
+	MaxLineLength            int    `koanf:"max_line_length"`
+	MaxRecipients            int    `koanf:"submission_max_recipients"` // 0 = unlimited
+	// ClientIdleTimeout ends, in seconds, a session silent between commands,
+	// and the relay transaction it holds; WriteTimeout bounds a reply write.
+	ClientIdleTimeout  int         `koanf:"client_idle_timeout"`
+	WriteTimeout       int         `koanf:"write_timeout"`
+	RecipientDelimiter string      `koanf:"recipient_delimiter"`
+	Workarounds        []string    `koanf:"submission_client_workarounds"` // whitespace-before-path | mailbox-for-path
+	AddReceivedHeader  bool        `koanf:"submission_add_received_header"`
+	Relay              RelayConfig `koanf:"relay"`
 	// Pre-beta spellings, accepted as aliases and removed after beta.
 	MaxMsgSizeRawAlias string   `koanf:"max_message_size"`
 	MaxRecipientsAlias int      `koanf:"max_recipients"`
@@ -1253,6 +1268,51 @@ type LoginConfig struct {
 	// client is told the service is unavailable. Must be positive (owner,
 	// 2026-12-05; #2830).
 	LoginGreetingTimeout int `koanf:"login_greeting_timeout"`
+	// BackendResumeWindow is how long, in seconds from the moment a broken
+	// backend leg is found, the login pod tries to resume an IMAP session on
+	// the backend the director names. 0 turns resume off: a break ends the
+	// session.
+	BackendResumeWindow int `koanf:"backend_resume_window"`
+	// BackendUserTimeout bounds, in seconds, how long data to a backend may
+	// stay unacknowledged (TCP_USER_TIMEOUT where the system has it) and paces
+	// keepalive on an idle leg, so a node gone without a FIN is found. 0
+	// leaves the kernel's own.
+	BackendUserTimeout int `koanf:"backend_user_timeout"`
+	// ResumeHeldCommands is how many commands a client may send while its
+	// session waits for a resume; one more ends the session. Must be positive.
+	ResumeHeldCommands int `koanf:"resume_held_commands"`
+	// PreAuthTimeout bounds, in seconds, the time a connection may take to
+	// authenticate.
+	PreAuthTimeout int `koanf:"pre_auth_timeout"`
+	// AuthHandshakePollMs is how often a connection waiting for the auth
+	// service asks again.
+	AuthHandshakePollMs int `koanf:"auth_handshake_poll_ms"`
+	// ClientGoneGrace is how long, in seconds, the backend may still deliver
+	// after the client left.
+	ClientGoneGrace int `koanf:"client_gone_grace"`
+	// DirectorLookupTimeout bounds, in seconds, one LOOKUP to the director.
+	DirectorLookupTimeout int `koanf:"director_lookup_timeout"`
+	// DirectorReconnectBackoffMin and Max, in seconds, pace the reconnect to
+	// the director: the wait doubles from min up to max.
+	DirectorReconnectBackoffMin int `koanf:"director_reconnect_backoff_min"`
+	DirectorReconnectBackoffMax int `koanf:"director_reconnect_backoff_max"`
+	// KickReconnectDelayMs is the pause between kick-subscriber reconnects.
+	KickReconnectDelayMs int `koanf:"kick_reconnect_delay_ms"`
+	// PreambleReadTimeout bounds, in seconds, a backend's read of the
+	// session preamble a login pod sends.
+	PreambleReadTimeout int `koanf:"preamble_read_timeout"`
+	// BackendReroutes is how many times a session is routed to another
+	// backend after one fails fast; 0 routes none.
+	BackendReroutes int `koanf:"backend_reroutes"`
+	// CompressGuardRefreshMs is how often the COMPRESS memory guard reads the
+	// runtime's memory.
+	CompressGuardRefreshMs int `koanf:"compress_guard_refresh_ms"`
+	// CompressQuietMs is how long the backend may send nothing before the
+	// compression dictionary of the reply is dropped.
+	CompressQuietMs int `koanf:"compress_quiet_ms"`
+	// CompressMemoryShare is the share of the memory limit above which the
+	// COMPRESS memory guard refuses COMPRESS; above 0, at most 1.
+	CompressMemoryShare float64 `koanf:"compress_memory_share"`
 }
 
 // SASLLoginConfig configures yarilo-sasl-login: a fronting MTA (Postfix)
@@ -1361,6 +1421,20 @@ type AuthServiceConfig struct {
 	SocketGroup       string `koanf:"socket_group"`
 	MasterSocketMode  string `koanf:"master_socket_mode"`
 	MasterSocketGroup string `koanf:"master_socket_group"`
+	// ResumeTicketKey signs the resume tickets a login pod opens a session
+	// again with when its backend goes away; every yarilo-auth replica needs
+	// the same one. Empty issues none, and no session is resumed.
+	ResumeTicketKey string `koanf:"resume_ticket_key" secret:"true"`
+	// SASLExchangeTTL is how long, in seconds, a multi-step SASL exchange
+	// waits for its next step.
+	SASLExchangeTTL int `koanf:"sasl_exchange_ttl"`
+	// StartupRetryDelayMs paces yarilo-auth's dial checks at start, and
+	// DialCheckTimeout (seconds) bounds each.
+	StartupRetryDelayMs int `koanf:"startup_retry_delay_ms"`
+	DialCheckTimeout    int `koanf:"dial_check_timeout"`
+	// MaxConcurrentRequests is how many requests one auth connection serves
+	// at once.
+	MaxConcurrentRequests int `koanf:"max_concurrent_requests"`
 	// MasterSessionUsers are the users, by name or uid, whose processes may
 	// issue a session on a unix:/path master listener; empty lets none.
 	MasterSessionUsers []string `koanf:"master_session_users"`
@@ -1461,8 +1535,11 @@ type AuthClientConfig struct {
 	// AUTH or other request, one connection attempt, one socket write.
 	VerifyTimeout  int `koanf:"auth_client_verify_timeout"`
 	RequestTimeout int `koanf:"auth_client_request_timeout"`
-	DialTimeout    int `koanf:"auth_client_dial_timeout"`
-	WriteTimeout   int `koanf:"auth_client_write_timeout"`
+	// MasterLookupTimeout bounds, in seconds, the userdb lookup a backend makes
+	// while it takes a session from a login pod.
+	MasterLookupTimeout int `koanf:"auth_client_master_lookup_timeout"`
+	DialTimeout         int `koanf:"auth_client_dial_timeout"`
+	WriteTimeout        int `koanf:"auth_client_write_timeout"`
 	// TCP keepalive of a connection to yarilo-auth: idle and interval in
 	// seconds, and the probes before it is torn down.
 	KeepAliveIdle     int `koanf:"auth_client_keepalive_idle"`
@@ -3481,6 +3558,7 @@ func Defaults() *Config {
 	c.AuthClient.PoolIdleTimeoutSecs = 300
 	c.AuthClient.VerifyTimeout = 5
 	c.AuthClient.RequestTimeout = 30
+	c.AuthClient.MasterLookupTimeout = 5
 	c.AuthClient.DialTimeout = 5
 	c.AuthClient.WriteTimeout = 5
 	c.AuthClient.KeepAliveIdle = 15
@@ -3584,6 +3662,10 @@ func Defaults() *Config {
 	c.ManageSieveLoginService.HAProxyTimeout = 3
 	c.Protocol.JMAP.MaxConcurrentRequests = 10
 	c.Protocol.LMTP.ReadTimeout = 300
+	c.Protocol.LMTP.UserdbLookupTimeout = 5
+	c.Protocol.LMTP.RateCounterTimeout = 2
+	c.Protocol.Submission.ClientIdleTimeout = 300
+	c.Protocol.Submission.WriteTimeout = 300
 	c.Protocol.LMTP.WriteTimeout = 300
 	c.Protocol.LMTP.Proxy.ProxyTimeout = 125
 	c.Protocol.LMTP.RateLimit.PerRecipientBurst = 100
@@ -3603,6 +3685,27 @@ func Defaults() *Config {
 	c.Auth.Token.TTLSeconds = 60
 	c.Login.LoginProxyTimeout = 30
 	c.Login.LoginGreetingTimeout = 10
+	c.Login.BackendResumeWindow = 120
+	c.Login.BackendUserTimeout = 20
+	c.Login.ResumeHeldCommands = 32
+	c.Login.PreAuthTimeout = 60
+	c.Login.AuthHandshakePollMs = 200
+	c.Login.ClientGoneGrace = 5
+	c.Login.DirectorLookupTimeout = 10
+	c.Login.DirectorReconnectBackoffMin = 2
+	c.Login.DirectorReconnectBackoffMax = 60
+	c.Login.KickReconnectDelayMs = 1000
+	c.Login.PreambleReadTimeout = 5
+	c.Login.BackendReroutes = 1
+	c.Login.CompressGuardRefreshMs = 1000
+	c.Login.CompressQuietMs = 20
+	c.Login.CompressMemoryShare = 0.8
+	c.AuthService.SASLExchangeTTL = 30
+	c.AuthService.StartupRetryDelayMs = 1000
+	c.AuthService.DialCheckTimeout = 5
+	c.AuthService.MaxConcurrentRequests = 256
+	c.Protocol.IMAP.SharedACLLookupTimeout = 10
+	c.Protocol.IMAP.ResumeStateMaxSize = 64 << 10
 	c.DirectorService.PingInterval = 30
 	c.DirectorService.PingTimeout = 10
 	c.DirectorService.SeedPollIdleInterval = 2
@@ -4035,6 +4138,7 @@ func expandEnv(cfg *Config) {
 	cfg.BackendAPI.Token = expand(cfg.BackendAPI.Token)
 	cfg.Auth.Token.RedisPassword = expand(cfg.Auth.Token.RedisPassword)
 	cfg.Auth.Cache.DigestKey = expand(cfg.Auth.Cache.DigestKey)
+	cfg.AuthService.ResumeTicketKey = expand(cfg.AuthService.ResumeTicketKey)
 	cfg.WardenService.RedisPassword = expand(cfg.WardenService.RedisPassword)
 	cfg.LocksService.RedisPassword = expand(cfg.LocksService.RedisPassword)
 	cfg.Auth.Token.SentinelPassword = expand(cfg.Auth.Token.SentinelPassword)
@@ -4695,7 +4799,7 @@ func (cfg *Config) SubmissionHostname() string {
 // rendered at. Raised in the same commit that starts reading a key the chart
 // did not render before, together with the entry in schemaAdditions below and
 // the bump in values.yaml.
-const minConfigSchema = 43
+const minConfigSchema = 44
 
 // schemaAdditions names what each schema version started rendering, so a
 // warning can say which settings are being defaulted rather than only that a
@@ -4754,6 +4858,17 @@ var schemaAdditions = map[int][]string{
 	40: {"auth.mechanisms", "login.login_greeting_timeout"},
 	41: {"protocol.imap.compress_deflate", "protocol.imap.compress_memory_guard"},
 	42: {"storage.autoexpunge_batch", "storage.autoexpunge_rename_stamp_skew"},
+	44: {"login.backend_resume_window", "login.backend_user_timeout", "login.resume_held_commands",
+		"protocol.imap.imap_resume_state_max_size", "auth_service.resume_ticket_key",
+		"login.pre_auth_timeout", "login.auth_handshake_poll_ms", "login.client_gone_grace",
+		"login.director_lookup_timeout", "login.director_reconnect_backoff_min", "login.director_reconnect_backoff_max",
+		"login.kick_reconnect_delay_ms", "login.preamble_read_timeout", "login.backend_reroutes",
+		"login.compress_guard_refresh_ms", "login.compress_quiet_ms", "login.compress_memory_share",
+		"auth_client.auth_client_master_lookup_timeout",
+		"auth_service.sasl_exchange_ttl", "auth_service.startup_retry_delay_ms", "auth_service.dial_check_timeout",
+		"auth_service.max_concurrent_requests", "protocol.imap.shared_acl_lookup_timeout",
+		"protocol.submission.client_idle_timeout", "protocol.submission.write_timeout",
+		"protocol.lmtp.userdb_lookup_timeout", "protocol.lmtp.rate_counter_timeout"},
 	43: {"protocol.imap.imap_metadata", "protocol.imap.imap_metadata_networks"},
 	39: {"storage.mail_crypt.password_derivations"},
 	38: {"storage.mail_crypt.keys", "storage.mail_crypt.key_type", "storage.mail_crypt.user_key",

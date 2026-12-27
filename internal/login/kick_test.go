@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/yarilomail/yarilo/v2/internal/warden"
+	"github.com/yarilomail/yarilo/v2/pkg/config"
 )
 
 // cuttableProxy is a TCP passthrough whose live connections can be severed on
@@ -196,10 +197,10 @@ func TestKickSubscriberReconnectsAfterDrop(t *testing.T) {
 	assertConnClosed(t, cli1, "sess-1 before drop")
 
 	// Sever the login→warden connection. The subscriber's channel closes and the
-	// reconnect loop redials + re-subscribes (after kickReconnectDelay).
+	// reconnect loop redials + re-subscribes (after kick_reconnect_delay_ms).
 	proxy.cut()
 	// Wait past the backoff plus dial/subscribe round trip.
-	time.Sleep(kickReconnectDelay + time.Second)
+	time.Sleep(time.Duration(config.Defaults().Login.KickReconnectDelayMs)*time.Millisecond + time.Second)
 
 	emitKick(t, wardenAddr, "sess-2")
 	assertConnClosed(t, cli2, "sess-2 after reconnect")

@@ -64,7 +64,7 @@ func tcpPair(t *testing.T) (server, client net.Conn) {
 // YARILO preamble"), and a preamble sent over TLS is read correctly (the
 // handshake then fails only later, at the unreachable auth dial).
 func TestPreambleListener_TerminatesTLS(t *testing.T) {
-	l := &PreambleListener{AuthAddr: "127.0.0.1:1", TLSConfig: testServerTLS(t)}
+	l := &PreambleListener{ReadTimeout: testPreambleRead, AuthAddr: "127.0.0.1:1", TLSConfig: testServerTLS(t)}
 
 	// (a) plaintext to a TLS-terminating listener → rejected at TLS handshake.
 	srv, cli := tcpPair(t)

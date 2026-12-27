@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# Backend restart under IMAP load with IDLE clients (docs-internal#635): the
+# IMAP job runs on one store's accounts, the mix and SURV_IDLE sessions held in
+# IDLE on the same INBOX, the backend pod that serves them is deleted
+# SURV_RESTART_AT seconds in, and the run reports the rows, how many sessions
+# logged in again, imap-login's resume counters before and after, and its
+# resume log lines. It exits 1 when the job hung or left no summary, or not
+# every IDLE client opened.
+#
+# Usage:
+#   KUBECONFIG=~/.kube/sbox.yaml bash hack/stand/survival-imap.sh ~/windows/<name>
+#
+# Runs on the runner, like accept.sh, on whatever image is deployed: the same
+# scenario measures the image before a change and the one after it.
+set -Eeuo pipefail
+trap 'rc=$?; echo "survival: line $LINENO: $BASH_COMMAND exited $rc" >&2' ERR
+OUT="${1:?output directory}"
+NS="${YARILO_NS:-yarilo-sb}"
+export KUBECONFIG="${KUBECONFIG:-$HOME/.kube/config}"
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck source=hack/stand/survival-lib.sh
+. "$REPO/hack/stand/survival-lib.sh"
+
+# The store and accounts, apart from accept.sh's IMAP and JMAP ranges.
+SURV_RANGE="${SURV_RANGE:-d00001.test:26:30}"
+SURV_CLIENTS="${SURV_CLIENTS:-8}"
+# No LOGOUT: a session that logs in again is what the run counts.
+SURV_MIX="${SURV_MIX:-append=20,fetch=30,fetch2=10,store=15,search=5,expunge=5,noop=5,list=5,status=5,select=5,logout=0}"
+SURV_FILL="${SURV_FILL:-100}"
+SURV_DURATION="${SURV_DURATION:-180}"
+SURV_MAX_ERRORS_IN_ROW="${SURV_MAX_ERRORS_IN_ROW:-0}"
+# Sessions held in IDLE for the run, and how often each ends it with DONE.
+SURV_IDLE="${SURV_IDLE:-8}"
+SURV_IDLE_REFRESH="${SURV_IDLE_REFRESH:-20s}"
+SURV_RESTART_AT="${SURV_RESTART_AT:-30}"
+SURV_DELETE="${SURV_DELETE:-graceful}"
+case "$SURV_DELETE" in
+  graceful) DELETE_ARGS=(--wait=false) ;;
+  force) DELETE_ARGS=(--grace-period=0 --force --wait=false) ;;
+  *) echo "FAIL SURV_DELETE '$SURV_DELETE': graceful or force"; exit 1 ;;
+esac
+SURV_JOB_GRACE="${SURV_JOB_GRACE:-240}"
+# The load clients' own timeout, seconds: above login.backend_resume_window,
+# so a command the login pod holds through a resume is answered, not cut by
+# the client.
+SURV_CLIENT_TIMEOUT="${SURV_CLIENT_TIMEOUT:-150}"
+
+# survival_resume_window prints login.backend_resume_window from a rendered
+# yarilo.yaml on stdin; nothing when the release has no such key.
+survival_resume_window() {
+  sed -n 's/^ *backend_resume_window: *\([0-9][0-9]*\).*/\1/p' | head -1
+}
+
+# survival_imap_report prints, from the rows, the sessions that logged in again
+# and the errors; it judges none of them.
+survival_imap_report() {
+  awk -v clients="$2" -v idle="$3" '
+    $1 == "first" { next }
+    { e = $(NF - 1); n = $(NF - 2); op = $0; sub(/ +[0-9.]+ +[0-9.]+ +[0-9.]+$/, "", op) }
+    op == "LOGIN" { logins = n }
+    op == "IDLE open" { opens = n }
+    op == "IDLE stream" { drops = n }
+    op == "IDLE count" { shrank = e }
+    op != "IDLE stream" && op != "IDLE count" && e > 0 { errs += e; list = list (list ? ", " : "") op " " e }
+    END {
+      printf "mix sessions logged in again: %d\n", (logins > clients ? logins - clients : 0)
+      printf "IDLE sessions opened again: %d, ended by the server: %d\n", (opens > idle ? opens - idle : 0), drops
+      printf "IDLE counts that fell with no EXPUNGE: %d\n", shrank
+      printf "command errors: %d%s\n", errs, (list ? " (" list ")" : "")
+    }' "$1"
+}
+
+# survival_imap_verdict prints why the run failed, nothing when it passed.
+survival_imap_verdict() {
+  local result="$1" idle="$2" rows="$3" opened
+  [ "$result" = hung ] && { printf 'job hung'; return; }
+  [ -s "$rows" ] || { printf 'job %s without a summary' "$result"; return; }
+  opened=$(awk '$1 == "IDLE" && $2 == "open" { print $3 - $4 }' "$rows")
+  [ "${opened:-0}" -ge "$idle" ] || printf '%s IDLE opens for %s IDLE clients' "${opened:-0}" "$idle"
+}
+
+# survival_resumes prints imap-login's resume lines: time, message, user, and
+# the reason of a session not resumed or a refusal.
+survival_resumes() {
+  local l f v out
+  { grep -E '"login: (session resumed|session not resumed|resume refused)"' "$1" || true; } | while IFS= read -r l; do
+    out=""
+    for f in time msg user reason; do
+      v=$(sed -n 's/.*"'"$f"'":"\([^"]*\)".*/\1/p' <<< "$l")
+      [ -n "$v" ] && out="${out:+$out }${v#login: }"
+    done
+    printf '%s\n' "$out"
+  done
+}
+
+counters() { login_counters imap-login '^yarilo_login_(sessions_resumed_total|sessions_dropped_total|resume_seconds_(count|sum))\{[^}]*protocol="imap"'; }
+
+mkdir -p "$OUT"
+exec > >(tee "$OUT/survival.log") 2>&1
+IFS=: read -r dom from to <<< "$SURV_RANGE"
+user="u${from}@${dom}"
+echo "-- tooling: $(git -C "$REPO" log --oneline -1) image=$(kube get pod yarilo-backend-0 -o jsonpath='{.spec.containers[0].image}')"
+echo "-- survival: range=$SURV_RANGE clients=$SURV_CLIENTS mix=$SURV_MIX fill=$SURV_FILL duration=${SURV_DURATION}s idle=$SURV_IDLE refresh=$SURV_IDLE_REFRESH restart_at=${SURV_RESTART_AT}s delete=$SURV_DELETE client_timeout=${SURV_CLIENT_TIMEOUT}s"
+
+WINDOW=$(kube get cm yarilo -o jsonpath='{.data.yarilo\.yaml}' | survival_resume_window || true)
+echo "-- login.backend_resume_window: ${WINDOW:-absent, the release has no resume}"
+[ "$SURV_CLIENT_TIMEOUT" -gt "${WINDOW:-0}" ] || { echo "FAIL SURV_CLIENT_TIMEOUT $SURV_CLIENT_TIMEOUT must be above login.backend_resume_window $WINDOW"; exit 1; }
+DIRECTORS=$(kube get pods -l app.kubernetes.io/component=director -o go-template='{{range .items}}{{if not .metadata.deletionTimestamp}}{{.metadata.name}}{{"\n"}}{{end}}{{end}}' | tr '\n' ' ')
+DIRECTOR=${DIRECTORS%% *}
+
+sed -e "/- -max-errors-in-row=/d" -e "/- -mailboxes-per-user=/d" -e "/^        # /d" \
+    -e "s|- -users=.*|- -users=u${from}@${dom}:$((to - from + 1))|" \
+    -e "s|- -concurrency=.*|- -concurrency=$SURV_CLIENTS|" \
+    -e "s|- -duration=.*|- -duration=${SURV_DURATION}s|" \
+    -e "s|- -msgs=.*|- -msgs=$SURV_FILL|" \
+    -e "s|- -interval=.*|- -interval=0\n        - -json\n        - -mailboxes=INBOX\n        - -profile=$SURV_MIX\n        - -max-errors-in-row=$SURV_MAX_ERRORS_IN_ROW\n        - -idle=$SURV_IDLE\n        - -idle-refresh=$SURV_IDLE_REFRESH\n        - -timeout=${SURV_CLIENT_TIMEOUT}s|" \
+    -e "s|name: yarilo-loadtest-imap|name: yarilo-survival-imap|" \
+    "$REPO/hack/loadtest/imap-job.yaml" > "$OUT/job.yaml"
+for want in "-timeout=${SURV_CLIENT_TIMEOUT}s" "-idle=$SURV_IDLE" "-mailboxes=INBOX" "-users=u${from}@${dom}:" "-msgs=$SURV_FILL" "name: yarilo-survival-imap"; do
+  grep -qF -- "$want" "$OUT/job.yaml" || { echo "FAIL '$want' not in the rendered job: hack/loadtest/imap-job.yaml changed shape"; exit 1; }
+done
+! grep -q -- '-mailboxes-per-user' "$OUT/job.yaml" || { echo "FAIL -mailboxes-per-user left in the rendered job"; exit 1; }
+
+kube delete job yarilo-survival-imap --ignore-not-found --wait=true > /dev/null
+counters > "$OUT/counters-before.txt"
+kube apply -f "$OUT/job.yaml" > /dev/null
+waited=0
+until grep -q '"loadtest: starting"' <<< "$(kube logs job/yarilo-survival-imap 2>/dev/null || true)"; do
+  [ "$waited" -ge 120 ] && { echo "FAIL the job did not start in 120 s"; kube delete job yarilo-survival-imap --ignore-not-found > /dev/null; exit 1; }
+  sleep 1; waited=$((waited + 1))
+done
+start=$(date +%s)
+echo "-- load started $(date -u +%FT%TZ)"
+pod=""
+for _ in $(seq 1 20); do
+  backend=$(director_pin "$DIRECTOR" "$user")
+  [ -n "$backend" ] && pod=$(pod_of "$backend") && [ -n "$pod" ] && break
+  sleep 1
+done
+[ -n "$pod" ] || { echo "FAIL $user was not pinned to a pod within 20 s of the start"; kube delete job yarilo-survival-imap --ignore-not-found > /dev/null; exit 1; }
+for i in $(seq "$from" "$to"); do
+  b=$(director_pin "$DIRECTOR" "u${i}@${dom}")
+  echo "-- u${i}@${dom} on ${b:-not pinned} ($(pod_of "$b"))"
+done
+echo "-- restarting $user's pod $pod"
+left=$(( SURV_RESTART_AT - ($(date +%s) - start) ))
+[ "$left" -gt 0 ] && sleep "$left"
+deleted=$(date -u +%FT%TZ)
+echo "-- deleting $pod at $deleted, $(( $(date +%s) - start )) s in"
+kube delete pod "$pod" "${DELETE_ARGS[@]}" > /dev/null 2>&1
+end=$(( start + SURV_DURATION ))
+while [ "$(date +%s)" -lt "$end" ]; do
+  line="$(( $(date +%s) - start ))s"
+  for d in $DIRECTORS; do line="$line $d=$(director_pin "$d" "$user")"; done
+  echo "$line" >> "$OUT/pins.txt"
+  sleep 1
+done
+deadline=$(( end + SURV_JOB_GRACE ))
+result=hung
+while [ "$(date +%s)" -lt "$deadline" ]; do
+  [ "$(kube get job yarilo-survival-imap -o jsonpath='{.status.succeeded}' 2>/dev/null)" = 1 ] && { result=succeeded; break; }
+  [ "$(kube get job yarilo-survival-imap -o jsonpath='{.status.failed}' 2>/dev/null)" = 1 ] && { result=failed; break; }
+  sleep 5
+done
+kube logs job/yarilo-survival-imap > "$OUT/job.log" 2>&1 || true
+kube delete job yarilo-survival-imap --ignore-not-found > /dev/null
+kube logs -l app.kubernetes.io/component=imap-login --since=15m --tail=-1 > "$OUT/imap-login.log" 2>&1 || true
+echo "== result: job=$result"
+echo "== rows: operation count errors max_ms (IDLE stream = ended by the server, IDLE count errors = fell with no EXPUNGE)"
+survival_rows "$OUT/job.log" > "$OUT/rows.txt"
+cat "$OUT/rows.txt"
+echo "== report"
+survival_imap_report "$OUT/rows.txt" "$SURV_CLIENTS" "$SURV_IDLE"
+counters > "$OUT/counters-after.txt"
+echo "== imap-login counters: series before after"
+survival_counters "$OUT/counters-before.txt" "$OUT/counters-after.txt"
+echo "== imap-login resume lines: time message user (the pod was deleted at $deleted)"
+survival_resumes "$OUT/imap-login.log"
+echo "== $pod again: created $(kube get pod "$pod" -o jsonpath='{.metadata.creationTimestamp}' 2>/dev/null), Ready since $(kube get pod "$pod" -o jsonpath='{.status.conditions[?(@.type=="Ready")].lastTransitionTime}' 2>/dev/null)"
+echo "== directors' answers for $user (first change, last change)"
+awk '{ k = $0; sub(/^[0-9]+s /, "", k); if (k != prev) { print; prev = k } }' "$OUT/pins.txt" 2>/dev/null || true
+fail=$(survival_imap_verdict "$result" "$SURV_IDLE" "$OUT/rows.txt")
+echo "== verdict: ${fail:-ok}"
+[ -z "$fail" ] || exit 1

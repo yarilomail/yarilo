@@ -40,7 +40,7 @@ func TestATokenOpensOneSessionAndSurvivesABackendThatDied(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		l := &PreambleListener{Listener: base, AuthAddr: authLn.Addr().String(), AuthClient: authclient.OptionsFrom(config.Defaults().AuthClient), ExpectedService: "imap"}
+		l := &PreambleListener{ReadTimeout: testPreambleRead, Listener: base, AuthAddr: authLn.Addr().String(), AuthClient: authclient.OptionsFrom(config.Defaults().AuthClient), ExpectedService: "imap"}
 		t.Cleanup(func() { l.Close() })
 		c, err := new(net.Dialer).DialContext(ctx, "tcp", base.Addr().String())
 		if err != nil {

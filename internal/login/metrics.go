@@ -114,3 +114,26 @@ var metricSessionCloseDropped = promauto.NewCounter(prometheus.CounterOpts{
 	Name:      "session_close_dropped_total",
 	Help:      "Session closes not delivered because no director watch connection was up.",
 })
+
+var (
+	sessionsResumed = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "yarilo",
+		Subsystem: "login",
+		Name:      "sessions_resumed_total",
+		Help:      "Sessions carried to another backend after their backend leg broke, by protocol.",
+	}, []string{"protocol"})
+	sessionsDropped = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "yarilo",
+		Subsystem: "login",
+		Name:      "sessions_dropped_total",
+		Help:      "Sessions ended because their backend leg broke and they could not be resumed, by protocol and reason.",
+	}, []string{"protocol", "reason"})
+	// resumeSeconds runs to about two minutes: a resume waits at most its window.
+	resumeSeconds = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Namespace: "yarilo",
+		Subsystem: "login",
+		Name:      "resume_seconds",
+		Help:      "Time from a broken backend leg to the session restored on the next backend.",
+		Buckets:   prometheus.ExponentialBuckets(0.01, 2, 15),
+	}, []string{"protocol"})
+)

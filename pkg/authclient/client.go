@@ -36,6 +36,8 @@ type Settings struct {
 	ProbeAfter time.Duration
 	// CloseWait is how long Pool.Close waits for each slot still in use.
 	CloseWait time.Duration
+	// MasterLookup bounds a backend's userdb lookup of a session it takes.
+	MasterLookup time.Duration
 }
 
 // SettingsFrom builds Settings from the auth_client settings.
@@ -46,6 +48,7 @@ func SettingsFrom(c config.AuthClientConfig) Settings {
 		StartupBackoffMax: time.Duration(c.StartupBackoffMaxMs) * time.Millisecond,
 		ProbeAfter:        time.Duration(c.PoolProbeAfterSecs) * time.Second,
 		CloseWait:         time.Duration(c.PoolCloseWaitMs) * time.Millisecond,
+		MasterLookup:      time.Duration(c.MasterLookupTimeout) * time.Second,
 	}
 }
 

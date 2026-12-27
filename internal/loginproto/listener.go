@@ -2,6 +2,7 @@ package loginproto
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -75,6 +76,37 @@ type PreambleConn struct {
 	// mux frames every write when the login pod offered the multiplexed
 	// stream; nil writes plain.
 	mux *muxWriter
+
+	// Snap says the login pod asks for session snapshots; Resume is the
+	// snapshot to open the session from, and Cont the FETCH to continue, when
+	// the login pod resumes a session that broke on another backend.
+	Snap   bool
+	Resume []byte
+	Cont   *FetchCont
+}
+
+// DiscardData drops every data byte the session writes until SkipData or
+// DiscardData(false): what a FETCH continued from a resume writes before the
+// message whose reply broke.
+func (c *PreambleConn) DiscardData(on bool) {
+	if c.mux != nil {
+		c.mux.discard(on)
+	}
+}
+
+// Unread puts b in front of what the session reads next: a FETCH to continue
+// from a resume runs as the client's first command.
+func (c *PreambleConn) Unread(b []byte) {
+	c.br = bufio.NewReader(io.MultiReader(bytes.NewReader(b), c.br))
+}
+
+// SkipData drops the next n bytes of data the session writes, so a FETCH
+// reply that is written again starts where the client's copy stopped. Plain
+// streams only drop when muxed: a resume runs on the multiplexed stream only.
+func (c *PreambleConn) SkipData(n int64) {
+	if c.mux != nil {
+		c.mux.skip(n)
+	}
 }
 
 // TakePassword hands the preamble's password over once and forgets it: the
@@ -248,9 +280,8 @@ type PreambleListener struct {
 	// Nil keeps the per-session dial, which is what a standalone or test
 	// wiring without a pool gets.
 	MasterPool *masterclient.Pool
-	// MasterLookupTimeout bounds the userdb lookup below. Zero selects
-	// defaultMasterLookupTimeout.
-	MasterLookupTimeout time.Duration
+	// ReadTimeout bounds the read of the preamble (login.preamble_read_timeout).
+	ReadTimeout time.Duration
 
 	// depMu guards the throttle for the dependency-unreachable log line.
 	depMu           sync.Mutex
@@ -442,30 +473,11 @@ func (l *PreambleListener) noteMisdirected(c net.Conn, err error) {
 		"hint", "point the sender at the login service for this protocol; every session it opens here is refused")
 }
 
-const preambleReadTimeout = 5 * time.Second
-
-// defaultMasterLookupTimeout bounds the session's userdb lookup.
-//
-// It exists because the connection is now long-lived. A per-session dial
-// carried its own bound: a peer that had gone away failed the dial, and the
-// dial had a timeout. A pooled connection to a peer that accepts and then says
-// nothing -- a node that vanished, a Service with no endpoints -- has no bound
-// at all, and the handshake would wait for the kernel to give up. That is
-// minutes, on every session landing on this backend (#1419, the same surface
-// as #1410 seen from the other side).
-//
-// Sized with preambleReadTimeout: both bound one step of the same handshake,
-// and a client waiting on a session setup would rather be refused than held.
-const defaultMasterLookupTimeout = 5 * time.Second
-
 // masterUserdb resolves the session's storage identity, through the pool when
-// there is one.
+// there is one, within auth_client_master_lookup_timeout: a pooled connection
+// to a peer that went silent has no bound of its own (#1419).
 func (l *PreambleListener) masterUserdb(username string) (*protocol.UserInfo, error) {
-	timeout := l.MasterLookupTimeout
-	if timeout <= 0 {
-		timeout = defaultMasterLookupTimeout
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), l.MasterClient.MasterLookup)
 	defer cancel()
 
 	if l.MasterPool != nil {
@@ -488,7 +500,7 @@ func (l *PreambleListener) masterUserdb(username string) (*protocol.UserInfo, er
 }
 
 func (l *PreambleListener) handshake(c net.Conn) (*PreambleConn, error) {
-	c.SetDeadline(time.Now().Add(preambleReadTimeout)) //nolint:errcheck
+	c.SetDeadline(time.Now().Add(l.ReadTimeout)) //nolint:errcheck
 
 	// Terminate internal mTLS first: the login dialled us over mTLS, so the
 	// preamble arrives inside the TLS session. The read deadline above also
@@ -597,6 +609,7 @@ func (l *PreambleListener) handshake(c net.Conn) (*PreambleConn, error) {
 	}
 	if pre.Mux {
 		pc.mux = &muxWriter{w: c}
+		pc.Snap, pc.Resume, pc.Cont = pre.Snap, pre.Resume, pre.Cont
 	}
 	return pc, nil
 }

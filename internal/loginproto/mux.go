@@ -36,9 +36,40 @@ const (
 	// COMPRESS DEFLATE the backend has checked to the login pod, which answers
 	// the tag.
 	ControlCompress = "COMPRESS"
-	// ControlTagged says a tagged reply has been written: the login pod
-	// resets the compression dictionary there.
+	// ControlTagged, followed by a space and the tag, says a tagged reply has
+	// been written: the login pod resets the compression dictionary there and
+	// takes the command off its list of commands in flight.
 	ControlTagged = "TAGGED"
+	// ControlResumeOK, followed by a space and the snapshot version, is the
+	// first frame of a stream whose backend can resume a session from a
+	// snapshot; after a resume it says the session is restored.
+	ControlResumeOK = "RESUME-OK"
+	// ControlView comes before untagged data that changes the client's view;
+	// the view stays open until the next ControlSnap.
+	ControlView = "VIEW"
+	// ControlSnapPart, followed by a space and base64, is a part of a snapshot
+	// that goes on in the next frame.
+	ControlSnapPart = "SNAP+"
+	// ControlSnap, followed by a space and base64, is the last (or only) part
+	// of a snapshot; it closes an open view.
+	ControlSnap = "SNAP"
+	// ControlNoSnap, followed by a space and a reason, says the session can
+	// not be resumed from here on, until the next snapshot.
+	ControlNoSnap = "NOSNAP"
+	// ControlFetchMsg, followed by a space and a UID, comes before the
+	// FETCH reply of that message when the command fetches sections (which
+	// go out as literals), so a break in that reply can be continued.
+	ControlFetchMsg = "LIT"
+)
+
+// SnapshotVersion is the snapshot format this build writes and reads.
+const SnapshotVersion = 1
+
+// Reasons in a ControlNoSnap frame.
+const (
+	NoSnapTooLarge = "too_large"
+	NoSnapNoModSeq = "no_modseq"
+	NoSnapPassword = "password"
 )
 
 // ErrFrameTooLong is a frame whose payload is over MaxFramePayload.
@@ -59,6 +90,22 @@ var framePool = sync.Pool{New: func() any {
 type muxWriter struct {
 	mu sync.Mutex
 	w  io.Writer
+	// skipping is how many more data bytes are dropped (SkipData), and
+	// discarding drops every data byte until it is turned off (DiscardData).
+	skipping   int64
+	discarding bool
+}
+
+func (m *muxWriter) skip(n int64) {
+	m.mu.Lock()
+	m.skipping, m.discarding = n, false
+	m.mu.Unlock()
+}
+
+func (m *muxWriter) discard(on bool) {
+	m.mu.Lock()
+	m.discarding = on
+	m.mu.Unlock()
 }
 
 func (m *muxWriter) writeFrame(typ byte, p []byte) error {
@@ -77,6 +124,14 @@ func (m *muxWriter) data(p []byte) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	n := 0
+	if m.discarding {
+		return len(p), nil
+	}
+	if m.skipping > 0 {
+		d := int(min(int64(len(p)), m.skipping))
+		m.skipping -= int64(d)
+		n, p = d, p[d:]
+	}
 	for len(p) > 0 {
 		chunk := p[:min(len(p), MaxFramePayload)]
 		if err := m.writeFrame(FrameData, chunk); err != nil {
@@ -168,6 +223,12 @@ func (d *Demux) Wait() error {
 // ReadLine reads data frames up to and including a LF, for the greeting the
 // login pod reads before it proxies. A control frame there is an error.
 func (d *Demux) ReadLine(maxLen int) (string, error) {
+	return d.ReadLineWith(maxLen, nil)
+}
+
+// ReadLineWith is ReadLine that hands control frames before the line to
+// onControl, which may refuse them; nil refuses every one.
+func (d *Demux) ReadLineWith(maxLen int, onControl func(msg string) error) (string, error) {
 	var line []byte
 	for {
 		if d.left == 0 {
@@ -176,7 +237,12 @@ func (d *Demux) ReadLine(maxLen int) (string, error) {
 				return "", err
 			}
 			if typ != FrameData {
-				return "", fmt.Errorf("loginproto: control %q before the greeting", msg)
+				if onControl == nil || len(line) > 0 {
+					return "", fmt.Errorf("loginproto: control %q before the greeting", msg)
+				}
+				if err := onControl(msg); err != nil {
+					return "", err
+				}
 			}
 			continue
 		}

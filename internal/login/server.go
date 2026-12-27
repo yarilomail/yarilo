@@ -24,9 +24,12 @@ import (
 
 	authclient "github.com/yarilomail/yarilo/v2/internal/auth/client"
 	"github.com/yarilomail/yarilo/v2/internal/auth/protocol"
+	"github.com/yarilomail/yarilo/v2/internal/backendsock"
 	"github.com/yarilomail/yarilo/v2/internal/cluster/proto"
+	"github.com/yarilomail/yarilo/v2/internal/login/leg"
 	"github.com/yarilomail/yarilo/v2/internal/loginproto"
 	"github.com/yarilomail/yarilo/v2/internal/warden"
+	"github.com/yarilomail/yarilo/v2/pkg/config"
 	"github.com/yarilomail/yarilo/v2/pkg/lineio"
 )
 
@@ -167,6 +170,22 @@ type Options struct {
 	// re-routes included; a userdb proxy_timeout overrides it. 0 = 30s.
 	ProxyTimeout time.Duration
 
+	// BackendUserTimeout bounds a backend that is gone or stops reading on
+	// the leg to it (login.backend_user_timeout); 0 leaves the kernel's own.
+	BackendUserTimeout time.Duration
+	// BackendResumeWindow is how long an IMAP session whose backend leg broke
+	// is kept while it is resumed elsewhere (login.backend_resume_window); 0
+	// ends the session at the break.
+	BackendResumeWindow time.Duration
+	// ResumeHeldCommands bounds the commands held while a resume waits
+	// (login.resume_held_commands).
+	ResumeHeldCommands int
+	// ResumePace is the pause between two resume attempts, and the bound of
+	// one (backend_register.readiness_touch_interval).
+	ResumePace time.Duration
+	// Timing holds the bounds and paces of the login section.
+	Timing Timing
+
 	// HAProxy enables PROXY protocol v1/v2 header reading from trusted upstreams.
 	HAProxy        bool
 	HAProxyTimeout time.Duration
@@ -203,6 +222,8 @@ type liveSession struct {
 	// can be announced again when the director that heard it dies (#1393).
 	backendIP string
 	proto     string
+	// kicked says close ended it on purpose: a broken leg is not resumed.
+	kicked atomic.Bool
 }
 
 // watchConn is the persistent director connection. LOOKUP rides it too, the
@@ -298,9 +319,39 @@ func (w *watchConn) lookup(id, username, tag, protoName string, timeout time.Dur
 // flight. Safe to retry on a fresh connection: LOOKUP is a read.
 var errWatchClosed = errors.New("director watch connection closed")
 
-// directorLookupTimeout bounds one LOOKUP over the persistent connection;
-// a wedged connection falls back to a dial rather than holding the login.
-const directorLookupTimeout = 10 * time.Second
+// Timing is the login section's bounds and paces, as durations.
+type Timing struct {
+	PreAuth             time.Duration // pre_auth_timeout
+	AuthHandshakePoll   time.Duration // auth_handshake_poll_ms
+	ClientGoneGrace     time.Duration // client_gone_grace
+	DirectorLookup      time.Duration // director_lookup_timeout; a wedged watch falls back to a dial
+	DirectorBackoffMin  time.Duration // director_reconnect_backoff_min
+	DirectorBackoffMax  time.Duration // director_reconnect_backoff_max
+	KickReconnect       time.Duration // kick_reconnect_delay_ms
+	CompressGuard       time.Duration // compress_guard_refresh_ms
+	CompressQuiet       time.Duration // compress_quiet_ms
+	CompressMemoryShare float64       // compress_memory_share
+	BackendReroutes     int           // backend_reroutes; a re-LOOKUP naming the same dead pod stops it anyway (#782)
+}
+
+// TimingFrom reads the login section.
+func TimingFrom(c config.LoginConfig) Timing {
+	sec := func(n int) time.Duration { return time.Duration(n) * time.Second }
+	ms := func(n int) time.Duration { return time.Duration(n) * time.Millisecond }
+	return Timing{
+		PreAuth:             sec(c.PreAuthTimeout),
+		AuthHandshakePoll:   ms(c.AuthHandshakePollMs),
+		ClientGoneGrace:     sec(c.ClientGoneGrace),
+		DirectorLookup:      sec(c.DirectorLookupTimeout),
+		DirectorBackoffMin:  sec(c.DirectorReconnectBackoffMin),
+		DirectorBackoffMax:  sec(c.DirectorReconnectBackoffMax),
+		KickReconnect:       ms(c.KickReconnectDelayMs),
+		CompressGuard:       ms(c.CompressGuardRefreshMs),
+		CompressQuiet:       ms(c.CompressQuietMs),
+		CompressMemoryShare: c.CompressMemoryShare,
+		BackendReroutes:     c.BackendReroutes,
+	}
+}
 
 func (w *watchConn) sessionOpen(sessID, username, backendIP, protoName string) {
 	w.mu.Lock()
@@ -483,7 +534,7 @@ func New(opts Options) *Server {
 		sessions: make(map[string][]*liveSession),
 	}
 	if srv.compressOffered() {
-		srv.guard = newMemGuard(opts.CompressMemoryGuard)
+		srv.guard = newMemGuard(opts.CompressMemoryGuard, opts.Timing.CompressGuard, opts.Timing.CompressMemoryShare)
 	}
 	return srv
 }
@@ -576,11 +627,14 @@ type established struct {
 	// everything keyed by identity reads it here, once (#1306).
 	user          string
 	releaseWarden func() // warden heartbeat-cancel + Disconnect; nil when warden is disabled
+	// tag, clientIP and localIP are what a resume asks the director and
+	// yarilo-auth with; ticket is the resume ticket of the login.
+	tag, clientIP, localIP, ticket string
 }
 
 func (s *Server) handleConn(conn net.Conn) {
 	defer conn.Close()
-	preAuthDeadline := time.Now().Add(preAuthTimeout)
+	preAuthDeadline := time.Now().Add(s.opts.Timing.PreAuth)
 	conn.SetDeadline(preAuthDeadline) //nolint:errcheck
 
 	remoteAddr := conn.RemoteAddr().String()
@@ -909,7 +963,8 @@ func (s *Server) handleConn(conn net.Conn) {
 		s.observePhase(phaseBackendDial, backendDialStart)
 
 		committed = true
-		return outcomeDone, &established{bs: bs, user: authUser, releaseWarden: releaseWarden}
+		return outcomeDone, &established{bs: bs, user: authUser, releaseWarden: releaseWarden,
+			tag: tag, clientIP: clientIP, localIP: localIP, ticket: authResult.ResumeTicket}
 	}
 
 	// A transient failure returns to the pre-auth loop on the same connection,
@@ -1002,10 +1057,13 @@ func (s *Server) handleConn(conn net.Conn) {
 
 	proto := string(s.opts.Protocol)
 	sessionsGauge.WithLabelValues(proto).Inc()
-	if est.bs.demux != nil {
+	switch {
+	case est.bs.demux != nil && s.resumeOn() && est.ticket != "":
+		s.proxyResumable(authRd, authConn, est.bs, sess, est, log)
+	case est.bs.demux != nil:
 		s.proxyMux(authRd, authConn, est.bs, pre.username)
-	} else {
-		biProxy(authRd, authConn, backendRd, backendConn, func() { backendConn.Close() })
+	default:
+		biProxy(s.opts.Timing.ClientGoneGrace, authRd, authConn, backendRd, backendConn, func() { backendConn.Close() })
 	}
 	sessionsGauge.WithLabelValues(proto).Dec()
 	log.Info("login: disconnect", "user", pre.username)
@@ -1022,7 +1080,7 @@ func (s *Server) directorLookup(username, tag string) (string, error) {
 	wc := s.watch
 	s.watchMu.RUnlock()
 	if wc != nil {
-		result, lerr := wc.lookup(id, username, tag, s.opts.Protocol.Base(), directorLookupTimeout)
+		result, lerr := wc.lookup(id, username, tag, s.opts.Protocol.Base(), s.opts.Timing.DirectorLookup)
 		if lerr == nil {
 			return s.applyBackendPort(result.Addr), nil
 		}
@@ -1091,10 +1149,6 @@ func (s *Server) directorLookupWithHold(username, tag string, log *slog.Logger) 
 	}
 }
 
-// maxBackendReroutes keeps the fast-fail re-route an accelerator, not a retry
-// storm: a re-LOOKUP naming the same dead pod stops it anyway (#782).
-const maxBackendReroutes = 1
-
 // backendSession is a backend connection that completed the preamble handshake
 // and, for submission, its EHLO exchange.
 type backendSession struct {
@@ -1107,13 +1161,14 @@ type backendSession struct {
 	refusal string
 	// demux reads the backend's stream when it took the multiplexed one.
 	demux *loginproto.Demux
+	// canResume says the backend sends snapshots and takes RESUME; noSnap is
+	// a NOSNAP it sent at the start.
+	canResume bool
+	noSnap    string
 }
 
 // openBackendSession brings a session up to the point the client may be told
 // it succeeded; every failure closes the connection, so a caller may retry.
-
-// DefaultProxyTimeout applies when Options.ProxyTimeout is zero.
-const DefaultProxyTimeout = 30 * time.Second
 
 // proxyTimeout is the user's proxy_timeout, else the configured one; an
 // unreadable user value is an error, not the global one.
@@ -1127,10 +1182,7 @@ func (s *Server) proxyTimeout(res *authclient.AuthResult) (time.Duration, error)
 			return d, nil
 		}
 	}
-	if s.opts.ProxyTimeout > 0 {
-		return s.opts.ProxyTimeout, nil
-	}
-	return DefaultProxyTimeout, nil
+	return s.opts.ProxyTimeout, nil
 }
 
 // resolvedIdentity is what the service resolved, or the login string when it
@@ -1159,6 +1211,9 @@ func (s *Server) openBackendSession(pre *preamble, authResult *authclient.AuthRe
 
 	rd := bufio.NewReaderSize(conn, 4096)
 
+	// Without a ticket the session cannot be resumed, so its snapshots would be
+	// work for nothing.
+	snap := s.resumeOn() && authResult.ResumeTicket != ""
 	// The backend's PreambleListener reads this line and calls yarilo-auth VERIFY.
 	pre2 := loginproto.Preamble{
 		Addr:      clientIP,
@@ -1168,7 +1223,8 @@ func (s *Server) openBackendSession(pre *preamble, authResult *authclient.AuthRe
 		User:  authUser,
 		Token: authResult.Token,
 		Helo:  heloDomain(pre.ehloLine),
-		Mux:   s.compressOffered(),
+		Mux:   s.compressOffered() || snap,
+		Snap:  snap,
 	}
 	// Only the user's own password opens the user's key: a master login
 	// carries the master's, and a relayed mechanism none. A master login by
@@ -1185,10 +1241,11 @@ func (s *Server) openBackendSession(pre *preamble, authResult *authclient.AuthRe
 	// here instead is reported, not dropped in silence.
 	greetingStart := time.Now()
 	var demux *loginproto.Demux
-	var caps, refusal string
+	var caps, refusal, noSnap string
+	var canResume bool
 	var gerr error
 	if pre2.Mux {
-		demux, caps, gerr = readMuxGreeting(rd)
+		demux, caps, canResume, noSnap, gerr = readMuxGreeting(rd)
 	} else {
 		caps, refusal, gerr = readBackendGreeting(rd, s.opts.Protocol)
 	}
@@ -1229,13 +1286,14 @@ func (s *Server) openBackendSession(pre *preamble, authResult *authclient.AuthRe
 	// bounded by it (handleConn clears deadlines again before proxying anyway).
 	conn.SetDeadline(time.Time{}) //nolint:errcheck
 	ok = true
-	return &backendSession{conn: conn, rd: rd, addr: addr, caps: caps, refusal: refusal, demux: demux}, addr, nil
+	return &backendSession{conn: conn, rd: rd, addr: addr, caps: caps, refusal: refusal, demux: demux,
+		canResume: canResume, noSnap: noSnap}, addr, nil
 }
 
 // dialBackendWithReroute reports a dead backend and re-LOOKUPs once. The same
 // address back means the ring has not dropped it yet, so it stops (#782).
 func (s *Server) dialBackendWithReroute(username, tag, addr string, deadline time.Time, log *slog.Logger) (net.Conn, string, error) {
-	conn, err := dialBackendFn(addr, s.opts.BackendTLS, shareOf(deadline, maxBackendReroutes+1))
+	conn, err := dialBackendFn(addr, s.opts.BackendTLS, shareOf(deadline, s.opts.Timing.BackendReroutes+1), s.opts.BackendUserTimeout)
 	if err == nil {
 		return conn, addr, nil
 	}
@@ -1243,7 +1301,7 @@ func (s *Server) dialBackendWithReroute(username, tag, addr string, deadline tim
 	if s.opts.BackendAddr != "" {
 		return nil, addr, err
 	}
-	for attempt := 0; attempt < maxBackendReroutes; attempt++ {
+	for attempt := 0; attempt < s.opts.Timing.BackendReroutes; attempt++ {
 		log.Warn("login: backend dial failed - reporting unreachable and re-looking-up", "addr", addr, "err", err)
 		s.reportUnreachable(addr)
 		newAddr, lerr := s.directorLookup(username, tag)
@@ -1254,7 +1312,7 @@ func (s *Server) dialBackendWithReroute(username, tag, addr string, deadline tim
 			return nil, addr, fmt.Errorf("re-lookup returned the same unreachable backend %s", addr)
 		}
 		addr = newAddr
-		conn, err = dialBackendFn(addr, s.opts.BackendTLS, shareOf(deadline, maxBackendReroutes-attempt))
+		conn, err = dialBackendFn(addr, s.opts.BackendTLS, shareOf(deadline, s.opts.Timing.BackendReroutes-attempt), s.opts.BackendUserTimeout)
 		if err == nil {
 			return conn, addr, nil
 		}
@@ -1302,7 +1360,7 @@ func (s *Server) Watch(ctx context.Context) {
 	if s.opts.DirectorAddr == "" {
 		return
 	}
-	backoff := 2 * time.Second
+	backoff := s.opts.Timing.DirectorBackoffMin
 	for {
 		s.runWatch(ctx)
 		if ctx.Err() != nil {
@@ -1314,10 +1372,7 @@ func (s *Server) Watch(ctx context.Context) {
 			return
 		case <-time.After(backoff):
 		}
-		backoff *= 2
-		if backoff > 60*time.Second {
-			backoff = 60 * time.Second
-		}
+		backoff = min(backoff*2, s.opts.Timing.DirectorBackoffMax)
 	}
 }
 
@@ -1546,6 +1601,7 @@ func (s *Server) kickUser(username, reason string) {
 // injected mid-literal would corrupt the stream the client is parsing.
 func (sess *liveSession) close(reason string) {
 	slog.Info("login: kicking session", "user", sess.user, "session", sess.id, "reason", reason)
+	sess.kicked.Store(true)
 	sess.backendConn.Close()
 	if sess.clientConn != nil {
 		sess.clientConn.Close()
@@ -1589,9 +1645,6 @@ func (s *Server) startKickSubscriber(ctx context.Context) {
 	go s.kickSubscribeLoop(ctx, s.kickChannel())
 }
 
-// kickReconnectDelay is the backoff between kick-subscriber reconnect attempts.
-const kickReconnectDelay = time.Second
-
 // kickSubscribeLoop re-subscribes whenever the connection drops: one warden
 // restart would otherwise deafen this pod to kicks for good (#908).
 func (s *Server) kickSubscribeLoop(ctx context.Context, channel string) {
@@ -1602,7 +1655,7 @@ func (s *Server) kickSubscribeLoop(ctx context.Context, channel string) {
 		ac, err := warden.Dial(s.opts.WardenAddr, s.opts.WardenTLS, s.opts.WardenClient.DialTimeout)
 		if err != nil {
 			slog.Warn("login: kick subscribe dial failed, retrying", "addr", s.opts.WardenAddr, "err", err)
-			if !sleepCtx(ctx, kickReconnectDelay) {
+			if !sleepCtx(ctx, s.opts.Timing.KickReconnect) {
 				return
 			}
 			continue
@@ -1611,7 +1664,7 @@ func (s *Server) kickSubscribeLoop(ctx context.Context, channel string) {
 		if err != nil {
 			ac.Close()
 			slog.Warn("login: kick subscribe failed, retrying", "channel", channel, "err", err)
-			if !sleepCtx(ctx, kickReconnectDelay) {
+			if !sleepCtx(ctx, s.opts.Timing.KickReconnect) {
 				return
 			}
 			continue
@@ -1628,7 +1681,7 @@ func (s *Server) kickSubscribeLoop(ctx context.Context, channel string) {
 			return
 		}
 		slog.Warn("login: kick subscription dropped, reconnecting", "channel", channel)
-		if !sleepCtx(ctx, kickReconnectDelay) {
+		if !sleepCtx(ctx, s.opts.Timing.KickReconnect) {
 			return
 		}
 	}
@@ -1647,8 +1700,11 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-func dialBackend(addr string, tlsCfg *tls.Config, deadline time.Time) (net.Conn, error) {
-	d := &net.Dialer{Deadline: deadline}
+// dialBackend dials a backend by deadline; userTimeout bounds a backend that
+// is gone or stops reading on the leg that results (login.backend_user_timeout).
+func dialBackend(addr string, tlsCfg *tls.Config, deadline time.Time, userTimeout time.Duration) (net.Conn, error) {
+	d := backendsock.Dialer(userTimeout)
+	d.Deadline = deadline
 	if tlsCfg != nil {
 		conn, err := (&tls.Dialer{NetDialer: d, Config: tlsCfg}).DialContext(context.Background(), "tcp", addr)
 		if err != nil {
@@ -1721,24 +1777,23 @@ func greetingCaps(line string) string {
 // readMuxGreeting reads an IMAP backend's greeting where the multiplexed
 // stream was offered: a backend that took it frames everything, one that does
 // not know it answers plain, starting with '*'.
-func readMuxGreeting(rd *bufio.Reader) (*loginproto.Demux, string, error) {
+func readMuxGreeting(rd *bufio.Reader) (*loginproto.Demux, string, bool, string, error) {
 	b, err := rd.Peek(1)
 	if err != nil {
-		return nil, "", err
+		return nil, "", false, "", err
 	}
 	if !loginproto.IsMuxed(b[0]) {
 		line, err := lineio.ReadLine(rd, lineio.MaxClient)
 		if err != nil {
-			return nil, "", err
+			return nil, "", false, "", err
 		}
-		return nil, greetingCaps(line), nil
+		return nil, greetingCaps(line), false, "", nil
 	}
-	d := loginproto.NewDemux(rd)
-	line, err := d.ReadLine(lineio.MaxClient)
+	st, err := leg.ReadStart(rd, lineio.MaxClient)
 	if err != nil {
-		return nil, "", err
+		return nil, "", false, "", err
 	}
-	return d, greetingCaps(line), nil
+	return st.Demux, greetingCaps(st.Greeting), st.CanResume, st.NoSnap, nil
 }
 
 // checkAllowNets reports whether clientIP is contained in any of the comma-separated
@@ -1783,21 +1838,19 @@ func writeProtoAuthOK(conn net.Conn, p Protocol, tag, caps string) {
 	}
 }
 
-// clientGoneGrace is how long the backend may still deliver after the client
-// left: a reply in flight, never a new conversation.
-const clientGoneGrace = 5 * time.Second
-
 // biProxy returns when the session is over, the client being gone included: a
 // leg with no read timeout hung, outliving the pod in every director (#1404).
-func biProxy(clientRd io.Reader, clientW io.Writer, backendRd io.Reader, backendW io.Writer, closeBackend func()) {
-	biProxyWith(func() {
+// grace is how long the backend may still deliver after the client left: a
+// reply in flight, never a new conversation.
+func biProxy(grace time.Duration, clientRd io.Reader, clientW io.Writer, backendRd io.Reader, backendW io.Writer, closeBackend func()) {
+	biProxyWith(grace, func() {
 		io.Copy(clientW, backendRd) //nolint:errcheck
 		halfClose(clientW)
 	}, clientRd, backendW, closeBackend)
 }
 
 // biProxyWith is biProxy with the backend-to-client leg given as toClient.
-func biProxyWith(toClient func(), clientRd io.Reader, backendW io.Writer, closeBackend func()) {
+func biProxyWith(grace time.Duration, toClient func(), clientRd io.Reader, backendW io.Writer, closeBackend func()) {
 	backendDone := make(chan struct{})
 	go func() {
 		defer close(backendDone)
@@ -1812,7 +1865,7 @@ func biProxyWith(toClient func(), clientRd io.Reader, backendW io.Writer, closeB
 	select {
 	case <-backendDone:
 		return
-	case <-time.After(clientGoneGrace):
+	case <-time.After(grace):
 	}
 	if closeBackend != nil {
 		closeBackend()
@@ -1986,12 +2039,6 @@ func masterLogin(r *authclient.AuthResult) bool {
 	return protocol.Impersonated(r.Userdb.Fields)
 }
 
-// preAuthTimeout is how long a connection may take to authenticate.
-var preAuthTimeout = 60 * time.Second
-
-// authHandshakePoll is how often a waiting connection asks again.
-var authHandshakePoll = 200 * time.Millisecond
-
 // waitForAuthHandshake holds the greeting until the auth service has
 // announced its mechanisms, for at most login_greeting_timeout. Past it, or
 // past the bound on waiting connections, the client is told the service is
@@ -2019,24 +2066,19 @@ func (s *Server) waitForAuthHandshake(conn net.Conn, deadline time.Time, log *sl
 		if cl, err := s.authClient(); err == nil && len(cl.Mechanisms()) > 0 {
 			return true
 		}
-		if time.Now().Add(authHandshakePoll).After(deadline) {
+		if time.Now().Add(s.opts.Timing.AuthHandshakePoll).After(deadline) {
 			metricAuthWaitRefused.WithLabelValues(string(s.opts.Protocol), "timeout").Inc()
 			log.Info("login: no greeting, the auth service did not answer in time",
 				"waited", time.Since(start).Round(time.Millisecond), "auth_addr", s.opts.AuthAddr)
 			writeAuthUnavailable(conn, s.opts.Protocol)
 			return false
 		}
-		time.Sleep(authHandshakePoll)
+		time.Sleep(s.opts.Timing.AuthHandshakePoll)
 	}
 }
 
-// greetingTimeout is login_greeting_timeout, 10 s when unset.
-func (s *Server) greetingTimeout() time.Duration {
-	if s.opts.GreetingTimeout > 0 {
-		return s.opts.GreetingTimeout
-	}
-	return 10 * time.Second
-}
+// greetingTimeout is login_greeting_timeout.
+func (s *Server) greetingTimeout() time.Duration { return s.opts.GreetingTimeout }
 
 // authWaitLimit bounds the connections waiting for the auth handshake (see
 // waitLimitFrom). Options.AuthWaitLimit overrides it, for tests.

@@ -176,6 +176,31 @@ func (p *Pool) PenaltyUpdate(ip string, count int) error {
 	return p.do(func(c *Conn) error { return c.PenaltyUpdate(ip, count) })
 }
 
+// Who lists the live sessions matching f.
+func (p *Pool) Who(f WhoFilter) ([]SessionInfo, error) {
+	var out []SessionInfo
+	err := p.do(func(c *Conn) error {
+		var werr error
+		out, werr = c.Who(f)
+		return werr
+	})
+	return out, err
+}
+
+// Live reports whether sessionID is one of user's live sessions.
+func (p *Pool) Live(user, sessionID string) (bool, error) {
+	list, err := p.Who(WhoFilter{User: user})
+	if err != nil {
+		return false, err
+	}
+	for _, si := range list {
+		if si.ID == sessionID && si.User == user {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // Heartbeat renews a session's TTL. Reports false when the server does not know
 // the session (reaped); the caller must then re-issue CONNECT.
 func (p *Pool) Heartbeat(id string) (bool, error) {

@@ -129,6 +129,7 @@ func main() {
 			os.Exit(1)
 		}
 		srv := login.New(login.Options{
+			Timing:                login.TimingFrom(cfg.Login),
 			GreetingTimeout:       time.Duration(cfg.Login.LoginGreetingTimeout) * time.Second,
 			Protocol:              login.ProtocolSubmissions,
 			DirectorAddr:          dirAddr,
@@ -158,6 +159,7 @@ func main() {
 			TransientRetryBackoff: time.Duration(cfg.Login.TransientRetryBackoffMs) * time.Millisecond,
 			TransientReloginCap:   cfg.Login.TransientReloginCap,
 			ProxyTimeout:          time.Duration(cfg.Login.LoginProxyTimeout) * time.Second,
+			BackendUserTimeout:    time.Duration(cfg.Login.BackendUserTimeout) * time.Second,
 			LookupHoldBackoff:     time.Duration(cfg.Login.LookupHoldBackoffMs) * time.Millisecond,
 			HAProxy:               svcs.SubmissionsLogin.HAProxy,
 			HAProxyTimeout:        haproxyTimeout,
@@ -190,6 +192,7 @@ func main() {
 			os.Exit(1)
 		}
 		srv := login.New(login.Options{
+			Timing:                login.TimingFrom(cfg.Login),
 			GreetingTimeout:       time.Duration(cfg.Login.LoginGreetingTimeout) * time.Second,
 			Protocol:              login.ProtocolSubmission,
 			DirectorAddr:          dirAddr,
@@ -225,6 +228,7 @@ func main() {
 			TransientRetryBackoff: time.Duration(cfg.Login.TransientRetryBackoffMs) * time.Millisecond,
 			TransientReloginCap:   cfg.Login.TransientReloginCap,
 			ProxyTimeout:          time.Duration(cfg.Login.LoginProxyTimeout) * time.Second,
+			BackendUserTimeout:    time.Duration(cfg.Login.BackendUserTimeout) * time.Second,
 
 			SubmissionMaxMessageBytes: cfg.Protocol.Submission.MaxMsgSize,
 			SubmissionMaxRecipients:   cfg.Protocol.Submission.MaxRecipients,

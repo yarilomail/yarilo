@@ -341,3 +341,46 @@ func TestANoopOverUnmovedFoldersTakesNoHold(t *testing.T) {
 		t.Errorf("two NOOPs over unmoved folders took %d sync holds, want none", n)
 	}
 }
+
+// IDLE hears another session's expunge as EXPUNGE, not as a smaller EXISTS:
+// a count that falls with no EXPUNGE breaks the client's sequence numbers
+// (RFC 9051 §7.5.1; #3033). The session sends no snapshots.
+func TestIdleTellsAnotherSessionsExpungeAsExpunge(t *testing.T) {
+	conn, rd := virtualServerWith(t, map[string]string{"All": "INBOX\n"},
+		func(t *testing.T, box mailbox.UserMailbox, ui mailbox.UserIndex) {
+			for i := 1; i <= 3; i++ {
+				saveInto(t, box, ui, "INBOX", uint32(i), fmt.Sprintf("m%d", i), nil)
+			}
+		}, nil, virtualLocks(t))
+	if got := existsCount(t, conn, rd, "a1", "INBOX"); got != 3 {
+		t.Fatalf("EXISTS = %d, want 3", got)
+	}
+	other, ord := loginTo(t, lastVirtualAddr)
+	command(t, other, ord, "b1", "SELECT INBOX")
+	fmt.Fprintf(conn, "a2 IDLE\r\n")
+	waitFor(t, conn, rd, "+ ", 2*time.Second)
+	command(t, other, ord, "b2", `STORE 1:2 +FLAGS.SILENT (\Deleted)`)
+	command(t, other, ord, "b3", "EXPUNGE")
+	expunged := 0
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	for expunged < 2 {
+		line, err := rd.ReadString('\n')
+		if err != nil {
+			t.Fatalf("IDLE told %d EXPUNGE before %v, want 2", expunged, err)
+		}
+		line = strings.TrimRight(line, "\r\n")
+		switch {
+		case strings.HasSuffix(line, " EXPUNGE"):
+			expunged++
+		case strings.HasSuffix(line, " EXISTS"):
+			var n int
+			fmt.Sscanf(line, "* %d EXISTS", &n) //nolint:errcheck
+			if n < 3-expunged {
+				t.Fatalf("IDLE told %q after %d EXPUNGE: the count fell with no EXPUNGE", line, expunged)
+			}
+		}
+	}
+	_ = conn.SetReadDeadline(time.Time{})
+	fmt.Fprintf(conn, "DONE\r\n")
+	readTagged(t, rd, "a2")
+}

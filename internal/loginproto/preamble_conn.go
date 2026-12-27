@@ -28,3 +28,11 @@ func NewPreambleConnFrom(c net.Conn, username, home, sessionID string, addr net.
 	pc.realAddr = addr
 	return pc
 }
+
+// NewResumePreambleConn is NewMuxPreambleConn for a login pod that asks for
+// snapshots (SNAP) and, with resume set, opens the session from one.
+func NewResumePreambleConn(c net.Conn, username, home, sessionID string, resume []byte, cont *FetchCont) *PreambleConn {
+	pc := NewMuxPreambleConn(c, username, home, sessionID)
+	pc.Snap, pc.Resume, pc.Cont = true, resume, cont
+	return pc
+}

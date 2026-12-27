@@ -112,6 +112,8 @@ type Options struct {
 	// AuthClient sets how the yarilo-auth client waits (auth_client settings).
 	AuthClient  authclient.Options
 	PreambleTLS *tls.Config // internal mTLS on the data path (#824)
+	// PreambleReadTimeout bounds the read of the preamble (login.preamble_read_timeout).
+	PreambleReadTimeout time.Duration
 
 	// SieveEngine executes per-user Sieve scripts during local delivery.
 	// Nil disables filtering; messages go to the default folder.
@@ -193,6 +195,7 @@ func (s *Server) Serve(ln net.Listener) error {
 			AuthClient:      s.opts.AuthClient,
 			ExpectedService: "lmtp",
 			TLSConfig:       s.opts.PreambleTLS,
+			ReadTimeout:     s.opts.PreambleReadTimeout,
 			RecipientTokens: true,
 		}
 	}
@@ -383,7 +386,7 @@ func (s *session) rcptLocal(to, token string) (err error) {
 		ui.SessionID = sessionID
 		userInfo = ui
 	case s.opts.UserdbLookup != nil:
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(s.opts.Config.UserdbLookupTimeout)*time.Second)
 		ui, cherr := s.opts.UserdbLookup(ctx, user)
 		cancel()
 		observeRcptPhase(rcptPhaseUserdb, phase)
@@ -433,7 +436,7 @@ func (s *session) rcptLocal(to, token string) (err error) {
 	// pkg/locks COUNTER-INC). Counter unavailable is non-fatal -
 	// log + accept so a locks outage cannot block delivery.
 	if rl := s.opts.Config.RateLimit; rl.Enabled && s.opts.Locker != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(s.opts.Config.RateCounterTimeout)*time.Second)
 		phase = time.Now()
 		err := checkRecipientRate(ctx, s.opts.Locker, s.peerIP, to,
 			rl.PerRecipientBurst, rl.PerRecipientWindowSeconds)
@@ -689,7 +692,7 @@ func (s *session) resolveRcptUserInfo(rcpt, username string) *mailbox.UserInfo {
 		return s.stampLockID(ui)
 	}
 	if s.opts.UserdbLookup != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(s.opts.Config.UserdbLookupTimeout)*time.Second)
 		ui, err := s.opts.UserdbLookup(ctx, username)
 		cancel()
 		if err == nil && ui != nil {

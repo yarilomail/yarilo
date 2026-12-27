@@ -6,12 +6,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yarilomail/yarilo/v2/internal/auth/authtest"
 
 	imapserver "github.com/yarilomail/yarilo/v2/internal/imap"
 	"github.com/yarilomail/yarilo/v2/internal/storage/index/file"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/maildir"
+	"github.com/yarilomail/yarilo/v2/pkg/config"
 	"github.com/yarilomail/yarilo/v2/pkg/dict"
 	_ "github.com/yarilomail/yarilo/v2/pkg/dict/memory"
 	mailboxpkg "github.com/yarilomail/yarilo/v2/pkg/mailbox"
@@ -40,13 +42,14 @@ func startRegistryServer(t *testing.T) (d dict.Dict, addr string) {
 		}, nil
 	}
 	srv := imapserver.New(imapserver.Options{
-		Mailbox:      maildir.New(),
-		Index:        file.New(),
-		Resolver:     &mailboxpkg.Resolver{Root: root, HomeTemplate: "%n"},
-		AuthRelay:    authtest.RelayTo(t, &enforcePassdb{users: map[string]string{"alice": "pw", "bob": "pw", "carol": "pw"}}),
-		ACLEnabled:   true,
-		UserdbLookup: lookup,
-		SharedDict:   d,
+		Mailbox:                maildir.New(),
+		Index:                  file.New(),
+		Resolver:               &mailboxpkg.Resolver{Root: root, HomeTemplate: "%n"},
+		AuthRelay:              authtest.RelayTo(t, &enforcePassdb{users: map[string]string{"alice": "pw", "bob": "pw", "carol": "pw"}}),
+		ACLEnabled:             true,
+		UserdbLookup:           lookup,
+		SharedDict:             d,
+		SharedACLLookupTimeout: time.Duration(config.Defaults().Protocol.IMAP.SharedACLLookupTimeout) * time.Second,
 		Namespaces: []imapserver.NamespaceSpec{
 			{Type: imapserver.NamespacePersonal, Prefix: "", Separator: '/', List: imapserver.ListYes},
 			{Type: imapserver.NamespaceShared, Prefix: "user/%u/", Separator: '/', List: imapserver.ListChildren,
@@ -184,13 +187,14 @@ func TestOwnerRegistry_DivergentRootPersonalGrantStaysLocal(t *testing.T) {
 		}, nil
 	}
 	srv := imapserver.New(imapserver.Options{
-		Mailbox:      maildir.New(),
-		Index:        file.New(),
-		Resolver:     &mailboxpkg.Resolver{Root: root, HomeTemplate: "%n"},
-		AuthRelay:    authtest.RelayTo(t, &enforcePassdb{users: map[string]string{"alice": "pw", "bob": "pw"}}),
-		ACLEnabled:   true,
-		UserdbLookup: lookup,
-		SharedDict:   d,
+		Mailbox:                maildir.New(),
+		Index:                  file.New(),
+		Resolver:               &mailboxpkg.Resolver{Root: root, HomeTemplate: "%n"},
+		AuthRelay:              authtest.RelayTo(t, &enforcePassdb{users: map[string]string{"alice": "pw", "bob": "pw"}}),
+		ACLEnabled:             true,
+		UserdbLookup:           lookup,
+		SharedDict:             d,
+		SharedACLLookupTimeout: time.Duration(config.Defaults().Protocol.IMAP.SharedACLLookupTimeout) * time.Second,
 		Namespaces: []imapserver.NamespaceSpec{
 			{Type: imapserver.NamespacePersonal, Prefix: "", Separator: '/', List: imapserver.ListYes},
 			{Type: imapserver.NamespaceShared, Prefix: "user/%u/", Separator: '/', List: imapserver.ListChildren,

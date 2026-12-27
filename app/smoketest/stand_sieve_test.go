@@ -41,15 +41,16 @@ func (s *localStand) withManageSieve(t *testing.T) {
 	t.Helper()
 	auth := s.authService(t)
 	backend := managesieve.New(managesieve.Options{
-		DefaultName:   config.Defaults().Sieve.DefaultName,
-		Locker:        s.locker,
-		Resolver:      s.resolver,
-		Config:        config.ManageSieveProtocolConfig{MaxLineLength: 65536},
-		MaxScriptSize: 1 << 20,
-		MaxScripts:    16,
-		MaxStorage:    1 << 22,
-		AuthAddr:      auth,
-		AuthClient:    yauth.OptionsFrom(config.Defaults().AuthClient),
+		DefaultName:         config.Defaults().Sieve.DefaultName,
+		Locker:              s.locker,
+		Resolver:            s.resolver,
+		Config:              config.ManageSieveProtocolConfig{MaxLineLength: 65536},
+		MaxScriptSize:       1 << 20,
+		MaxScripts:          16,
+		MaxStorage:          1 << 22,
+		AuthAddr:            auth,
+		AuthClient:          yauth.OptionsFrom(config.Defaults().AuthClient),
+		PreambleReadTimeout: time.Duration(config.Defaults().Login.PreambleReadTimeout) * time.Second,
 	})
 	bln, bport := s.listen(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -65,6 +66,8 @@ func (s *localStand) withManageSieve(t *testing.T) {
 		AuthMaxAttempts: 3,
 		SieveExtensions: sieveExtensions(),
 		ProxyTimeout:    30 * time.Second,
+		GreetingTimeout: time.Duration(config.Defaults().Login.LoginGreetingTimeout) * time.Second,
+		Timing:          login.TimingFrom(config.Defaults().Login),
 		DialRetries:     1,
 	})
 	lln, lport := s.listen(t)

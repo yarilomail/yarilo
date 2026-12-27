@@ -175,6 +175,8 @@ data:
         imap_idle_notify_interval: {{ .Values.protocol.imap.imap_idle_notify_interval }}
         imap_quota: {{ .Values.protocol.imap.imap_quota }}
         imap_max_line_length: {{ .Values.protocol.imap.imap_max_line_length | int64 }}
+        imap_resume_state_max_size: {{ .Values.protocol.imap.imap_resume_state_max_size | int64 }}
+        shared_acl_lookup_timeout: {{ .Values.protocol.imap.shared_acl_lookup_timeout | int64 }}
         compress_deflate: {{ .Values.protocol.imap.compress_deflate }}
         compress_memory_guard: {{ .Values.protocol.imap.compress_memory_guard | quote }}
         imap_metadata: {{ .Values.protocol.imap.imap_metadata }}
@@ -218,6 +220,8 @@ data:
         {{ . }}
         {{- end }}
         login_greeting: {{ .Values.protocol.lmtp.login_greeting | quote }}
+        userdb_lookup_timeout: {{ .Values.protocol.lmtp.userdb_lookup_timeout | int64 }}
+        rate_counter_timeout: {{ .Values.protocol.lmtp.rate_counter_timeout | int64 }}
         lmtp_add_received_header: {{ .Values.protocol.lmtp.add_received_header }}
         lmtp_add_message_id: {{ .Values.protocol.lmtp.add_message_id }}
         lmtp_save_to_detail_mailbox: {{ .Values.protocol.lmtp.save_to_detail_mailbox }}
@@ -254,6 +258,8 @@ data:
         max_line_length: {{ int .Values.protocol.submission.max_line_length }}
         submission_max_recipients: {{ .Values.protocol.submission.max_recipients }}
         recipient_delimiter: {{ .Values.protocol.submission.recipient_delimiter | quote }}
+        client_idle_timeout: {{ .Values.protocol.submission.client_idle_timeout | int64 }}
+        write_timeout: {{ .Values.protocol.submission.write_timeout | int64 }}
         submission_add_received_header: {{ .Values.protocol.submission.add_received_header }}
         {{- with .Values.protocol.submission.client_workarounds }}
         submission_client_workarounds:
@@ -1067,6 +1073,11 @@ data:
       socket_group: {{ .Values.components.auth.socket_group | quote }}
       master_socket_mode: {{ .Values.components.auth.master_socket_mode | quote }}
       master_socket_group: {{ .Values.components.auth.master_socket_group | quote }}
+      resume_ticket_key: "${AUTH_RESUME_TICKET_KEY}"
+      sasl_exchange_ttl: {{ .Values.components.auth.sasl_exchange_ttl | int64 }}
+      startup_retry_delay_ms: {{ .Values.components.auth.startup_retry_delay_ms | int64 }}
+      dial_check_timeout: {{ .Values.components.auth.dial_check_timeout | int64 }}
+      max_concurrent_requests: {{ .Values.components.auth.max_concurrent_requests | int64 }}
       master_session_users: {{ toJson .Values.components.auth.master_session_users }}
       shutdown:
         session_grace_period: {{ .Values.components.auth.shutdown.session_grace_period | int64 }}
@@ -1299,6 +1310,7 @@ data:
       auth_client_pool_idle_timeout: {{ .Values.components.auth.client.pool_idle_timeout | int64 }}
       auth_client_verify_timeout: {{ .Values.components.auth.client.auth_client_verify_timeout | int64 }}
       auth_client_request_timeout: {{ .Values.components.auth.client.auth_client_request_timeout | int64 }}
+      auth_client_master_lookup_timeout: {{ .Values.components.auth.client.auth_client_master_lookup_timeout | int64 }}
       auth_client_dial_timeout: {{ .Values.components.auth.client.auth_client_dial_timeout | int64 }}
       auth_client_write_timeout: {{ .Values.components.auth.client.auth_client_write_timeout | int64 }}
       auth_client_keepalive_idle: {{ .Values.components.auth.client.auth_client_keepalive_idle | int64 }}
@@ -1497,6 +1509,21 @@ data:
       session_sync_interval: {{ .Values.login.sessionSyncIntervalSeconds }}
       login_proxy_timeout: {{ .Values.login.login_proxy_timeout | int64 }}
       login_greeting_timeout: {{ .Values.login.login_greeting_timeout | int64 }}
+      backend_resume_window: {{ .Values.login.backend_resume_window | int64 }}
+      backend_user_timeout: {{ .Values.login.backend_user_timeout | int64 }}
+      resume_held_commands: {{ .Values.login.resume_held_commands | int64 }}
+      pre_auth_timeout: {{ .Values.login.pre_auth_timeout | int64 }}
+      auth_handshake_poll_ms: {{ .Values.login.auth_handshake_poll_ms | int64 }}
+      client_gone_grace: {{ .Values.login.client_gone_grace | int64 }}
+      director_lookup_timeout: {{ .Values.login.director_lookup_timeout | int64 }}
+      director_reconnect_backoff_min: {{ .Values.login.director_reconnect_backoff_min | int64 }}
+      director_reconnect_backoff_max: {{ .Values.login.director_reconnect_backoff_max | int64 }}
+      kick_reconnect_delay_ms: {{ .Values.login.kick_reconnect_delay_ms | int64 }}
+      preamble_read_timeout: {{ .Values.login.preamble_read_timeout | int64 }}
+      backend_reroutes: {{ .Values.login.backend_reroutes | int64 }}
+      compress_guard_refresh_ms: {{ .Values.login.compress_guard_refresh_ms | int64 }}
+      compress_quiet_ms: {{ .Values.login.compress_quiet_ms | int64 }}
+      compress_memory_share: {{ .Values.login.compress_memory_share }}
     sasl_login:
       haproxy_timeout: {{ .Values.components.saslLogin.haproxy_timeout }}
       {{- if .Values.components.saslLogin.enabled }}
