@@ -464,14 +464,14 @@ func policyConfig(cfg *config.Config) policy.Config {
 
 const (
 	ticketKeyEmpty    = "auth_service.resume_ticket_key is empty"
-	ticketSurvivalOff = "login.session_survival.enabled is false"
+	ticketSurvivalOff = "protocol.imap.session_survival.enabled is false"
 )
 
 // resumeTicketKey is the key resume tickets are signed with, or "" and why
 // none are issued.
 func resumeTicketKey(cfg *config.Config) (key, why string) {
 	switch key = cfg.AuthService.ResumeTicketKey; {
-	case !cfg.Login.SessionSurvival.Enabled:
+	case !cfg.Protocol.IMAP.SessionSurvival.Enabled:
 		return "", ticketSurvivalOff
 	case key == "" || strings.Contains(key, "${"):
 		return "", ticketKeyEmpty

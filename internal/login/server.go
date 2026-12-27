@@ -173,7 +173,7 @@ type Options struct {
 	// BackendUserTimeout bounds a backend that is gone or stops reading on
 	// the leg to it (login.backend_user_timeout); 0 leaves the kernel's own.
 	BackendUserTimeout time.Duration
-	// SessionSurvival is login.session_survival.enabled: false leaves every
+	// SessionSurvival is protocol.imap.session_survival.enabled: false leaves every
 	// session to end with its backend, whatever BackendResumeWindow says.
 	SessionSurvival bool
 	// BackendResumeWindow is how long an IMAP session whose backend leg broke

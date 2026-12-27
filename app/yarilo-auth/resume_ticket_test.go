@@ -6,7 +6,7 @@ import (
 	"github.com/yarilomail/yarilo/v2/pkg/config"
 )
 
-// A key signs tickets only while login.session_survival.enabled is true; an
+// A key signs tickets only while protocol.imap.session_survival.enabled is true; an
 // empty or unexpanded key signs none either way.
 func TestResumeTicketKeyFollowsTheSwitch(t *testing.T) {
 	for _, tc := range []struct {
@@ -23,7 +23,7 @@ func TestResumeTicketKeyFollowsTheSwitch(t *testing.T) {
 		{"off with no key", false, "", "", ticketSurvivalOff},
 	} {
 		c := config.Defaults()
-		c.Login.SessionSurvival.Enabled = tc.on
+		c.Protocol.IMAP.SessionSurvival.Enabled = tc.on
 		c.AuthService.ResumeTicketKey = tc.key
 		key, why := resumeTicketKey(c)
 		if key != tc.wantKey || why != tc.wantWhy {

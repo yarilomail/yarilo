@@ -92,27 +92,26 @@ func TestJMAPLoginTimesOutOfOrderAreRefused(t *testing.T) {
 }
 
 // The window rules hold only while the switch is on: each body they refuse
-// loads with jmap_login_service.session_survival.enabled false; the rules
-// with no window are still refused.
+// loads with protocol.jmap.session_survival.enabled false; the rules with no
+// window are still refused.
 func TestJMAPLoginWindowRulesFollowTheSwitch(t *testing.T) {
-	off := "  session_survival:\n    enabled: false\n"
+	off := "protocol:\n  jmap:\n    session_survival:\n      enabled: false\n"
 	for _, tc := range []struct {
 		name, body string
 		refusedOff bool
 	}{
-		{"dial timeout not below the retry window", "jmap_login_service:\n" + off + "  backend_user_timeout: 0\n  backend_dial_timeout: 45\n", false},
-		{"backend expire not below the retry window", "jmap_login_service:\n" + off + "  director_addr: director:9090\ndirector_service:\n  backend_expire: 45\n", false},
-		{"retry window not below the request timeout", "jmap_login_service:\n" + off + "  backend_retry_window: 60\n", false},
-		{"dial plus user timeout not below the retry window", "jmap_login_service:\n" + off + "  backend_dial_timeout: 25\n", false},
-		{"push window over the websocket timeout", "jmap_login_service:\n" + off + "  push_reconnect_window: 1801\n", false},
-		{"silence not above the backend ping", "jmap_login_service:\n" + off + "  push_backend_silence: 10\n", true},
-		{"user timeout not below the header timeout", "jmap_login_service:\n" + off + "  backend_user_timeout: 50\n", true},
+		{"dial timeout not below the retry window", "jmap_login_service:\n  backend_user_timeout: 0\n  backend_dial_timeout: 45\n", false},
+		{"backend expire not below the retry window", "jmap_login_service:\n  director_addr: director:9090\ndirector_service:\n  backend_expire: 45\n", false},
+		{"retry window not below the request timeout", "jmap_login_service:\n  backend_retry_window: 60\n", false},
+		{"dial plus user timeout not below the retry window", "jmap_login_service:\n  backend_dial_timeout: 25\n", false},
+		{"push window over the websocket timeout", "jmap_login_service:\n  push_reconnect_window: 1801\n", false},
+		{"silence not above the backend ping", "jmap_login_service:\n  push_backend_silence: 10\n", true},
+		{"user timeout not below the header timeout", "jmap_login_service:\n  backend_user_timeout: 50\n", true},
 	} {
-		on := strings.Replace(tc.body, off, "", 1)
-		if _, err := loadYAML(t, on); err == nil {
+		if _, err := loadYAML(t, tc.body); err == nil {
 			t.Errorf("%s: loaded with the switch on", tc.name)
 		}
-		_, err := loadYAML(t, tc.body)
+		_, err := loadYAML(t, tc.body+off)
 		if got := err != nil; got != tc.refusedOff {
 			t.Errorf("%s: refused %v with the switch off, want %v (%v)", tc.name, got, tc.refusedOff, err)
 		}

@@ -783,6 +783,9 @@ type JMAPProtocolConfig struct {
 	// for events lost while the lock service was out of reach; 0 turns push
 	// off. Default 60.
 	PushPoll int `koanf:"jmap_push_poll"`
+	// SessionSurvival switches jmap-login's request retry and push
+	// reconnect; false works as before them, whatever the windows say.
+	SessionSurvival SessionSurvival `koanf:"session_survival"`
 	// WebSocketTimeout closes a WebSocket that answers nothing, a ping
 	// included, for this many seconds; 0 turns WebSocket off. Default 1800.
 	WebSocketTimeout int `koanf:"jmap_websocket_timeout"`
@@ -906,6 +909,9 @@ type IMAPProtocolConfig struct {
 	MailMaxUserIPConnections *int `koanf:"mail_max_userip_connections"`
 	IdleNotifyInterval       int  `koanf:"imap_idle_notify_interval"` // seconds; 0 = disabled
 	MaxLineLength            int  `koanf:"imap_max_line_length"`      // bytes; 0 = unlimited
+	// SessionSurvival switches IMAP session survival as a whole; false works
+	// as before it, whatever login.backend_resume_window says.
+	SessionSurvival SessionSurvival `koanf:"session_survival"`
 	// ResumeStateMaxSize bounds, in bytes, the session state a backend sends
 	// a login pod to resume the session elsewhere; a larger state makes the
 	// session not resumable until it is smaller again.
@@ -1273,9 +1279,6 @@ type LoginConfig struct {
 	// client is told the service is unavailable. Must be positive (owner,
 	// 2026-12-05; #2830).
 	LoginGreetingTimeout int `koanf:"login_greeting_timeout"`
-	// SessionSurvival switches session survival as a whole; false works as
-	// before it, whatever the windows say.
-	SessionSurvival SessionSurvival `koanf:"session_survival"`
 	// BackendResumeWindow is how long, in seconds from the moment a broken
 	// backend leg is found, the login pod tries to resume an IMAP session on
 	// the backend the director names. 0 turns resume off: a break ends the
@@ -2215,9 +2218,6 @@ type JMAPLoginServiceConfig struct {
 	BackendIdleConnTimeout       int `koanf:"backend_idle_conn_timeout"`
 	BackendResponseHeaderTimeout int `koanf:"backend_response_header_timeout"`
 	BackendIdleConns             int `koanf:"backend_idle_conns"`
-	// SessionSurvival switches the request retry and the push reconnect;
-	// false works as before them, whatever the windows say.
-	SessionSurvival SessionSurvival `koanf:"session_survival"`
 	// BackendRetryWindow is how long a request that never reached its backend
 	// keeps being tried against the backend the director names, seconds; 0
 	// turns the retry off (docs-internal#550).
@@ -3660,7 +3660,6 @@ func Defaults() *Config {
 	c.JMAPLoginService.BackendIdleConnTimeout = 90
 	c.JMAPLoginService.BackendResponseHeaderTimeout = 50
 	c.JMAPLoginService.BackendIdleConns = 32
-	c.JMAPLoginService.SessionSurvival.Enabled = true
 	c.JMAPLoginService.BackendRetryWindow = 45
 	c.JMAPLoginService.BackendDialTimeout = 5
 	c.JMAPLoginService.BackendUserTimeout = 20
@@ -3697,7 +3696,6 @@ func Defaults() *Config {
 	c.Auth.Token.TTLSeconds = 60
 	c.Login.LoginProxyTimeout = 30
 	c.Login.LoginGreetingTimeout = 10
-	c.Login.SessionSurvival.Enabled = true
 	c.Login.BackendResumeWindow = 120
 	c.Login.BackendUserTimeout = 20
 	c.Login.ResumeHeldCommands = 32
@@ -3718,6 +3716,7 @@ func Defaults() *Config {
 	c.AuthService.DialCheckTimeout = 5
 	c.AuthService.MaxConcurrentRequests = 256
 	c.Protocol.IMAP.SharedACLLookupTimeout = 10
+	c.Protocol.IMAP.SessionSurvival.Enabled = true
 	c.Protocol.IMAP.ResumeStateMaxSize = 64 << 10
 	c.DirectorService.PingInterval = 30
 	c.DirectorService.PingTimeout = 10
@@ -3803,6 +3802,7 @@ func Defaults() *Config {
 	c.Telemetry.LivenessWatchdog.FailureThreshold = 3
 	c.Protocol.LMTP.UserConcurrencyLimit = 10
 	c.Protocol.JMAP.PushPoll = 60
+	c.Protocol.JMAP.SessionSurvival.Enabled = true
 	c.Protocol.JMAP.WebSocketTimeout = 1800
 	c.Protocol.JMAP.WebSocketTicketTTL = 60
 	c.Protocol.JMAP.LimitRetryAfter = 10
@@ -4871,7 +4871,7 @@ var schemaAdditions = map[int][]string{
 	40: {"auth.mechanisms", "login.login_greeting_timeout"},
 	41: {"protocol.imap.compress_deflate", "protocol.imap.compress_memory_guard"},
 	42: {"storage.autoexpunge_batch", "storage.autoexpunge_rename_stamp_skew"},
-	45: {"login.session_survival.enabled", "jmap_login_service.session_survival.enabled"},
+	45: {"protocol.imap.session_survival.enabled", "protocol.jmap.session_survival.enabled"},
 	44: {"login.backend_resume_window", "login.backend_user_timeout", "login.resume_held_commands",
 		"protocol.imap.imap_resume_state_max_size", "auth_service.resume_ticket_key",
 		"login.pre_auth_timeout", "login.auth_handshake_poll_ms", "login.client_gone_grace",

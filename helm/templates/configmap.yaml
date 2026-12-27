@@ -175,6 +175,8 @@ data:
         imap_idle_notify_interval: {{ .Values.protocol.imap.imap_idle_notify_interval }}
         imap_quota: {{ .Values.protocol.imap.imap_quota }}
         imap_max_line_length: {{ .Values.protocol.imap.imap_max_line_length | int64 }}
+        session_survival:
+          enabled: {{ .Values.protocol.imap.session_survival.enabled }}
         imap_resume_state_max_size: {{ .Values.protocol.imap.imap_resume_state_max_size | int64 }}
         shared_acl_lookup_timeout: {{ .Values.protocol.imap.shared_acl_lookup_timeout | int64 }}
         compress_deflate: {{ .Values.protocol.imap.compress_deflate }}
@@ -317,6 +319,8 @@ data:
         jmap_upload_ttl: {{ $jmapP.jmap_upload_ttl }}
         jmap_submission_ttl_seconds: {{ $jmapP.jmap_submission_ttl_seconds }}
         jmap_push_poll: {{ $jmapP.jmap_push_poll }}
+        session_survival:
+          enabled: {{ $jmapP.session_survival.enabled }}
         jmap_websocket_timeout: {{ $jmapP.jmap_websocket_timeout }}
         jmap_websocket_ticket_ttl: {{ $jmapP.jmap_websocket_ticket_ttl }}
         jmap_limit_retry_after: {{ $jmapP.jmap_limit_retry_after }}
@@ -1169,8 +1173,6 @@ data:
       backend_idle_conn_timeout: {{ .Values.components.jmapLogin.backend_idle_conn_timeout }}
       backend_response_header_timeout: {{ .Values.components.jmapLogin.backend_response_header_timeout }}
       backend_idle_conns: {{ .Values.components.jmapLogin.backend_idle_conns }}
-      session_survival:
-        enabled: {{ .Values.components.jmapLogin.session_survival.enabled }}
       backend_retry_window: {{ .Values.components.jmapLogin.backend_retry_window }}
       backend_dial_timeout: {{ .Values.components.jmapLogin.backend_dial_timeout }}
       backend_user_timeout: {{ .Values.components.jmapLogin.backend_user_timeout }}
@@ -1511,8 +1513,6 @@ data:
       session_sync_interval: {{ .Values.login.sessionSyncIntervalSeconds }}
       login_proxy_timeout: {{ .Values.login.login_proxy_timeout | int64 }}
       login_greeting_timeout: {{ .Values.login.login_greeting_timeout | int64 }}
-      session_survival:
-        enabled: {{ .Values.login.session_survival.enabled }}
       backend_resume_window: {{ .Values.login.backend_resume_window | int64 }}
       backend_user_timeout: {{ .Values.login.backend_user_timeout | int64 }}
       resume_held_commands: {{ .Values.login.resume_held_commands | int64 }}

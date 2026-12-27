@@ -109,12 +109,6 @@ login:
   ## not answered: the greeting carries the service's mechanism list, so it
   ## waits for it. Past it the client is told the service is unavailable.
   login_greeting_timeout: 10
-  ## Session survival as a whole. false: the protocol works as before it,
-  ## whatever the windows below say (no resume ticket, no snapshots, a
-  ## backend-removed kick closes the session). true with a window of 0: that
-  ## one part is off. backend_user_timeout is not under this switch.
-  session_survival:
-    enabled: true
   ## Seconds, from the moment a broken backend leg is found, that an IMAP
   ## session is kept while the login pod resumes it on the backend the
   ## director names; the client sees no break. At least
@@ -2631,12 +2625,6 @@ components:
     backend_idle_conn_timeout: 90
     backend_response_header_timeout: 50
     backend_idle_conns: 32
-    ## The request retry and the push reconnect as a whole. false: no request
-    ## is tried again and a push stream whose backend went away closes at
-    ## once, whatever the windows below say. backend_user_timeout is not under
-    ## this switch.
-    session_survival:
-      enabled: true
     ## A request that never reached its backend is tried again, at once and
     ## then every backend_register.readiness_touch_interval, for this many
     ## seconds; below http_timeout. 0 turns the retry off.
@@ -2714,6 +2702,13 @@ protocol:
     # mail_max_userip_connections: 10
     imap_idle_notify_interval: 120
     imap_max_line_length: 65536
+    ## IMAP session survival as a whole. false: IMAP works as before it,
+    ## whatever login.backend_resume_window says (no resume ticket, no
+    ## snapshots, a backend-removed kick closes the session). true with a
+    ## window of 0: that one part is off. login.backend_user_timeout is not
+    ## under this switch.
+    session_survival:
+      enabled: true
     ## Bytes of session state a backend sends the login pod so the session can
     ## be resumed on another backend (selected folder, the client's view, the
     ## saved search result, NOTIFY). A larger state makes the session not
@@ -2932,6 +2927,13 @@ protocol:
     ## Seconds between safety recomputes of a push stream's states, for events
     ## lost while the lock service was out of reach; 0 turns push off.
     jmap_push_poll: 60
+    ## jmap-login's request retry and push reconnect as a whole. false: no
+    ## request is tried again and a push stream whose backend went away
+    ## closes at once, whatever components.jmapLogin.backend_retry_window and
+    ## push_reconnect_window say. backend_user_timeout is not under this
+    ## switch.
+    session_survival:
+      enabled: true
     ## Seconds a JMAP WebSocket may answer nothing, a ping included, before it
     ## is closed; 0 turns WebSocket off.
     jmap_websocket_timeout: 1800

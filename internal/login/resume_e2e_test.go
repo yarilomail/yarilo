@@ -94,7 +94,7 @@ func newE2EStack(t *testing.T) *e2eStack {
 	return newE2EStackWith(t, true, true)
 }
 
-// newE2EStackWith is newE2EStack with login.session_survival.enabled of the
+// newE2EStackWith is newE2EStack with protocol.imap.session_survival.enabled of the
 // login pod as survival, and yarilo-auth issuing resume tickets as tickets;
 // the login pod's resume window stays 10 s.
 func newE2EStackWith(t *testing.T, survival, tickets bool) *e2eStack {
@@ -384,7 +384,7 @@ func (c *e2eClient) closed(d time.Duration) bool {
 	}
 }
 
-// login.session_survival.enabled false with a resume window of 10 s works as
+// protocol.imap.session_survival.enabled false with a resume window of 10 s works as
 // before session survival: a backend-removed kick closes an IDLE session, and
 // so does the end of its backend pod, before the director drops it; nothing
 // is resumed. With the switch on the same session goes on in both.

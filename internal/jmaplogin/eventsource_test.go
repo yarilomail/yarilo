@@ -63,11 +63,11 @@ func pushTiming(window time.Duration) Timing {
 	return tm
 }
 
-// survivalOffTiming is jmap_login_service.session_survival.enabled false with
+// survivalOffTiming is protocol.jmap.session_survival.enabled false with
 // both windows at their defaults, read the way the service reads it.
 func survivalOffTiming() Timing {
 	c := config.Defaults()
-	c.JMAPLoginService.SessionSurvival.Enabled = false
+	c.Protocol.JMAP.SessionSurvival.Enabled = false
 	tm := TimingFrom(c)
 	tm.RetryPause = 10 * time.Millisecond
 	return tm

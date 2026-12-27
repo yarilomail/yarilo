@@ -4,12 +4,12 @@ import "fmt"
 
 // checkJMAPLoginTimes refuses reconnect windows that outlast what bounds them;
 // each rule names both keys. The window rules hold only while
-// jmap_login_service.session_survival.enabled is true.
+// protocol.jmap.session_survival.enabled is true.
 func checkJMAPLoginTimes(c *Config) error {
 	j := c.JMAPLoginService
 	directed := j.BackendAddr == "" && j.DirectorAddr != ""
 	ut := j.BackendUserTimeout
-	on := j.SessionSurvival.Enabled
+	on := c.Protocol.JMAP.SessionSurvival.Enabled
 	retry := j.BackendRetryWindow
 	if !on {
 		retry = 0

@@ -21,7 +21,7 @@ type Timing struct {
 	// connection and sets its keepalive; 0 leaves the kernel's own.
 	BackendUserTimeout time.Duration
 
-	// SessionSurvival is jmap_login_service.session_survival.enabled: false
+	// SessionSurvival is protocol.jmap.session_survival.enabled: false
 	// sends each request once, with no 100 Continue hold, and closes a push
 	// stream whose backend went away; the windows are then 0.
 	SessionSurvival bool
@@ -54,7 +54,7 @@ type Timing struct {
 func TimingFrom(c *config.Config) Timing {
 	j := c.JMAPLoginService
 	sec := func(n int) time.Duration { return time.Duration(n) * time.Second }
-	on := j.SessionSurvival.Enabled
+	on := c.Protocol.JMAP.SessionSurvival.Enabled
 	window := func(n int) time.Duration {
 		if !on {
 			return 0
