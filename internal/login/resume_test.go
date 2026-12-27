@@ -55,6 +55,9 @@ func (a *resumeAuth) start(t *testing.T) string {
 						continue
 					}
 					switch f[0] {
+					case "VERSION", "CPID":
+						// The handshake gets no reply; a FAIL here carries the
+						// version as its id and answers AUTH 1 under load.
 					case "AUTH":
 						extra := ""
 						if a.ticket != "" {
