@@ -732,6 +732,9 @@ type folderState struct {
 	lockMethod filelock.Method
 	// fsync says whether a journal append is made durable before it returns.
 	fsync mailbox.FsyncMode
+	// driver is the user's mailbox driver, the label of the journal's
+	// storage metrics (#3038).
+	driver string
 	// journalHeld says this cycle already holds the journal; the kernel lock
 	// is not re-entrant and fs.mu already orders this process (#1840).
 	journalHeld bool

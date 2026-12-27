@@ -3,6 +3,7 @@ package mailboxbase
 import (
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxmetrics"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
@@ -15,8 +16,14 @@ func OpenMessage(box mailbox.UserMailbox, folder string, m *mailbox.MessageMeta)
 	if !ok {
 		return nil, fmt.Errorf("mailbox: %T cannot find a message from its record", mailbox.Driver(box))
 	}
-	mailboxmetrics.ObserveOpen(mailbox.DriverNameOf(box))
-	return addr.OpenRecord(folder, m)
+	driver := mailbox.DriverNameOf(box)
+	mailboxmetrics.ObserveOpen(driver)
+	start := time.Now()
+	rc, err := addr.OpenRecord(folder, m)
+	if err != nil {
+		return nil, err
+	}
+	return mailboxmetrics.CountedBody(driver, time.Since(start), rc), nil
 }
 
 // MessagePath names a message for the operations that take a name -- copy,

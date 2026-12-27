@@ -112,7 +112,7 @@ func (u *userMailbox) RewriteRecord(folder string, m *mailbox.MessageMeta, rw ma
 		if err := os.Rename(tmp, path); err != nil {
 			return fmt.Errorf("sdbox/rewrite %s: %w", name, err)
 		}
-		if err := syncDirectory(dir); err != nil {
+		if err := fsyncDirectory(dir); err != nil {
 			return fmt.Errorf("sdbox/rewrite %s: sync dir: %w", name, err)
 		}
 		return nil
@@ -199,7 +199,7 @@ func writeSynced(path string, data []byte) error {
 		_ = f.Close()
 		return err
 	}
-	if err := syncFile(f); err != nil {
+	if err := fsyncFile(f); err != nil {
 		_ = f.Close()
 		return err
 	}

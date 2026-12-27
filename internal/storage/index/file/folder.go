@@ -20,6 +20,7 @@ import (
 
 	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
 
+	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxmetrics"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailindex"
 	"github.com/yarilomail/yarilo/v2/pkg/filelock"
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
@@ -135,6 +136,7 @@ func (u *userIndex) openFolder(folder string, uidValidity uint32, traceID string
 		intent:      intent,
 		lockMethod:  u.b.lockMethod,
 		fsync:       u.b.fsync,
+		driver:      u.driver,
 		log2MaxAge:  u.b.log2MaxAge,
 	}
 	if err := u.loadOrInit(fs, uidValidity); err != nil {
@@ -3016,10 +3018,12 @@ func (fs *folderState) appendMutLog(records ...[]byte) error {
 		err = serr
 	} else {
 		var n int
+		tWrite := time.Now()
 		n, err = writeMutLog(fs.logFD, buf)
 		wrote = int64(n)
+		mailboxmetrics.ObserveIO(fs.driverLabel(), mailboxmetrics.OpIndexJournal, time.Since(tWrite), wrote)
 		if err == nil && fs.fsync.SyncsIndex() {
-			err = syncMutLog(fs.logFD)
+			err = mailboxmetrics.TimeFsync(fs.driverLabel(), func() error { return syncMutLog(fs.logFD) })
 		}
 	}
 	if err != nil && wrote > 0 {

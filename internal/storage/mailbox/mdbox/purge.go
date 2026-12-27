@@ -175,7 +175,7 @@ func (u *userMailbox) copyRecords(verb, srcPath, dstPath string, dstFileID uint3
 			GUID:   guid,
 		})
 	}
-	if err := syncFile(dst); err != nil {
+	if err := fsyncFile(dst); err != nil {
 		return nil, fmt.Errorf("mdbox/%s: fsync %s: %w", verb, dstPath, err)
 	}
 	return out, nil

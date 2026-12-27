@@ -130,6 +130,7 @@ func (u *userIndex) openGUIDStoreWhole(whole bool) (uint64, error) {
 		intent:     intent,
 		lockMethod: u.b.lockMethod,
 		fsync:      u.b.fsync,
+		driver:     u.driver,
 	}
 	// UIDVALIDITY 1: the record uid here is a sequence number of copies, not a
 	// message uid, and nothing outside this file reads it.

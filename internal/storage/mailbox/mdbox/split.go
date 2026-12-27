@@ -181,7 +181,7 @@ func (u *userMailbox) writeSplitJournal(j splitJournal) error {
 		_ = f.Close()
 		return fmt.Errorf("mdbox/split: journal: %w", err)
 	}
-	if err := syncFile(f); err != nil {
+	if err := fsyncFile(f); err != nil {
 		_ = f.Close()
 		return fmt.Errorf("mdbox/split: journal: %w", err)
 	}
@@ -195,7 +195,7 @@ func (u *userMailbox) writeSplitJournal(j splitJournal) error {
 	if err := os.Rename(tmp, u.splitJournalPath()); err != nil {
 		return fmt.Errorf("mdbox/split: journal: %w", err)
 	}
-	return syncDir(u.home)
+	return fsyncDir(u.home)
 }
 
 func (u *userMailbox) readSplitJournal() (splitJournal, bool, error) {
@@ -217,7 +217,7 @@ func (u *userMailbox) removeSplitJournal() error {
 	if err := os.Remove(u.splitJournalPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("mdbox/split: journal: %w", err)
 	}
-	return syncDir(u.home)
+	return fsyncDir(u.home)
 }
 
 // TestSplitCrash stops a split at a stage ("placing" after the new record,

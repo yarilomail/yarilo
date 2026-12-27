@@ -204,3 +204,12 @@ var metricVsizeStopped = promauto.NewCounter(prometheus.CounterOpts{
 	Name: "fileindex_vsize_stopped_total",
 	Help: "Times a record without a size held a folder's size aggregate; the size is filled from the store and the count goes on from it.",
 })
+
+// driverLabel is the driver for the storage metrics; a folder opened without
+// one counts as other, as mailbox.DriverNameOf names it.
+func (fs *folderState) driverLabel() string {
+	if fs.driver == "" {
+		return "other"
+	}
+	return fs.driver
+}

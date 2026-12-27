@@ -722,8 +722,9 @@ func (u *userMailbox) placeSized(p *mdboxmap.Placement, folder string, body []by
 	if err := locks.Check(); err != nil {
 		return 0, err
 	}
-	_, werr := f.WriteAt(record, int64(offset))
+	wn, werr := f.WriteAt(record, int64(offset))
 	mailboxmetrics.ObserveSavePart(driverName, "write", time.Since(tWrite))
+	mailboxmetrics.ObserveIO(driverName, mailboxmetrics.OpMessageWrite, time.Since(tWrite), int64(wn))
 	if werr != nil {
 		f.Close()
 		return 0, fmt.Errorf("mdbox/save: write record: %w", mailboxmetrics.ClassifyWrite(driverName, folder, werr))
@@ -731,13 +732,13 @@ func (u *userMailbox) placeSized(p *mdboxmap.Placement, folder string, body []by
 	// Before the map names it, and so before the delivery is answered: the map
 	// entry would otherwise point at bytes a crash never wrote (#1847).
 	if u.b.fsync.SyncsBody() {
-		if serr := syncFile(f); serr != nil {
+		if serr := fsyncFile(f); serr != nil {
 			f.Close() //nolint:errcheck
 			return 0, fmt.Errorf("mdbox/save: sync m.%d: %w", fileID, mailboxmetrics.ClassifyWrite(driverName, folder, serr))
 		}
 	}
 	if createdFile && u.b.fsync.SyncsDir() {
-		if serr := syncDir(u.storagePath()); serr != nil {
+		if serr := fsyncDir(u.storagePath()); serr != nil {
 			f.Close() //nolint:errcheck
 			return 0, fmt.Errorf("mdbox/save: sync storage dir: %w", serr)
 		}

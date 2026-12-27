@@ -1209,6 +1209,8 @@ func (u *userMailbox) Save(folder string, r io.Reader, uid uint32, _ int64, flag
 		return "", 0, noGUID, fmt.Errorf("maildir: folder key: %w", err)
 	}
 	var serr error
+	// The writes are timed, not the reads of r that feed them.
+	tw := &mailboxmetrics.TimedWriter{W: f}
 	if sb := mailcrypt.SealedOf(r); sb != nil {
 		// Sealed for this folder already (a re-wrapped header, §14.5): the
 		// plaintext is counted for the sizes and the sealed bytes are kept.
@@ -1216,12 +1218,13 @@ func (u *userMailbox) Save(folder string, r io.Reader, uid uint32, _ int64, flag
 			if int64(sc.phys) != sb.Size {
 				serr = fmt.Errorf("maildir: sealed body of %d bytes for a plaintext of %d", sb.Size, sc.phys)
 			} else {
-				serr = view.WriteSealed(f, sb)
+				serr = view.WriteSealed(tw, sb)
 			}
 		}
 	} else {
-		serr = view.Seal(f, io.TeeReader(r, sc))
+		serr = view.Seal(tw, io.TeeReader(r, sc))
 	}
+	tw.Observe(driverName, mailboxmetrics.OpMessageWrite)
 	if err := serr; err != nil {
 		f.Close()
 		os.Remove(tmpPath)
@@ -1233,7 +1236,7 @@ func (u *userMailbox) Save(folder string, r io.Reader, uid uint32, _ int64, flag
 	// Before the name, not after: the answer to the client follows this, and a
 	// node that loses power in between answered for bytes it does not have.
 	if u.b.fsync.SyncsBody() {
-		if serr := syncFile(f); serr != nil {
+		if serr := fsyncFile(f); serr != nil {
 			f.Close()          //nolint:errcheck
 			os.Remove(tmpPath) //nolint:errcheck
 			return "", 0, noGUID, fmt.Errorf("maildir: sync body: %w", mailboxmetrics.ClassifyWrite(driverName, folder, serr))

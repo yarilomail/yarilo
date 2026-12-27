@@ -156,7 +156,7 @@ func (u *userMailbox) rewriteFile(m *mdboxmap.Map, fileID uint32, rw mailbox.Sto
 		if err := os.Rename(tmpPath, dstPath); err != nil {
 			return fmt.Errorf("name the output: %w", err)
 		}
-		if err := syncDir(filepath.Dir(dstPath)); err != nil {
+		if err := fsyncDir(filepath.Dir(dstPath)); err != nil {
 			return fmt.Errorf("name the output: sync dir: %w", err)
 		}
 		repointed = true
@@ -310,10 +310,10 @@ func (u *userMailbox) copyRewritten(srcPath, dstPath string, dstID uint32, snap 
 		moved = append(moved, mdboxmap.MovedRecord{UID: e.UID, FileID: dstID, Offset: uint32(pos), Size: uint32(len(rec)), GUID: tr.guid})
 		pos += int64(len(rec))
 	}
-	if err := syncFile(dst); err != nil {
+	if err := fsyncFile(dst); err != nil {
 		return nil, fmt.Errorf("mdbox/rewrite: fsync m.%d: %w", dstID, err)
 	}
-	if err := syncDir(filepath.Dir(dstPath)); err != nil {
+	if err := fsyncDir(filepath.Dir(dstPath)); err != nil {
 		return nil, fmt.Errorf("mdbox/rewrite: sync dir: %w", err)
 	}
 	return moved, nil
