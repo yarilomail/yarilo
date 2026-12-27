@@ -280,9 +280,6 @@ type PreambleListener struct {
 	// Nil keeps the per-session dial, which is what a standalone or test
 	// wiring without a pool gets.
 	MasterPool *masterclient.Pool
-	// MasterLookupTimeout bounds the userdb lookup below. Zero selects
-	// defaultMasterLookupTimeout.
-	MasterLookupTimeout time.Duration
 	// ReadTimeout bounds the read of the preamble (login.preamble_read_timeout).
 	ReadTimeout time.Duration
 
@@ -476,28 +473,11 @@ func (l *PreambleListener) noteMisdirected(c net.Conn, err error) {
 		"hint", "point the sender at the login service for this protocol; every session it opens here is refused")
 }
 
-// defaultMasterLookupTimeout bounds the session's userdb lookup.
-//
-// It exists because the connection is now long-lived. A per-session dial
-// carried its own bound: a peer that had gone away failed the dial, and the
-// dial had a timeout. A pooled connection to a peer that accepts and then says
-// nothing -- a node that vanished, a Service with no endpoints -- has no bound
-// at all, and the handshake would wait for the kernel to give up. That is
-// minutes, on every session landing on this backend (#1419, the same surface
-// as #1410 seen from the other side).
-//
-// Sized with login.preamble_read_timeout: both bound one step of the same handshake,
-// and a client waiting on a session setup would rather be refused than held.
-const defaultMasterLookupTimeout = 5 * time.Second
-
 // masterUserdb resolves the session's storage identity, through the pool when
-// there is one.
+// there is one, within auth_client_master_lookup_timeout: a pooled connection
+// to a peer that went silent has no bound of its own (#1419).
 func (l *PreambleListener) masterUserdb(username string) (*protocol.UserInfo, error) {
-	timeout := l.MasterLookupTimeout
-	if timeout <= 0 {
-		timeout = defaultMasterLookupTimeout
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), l.MasterClient.MasterLookup)
 	defer cancel()
 
 	if l.MasterPool != nil {

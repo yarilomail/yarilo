@@ -1310,6 +1310,9 @@ type LoginConfig struct {
 	// CompressQuietMs is how long the backend may send nothing before the
 	// compression dictionary of the reply is dropped.
 	CompressQuietMs int `koanf:"compress_quiet_ms"`
+	// CompressMemoryShare is the share of the memory limit above which the
+	// COMPRESS memory guard refuses COMPRESS; above 0, at most 1.
+	CompressMemoryShare float64 `koanf:"compress_memory_share"`
 }
 
 // SASLLoginConfig configures yarilo-sasl-login: a fronting MTA (Postfix)
@@ -1532,8 +1535,11 @@ type AuthClientConfig struct {
 	// AUTH or other request, one connection attempt, one socket write.
 	VerifyTimeout  int `koanf:"auth_client_verify_timeout"`
 	RequestTimeout int `koanf:"auth_client_request_timeout"`
-	DialTimeout    int `koanf:"auth_client_dial_timeout"`
-	WriteTimeout   int `koanf:"auth_client_write_timeout"`
+	// MasterLookupTimeout bounds, in seconds, the userdb lookup a backend makes
+	// while it takes a session from a login pod.
+	MasterLookupTimeout int `koanf:"auth_client_master_lookup_timeout"`
+	DialTimeout         int `koanf:"auth_client_dial_timeout"`
+	WriteTimeout        int `koanf:"auth_client_write_timeout"`
 	// TCP keepalive of a connection to yarilo-auth: idle and interval in
 	// seconds, and the probes before it is torn down.
 	KeepAliveIdle     int `koanf:"auth_client_keepalive_idle"`
@@ -3552,6 +3558,7 @@ func Defaults() *Config {
 	c.AuthClient.PoolIdleTimeoutSecs = 300
 	c.AuthClient.VerifyTimeout = 5
 	c.AuthClient.RequestTimeout = 30
+	c.AuthClient.MasterLookupTimeout = 5
 	c.AuthClient.DialTimeout = 5
 	c.AuthClient.WriteTimeout = 5
 	c.AuthClient.KeepAliveIdle = 15
@@ -3692,6 +3699,7 @@ func Defaults() *Config {
 	c.Login.BackendReroutes = 1
 	c.Login.CompressGuardRefreshMs = 1000
 	c.Login.CompressQuietMs = 20
+	c.Login.CompressMemoryShare = 0.8
 	c.AuthService.SASLExchangeTTL = 30
 	c.AuthService.StartupRetryDelayMs = 1000
 	c.AuthService.DialCheckTimeout = 5
@@ -4855,7 +4863,8 @@ var schemaAdditions = map[int][]string{
 		"login.pre_auth_timeout", "login.auth_handshake_poll_ms", "login.client_gone_grace",
 		"login.director_lookup_timeout", "login.director_reconnect_backoff_min", "login.director_reconnect_backoff_max",
 		"login.kick_reconnect_delay_ms", "login.preamble_read_timeout", "login.backend_reroutes",
-		"login.compress_guard_refresh_ms", "login.compress_quiet_ms",
+		"login.compress_guard_refresh_ms", "login.compress_quiet_ms", "login.compress_memory_share",
+		"auth_client.auth_client_master_lookup_timeout",
 		"auth_service.sasl_exchange_ttl", "auth_service.startup_retry_delay_ms", "auth_service.dial_check_timeout",
 		"auth_service.max_concurrent_requests", "protocol.imap.shared_acl_lookup_timeout",
 		"protocol.submission.client_idle_timeout", "protocol.submission.write_timeout",

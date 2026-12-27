@@ -151,6 +151,9 @@ login:
   ## Pause (ms) of the backend after which the compression dictionary of a
   ## reply is dropped, so a session in IDLE holds none.
   compress_quiet_ms: 20
+  ## Share of the login pod's memory limit above which COMPRESS is refused
+  ## with NO [LIMIT]; above 0, at most 1.
+  compress_memory_share: 0.8
   ## How often (seconds) a login proxy sends the director the full list of
   ## sessions it is running, so a director that missed a SESSION-CLOSE stops
   ## counting a session nobody has. Announcing opens and closes alone leaves a
@@ -989,6 +992,9 @@ components:
       ## request, one connection attempt, one socket write.
       auth_client_verify_timeout: 5
       auth_client_request_timeout: 30
+      ## Seconds a backend's userdb lookup may take while it takes a session
+      ## from a login pod.
+      auth_client_master_lookup_timeout: 5
       auth_client_dial_timeout: 5
       auth_client_write_timeout: 5
       ## TCP keepalive of a connection to yarilo-auth: idle and interval in

@@ -32,6 +32,13 @@ func TestLoginTimesAtLoad(t *testing.T) {
 		{"client_idle_timeout zero", "protocol:\n  submission:\n    client_idle_timeout: 0\n", "protocol.submission.client_idle_timeout"},
 		{"write_timeout zero", "protocol:\n  submission:\n    write_timeout: 0\n", "protocol.submission.write_timeout"},
 		{"userdb_lookup_timeout zero", "protocol:\n  lmtp:\n    userdb_lookup_timeout: 0\n", "protocol.lmtp.userdb_lookup_timeout"},
+		{"compress_memory_share zero", "login:\n  compress_memory_share: 0\n", "login.compress_memory_share"},
+		{"compress_memory_share above 1", "login:\n  compress_memory_share: 1.01\n", "login.compress_memory_share"},
+		{"compress_memory_share 1", "login:\n  compress_memory_share: 1\n", ""},
+		{"compress_memory_share half", "login:\n  compress_memory_share: 0.5\n", ""},
+		{"master lookup timeout zero", "auth_client:\n  auth_client_master_lookup_timeout: 0\n", "auth_client.auth_client_master_lookup_timeout"},
+		{"master lookup timeout negative", "auth_client:\n  auth_client_master_lookup_timeout: -1\n", "auth_client.auth_client_master_lookup_timeout"},
+		{"master lookup timeout 1", "auth_client:\n  auth_client_master_lookup_timeout: 1\n", ""},
 		{"rate_counter_timeout zero", "protocol:\n  lmtp:\n    rate_counter_timeout: 0\n", "protocol.lmtp.rate_counter_timeout"},
 	} {
 		_, err := loadYAML(t, tc.body)

@@ -186,6 +186,7 @@ func requiredKeys(cfg *Config) []intKey {
 		{"auth.cache.redis_op_timeout_ms", &cfg.Auth.Cache.RedisOpTimeoutMs},
 		{"auth_client.auth_client_verify_timeout", &cfg.AuthClient.VerifyTimeout},
 		{"auth_client.auth_client_request_timeout", &cfg.AuthClient.RequestTimeout},
+		{"auth_client.auth_client_master_lookup_timeout", &cfg.AuthClient.MasterLookupTimeout},
 		{"auth_client.auth_client_dial_timeout", &cfg.AuthClient.DialTimeout},
 		{"auth_client.auth_client_write_timeout", &cfg.AuthClient.WriteTimeout},
 		{"auth_client.auth_client_keepalive_idle", &cfg.AuthClient.KeepAliveIdle},
@@ -344,6 +345,9 @@ func checkNumbers(cfg *Config) error {
 		if b.min > b.max {
 			return fmt.Errorf("config: auth_client.auth_client_%s_backoff_min_ms: %d is above auth_client_%s_backoff_max_ms %d", b.name, b.min, b.name, b.max)
 		}
+	}
+	if v := cfg.Login.CompressMemoryShare; v <= 0 || v > 1 {
+		return fmt.Errorf("config: login.compress_memory_share: %g; it must be above 0 and at most 1", v)
 	}
 	if l := cfg.Login; l.DirectorReconnectBackoffMin > l.DirectorReconnectBackoffMax {
 		return fmt.Errorf("config: login.director_reconnect_backoff_min: %d is above director_reconnect_backoff_max %d", l.DirectorReconnectBackoffMin, l.DirectorReconnectBackoffMax)

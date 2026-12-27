@@ -149,11 +149,12 @@ func TestASilentMasterFailsTheLookupInsteadOfHangingTheSession(t *testing.T) {
 		}
 	}()
 
+	settings := masterclient.SettingsFrom(config.Defaults().AuthClient)
+	settings.MasterLookup = 300 * time.Millisecond
 	l := &PreambleListener{ReadTimeout: testPreambleRead,
-		MasterAddr:          ln.Addr().String(),
-		MasterClient:        masterclient.SettingsFrom(config.Defaults().AuthClient),
-		MasterPool:          masterclient.NewPool(ln.Addr().String(), nil, 1, time.Minute, masterclient.SettingsFrom(config.Defaults().AuthClient)),
-		MasterLookupTimeout: 300 * time.Millisecond,
+		MasterAddr:   ln.Addr().String(),
+		MasterClient: settings,
+		MasterPool:   masterclient.NewPool(ln.Addr().String(), nil, 1, time.Minute, masterclient.SettingsFrom(config.Defaults().AuthClient)),
 	}
 	t.Cleanup(func() { l.MasterPool.Close() }) //nolint:errcheck
 

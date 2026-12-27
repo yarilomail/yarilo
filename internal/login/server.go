@@ -321,16 +321,17 @@ var errWatchClosed = errors.New("director watch connection closed")
 
 // Timing is the login section's bounds and paces, as durations.
 type Timing struct {
-	PreAuth            time.Duration // pre_auth_timeout
-	AuthHandshakePoll  time.Duration // auth_handshake_poll_ms
-	ClientGoneGrace    time.Duration // client_gone_grace
-	DirectorLookup     time.Duration // director_lookup_timeout; a wedged watch falls back to a dial
-	DirectorBackoffMin time.Duration // director_reconnect_backoff_min
-	DirectorBackoffMax time.Duration // director_reconnect_backoff_max
-	KickReconnect      time.Duration // kick_reconnect_delay_ms
-	CompressGuard      time.Duration // compress_guard_refresh_ms
-	CompressQuiet      time.Duration // compress_quiet_ms
-	BackendReroutes    int           // backend_reroutes; a re-LOOKUP naming the same dead pod stops it anyway (#782)
+	PreAuth             time.Duration // pre_auth_timeout
+	AuthHandshakePoll   time.Duration // auth_handshake_poll_ms
+	ClientGoneGrace     time.Duration // client_gone_grace
+	DirectorLookup      time.Duration // director_lookup_timeout; a wedged watch falls back to a dial
+	DirectorBackoffMin  time.Duration // director_reconnect_backoff_min
+	DirectorBackoffMax  time.Duration // director_reconnect_backoff_max
+	KickReconnect       time.Duration // kick_reconnect_delay_ms
+	CompressGuard       time.Duration // compress_guard_refresh_ms
+	CompressQuiet       time.Duration // compress_quiet_ms
+	CompressMemoryShare float64       // compress_memory_share
+	BackendReroutes     int           // backend_reroutes; a re-LOOKUP naming the same dead pod stops it anyway (#782)
 }
 
 // TimingFrom reads the login section.
@@ -338,16 +339,17 @@ func TimingFrom(c config.LoginConfig) Timing {
 	sec := func(n int) time.Duration { return time.Duration(n) * time.Second }
 	ms := func(n int) time.Duration { return time.Duration(n) * time.Millisecond }
 	return Timing{
-		PreAuth:            sec(c.PreAuthTimeout),
-		AuthHandshakePoll:  ms(c.AuthHandshakePollMs),
-		ClientGoneGrace:    sec(c.ClientGoneGrace),
-		DirectorLookup:     sec(c.DirectorLookupTimeout),
-		DirectorBackoffMin: sec(c.DirectorReconnectBackoffMin),
-		DirectorBackoffMax: sec(c.DirectorReconnectBackoffMax),
-		KickReconnect:      ms(c.KickReconnectDelayMs),
-		CompressGuard:      ms(c.CompressGuardRefreshMs),
-		CompressQuiet:      ms(c.CompressQuietMs),
-		BackendReroutes:    c.BackendReroutes,
+		PreAuth:             sec(c.PreAuthTimeout),
+		AuthHandshakePoll:   ms(c.AuthHandshakePollMs),
+		ClientGoneGrace:     sec(c.ClientGoneGrace),
+		DirectorLookup:      sec(c.DirectorLookupTimeout),
+		DirectorBackoffMin:  sec(c.DirectorReconnectBackoffMin),
+		DirectorBackoffMax:  sec(c.DirectorReconnectBackoffMax),
+		KickReconnect:       ms(c.KickReconnectDelayMs),
+		CompressGuard:       ms(c.CompressGuardRefreshMs),
+		CompressQuiet:       ms(c.CompressQuietMs),
+		CompressMemoryShare: c.CompressMemoryShare,
+		BackendReroutes:     c.BackendReroutes,
 	}
 }
 
@@ -532,7 +534,7 @@ func New(opts Options) *Server {
 		sessions: make(map[string][]*liveSession),
 	}
 	if srv.compressOffered() {
-		srv.guard = newMemGuard(opts.CompressMemoryGuard, opts.Timing.CompressGuard)
+		srv.guard = newMemGuard(opts.CompressMemoryGuard, opts.Timing.CompressGuard, opts.Timing.CompressMemoryShare)
 	}
 	return srv
 }

@@ -37,9 +37,6 @@ import (
 const (
 	// compressDict is the dictionary buffer: the most StatelessDeflate reads.
 	compressDict = 8 << 10
-	// compressMemoryShare is the share of the memory limit above which the
-	// guard refuses COMPRESS.
-	compressMemoryShare = 0.8
 )
 
 var (
@@ -70,7 +67,7 @@ func (s *Server) compressOffered() bool {
 }
 
 // memGuard refuses COMPRESS while the memory the Go runtime holds is above
-// compressMemoryShare of the memory limit. Nil watches nothing.
+// compress_memory_share of the memory limit. Nil watches nothing.
 type memGuard struct {
 	limit int64
 	held  func() uint64
@@ -80,13 +77,15 @@ type memGuard struct {
 	over    bool
 	// refresh is how often the guard reads the runtime's memory.
 	refresh time.Duration
+	// share is the share of the limit above which it refuses COMPRESS.
+	share float64
 }
 
 var guardNoLimitOnce sync.Once
 
 // newMemGuard is the guard compress_memory_guard asks for: nil when disabled,
 // and when no memory limit is known, which is said once.
-func newMemGuard(mode string, refresh time.Duration) *memGuard {
+func newMemGuard(mode string, refresh time.Duration, share float64) *memGuard {
 	if mode == config.CompressMemoryGuardDisabled {
 		return nil
 	}
@@ -97,7 +96,7 @@ func newMemGuard(mode string, refresh time.Duration) *memGuard {
 		})
 		return nil
 	}
-	return &memGuard{limit: limit, held: runtimeHeld, refresh: refresh}
+	return &memGuard{limit: limit, held: runtimeHeld, refresh: refresh, share: share}
 }
 
 // runtimeHeld is the memory the Go runtime holds from the OS, what its
@@ -119,7 +118,7 @@ func (g *memGuard) refuse() bool {
 	defer g.mu.Unlock()
 	if now := time.Now(); now.Sub(g.checked) >= g.refresh {
 		g.checked = now
-		g.over = float64(g.held()) > compressMemoryShare*float64(g.limit)
+		g.over = float64(g.held()) > g.share*float64(g.limit)
 	}
 	return g.over
 }

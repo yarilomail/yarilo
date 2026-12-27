@@ -1310,6 +1310,7 @@ data:
       auth_client_pool_idle_timeout: {{ .Values.components.auth.client.pool_idle_timeout | int64 }}
       auth_client_verify_timeout: {{ .Values.components.auth.client.auth_client_verify_timeout | int64 }}
       auth_client_request_timeout: {{ .Values.components.auth.client.auth_client_request_timeout | int64 }}
+      auth_client_master_lookup_timeout: {{ .Values.components.auth.client.auth_client_master_lookup_timeout | int64 }}
       auth_client_dial_timeout: {{ .Values.components.auth.client.auth_client_dial_timeout | int64 }}
       auth_client_write_timeout: {{ .Values.components.auth.client.auth_client_write_timeout | int64 }}
       auth_client_keepalive_idle: {{ .Values.components.auth.client.auth_client_keepalive_idle | int64 }}
@@ -1522,6 +1523,7 @@ data:
       backend_reroutes: {{ .Values.login.backend_reroutes | int64 }}
       compress_guard_refresh_ms: {{ .Values.login.compress_guard_refresh_ms | int64 }}
       compress_quiet_ms: {{ .Values.login.compress_quiet_ms | int64 }}
+      compress_memory_share: {{ .Values.login.compress_memory_share }}
     sasl_login:
       haproxy_timeout: {{ .Values.components.saslLogin.haproxy_timeout }}
       {{- if .Values.components.saslLogin.enabled }}
