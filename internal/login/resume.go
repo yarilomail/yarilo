@@ -100,6 +100,10 @@ type resumable struct {
 	resuming bool
 	ended    bool
 	heldFull bool
+	// reading counts the held commands not yet read whole; replay waits on
+	// heldRead until it is 0 (#3040).
+	reading  int
+	heldRead *sync.Cond
 	inflight []*resumeCmd
 	held     []*resumeCmd
 	// syncTag is the command waiting for the backend's "+" to send its
@@ -193,6 +197,7 @@ func (r *resumable) end() {
 		return
 	}
 	r.ended = true
+	r.readCond().Broadcast()
 	conn, ch := r.conn, r.syncCh
 	r.syncCh = nil
 	r.mu.Unlock()
@@ -284,7 +289,7 @@ func (r *resumable) send(c *resumeCmd, b []byte, bound int) bool {
 		return false
 	}
 	if r.resuming {
-		c.held = true
+		r.hold(c)
 	}
 	c.keep(b, bound)
 	if !c.held && !c.complete && !r.listed(c) {
@@ -380,12 +385,31 @@ func (r *resumable) completed(c *resumeCmd) {
 	if !c.held {
 		return
 	}
+	r.reading--
+	r.readCond().Broadcast()
 	r.drop(c)
 	if len(r.held) >= r.s.opts.ResumeHeldCommands {
 		r.heldFull = true
 		return
 	}
 	r.held = append(r.held, c)
+}
+
+// hold marks c held: it goes to the next backend with the held commands. One
+// not read whole is counted until completed takes it. r.mu is held.
+func (r *resumable) hold(c *resumeCmd) {
+	if !c.held && !c.complete {
+		r.reading++
+	}
+	c.held = true
+}
+
+// readCond is the wait for held commands to be read whole. r.mu is held.
+func (r *resumable) readCond() *sync.Cond {
+	if r.heldRead == nil {
+		r.heldRead = sync.NewCond(&r.mu)
+	}
+	return r.heldRead
 }
 
 func (r *resumable) drop(c *resumeCmd) {
@@ -616,14 +640,18 @@ func (r *resumable) resume(cause error) bool {
 		return false
 	}
 	r.swap(st, addr, cont)
-	if reason := r.replay(cont); reason != "" {
+	reason, waited := r.replay(cont)
+	if reason != "" {
 		r.giveUp(reason, cause)
 		return false
 	}
-	resumeSeconds.WithLabelValues(string(r.s.opts.Protocol)).Observe(time.Since(start).Seconds())
+	// The histogram is the time to replace the backend leg; the wait for a
+	// held command the client is still sending is not in it.
+	took := time.Since(start) - waited
+	resumeSeconds.WithLabelValues(string(r.s.opts.Protocol)).Observe(took.Seconds())
 	sessionsResumed.WithLabelValues(string(r.s.opts.Protocol)).Inc()
 	r.log.Info("login: session resumed", "user", r.authUser, "session", r.sessID, "backend", addr,
-		"wait_ms", time.Since(start).Milliseconds(), "cont", cont != nil, "err", cause)
+		"wait_ms", took.Milliseconds(), "held_wait_ms", waited.Milliseconds(), "cont", cont != nil, "err", cause)
 	return true
 }
 
@@ -771,7 +799,8 @@ func (r *resumable) swap(st *leg.Start, addr string, cont *loginproto.FetchCont)
 
 // replay settles the commands in flight and the held ones on the new leg,
 // then lets the client's commands through again (§5).
-func (r *resumable) replay(cont *loginproto.FetchCont) string {
+func (r *resumable) replay(cont *loginproto.FetchCont) (string, time.Duration) {
+	var waited time.Duration
 	r.mu.Lock()
 	list := append([]*resumeCmd(nil), r.inflight...)
 	conn := r.conn
@@ -788,7 +817,7 @@ func (r *resumable) replay(cont *loginproto.FetchCont) string {
 		case !c.complete:
 			// Still arriving: its rest is held and goes with the held ones.
 			r.mu.Lock()
-			c.held = true
+			r.hold(c)
 			r.drop(c)
 			r.mu.Unlock()
 		case c.name == "IDLE":
@@ -810,21 +839,38 @@ func (r *resumable) replay(cont *loginproto.FetchCont) string {
 		r.drop(c)
 		r.mu.Unlock()
 		if err := r.refuse(c.tag); err != nil {
-			return clientEnded
+			return clientEnded, waited
 		}
 	}
 	for {
 		r.mu.Lock()
 		if r.heldFull {
 			r.mu.Unlock()
-			return dropHeldFull
+			return dropHeldFull, waited
 		}
 		batch := r.held
 		r.held = nil
+		if len(batch) == 0 && r.reading > 0 && !r.ended {
+			// A held command is still being read from the client. The resume
+			// is not over until it is: it then goes on or is refused here,
+			// like the other held ones. Until the client's command is read
+			// whole, no reply of the new backend goes to the client.
+			start := time.Now()
+			for r.reading > 0 && !r.ended {
+				r.readCond().Wait()
+			}
+			waited += time.Since(start)
+			r.mu.Unlock()
+			continue
+		}
+		if r.ended {
+			r.mu.Unlock()
+			return clientEnded, waited
+		}
 		if len(batch) == 0 {
 			r.resuming = false
 			r.mu.Unlock()
-			return ""
+			return "", waited
 		}
 		for _, c := range batch {
 			if heldGoesOn(c) {
@@ -836,7 +882,7 @@ func (r *resumable) replay(cont *loginproto.FetchCont) string {
 		for _, c := range batch {
 			if !heldGoesOn(c) {
 				if err := r.refuse(c.tag); err != nil {
-					return clientEnded
+					return clientEnded, waited
 				}
 				continue
 			}
