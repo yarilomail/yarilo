@@ -460,24 +460,26 @@ func parseUIDSet(v string) (imaplib.UIDSet, error) {
 	return out, nil
 }
 
-// idleRefresh is IDLE's update after an event. A session that sends snapshots
-// keeps its view with Poll, EXPUNGE and flags included, and snapshots it; the
-// count alone would tell the client a number the view does not hold.
+// idleRefresh brings IDLE up to the folder: Poll tells new mail as EXISTS and
+// another session's expunge as EXPUNGE, never as a smaller count (#3033).
+// A session sending snapshots then sends the new view.
 func (s *session) idleRefresh(w *imapserver.UpdateWriter, always bool) error {
-	if !s.snap.on {
+	if s.knownMsgs == nil {
 		return s.refreshIdleCount(w, always)
 	}
 	if err := s.Poll(w, true); err != nil {
 		return err
 	}
-	s.sendSnapshot()
+	if s.snap.on {
+		s.sendSnapshot()
+	}
 	return nil
 }
 
-// idleCount is the count IDLE's heartbeat repeats: the view's for a session
-// that sends snapshots.
+// idleCount is the count the heartbeat tells: the client's view, which a
+// heartbeat may not shrink without the EXPUNGE that Poll sends.
 func (s *session) idleCount() uint32 {
-	if s.snap.on {
+	if s.knownMsgs != nil {
 		return uint32(len(s.knownMsgs))
 	}
 	return s.folder.Messages
