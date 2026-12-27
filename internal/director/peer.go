@@ -157,7 +157,7 @@ func applyRingChangeFields(srv *Server, payload []string) {
 		if len(payload) >= 4 {
 			seq, _ = strconv.ParseUint(payload[3], 10, 64)
 		}
-		srv.removeBackend(ip, seq)
+		srv.removeBackend(ip, seq, nil)
 		slog.Info("director: ring change down", "ip", ip, "seq", seq)
 	case "flush":
 		srv.ring.SetUp(ip, false, ts)

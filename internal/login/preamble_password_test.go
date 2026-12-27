@@ -61,7 +61,7 @@ func TestThePasswordReachesTheBackendOnlyInPasswordMode(t *testing.T) {
 				res.Userdb = &protocol.AuthResponse{Fields: protocol.NewFields()}
 				res.Userdb.Fields.Set("master_user", "yes")
 			}
-			_, _, _ = s.openBackendSession(&pre, res,
+			_, _, _ = s.openBackendSession(&handshake{}, &pre, res,
 				"u@x", "", ln.Addr().String(), "192.0.2.1", "sid", time.Now().Add(3*time.Second), slog.Default())
 			select {
 			case p := <-got:

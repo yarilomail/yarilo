@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -88,6 +89,8 @@ type e2eStack struct {
 	// frozen stops a backend answering the login pod without closing a
 	// connection, as a pod gone with no FIN (#3048).
 	frozen map[string]*atomic.Bool
+	// dialGate, when set, runs before a dial to a backend, by IP.
+	dialGate func(ip string)
 }
 
 // newE2EStack runs yarilo-auth with resume tickets, a director with two
@@ -136,6 +139,9 @@ func newE2EStackWith(t *testing.T, survival, tickets bool, mods ...func(*Options
 	t.Cleanup(func() { dialBackendFn = real })
 	dialBackendFn = func(addr string, tlsCfg *tls.Config, deadline time.Time, ut time.Duration) (net.Conn, error) {
 		ip, _, _ := net.SplitHostPort(addr)
+		if st.dialGate != nil {
+			st.dialGate(ip)
+		}
 		if podAt[ip] != "" {
 			addr = podAt[ip]
 		}
@@ -460,18 +466,40 @@ func TestSessionSurvivalOffEndsTheSessionWithItsBackend(t *testing.T) {
 }
 
 // freezeConn is a login pod's connection to a backend that, once frozen,
-// takes every write and answers nothing until the login pod closes it.
+// takes every write and answers nothing until the login pod closes it or the
+// read deadline passes, as a pod gone with no FIN.
 type freezeConn struct {
 	net.Conn
-	frozen *atomic.Bool
-	once   sync.Once
-	closed chan struct{}
+	frozen   *atomic.Bool
+	once     sync.Once
+	closed   chan struct{}
+	deadline atomic.Pointer[time.Time]
+}
+
+func (c *freezeConn) SetDeadline(t time.Time) error {
+	c.deadline.Store(&t)
+	return c.Conn.SetDeadline(t)
+}
+
+func (c *freezeConn) SetReadDeadline(t time.Time) error {
+	c.deadline.Store(&t)
+	return c.Conn.SetReadDeadline(t)
 }
 
 func (c *freezeConn) Read(p []byte) (int, error) {
 	if c.frozen.Load() {
-		<-c.closed
-		return 0, net.ErrClosed
+		var after <-chan time.Time
+		if d := c.deadline.Load(); d != nil && !d.IsZero() {
+			timer := time.NewTimer(time.Until(*d))
+			defer timer.Stop()
+			after = timer.C
+		}
+		select {
+		case <-c.closed:
+			return 0, net.ErrClosed
+		case <-after:
+			return 0, os.ErrDeadlineExceeded
+		}
 	}
 	return c.Conn.Read(p)
 }
@@ -548,5 +576,222 @@ func TestACommandInFlightOnAFrozenRemovedBackendIsAnsweredAfterTheLeaveWait(t *t
 				t.Fatalf("the director still routes to the removed backend %s", old)
 			}
 		})
+	}
+}
+
+// attachedHandshake says a login waits for its backend's greeting.
+func (s *Server) attachedHandshake() bool {
+	s.hsMu.Lock()
+	defer s.hsMu.Unlock()
+	for h := range s.handshakes {
+		h.mu.Lock()
+		on := h.conn != nil
+		h.mu.Unlock()
+		if on {
+			return true
+		}
+	}
+	return false
+}
+
+// knowsRemoved says a handshake has heard of the removal of ip.
+func (s *Server) knowsRemoved(ip string) bool {
+	s.hsMu.Lock()
+	defer s.hsMu.Unlock()
+	for h := range s.handshakes {
+		if h.wasRemoved(ip + ":0") {
+			return true
+		}
+	}
+	return false
+}
+
+// rawClient connects a client and reads the greeting, with no LOGIN.
+func (st *e2eStack) rawClient() *e2eClient {
+	st.t.Helper()
+	srv, cli := pipePair(st.t)
+	go st.login.handleConn(srv)
+	cli.SetDeadline(time.Now().Add(20 * time.Second)) //nolint:errcheck
+	c := &e2eClient{t: st.t, conn: cli, rd: bufio.NewReader(cli)}
+	c.line()
+	return c
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func handshakeOpts(proxyTimeout time.Duration) func(*Options) {
+	return func(o *Options) {
+		o.ProxyTimeout = proxyTimeout
+		o.TransientRetries = config.Defaults().Login.TransientRetries
+		o.TransientReloginCap = config.Defaults().Login.TransientReloginCap
+	}
+}
+
+// A LOGIN whose backend takes the connection and never greets, and that the
+// director then removes, goes on to the next backend well before
+// login_proxy_timeout: for a first login of the user and for one whose user
+// has another session on that backend (#3049).
+func TestALoginInTheHandshakeOfARemovedBackendGoesOnToTheNext(t *testing.T) {
+	const proxyTimeout = 10 * time.Second
+	for _, tc := range []struct {
+		name  string
+		other bool // the user has a session on the backend already
+	}{
+		{"first login of the user", false},
+		{"another session of the user on that backend", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newE2EStackWith(t, true, true, handshakeOpts(proxyTimeout))
+			if tc.other {
+				c0 := st.client()
+				c0.send("s0 SELECT INBOX")
+				c0.reply("s0")
+			}
+			old := st.backendOf()
+			st.frozen[old].Store(true)
+			before := testutil.ToFloat64(handshakesRemoved.WithLabelValues(string(ProtocolIMAP)))
+			c := st.rawClient()
+			c.send("a1 LOGIN alice@test.com pw")
+			waitFor(t, "the LOGIN to wait for a greeting", st.login.attachedHandshake)
+			start := time.Now()
+			st.remove(old)
+			r := c.reply("a1")
+			took := time.Since(start)
+			if !strings.Contains(r, "a1 OK") {
+				t.Fatalf("LOGIN after the removal: %q", r)
+			}
+			if took >= proxyTimeout/2 {
+				t.Errorf("LOGIN answered %v after the removal, want well before the %v proxy timeout", took, proxyTimeout)
+			}
+			if got := testutil.ToFloat64(handshakesRemoved.WithLabelValues(string(ProtocolIMAP))) - before; got != 1 {
+				t.Errorf("handshakes ended by the removal %v, want 1", got)
+			}
+			if now := st.backendOf(); now == old {
+				t.Fatalf("the director still routes to the removed backend %s", old)
+			}
+			c.send("n1 NOOP")
+			if r := c.reply("n1"); !strings.Contains(r, "n1 OK") {
+				t.Fatalf("NOOP on the next backend: %q", r)
+			}
+		})
+	}
+}
+
+// The LOOKUP has answered with the backend, and the director removes it
+// before the dial: the login does not dial the removed backend's address and
+// takes the next one (#3049).
+func TestARemovalAfterTheLookupAnswerIsNotLost(t *testing.T) {
+	const proxyTimeout = 10 * time.Second
+	st := newE2EStackWith(t, true, true, handshakeOpts(proxyTimeout))
+	old := st.backendOf()
+	st.frozen[old].Store(true)
+	var once sync.Once
+	release := make(chan struct{})
+	gated := make(chan struct{})
+	st.dialGate = func(ip string) {
+		if ip == old {
+			once.Do(func() { close(gated); <-release })
+		}
+	}
+	c := st.rawClient()
+	c.send("a1 LOGIN alice@test.com pw")
+	select {
+	case <-gated:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the LOGIN never dialled the backend the LOOKUP named")
+	}
+	start := time.Now()
+	st.remove(old)
+	waitFor(t, "the handshake to hear of the removal", func() bool { return st.login.knowsRemoved(old) })
+	close(release)
+	r := c.reply("a1")
+	if !strings.Contains(r, "a1 OK") {
+		t.Fatalf("LOGIN: %q", r)
+	}
+	if took := time.Since(start); took >= proxyTimeout/2 {
+		t.Errorf("LOGIN answered %v after the removal, want well before the %v proxy timeout", took, proxyTimeout)
+	}
+}
+
+// oldDirector stands between a login pod and the director and drops the
+// RING-CHANGE down lines: a login on a replica of an earlier build that did
+// not remove the backend itself hears of no removal.
+func oldDirector(t *testing.T, target string) string {
+	t.Helper()
+	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() }) //nolint:errcheck
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			d, err := new(net.Dialer).DialContext(t.Context(), "tcp", target)
+			if err != nil {
+				c.Close() //nolint:errcheck
+				continue
+			}
+			go func() { _, _ = io.Copy(d, c); d.Close() }() //nolint:errcheck
+			go func() {
+				defer c.Close() //nolint:errcheck
+				rd := bufio.NewReader(d)
+				for {
+					l, err := rd.ReadString('\n')
+					if err != nil {
+						return
+					}
+					if _, down := ringDownIP(strings.TrimRight(l, "\n")); down {
+						continue
+					}
+					if _, err := io.WriteString(c, l); err != nil {
+						return
+					}
+				}
+			}()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+// A login pod of this build on a director replica that sends no RING-CHANGE
+// down, as one of an earlier build that did not remove the backend, works as
+// before: the LOGIN on the removed backend ends at
+// login_proxy_timeout with the service unavailable, and the next LOGIN goes
+// to the next backend.
+func TestALoginWithAnOlderDirectorWaitsAsBefore(t *testing.T) {
+	const proxyTimeout = 2 * time.Second
+	st := newE2EStackWith(t, true, true, handshakeOpts(proxyTimeout), func(o *Options) {
+		o.DirectorAddr = oldDirector(t, o.DirectorAddr)
+	})
+	old := st.backendOf()
+	st.frozen[old].Store(true)
+	c := st.rawClient()
+	start := time.Now()
+	c.send("a1 LOGIN alice@test.com pw")
+	waitFor(t, "the LOGIN to wait for a greeting", st.login.attachedHandshake)
+	st.remove(old)
+	r := c.reply("a1")
+	took := time.Since(start)
+	if !strings.Contains(r, "a1 NO") || !strings.Contains(r, "UNAVAILABLE") {
+		t.Fatalf("LOGIN with an older director: %q, want NO [UNAVAILABLE]", r)
+	}
+	if took < proxyTimeout {
+		t.Errorf("LOGIN answered %v after it was sent, before the %v proxy timeout", took, proxyTimeout)
+	}
+	c.send("a2 LOGIN alice@test.com pw")
+	if r := c.reply("a2"); !strings.Contains(r, "a2 OK") {
+		t.Fatalf("the next LOGIN: %q", r)
 	}
 }

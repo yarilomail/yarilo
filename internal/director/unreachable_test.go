@@ -29,7 +29,7 @@ func TestUnreachable_EvictsOnCorroboratedReports(t *testing.T) {
 	if !s.recordUnreachable("10.0.0.1", "proxy-b", now) {
 		t.Fatal("two distinct reporters within the window must reach the threshold")
 	}
-	s.evictUnreachable("10.0.0.1", nil)
+	s.evictUnreachable("10.0.0.1")
 	if hasBackend(s, "10.0.0.1") {
 		t.Error("a corroborated-unreachable backend must be evicted from the ring")
 	}
@@ -64,7 +64,7 @@ func TestUnreachable_NeverEvictsLastOfTag(t *testing.T) {
 	s.ring.AddBackend(&ring.Backend{Vhosts: 100, IP: "10.0.0.1", Port: 10143, Tag: "imap", Up: true})
 
 	s.recordUnreachable("10.0.0.1", "proxy-a", time.Now())
-	s.evictUnreachable("10.0.0.1", nil)
+	s.evictUnreachable("10.0.0.1")
 	if !hasBackend(s, "10.0.0.1") {
 		t.Error("the last backend of a tag must never be evicted, even when reported unreachable")
 	}

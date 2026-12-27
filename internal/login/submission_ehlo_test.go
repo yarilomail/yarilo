@@ -65,7 +65,7 @@ func TestSubmissionSessionLeavesNoEHLOReplyBehind(t *testing.T) {
 
 	s := &Server{opts: testOpts(Options{Protocol: ProtocolSubmission, BackendAddr: ln.Addr().String()})}
 	pre := &preamble{ehloLine: "EHLO client.example\r\n"}
-	bs, _, err := s.openBackendSession(pre, &authclient.AuthResult{Token: "t"}, "u@example.com", "submission",
+	bs, _, err := s.openBackendSession(&handshake{}, pre, &authclient.AuthResult{Token: "t"}, "u@example.com", "submission",
 		ln.Addr().String(), "192.0.2.1", "sid", time.Now().Add(5*time.Second), slog.Default())
 	if err != nil {
 		t.Fatalf("open: %v", err)
@@ -128,7 +128,7 @@ func TestSubmissionSessionRefusesANon250EHLOReply(t *testing.T) {
 		time.Sleep(time.Second)
 	}()
 	s := &Server{opts: testOpts(Options{Protocol: ProtocolSubmission, BackendAddr: ln.Addr().String()})}
-	_, _, err = s.openBackendSession(&preamble{ehloLine: "EHLO client.example\r\n"}, &authclient.AuthResult{Token: "t"},
+	_, _, err = s.openBackendSession(&handshake{}, &preamble{ehloLine: "EHLO client.example\r\n"}, &authclient.AuthResult{Token: "t"},
 		"u@example.com", "submission", ln.Addr().String(), "192.0.2.1", "sid", time.Now().Add(3*time.Second), slog.Default())
 	if err == nil || !strings.Contains(err.Error(), "500") {
 		t.Errorf("open = %v, want a refusal naming the 500", err)
