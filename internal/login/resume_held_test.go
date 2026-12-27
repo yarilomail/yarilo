@@ -106,3 +106,38 @@ func TestTheWaitForAHeldCommandEndsWithTheSession(t *testing.T) {
 		t.Fatalf("replay ended with %q, want %q", reason, clientEnded)
 	}
 }
+
+// A command that completed() took before replay reached it goes the way of
+// the complete ones: it is refused or sent again, and it is not held.
+func TestACommandCompletedBeforeReplayIsNotHeld(t *testing.T) {
+	for _, tc := range []struct {
+		name, line, client, leg string
+	}{
+		{"STORE", "w1 STORE 1 +FLAGS (\\Seen)\r\n", "w1 NO [UNAVAILABLE]", ""},
+		{"NOOP", "n1 NOOP\r\n", "", "n1 NOOP\r\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, leg, client := heldLeg()
+			r.conn = &answerFirst{r: r, answer: func(string) string { return "" }, seen: make(chan struct{}, 1)}
+			tag, _, _ := strings.Cut(tc.line, " ")
+			c := &resumeCmd{tag: tag, name: tc.name}
+			r.send(c, []byte(tc.line), 1<<10)
+			r.completed(c)
+			r.mu.Lock()
+			r.conn, r.resuming = leg, true
+			r.mu.Unlock()
+			if reason, _ := r.replay(nil); reason != "" {
+				t.Fatalf("replay ended with %q", reason)
+			}
+			if c.held {
+				t.Error("the command is held")
+			}
+			leg.mu.Lock()
+			got := leg.got.String()
+			leg.mu.Unlock()
+			if !strings.HasPrefix(client.String(), tc.client) || (tc.client == "" && client.String() != "") || got != tc.leg {
+				t.Fatalf("client %q, new leg %q; want client %q, new leg %q", client.String(), got, tc.client, tc.leg)
+			}
+		})
+	}
+}

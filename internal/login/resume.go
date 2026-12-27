@@ -808,28 +808,36 @@ func (r *resumable) replay(cont *loginproto.FetchCont) (string, time.Duration) {
 	r.mu.Unlock()
 	var refuse []*resumeCmd
 	for i, c := range list {
-		switch {
-		case cont != nil && i == 0:
+		if cont != nil && i == 0 {
 			// The backend runs it from where its reply broke.
-		case !c.complete && c.tag == syncTag:
-			r.signalSync(c.tag, false)
-			refuse = append(refuse, c)
-		case !c.complete:
+			continue
+		}
+		// One step under r.mu: a command not complete is held at once, and
+		// one that completed() took first goes the way of the complete ones.
+		r.mu.Lock()
+		complete := c.complete
+		if !complete && c.tag != syncTag {
 			// Still arriving: its rest is held and goes with the held ones.
-			r.mu.Lock()
 			r.hold(c)
 			r.drop(c)
-			r.mu.Unlock()
+		}
+		idleDone, raw, refused := c.idleDone, c.raw, c.refuse
+		r.mu.Unlock()
+		switch {
+		case !complete && c.tag == syncTag:
+			r.signalSync(c.tag, false)
+			refuse = append(refuse, c)
+		case !complete:
 		case c.name == "IDLE":
 			b := []byte(c.tag + " IDLE\r\n")
-			if c.idleDone {
+			if idleDone {
 				b = append(b, "DONE\r\n"...)
 			}
 			r.swallow++
 			conn.Write(b) //nolint:errcheck
-		case c.raw != nil && !c.refuse:
-			r.swallow += syncLiterals(c.raw)
-			conn.Write(c.raw) //nolint:errcheck
+		case raw != nil && !refused:
+			r.swallow += syncLiterals(raw)
+			conn.Write(raw) //nolint:errcheck
 		default:
 			refuse = append(refuse, c)
 		}
