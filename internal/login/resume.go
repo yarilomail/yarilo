@@ -219,19 +219,25 @@ func (r *resumable) up(rd *bufio.Reader) error {
 		tag, name := commandName(line)
 		c := &resumeCmd{tag: tag, name: name}
 		for {
+			n, isLit := literalAtEnd(line)
+			sync := isLit && !bytes.Contains(line[bytes.LastIndexByte(line, '{'):], []byte("+}"))
+			// A synchronizing literal goes on only after the backend's "+" or
+			// its tagged refusal. The wait is set before the line goes out:
+			// the answer can come before the send returns (#3035).
+			var ch chan bool
+			if sync {
+				ch = r.armSync(c.tag)
+			}
 			if !r.send(c, line, bound) {
+				r.disarmSync(ch)
 				return io.EOF
 			}
-			n, isLit := literalAtEnd(line)
 			if !isLit {
 				break
 			}
 			c.literal = true
-			if !bytes.Contains(line[bytes.LastIndexByte(line, '{'):], []byte("+}")) {
-				// A synchronizing literal goes on only after the backend's "+".
-				if !r.awaitContinuation(c) {
-					break
-				}
+			if sync && !r.awaitContinuation(c, ch) {
+				break
 			}
 			if err := r.sendLiteral(c, rd, n, bound); err != nil {
 				return err
@@ -322,27 +328,47 @@ func (r *resumable) sendLiteral(c *resumeCmd, rd *bufio.Reader, n int64, bound i
 	return nil
 }
 
-// awaitContinuation waits for the backend's "+" for c's literal. A held
-// command gets none: it is refused, and the client sends no literal after NO.
-func (r *resumable) awaitContinuation(c *resumeCmd) bool {
-	r.mu.Lock()
-	if c.held || r.ended {
-		c.refuse = true
-		r.mu.Unlock()
-		return false
-	}
+// armSync sets the wait for the answer to tag's synchronizing literal.
+func (r *resumable) armSync(tag string) chan bool {
 	ch := make(chan bool, 1)
-	r.syncTag, r.syncCh = c.tag, ch
+	r.mu.Lock()
+	r.syncTag, r.syncCh = tag, ch
 	r.mu.Unlock()
-	ok := <-ch
+	return ch
+}
+
+// disarmSync takes back the wait set by armSync, if it is still set, so that
+// the "+" of another command does not answer it.
+func (r *resumable) disarmSync(ch chan bool) {
+	if ch == nil {
+		return
+	}
 	r.mu.Lock()
 	if r.syncCh == ch {
 		r.syncTag, r.syncCh = "", nil
 	}
-	if !ok {
+	r.mu.Unlock()
+}
+
+// awaitContinuation waits on ch, set by armSync before the line went out, for
+// the backend's "+" for c's literal. A held command gets none: it is refused,
+// and the client sends no literal after NO.
+func (r *resumable) awaitContinuation(c *resumeCmd, ch chan bool) bool {
+	r.mu.Lock()
+	if c.held || r.ended {
 		c.refuse = true
+		r.mu.Unlock()
+		r.disarmSync(ch)
+		return false
 	}
 	r.mu.Unlock()
+	ok := <-ch
+	r.disarmSync(ch)
+	if !ok {
+		r.mu.Lock()
+		c.refuse = true
+		r.mu.Unlock()
+	}
 	return ok
 }
 
