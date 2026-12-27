@@ -551,7 +551,8 @@ func (r *resumable) leaveWaitOver(conn net.Conn, wait time.Duration) {
 	if !on {
 		return
 	}
-	r.log.Info("login: no quiet point within the leave wait, closing the removed backend's leg",
+	leaveWaitClosed.WithLabelValues(string(r.s.opts.Protocol)).Inc()
+	r.log.Debug("login: no quiet point within the leave wait, closing the removed backend's leg",
 		"user", r.authUser, "session", r.sessID, "wait_ms", wait.Milliseconds())
 	conn.Close() //nolint:errcheck
 }

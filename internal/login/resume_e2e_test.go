@@ -490,17 +490,21 @@ func (c *freezeConn) Close() error {
 
 // A backend that stops answering without closing a connection, a FETCH in
 // flight on it, and a backend-removed kick: the leg is closed
-// login.backend_leave_wait after the kick and the FETCH is answered by the
-// next backend, not at a TCP timeout. A second kick does not move that
-// deadline: it is one from the first kick (#3048).
+// login.backend_leave_wait after the kick, counted, and the FETCH is answered
+// by the next backend, not at a TCP timeout. A second kick does not move that
+// deadline: it is one from the first kick, so the reply comes before a timer
+// started again by the second kick could end (#3048).
 func TestACommandInFlightOnAFrozenRemovedBackendIsAnsweredAfterTheLeaveWait(t *testing.T) {
-	const wait = time.Second
+	const wait = 2 * time.Second
 	for _, tc := range []struct {
 		name       string
 		secondKick time.Duration // 0: one kick
+		bound      time.Duration // the reply comes before this, from the first kick
 	}{
-		{"one kick", 0},
-		{"a second kick within the wait", 800 * time.Millisecond},
+		// The client's read deadline is 20 s: a wait for the TCP timeout fails.
+		{"one kick", 0, 10 * time.Second},
+		// A timer started again would end at 3.6 s.
+		{"a second kick within the wait", 1600 * time.Millisecond, 3400 * time.Millisecond},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := newE2EStackWith(t, true, true, func(o *Options) { o.BackendLeaveWait = wait })
@@ -510,6 +514,7 @@ func TestACommandInFlightOnAFrozenRemovedBackendIsAnsweredAfterTheLeaveWait(t *t
 				t.Fatalf("SELECT: %q", r)
 			}
 			before := resumedNow()
+			closed := testutil.ToFloat64(leaveWaitClosed.WithLabelValues(string(ProtocolIMAP)))
 			old := st.backendOf()
 			st.frozen[old].Store(true)
 			c.send("f1 FETCH 1:* (FLAGS)")
@@ -530,11 +535,14 @@ func TestACommandInFlightOnAFrozenRemovedBackendIsAnsweredAfterTheLeaveWait(t *t
 			if took < wait {
 				t.Errorf("answered %v after the kick, before the %v leave wait", took, wait)
 			}
-			if took > wait+600*time.Millisecond {
-				t.Errorf("answered %v after the kick, want within the %v leave wait plus the resume", took, wait)
+			if took >= tc.bound {
+				t.Errorf("answered %v after the kick, want before %v", took, tc.bound)
 			}
 			if got := resumedNow() - before; got != 1 {
 				t.Fatalf("sessions resumed %v, want 1", got)
+			}
+			if got := testutil.ToFloat64(leaveWaitClosed.WithLabelValues(string(ProtocolIMAP))) - closed; got != 1 {
+				t.Errorf("legs closed at the end of the leave wait %v, want 1", got)
 			}
 			if now := st.backendOf(); now == old {
 				t.Fatalf("the director still routes to the removed backend %s", old)
