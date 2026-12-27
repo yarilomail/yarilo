@@ -441,6 +441,10 @@ type Server struct {
 	// before a session exists and sent after its SESSION-OPEN (#1393).
 	announceMu sync.Mutex
 	sessions   map[string][]*liveSession // username → active sessions
+	// handshakes are the logins between their LOOKUP and the backend's
+	// greeting, for a RING-CHANGE down push to reach (#3049).
+	hsMu       sync.Mutex
+	handshakes map[*handshake]struct{}
 
 	watchMu sync.RWMutex
 	watch   *watchConn // persistent director connection for push notifications
@@ -871,6 +875,10 @@ func (s *Server) handleConn(conn net.Conn) {
 			return outcomeRetry, nil
 		}
 
+		// From before the LOOKUP: a removal that comes after its answer must
+		// still reach this login (#3049).
+		hs := s.beginHandshake()
+		defer s.endHandshake(hs)
 		// Find backend address: fixed addr (standalone) or director LOOKUP.
 		// tag is hoisted so the fast-fail re-route below can re-LOOKUP with it.
 		var backendAddr, tag string
@@ -955,7 +963,7 @@ func (s *Server) handleConn(conn net.Conn) {
 		for attempt := 0; ; attempt++ {
 			var berr error
 			// A re-route answers for the next attempt and the log too (#2255).
-			bs, backendAddr, berr = s.openBackendSession(pre, authResult, authUser, tag, backendAddr, clientIP, sessID, deadline, log)
+			bs, backendAddr, berr = s.openRoutedSession(hs, pre, authResult, authUser, tag, backendAddr, clientIP, sessID, deadline, log)
 			if berr == nil {
 				break
 			}
@@ -1213,7 +1221,32 @@ func resolvedIdentity(res *authclient.AuthResult, claimed string) string {
 	return claimed
 }
 
-func (s *Server) openBackendSession(pre *preamble, authResult *authclient.AuthResult, authUser, tag, addr, clientIP, sessID string, deadline time.Time, log *slog.Logger) (*backendSession, string, error) {
+// openRoutedSession opens the backend session, and when the director removes
+// the backend during the handshake, looks up again and tries the next one:
+// at most login.backend_reroutes times, all under the one deadline (#3049).
+func (s *Server) openRoutedSession(hs *handshake, pre *preamble, authResult *authclient.AuthResult, authUser, tag, addr, clientIP, sessID string, deadline time.Time, log *slog.Logger) (*backendSession, string, error) {
+	for reroute := 0; ; reroute++ {
+		bs, at, err := s.openBackendSession(hs, pre, authResult, authUser, tag, addr, clientIP, sessID, deadline, log)
+		if !errors.Is(err, errBackendRemoved) {
+			return bs, at, err
+		}
+		handshakesRemoved.WithLabelValues(string(s.opts.Protocol)).Inc()
+		log.Debug("login: the director removed the backend during the handshake", "addr", at, "reroute", reroute)
+		if s.opts.BackendAddr != "" || reroute >= s.opts.Timing.BackendReroutes || !time.Now().Before(deadline) {
+			return nil, at, err
+		}
+		next, lerr := s.directorLookup(authUser, tag)
+		if lerr != nil {
+			return nil, at, fmt.Errorf("re-lookup after a removed backend: %w", lerr)
+		}
+		addr = next
+	}
+}
+
+func (s *Server) openBackendSession(hs *handshake, pre *preamble, authResult *authclient.AuthResult, authUser, tag, addr, clientIP, sessID string, deadline time.Time, log *slog.Logger) (_ *backendSession, _ string, err error) {
+	if hs.wasRemoved(addr) {
+		return nil, addr, fmt.Errorf("%w: %s", errBackendRemoved, addr)
+	}
 	// A re-route re-LOOKUPs, so it takes the resolved identity (#782, #1306).
 	conn, addr, err := s.dialBackendWithReroute(authUser, tag, addr, deadline, log)
 	if err != nil {
@@ -1223,6 +1256,18 @@ func (s *Server) openBackendSession(pre *preamble, authResult *authclient.AuthRe
 	defer func() {
 		if !ok {
 			conn.Close()
+		}
+	}()
+	attached := hs.attach(conn, addr)
+	defer hs.detach()
+	if !attached {
+		return nil, addr, fmt.Errorf("%w: %s", errBackendRemoved, addr)
+	}
+	// A removal that closes the connection fails the steps below; it is told
+	// apart from a backend that failed them.
+	defer func() {
+		if !ok && !errors.Is(err, errBackendRemoved) && hs.wasRemoved(addr) {
+			err = fmt.Errorf("%w: %s: %v", errBackendRemoved, addr, err)
 		}
 	}()
 
@@ -1488,11 +1533,27 @@ func (s *Server) watchReadLoop(c *proto.Conn, wc *watchConn) error {
 				break
 			}
 			s.kickUser(user, reason, backend)
+		case strings.HasPrefix(line, "RING-CHANGE\t"):
+			if ip, ok := ringDownIP(line); ok {
+				if n := s.backendRemoved(ip); n > 0 {
+					slog.Debug("login: backend removed, handshakes with it closed", "backend", ip, "closed", n)
+				}
+			}
 		case line == "PING":
 			wc.pong()
 		}
 		// OK and other push lines silently ignored.
 	}
+}
+
+// ringDownIP takes the backend of a RING-CHANGE down push, with or without
+// the removal's seq; up, flush, vhosts and any other shape are not a removal.
+func ringDownIP(line string) (string, bool) {
+	f := strings.Split(line, "\t")
+	if (len(f) != 4 && len(f) != 5) || f[2] != "down" || f[1] == "" {
+		return "", false
+	}
+	return f[1], true
 }
 
 // kickedUser takes the username, the reason and the removed backend from a

@@ -51,6 +51,8 @@
 //
 //	Server pushes (unsolicited, to local login clients - plain form):
 //	  RING-CHANGE\t{ip}\t{event}\t{tag}\n            (event: up | down | flush | vhosts)
+//	    down: ...\t{tag}\t{seq}\n from every replica that removes the backend,
+//	    before the kicks of its sessions (#3049)
 //	    vhosts form: ...\t{ip}\tvhosts\t{tag}\t{count}\n - admin weight change,
 //	    replicated ring-wide; carries NO seq, never turns the backend lease-managed.
 //	  USER-MOVED\t{user}\t{ip}\t{port}\n
@@ -716,6 +718,16 @@ func (s *Server) originateUserKick(user, oldBackend, reason string, exclude *cli
 	s.membership.originateUserEvent("USER-KICKED", user, proto.KickReasonField+reason)
 }
 
+// ringDownPayload is the RING-CHANGE payload of a removal; removeBackend
+// tells the local logins, so the originator only gossips it.
+func ringDownPayload(ip, tag string, seq uint64) string {
+	return fmt.Sprintf("%s\tdown\t%s\t%d", ip, tag, seq)
+}
+
+func ringDownLine(ip, tag string, seq uint64) string {
+	return "RING-CHANGE\t" + ringDownPayload(ip, tag, seq)
+}
+
 // originateRingEvent delivers a RING-CHANGE/USER-MOVED/USER-KICKED event
 // this node just authored: local login clients get the plain historical
 // line (exclude, when non-nil, skips the client that triggered it - e.g.
@@ -1115,21 +1127,26 @@ func (s *Server) handleBackendDown(c *client, fields []string) {
 		seq, _ = strconv.ParseUint(fields[2], 10, 64)
 	}
 	tag := s.backendTag(ip)
-	tomb := s.removeBackend(ip, seq)
+	tomb := s.removeBackend(ip, seq, c)
 	slog.Info("director: backend down", "ip", ip, "seq", tomb)
-	s.originateRingEvent("RING-CHANGE", fmt.Sprintf("%s\tdown\t%s\t%d", ip, tag, tomb), c)
+	s.membership.originate("RING-CHANGE", ringDownPayload(ip, tag, tomb))
 	s.updateMetrics()
 	_ = c.WriteLine("OK")
 }
 
 // removeBackend drops a backend with the users, domains and own sessions on it,
 // as the reference's host removal; returns the seq the removal gossips (#2255).
-func (s *Server) removeBackend(ip string, seq uint64) uint64 {
+// The client whose BACKEND-DOWN removes it, if any, gets its OK and no push.
+func (s *Server) removeBackend(ip string, seq uint64, issuer *client) uint64 {
+	tag := s.backendTag(ip)
 	tomb := s.recordBackendTomb(ip, seq) // #846: before forgetBackendLease, which clears the seq
 	s.forgetBackendLease(ip)
 	s.ring.RemoveBackend(ip)
 	users := s.userDir.DeleteByBackend(ip)
 	domains := s.domainDir.DeleteByBackend(ip)
+	// Every replica removes the backend, so each tells its own logins, and
+	// before the kicks: a login still in its handshake with it looks up again.
+	s.writeToLogins(ringDownLine(ip, tag, tomb), issuer)
 	s.kickSessionsForBackend(ip)
 	slog.Info("director: backend removed", "ip", ip, "pins_cleared", users, "domains_cleared", domains)
 	return tomb
@@ -1616,8 +1633,8 @@ func (s *Server) expireStaleBackends(expire time.Duration) {
 			}
 			continue
 		}
-		tomb := s.removeBackend(ip, 0)
-		s.originateRingEvent("RING-CHANGE", fmt.Sprintf("%s\tdown\t%s\t%d", ip, b.Tag, tomb), nil)
+		tomb := s.removeBackend(ip, 0, nil)
+		s.membership.originate("RING-CHANGE", ringDownPayload(ip, b.Tag, tomb))
 		s.updateMetrics()
 		slog.Warn("director: backend expired, no heartbeat", "ip", ip, "tag", b.Tag, "expire", expire)
 	}

@@ -203,7 +203,7 @@ func TestReroute_AFailedRerouteNamesTheNewAddress(t *testing.T) {
 	dir := rerouteStubDirector(t, func() string { return rerouted }, &reports)
 	s := &Server{opts: testOpts(Options{Protocol: ProtocolIMAP, DirectorAddr: dir, LocalIP: "127.0.0.1"})}
 
-	_, addr, err := s.openBackendSession(&preamble{}, &authclient.AuthResult{}, "u@example.com", "imap", dead, "", "", time.Now().Add(time.Second), slog.Default())
+	_, addr, err := s.openBackendSession(&handshake{}, &preamble{}, &authclient.AuthResult{}, "u@example.com", "imap", dead, "", "", time.Now().Add(time.Second), slog.Default())
 	if err == nil {
 		t.Fatal("both backends refuse, and the session opened")
 	}

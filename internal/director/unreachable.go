@@ -68,10 +68,10 @@ func (s *Server) clearUnreachable(backendIP string) {
 // per-director count could never reach the threshold, #804), records it locally,
 // and evicts if the threshold is met. The reporter identity rides in the payload
 // so a peer counts it under the ORIGINAL reporter, not a fresh second one.
-func (s *Server) processUnreachable(backendIP, reporterID string, from *client) {
+func (s *Server) processUnreachable(backendIP, reporterID string) {
 	s.membership.originate("BACKEND-UNREACHABLE", fmt.Sprintf("%s\t%s", backendIP, proto.TabEscape(reporterID)))
 	if s.recordUnreachable(backendIP, reporterID, time.Now()) {
-		s.evictUnreachable(backendIP, from)
+		s.evictUnreachable(backendIP)
 	}
 }
 
@@ -86,16 +86,16 @@ func (s *Server) applyRemoteUnreachable(payload []string) {
 	backendIP := payload[0]
 	reporterID := proto.TabUnescape(payload[1])
 	if s.recordUnreachable(backendIP, reporterID, time.Now()) {
-		s.evictUnreachable(backendIP, nil)
+		s.evictUnreachable(backendIP)
 	}
 }
 
 // evictUnreachable removes a corroborated-unreachable backend ahead of its lease
 // TTL. Idempotent (a backend already gone is skipped, self-limiting the
 // RING-CHANGE gossip when several directors cross at once) and never evicts the
-// last backend of a tag (to avoid a total blackhole). from, when non-nil, is the
-// login client that triggered the local crossing, excluded from the echo.
-func (s *Server) evictUnreachable(ip string, from *client) {
+// last backend of a tag (to avoid a total blackhole). Every login client,
+// the reporter included, hears of the removal (#3049).
+func (s *Server) evictUnreachable(ip string) {
 	b := s.ring.GetBackend(ip)
 	if b == nil {
 		return
@@ -105,9 +105,9 @@ func (s *Server) evictUnreachable(ip string, from *client) {
 			"ip", ip, "tag", b.Tag)
 		return
 	}
-	tomb := s.removeBackend(ip, 0)
+	tomb := s.removeBackend(ip, 0, nil)
 	s.clearUnreachable(ip)
-	s.originateRingEvent("RING-CHANGE", fmt.Sprintf("%s\tdown\t%s\t%d", ip, b.Tag, tomb), from)
+	s.membership.originate("RING-CHANGE", ringDownPayload(ip, b.Tag, tomb))
 	s.updateMetrics()
 	slog.Warn("director: backend evicted early via corroborated unreachable reports (fast-fail before TTL)",
 		"ip", ip, "tag", b.Tag)
@@ -123,7 +123,7 @@ func (s *Server) handleBackendUnreachable(c *client, fields []string) {
 		return
 	}
 	ip := fields[1]
-	s.processUnreachable(ip, clientReporterID(c), c)
+	s.processUnreachable(ip, clientReporterID(c))
 	_ = c.WriteLine("OK")
 }
 

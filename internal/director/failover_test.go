@@ -43,7 +43,7 @@ func TestARemovedBackendTakesItsPlacementsWithIt(t *testing.T) {
 			applyRingChangeFields(s, []string{gone, "down", "a"})
 		}},
 		{"eviction by corroborated unreachable reports", func(s *Server) {
-			s.evictUnreachable(gone, nil)
+			s.evictUnreachable(gone)
 		}},
 		{"lease expiry", func(s *Server) {
 			s.recordBackendSeen(gone, 1)
@@ -248,7 +248,7 @@ func TestTheRemovalGossipsItsSeq(t *testing.T) {
 		}},
 		{"eviction, the lease's seq", func(s *Server) {
 			s.recordBackendSeen(gone, last)
-			s.evictUnreachable(gone, nil)
+			s.evictUnreachable(gone)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
