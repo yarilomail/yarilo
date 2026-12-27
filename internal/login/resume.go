@@ -129,9 +129,17 @@ type replyLexer struct {
 	lineStart bool
 	inLit     int64
 	tail      []byte
+	// head is the line's first bytes, for the tag of a tagged reply.
+	head []byte
 }
 
-func newReplyLexer() replyLexer { return replyLexer{lineStart: true, tail: make([]byte, 0, 32)} }
+// replyHeadMax bounds the tag a reply line is matched by; a longer tag is
+// taken off the list by its TAGGED frame alone.
+const replyHeadMax = 256
+
+func newReplyLexer() replyLexer {
+	return replyLexer{lineStart: true, tail: make([]byte, 0, 32), head: make([]byte, 0, replyHeadMax)}
+}
 
 // literalAtEnd is n when a line's tail, CRLF stripped, ends in {n} or ~{n}.
 func literalAtEnd(tail []byte) (int64, bool) {
@@ -385,6 +393,17 @@ func (r *resumable) tagged(tag string) {
 	}
 }
 
+// answered takes a command off the list once its tagged reply reached the
+// client, so a break before the TAGGED frame neither repeats nor refuses it.
+func (r *resumable) answered(line []byte) {
+	if len(line) == 0 || line[0] == '*' || line[0] == '+' {
+		return
+	}
+	if tag, _, ok := bytes.Cut(line, []byte(" ")); ok {
+		r.tagged(string(tag))
+	}
+}
+
 // pump carries the backend's frames to the client, and resumes the session
 // when the leg breaks. It returns when the session is over.
 func (r *resumable) pump() error {
@@ -486,6 +505,7 @@ func (r *resumable) forward(p []byte) error {
 		if l.lineStart {
 			l.lineStart = false
 			l.tail = l.tail[:0]
+			l.head = l.head[:0]
 			if r.dropping = p[0] == '+' && r.swallow > 0; r.dropping {
 				r.swallow--
 			} else {
@@ -502,6 +522,7 @@ func (r *resumable) forward(p []byte) error {
 		} else {
 			seg, p = p[:i+1], p[i+1:]
 		}
+		l.head = append(l.head, seg[:min(len(seg), cap(l.head)-len(l.head))]...)
 		l.tail = append(l.tail, seg[max(0, len(seg)-cap(l.tail)):]...)
 		if len(l.tail) > cap(l.tail) {
 			l.tail = l.tail[len(l.tail)-cap(l.tail):]
@@ -514,6 +535,9 @@ func (r *resumable) forward(p []byte) error {
 				l.inLit = n
 				l.tail = l.tail[:0]
 			} else {
+				if !r.dropping {
+					r.answered(l.head)
+				}
 				l.lineStart = true
 				r.dropping = false
 			}

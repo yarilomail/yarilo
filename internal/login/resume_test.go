@@ -244,6 +244,39 @@ func TestABrokenLegIsResumedWithTheLastSnapshot(t *testing.T) {
 	}
 }
 
+// A break after the tagged reply reached the client and before its TAGGED
+// frame: the command is answered, so it is neither sent again nor refused.
+func TestAReplyBeforeItsTaggedFrameIsAnswered(t *testing.T) {
+	for _, tc := range []struct{ name, cmd, tag string }{
+		{"replayable", "n1 NOOP", "n1"},
+		{"not replayable", "w1 STORE 1 +FLAGS (\\Seen)", "w1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			auth := &resumeAuth{ticket: "tkt1"}
+			backend, _ := scriptedBackends(t, selectThenBreak(func(t *testing.T, c net.Conn) {
+				data(t, c, tc.tag+" OK done\r\n")
+			}),
+				func(t *testing.T, pre loginproto.Preamble, c net.Conn, rd *bufio.Reader) {
+					greetResumable(t, c)
+					if l := readCmd(t, rd); l != "n2 NOOP" {
+						t.Errorf("backend B got %q, want only the next command", l)
+					}
+					legAnswer(t, c, "n2", "NOOP completed")
+					io.Copy(io.Discard, rd) //nolint:errcheck
+				})
+			c := selected(t, resumeServer(t, backend, auth.start(t), 2*time.Second))
+			c.send(tc.cmd)
+			if r := c.readReply(tc.tag); r != tc.tag+" OK done\r\n" {
+				t.Fatalf("client read %q", r)
+			}
+			c.send("n2 NOOP")
+			if r := c.readReply("n2"); r != "n2 OK NOOP completed\r\n" {
+				t.Fatalf("after the break the client read %q, want only the n2 reply", r)
+			}
+		})
+	}
+}
+
 // A STORE in flight is not sent again: it gets NO [UNAVAILABLE] from the pod,
 // the session stays and the next command goes to the new backend.
 func TestAStoreInFlightIsRefusedAndTheSessionStays(t *testing.T) {
