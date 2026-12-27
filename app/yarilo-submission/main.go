@@ -150,6 +150,7 @@ func newServer(cfg *config.Config, opts submsvr.Options) (*submsvr.Server, error
 	} else {
 		mtls.WarnRolesUnchecked(mtls.ListenerSubmitBackend)
 	}
+	opts.PreambleReadTimeout = time.Duration(cfg.Login.PreambleReadTimeout) * time.Second
 	return submsvr.New(opts), nil
 }
 

@@ -40,8 +40,6 @@ const (
 	// compressMemoryShare is the share of the memory limit above which the
 	// guard refuses COMPRESS.
 	compressMemoryShare = 0.8
-	// guardRefresh is how often the guard reads the runtime's memory.
-	guardRefresh = time.Second
 )
 
 var (
@@ -80,13 +78,15 @@ type memGuard struct {
 	mu      sync.Mutex
 	checked time.Time
 	over    bool
+	// refresh is how often the guard reads the runtime's memory.
+	refresh time.Duration
 }
 
 var guardNoLimitOnce sync.Once
 
 // newMemGuard is the guard compress_memory_guard asks for: nil when disabled,
 // and when no memory limit is known, which is said once.
-func newMemGuard(mode string) *memGuard {
+func newMemGuard(mode string, refresh time.Duration) *memGuard {
 	if mode == config.CompressMemoryGuardDisabled {
 		return nil
 	}
@@ -97,7 +97,7 @@ func newMemGuard(mode string) *memGuard {
 		})
 		return nil
 	}
-	return &memGuard{limit: limit, held: runtimeHeld}
+	return &memGuard{limit: limit, held: runtimeHeld, refresh: refresh}
 }
 
 // runtimeHeld is the memory the Go runtime holds from the OS, what its
@@ -117,7 +117,7 @@ func (g *memGuard) refuse() bool {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if now := time.Now(); now.Sub(g.checked) >= guardRefresh {
+	if now := time.Now(); now.Sub(g.checked) >= g.refresh {
 		g.checked = now
 		g.over = float64(g.held()) > compressMemoryShare*float64(g.limit)
 	}
@@ -157,17 +157,12 @@ type muxSession struct {
 	bytesIn, bytesOut prometheus.Counter
 }
 
-// compressQuiet is how long the backend may send nothing before its stream
-// counts as quiet and the dictionary is dropped: a reply's frames follow one
-// another far closer than this.
-const compressQuiet = 20 * time.Millisecond
-
 // proxyMux proxies a session whose backend took the multiplexed stream.
 func (s *Server) proxyMux(clientRd *bufio.Reader, client net.Conn, bs *backendSession, user string) {
 	m := &muxSession{s: s, user: user, client: client, demux: bs.demux, backend: bs.conn}
 	in := &inboundReader{rd: clientRd, inflating: &m.inflating}
 	defer in.close()
-	biProxyWith(func() {
+	biProxyWith(s.opts.Timing.ClientGoneGrace, func() {
 		m.end(m.pump())
 		halfClose(client)
 	}, in, bs.conn, func() { bs.conn.Close() })
@@ -222,12 +217,13 @@ func (m *muxSession) pump() error {
 }
 
 // awaitQuiet drops the dictionary once the backend has sent nothing for
-// compressQuiet. Only while one is held: otherwise the read just blocks.
+// compress_quiet_ms: a reply's frames follow one another far closer. Only
+// while one is held: otherwise the read just blocks.
 func (m *muxSession) awaitQuiet() error {
 	if m.dict == nil || m.demux.Buffered() {
 		return nil
 	}
-	if err := m.backend.SetReadDeadline(time.Now().Add(compressQuiet)); err != nil {
+	if err := m.backend.SetReadDeadline(time.Now().Add(m.s.opts.Timing.CompressQuiet)); err != nil {
 		return err
 	}
 	err := m.demux.Wait()

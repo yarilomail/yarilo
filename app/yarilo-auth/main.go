@@ -116,7 +116,8 @@ func main() {
 		combinedUserdb = protocol.UserdbChain(userdbs)
 	}
 
-	tokenStore, tokenRedis, tokenClose := buildTokenStore(cfg.Auth.Token, cfg.General.StartupDialRetries)
+	tokenStore, tokenRedis, tokenClose := buildTokenStore(cfg.Auth.Token, cfg.General.StartupDialRetries,
+		time.Duration(cfg.AuthService.StartupRetryDelayMs)*time.Millisecond, time.Duration(cfg.AuthService.DialCheckTimeout)*time.Second)
 	defer tokenClose()
 
 	// auth.cache.driver (#2789): memory is this process's cache, redis one
@@ -148,6 +149,8 @@ func main() {
 		protocol.WithFailureDelay(time.Duration(cfg.Auth.FailureDelaySeconds) * time.Second),
 		protocol.WithInternalFailureDelay(time.Duration(cfg.Auth.InternalFailureDelayMs) * time.Millisecond),
 		protocol.WithCache(authCache),
+		protocol.WithMaxConcurrentRequests(cfg.AuthService.MaxConcurrentRequests),
+		protocol.WithSASLExchangeTTL(time.Duration(cfg.AuthService.SASLExchangeTTL) * time.Second),
 	}
 	// Under user_key: password a login must bring the password that opens the
 	// user's key; SCRAM never does (MAILCRYPT §14.4).
@@ -409,7 +412,9 @@ func authLivenessCheck(cache *protocol.Cache, gate *telemetry.Gate) telemetry.Li
 
 // buildTokenStore creates the appropriate TokenStore based on config and returns
 // it along with a cleanup function. The caller must invoke cleanup on exit.
-func buildTokenStore(cfg config.AuthTokenConfig, dialRetries int) (protocol.TokenStore, redis.UniversalClient, func()) {
+// retryDelay paces the Redis ping at start and checkTimeout bounds each
+// (auth_service.startup_retry_delay_ms, dial_check_timeout).
+func buildTokenStore(cfg config.AuthTokenConfig, dialRetries int, retryDelay, checkTimeout time.Duration) (protocol.TokenStore, redis.UniversalClient, func()) {
 	ttl := time.Duration(cfg.TTLSeconds) * time.Second
 	if cfg.Backend == "redis" {
 		// Address present and parsable: CheckRole("yarilo-auth") at start.
@@ -419,8 +424,8 @@ func buildTokenStore(cfg config.AuthTokenConfig, dialRetries int) (protocol.Toke
 			os.Exit(1)
 		}
 		rdb := redisopt.Client(opt, cfg.Sentinel())
-		if err := retry.Do(context.Background(), dialRetries, time.Second, func() error {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := retry.Do(context.Background(), dialRetries, retryDelay, func() error {
+			ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
 			defer cancel()
 			return rdb.Ping(ctx).Err()
 		}); err != nil {

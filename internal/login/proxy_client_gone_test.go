@@ -5,6 +5,8 @@ import (
 	"net"
 	"testing"
 	"time"
+
+	"github.com/yarilomail/yarilo/v2/pkg/config"
 )
 
 // tcpPair returns two ends of a real TCP connection. net.Pipe cannot be used
@@ -12,6 +14,10 @@ import (
 // never sees the client's EOF -- the test would then measure the grace in
 // every case, including the clean one. The transport has to support
 // half-close, because half-close is what the code under test relies on.
+
+// testGrace is client_gone_grace at its default.
+var testGrace = time.Duration(config.Defaults().Login.ClientGoneGrace) * time.Second
+
 func tcpPair(t *testing.T) (net.Conn, net.Conn) {
 	t.Helper()
 	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
@@ -57,7 +63,7 @@ func TestProxyEndsWhenTheClientIsGoneAndTheBackendIsSilent(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		biProxy(clientSide, clientSide, backendSide, backendSide, func() { backendSide.Close() })
+		biProxy(testGrace, clientSide, clientSide, backendSide, backendSide, func() { backendSide.Close() })
 		close(done)
 	}()
 
@@ -69,7 +75,7 @@ func TestProxyEndsWhenTheClientIsGoneAndTheBackendIsSilent(t *testing.T) {
 
 	select {
 	case <-done:
-	case <-time.After(clientGoneGrace + 5*time.Second):
+	case <-time.After(testGrace + 5*time.Second):
 		t.Fatal("the proxy is still running after the client left: the session record is never released")
 	}
 }
@@ -87,7 +93,7 @@ func TestProxyEndsAtOnceWhenTheBackendCloses(t *testing.T) {
 
 	done := make(chan struct{})
 	go func() {
-		biProxy(clientSide, clientSide, backendSide, backendSide, func() { backendSide.Close() })
+		biProxy(testGrace, clientSide, clientSide, backendSide, backendSide, func() { backendSide.Close() })
 		close(done)
 	}()
 
@@ -97,10 +103,10 @@ func TestProxyEndsAtOnceWhenTheBackendCloses(t *testing.T) {
 	start := time.Now()
 	select {
 	case <-done:
-	case <-time.After(clientGoneGrace + 5*time.Second):
+	case <-time.After(testGrace + 5*time.Second):
 		t.Fatal("the proxy did not end after both sides finished")
 	}
-	if waited := time.Since(start); waited >= clientGoneGrace {
+	if waited := time.Since(start); waited >= testGrace {
 		t.Errorf("a clean close waited %v for the grace; the grace is for a backend that does not answer", waited)
 	}
 }
@@ -118,7 +124,7 @@ func TestProxyDeliversInFlightDataBeforeClosing(t *testing.T) {
 		backendEnd.Write([]byte("OK late\r\n")) //nolint:errcheck
 	}()
 
-	go biProxy(clientSide, clientSide, backendSide, backendSide, func() { backendSide.Close() })
+	go biProxy(testGrace, clientSide, clientSide, backendSide, backendSide, func() { backendSide.Close() })
 
 	clientEnd.Write([]byte("GETSCRIPT\r\n")) //nolint:errcheck
 	// The client is done sending and waits for the answer: its write side

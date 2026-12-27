@@ -118,8 +118,9 @@ func newTokenStandWith(t *testing.T, o tokenStandOpts) *tokenStand {
 			record(user, ui)
 			return ui
 		},
-		AuthAddr:   st.authProxy(t, ctx, authLn.Addr().String(), o.oldAuth),
-		AuthClient: yauth.OptionsFrom(config.Defaults().AuthClient),
+		AuthAddr:            st.authProxy(t, ctx, authLn.Addr().String(), o.oldAuth),
+		AuthClient:          yauth.OptionsFrom(config.Defaults().AuthClient),
+		PreambleReadTimeout: time.Duration(config.Defaults().Login.PreambleReadTimeout) * time.Second,
 	}))
 	ln, err := new(net.ListenConfig).Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {

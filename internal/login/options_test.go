@@ -10,6 +10,15 @@ import (
 // testOpts fills what a test leaves unset with the chart's values: the package
 // substitutes nothing, the config and these tests do.
 func testOpts(o Options) Options {
+	if o.Timing == (Timing{}) {
+		o.Timing = TimingFrom(config.Defaults().Login)
+	}
+	if o.ProxyTimeout == 0 {
+		o.ProxyTimeout = time.Duration(config.Defaults().Login.LoginProxyTimeout) * time.Second
+	}
+	if o.GreetingTimeout == 0 {
+		o.GreetingTimeout = time.Duration(config.Defaults().Login.LoginGreetingTimeout) * time.Second
+	}
 	if o.AuthClient == (authclient.Options{}) {
 		o.AuthClient = authclient.OptionsFrom(config.Defaults().AuthClient)
 	}

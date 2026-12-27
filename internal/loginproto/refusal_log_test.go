@@ -66,7 +66,7 @@ func TestADependencyOutageIsLoudAndTheRestIsNot(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			buf := captureLogs(t)
-			l := &PreambleListener{ExpectedService: "imap"}
+			l := &PreambleListener{ReadTimeout: testPreambleRead, ExpectedService: "imap"}
 			l.noteHandshakeFailure(fakeConn{}, tt.err)
 
 			out := buf.String()
@@ -101,7 +101,7 @@ func TestTheWarningCarriesEachAttributeOnce(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})).With("service", "imap"))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
-	l := &PreambleListener{ExpectedService: "imap"}
+	l := &PreambleListener{ReadTimeout: testPreambleRead, ExpectedService: "imap"}
 	l.noteHandshakeFailure(fakeConn{}, fmt.Errorf("userdb lookup: %w", masterclient.ErrUnavailable))
 
 	line := buf.String()
@@ -127,7 +127,7 @@ func TestTheWarningCarriesEachAttributeOnce(t *testing.T) {
 // debug run loses nothing.
 func TestTheLoudLineIsThrottledAndNothingIsLost(t *testing.T) {
 	buf := captureLogs(t)
-	l := &PreambleListener{ExpectedService: "imap"}
+	l := &PreambleListener{ReadTimeout: testPreambleRead, ExpectedService: "imap"}
 	outage := fmt.Errorf("userdb lookup: %w", masterclient.ErrUnavailable)
 
 	const attempts = 5

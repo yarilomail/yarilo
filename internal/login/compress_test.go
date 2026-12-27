@@ -368,7 +368,7 @@ func TestCompressQuietStreamDropsTheDictionaryOverTLS(t *testing.T) {
 		for _, f := range splitFrames(burst, 4<<10) {
 			writeFrame(t, c, loginproto.FrameData, f)
 		}
-		time.Sleep(10 * compressQuiet)
+		time.Sleep(10 * time.Duration(config.Defaults().Login.CompressQuietMs) * time.Millisecond)
 		writeFrame(t, c, loginproto.FrameData, late)
 	})
 	c.send("i1 IDLE")
@@ -486,7 +486,7 @@ func TestCompressFrameOverTheBoundClosesTheSession(t *testing.T) {
 
 // testGuard is a guard over a memory figure the test sets.
 func testGuard(limit int64, held *atomic.Uint64) *memGuard {
-	return &memGuard{limit: limit, held: held.Load}
+	return &memGuard{limit: limit, held: held.Load, refresh: time.Second}
 }
 
 func (g *memGuard) recheck() { g.mu.Lock(); g.checked = time.Time{}; g.mu.Unlock() }
@@ -523,7 +523,7 @@ func TestCompressGuardFromConfig(t *testing.T) {
 	debug.SetMemoryLimit(math.MaxInt64)
 	logs := captureLog(t)
 	guardNoLimitOnce = sync.Once{}
-	if g := newMemGuard(config.CompressMemoryGuardAuto); g != nil {
+	if g := newMemGuard(config.CompressMemoryGuardAuto, time.Second); g != nil {
 		t.Error("auto with no memory limit watches something")
 	}
 	if logs.count("watches nothing") != 1 {
@@ -531,10 +531,10 @@ func TestCompressGuardFromConfig(t *testing.T) {
 	}
 
 	debug.SetMemoryLimit(512 << 20)
-	if g := newMemGuard(config.CompressMemoryGuardAuto); g == nil || g.limit != 512<<20 {
+	if g := newMemGuard(config.CompressMemoryGuardAuto, time.Second); g == nil || g.limit != 512<<20 {
 		t.Errorf("auto under a 512 MiB limit: %+v", g)
 	}
-	if g := newMemGuard(config.CompressMemoryGuardDisabled); g != nil {
+	if g := newMemGuard(config.CompressMemoryGuardDisabled, time.Second); g != nil {
 		t.Error("disabled still made a guard")
 	}
 }

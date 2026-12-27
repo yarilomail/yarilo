@@ -145,16 +145,13 @@ func TestMaxConcurrentRequestsBound(t *testing.T) {
 		want  int
 	}{
 		{"explicit bound", 4, 4},
-		{"zero selects default", 0, DefaultMaxConcurrentRequests},
-		{"negative selects default", -1, DefaultMaxConcurrentRequests},
+		// The key refuses 0 at load; the package reads it as no bound.
+		{"zero bounds nothing", 0, 0},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := NewServer(nil, WithMaxConcurrentRequests(tc.bound))
 			got := srv.maxConcurrentRequests
-			if got <= 0 {
-				got = DefaultMaxConcurrentRequests
-			}
 			if got != tc.want {
 				t.Fatalf("maxConcurrentRequests = %d, want %d", got, tc.want)
 			}

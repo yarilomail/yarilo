@@ -82,6 +82,8 @@ type Options struct {
 	AuthClient authrelay.Options
 	// PreambleTLS terminates internal mTLS on the data path from login to backend.
 	PreambleTLS *tls.Config
+	// PreambleReadTimeout bounds the read of the preamble (login.preamble_read_timeout).
+	PreambleReadTimeout time.Duration
 	// MasterAddr is the yarilo-auth master-protocol address used for userdb
 	// lookups after token verification.
 	MasterAddr string
@@ -96,12 +98,15 @@ type Options struct {
 	// ResumeStateMaxSize bounds a session snapshot, sent or taken
 	// (protocol.imap.imap_resume_state_max_size).
 	ResumeStateMaxSize int
-	MaxLineLength      int
-	ConnLimit          *connlimit.Limiter
-	IDSend             string
-	LoginGreeting      string
-	LogoutFormat       string
-	ClientWorkarounds  imapWorkarounds
+	// SharedACLLookupTimeout bounds the scan of the owners who shared a folder
+	// (protocol.imap.shared_acl_lookup_timeout).
+	SharedACLLookupTimeout time.Duration
+	MaxLineLength          int
+	ConnLimit              *connlimit.Limiter
+	IDSend                 string
+	LoginGreeting          string
+	LogoutFormat           string
+	ClientWorkarounds      imapWorkarounds
 
 	// FailureDelay is the timing-leak mitigation hold applied
 	// before returning an auth-failure error to the client.
@@ -468,6 +473,7 @@ func (s *Server) wrapProxy(ln net.Listener) net.Listener {
 			MasterPool:      s.opts.MasterPool,
 			ExpectedService: "imap",
 			TLSConfig:       s.opts.PreambleTLS,
+			ReadTimeout:     s.opts.PreambleReadTimeout,
 		}
 	}
 	if s.opts.MaxLineLength > 0 {
@@ -2068,7 +2074,7 @@ func (s *session) listMaterialisedOwners(w *imapserver.ListWriter, ref string, p
 		// row and an invented owner produce the same silence (#1138).
 		if enumerate && s.srv.opts.SharedDict != nil && s.userInfo != nil {
 			aclUser, aclGroups := s.userInfo.ACLIdentity()
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), s.srv.opts.SharedACLLookupTimeout)
 			found, err := acl.OwnersFor(ctx, s.srv.opts.SharedDict, aclUser, aclGroups)
 			cancel()
 			if err != nil {

@@ -129,6 +129,7 @@ func main() {
 			os.Exit(1)
 		}
 		srv := login.New(login.Options{
+			Timing:                login.TimingFrom(cfg.Login),
 			GreetingTimeout:       time.Duration(cfg.Login.LoginGreetingTimeout) * time.Second,
 			Protocol:              login.ProtocolSubmissions,
 			DirectorAddr:          dirAddr,
@@ -191,6 +192,7 @@ func main() {
 			os.Exit(1)
 		}
 		srv := login.New(login.Options{
+			Timing:                login.TimingFrom(cfg.Login),
 			GreetingTimeout:       time.Duration(cfg.Login.LoginGreetingTimeout) * time.Second,
 			Protocol:              login.ProtocolSubmission,
 			DirectorAddr:          dirAddr,

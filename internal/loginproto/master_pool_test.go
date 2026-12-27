@@ -91,7 +91,7 @@ func (m *countingMaster) count() int {
 func TestSessionLookupsShareTheMasterConnection(t *testing.T) {
 	m := newCountingMaster(t)
 
-	pooled := &PreambleListener{
+	pooled := &PreambleListener{ReadTimeout: testPreambleRead,
 		MasterAddr:   m.ln.Addr().String(),
 		MasterClient: masterclient.SettingsFrom(config.Defaults().AuthClient),
 		MasterPool:   masterclient.NewPool(m.ln.Addr().String(), nil, 2, time.Minute, masterclient.SettingsFrom(config.Defaults().AuthClient)),
@@ -110,7 +110,7 @@ func TestSessionLookupsShareTheMasterConnection(t *testing.T) {
 	// Without a pool the old shape stays available, so a standalone or test
 	// wiring that has none still works -- and pays per lookup.
 	before := m.count()
-	plain := &PreambleListener{MasterAddr: m.ln.Addr().String(), MasterClient: masterclient.SettingsFrom(config.Defaults().AuthClient)}
+	plain := &PreambleListener{ReadTimeout: testPreambleRead, MasterAddr: m.ln.Addr().String(), MasterClient: masterclient.SettingsFrom(config.Defaults().AuthClient)}
 	for i := 0; i < 3; i++ {
 		if _, err := plain.masterUserdb("u@example.com"); err != nil {
 			t.Fatalf("unpooled lookup %d: %v", i, err)
@@ -149,7 +149,7 @@ func TestASilentMasterFailsTheLookupInsteadOfHangingTheSession(t *testing.T) {
 		}
 	}()
 
-	l := &PreambleListener{
+	l := &PreambleListener{ReadTimeout: testPreambleRead,
 		MasterAddr:          ln.Addr().String(),
 		MasterClient:        masterclient.SettingsFrom(config.Defaults().AuthClient),
 		MasterPool:          masterclient.NewPool(ln.Addr().String(), nil, 1, time.Minute, masterclient.SettingsFrom(config.Defaults().AuthClient)),

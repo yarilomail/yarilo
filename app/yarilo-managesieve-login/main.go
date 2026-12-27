@@ -115,6 +115,7 @@ func main() {
 	}
 	var loginServers []*login.Server
 	srv := login.New(login.Options{
+		Timing:                login.TimingFrom(cfg.Login),
 		GreetingTimeout:       time.Duration(cfg.Login.LoginGreetingTimeout) * time.Second,
 		Protocol:              login.ProtocolManageSieve,
 		DirectorAddr:          cfg.ManageSieveLoginService.DirectorAddr,

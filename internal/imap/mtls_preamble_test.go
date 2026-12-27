@@ -92,7 +92,7 @@ func TestWrapProxy_InternalMTLSHandshake(t *testing.T) {
 	// The chain that broke #826: MaxLineLength active + internal-mTLS preamble.
 	// AuthAddr points nowhere - the TLS handshake must still complete (the
 	// preamble/auth step fails afterwards, which is fine for this assertion).
-	s := &Server{opts: Options{MaxLineLength: 512, AuthAddr: "127.0.0.1:1", PreambleTLS: serverCfg}}
+	s := &Server{opts: Options{MaxLineLength: 512, AuthAddr: "127.0.0.1:1", PreambleTLS: serverCfg, PreambleReadTimeout: 5 * time.Second}}
 	wrapped := s.wrapProxy(rawLn)
 	go func() { _, _ = wrapped.Accept() }() // drive the server-side handshake
 

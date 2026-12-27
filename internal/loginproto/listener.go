@@ -283,6 +283,8 @@ type PreambleListener struct {
 	// MasterLookupTimeout bounds the userdb lookup below. Zero selects
 	// defaultMasterLookupTimeout.
 	MasterLookupTimeout time.Duration
+	// ReadTimeout bounds the read of the preamble (login.preamble_read_timeout).
+	ReadTimeout time.Duration
 
 	// depMu guards the throttle for the dependency-unreachable log line.
 	depMu           sync.Mutex
@@ -474,8 +476,6 @@ func (l *PreambleListener) noteMisdirected(c net.Conn, err error) {
 		"hint", "point the sender at the login service for this protocol; every session it opens here is refused")
 }
 
-const preambleReadTimeout = 5 * time.Second
-
 // defaultMasterLookupTimeout bounds the session's userdb lookup.
 //
 // It exists because the connection is now long-lived. A per-session dial
@@ -486,7 +486,7 @@ const preambleReadTimeout = 5 * time.Second
 // minutes, on every session landing on this backend (#1419, the same surface
 // as #1410 seen from the other side).
 //
-// Sized with preambleReadTimeout: both bound one step of the same handshake,
+// Sized with login.preamble_read_timeout: both bound one step of the same handshake,
 // and a client waiting on a session setup would rather be refused than held.
 const defaultMasterLookupTimeout = 5 * time.Second
 
@@ -520,7 +520,7 @@ func (l *PreambleListener) masterUserdb(username string) (*protocol.UserInfo, er
 }
 
 func (l *PreambleListener) handshake(c net.Conn) (*PreambleConn, error) {
-	c.SetDeadline(time.Now().Add(preambleReadTimeout)) //nolint:errcheck
+	c.SetDeadline(time.Now().Add(l.ReadTimeout)) //nolint:errcheck
 
 	// Terminate internal mTLS first: the login dialled us over mTLS, so the
 	// preamble arrives inside the TLS session. The read deadline above also

@@ -53,6 +53,8 @@ type Options struct {
 	// AuthClient sets how the yarilo-auth client waits (auth_client settings).
 	AuthClient  authrelay.Options
 	PreambleTLS *tls.Config // internal mTLS on the data path (#824)
+	// PreambleReadTimeout bounds the read of the preamble (login.preamble_read_timeout).
+	PreambleReadTimeout time.Duration
 	// MasterAddr is the host:port of yarilo-auth master protocol for userdb lookups.
 	MasterAddr string
 	MasterTLS  *tls.Config
@@ -176,6 +178,7 @@ func (s *Server) wrapListeners(ln net.Listener) net.Listener {
 			MasterPool:      s.opts.MasterPool,
 			ExpectedService: "pop3",
 			TLSConfig:       s.opts.PreambleTLS,
+			ReadTimeout:     s.opts.PreambleReadTimeout,
 		}
 	}
 	return ln

@@ -449,14 +449,14 @@ func TestAScramAuthzidDoesNotImpersonate(t *testing.T) {
 // A conversation nobody finishes must not be kept: the relay's connection is
 // one per mail process, so what is held on it is held for that process's life.
 func TestAnAbandonedExchangeIsDropped(t *testing.T) {
-	live := newExchanges()
+	live := newExchanges(testExchangeTTL)
 	clock := time.Now()
 	live.now = func() time.Time { return clock }
 
 	// Put and walk away: nothing touches it again, which is the case the
 	// deadline exists for. Taking it first would reset that deadline.
 	live.put("1", &saslExchange{mech: MechScramSha256})
-	clock = clock.Add(SASLExchangeTTL + time.Second)
+	clock = clock.Add(testExchangeTTL + time.Second)
 
 	if _, ok := live.take("1"); ok {
 		t.Error("an abandoned exchange survived its deadline")
@@ -469,12 +469,12 @@ func TestAnAbandonedExchangeIsDropped(t *testing.T) {
 // A conversation that is still fresh is still there: the deadline must not eat
 // the ones being stepped through.
 func TestAFreshExchangeIsKept(t *testing.T) {
-	live := newExchanges()
+	live := newExchanges(testExchangeTTL)
 	clock := time.Now()
 	live.now = func() time.Time { return clock }
 
 	live.put("1", &saslExchange{mech: MechScramSha256})
-	clock = clock.Add(SASLExchangeTTL / 2)
+	clock = clock.Add(testExchangeTTL / 2)
 	if _, ok := live.take("1"); !ok {
 		t.Error("a conversation inside its deadline was dropped")
 	}
@@ -483,13 +483,13 @@ func TestAFreshExchangeIsKept(t *testing.T) {
 // Stepping through a conversation keeps it alive: the deadline is aimed at a
 // client that walked away, not at one that is slow.
 func TestSteppingExtendsTheDeadline(t *testing.T) {
-	live := newExchanges()
+	live := newExchanges(testExchangeTTL)
 	clock := time.Now()
 	live.now = func() time.Time { return clock }
 
 	live.put("1", &saslExchange{mech: MechScramSha256})
 	for i := 0; i < 5; i++ {
-		clock = clock.Add(SASLExchangeTTL - time.Second)
+		clock = clock.Add(testExchangeTTL - time.Second)
 		if _, ok := live.take("1"); !ok {
 			t.Fatalf("a conversation still being stepped was dropped at round %d", i)
 		}
@@ -565,3 +565,6 @@ func TestAScramLoginCarriesAToken(t *testing.T) {
 		t.Errorf("the store issued %d tokens, want one", store.issued)
 	}
 }
+
+// testExchangeTTL is auth_service.sasl_exchange_ttl at its default.
+const testExchangeTTL = 30 * time.Second

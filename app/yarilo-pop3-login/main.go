@@ -129,6 +129,7 @@ func main() {
 			os.Exit(1)
 		}
 		srv := login.New(login.Options{
+			Timing:                login.TimingFrom(cfg.Login),
 			GreetingTimeout:       time.Duration(cfg.Login.LoginGreetingTimeout) * time.Second,
 			PasswordToBackend:     cfg.Storage.MailCrypt.PasswordMode(),
 			Protocol:              login.ProtocolPOP3S,
@@ -189,6 +190,7 @@ func main() {
 			os.Exit(1)
 		}
 		srv := login.New(login.Options{
+			Timing:                login.TimingFrom(cfg.Login),
 			GreetingTimeout:       time.Duration(cfg.Login.LoginGreetingTimeout) * time.Second,
 			PasswordToBackend:     cfg.Storage.MailCrypt.PasswordMode(),
 			Protocol:              login.ProtocolPOP3,

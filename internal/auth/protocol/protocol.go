@@ -774,18 +774,15 @@ type Server struct {
 	cookie           string
 	defaultMailPath  string
 	defaultInboxPath string
-	// maxConcurrentRequests bounds in-flight commands per connection (#887).
-	// 0 selects DefaultMaxConcurrentRequests.
+	// maxConcurrentRequests bounds in-flight commands per connection (#887);
+	// 0 bounds nothing (auth_service.max_concurrent_requests refuses 0).
 	maxConcurrentRequests int
+	// exchangeTTL keeps an unfinished SASL conversation
+	// (auth_service.sasl_exchange_ttl).
+	exchangeTTL time.Duration
 }
 
 // ServerOption tunes a NewServer construction.
-// DefaultMaxConcurrentRequests bounds how many commands one connection may have
-// in flight at once (#887). Reached only under a burst; the read loop then applies
-// backpressure by not reading the next command, which is preferable to spawning
-// unbounded goroutines.
-const DefaultMaxConcurrentRequests = 256
-
 type ServerOption func(*Server)
 
 // WithoutSCRAM offers no SCRAM mechanism, whatever the passdbs could serve:
@@ -795,15 +792,17 @@ func WithoutSCRAM() ServerOption {
 	return func(s *Server) { s.noSCRAM = true }
 }
 
-// WithMaxConcurrentRequests overrides DefaultMaxConcurrentRequests - the number
-// of commands a single connection may process concurrently. Values <= 0 restore
-// the default.
+// WithMaxConcurrentRequests bounds the commands one connection processes at
+// once (auth_service.max_concurrent_requests). Past it the read loop stops
+// reading, backpressure rather than unbounded goroutines (#887).
 func WithMaxConcurrentRequests(n int) ServerOption {
-	return func(s *Server) {
-		if n > 0 {
-			s.maxConcurrentRequests = n
-		}
-	}
+	return func(s *Server) { s.maxConcurrentRequests = n }
+}
+
+// WithSASLExchangeTTL bounds an unfinished SASL conversation
+// (auth_service.sasl_exchange_ttl).
+func WithSASLExchangeTTL(d time.Duration) ServerOption {
+	return func(s *Server) { s.exchangeTTL = d }
 }
 
 // WithUserdb attaches a userdb backend to the Server. When set,
@@ -1174,13 +1173,13 @@ func (s *Server) handleConn(conn net.Conn) {
 		_ = conn.Close()
 	}()
 
-	limit := s.maxConcurrentRequests
-	if limit <= 0 {
-		limit = DefaultMaxConcurrentRequests
+	acquire, release := func() {}, func() {}
+	if s.maxConcurrentRequests > 0 {
+		sem := make(chan struct{}, s.maxConcurrentRequests)
+		acquire, release = func() { sem <- struct{}{} }, func() { <-sem }
 	}
-	sem := make(chan struct{}, limit)
 	// One conversation spans several commands, so it cannot live in a handler.
-	live := newExchanges()
+	live := newExchanges(s.exchangeTTL)
 	// cpid is the login process's pid, from its handshake.
 	var cpid int
 
@@ -1221,11 +1220,11 @@ func (s *Server) handleConn(conn net.Conn) {
 			args := fields
 			// Blocking here is deliberate backpressure: at the bound the read
 			// loop stops consuming commands instead of spawning more goroutines.
-			sem <- struct{}{}
+			acquire()
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				defer func() { <-sem }()
+				defer release()
 				start := time.Now()
 				if verb == "AUTH" {
 					observeRequest("AUTH", s.handleAuth(sc, live, args, clientPID), start)
@@ -1235,11 +1234,11 @@ func (s *Server) handleConn(conn net.Conn) {
 			}()
 		case "CONT":
 			args := fields
-			sem <- struct{}{}
+			acquire()
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				defer func() { <-sem }()
+				defer release()
 				start := time.Now()
 				observeRequest("CONT", s.handleContinue(sc, live, args), start)
 			}()
@@ -1249,11 +1248,11 @@ func (s *Server) handleConn(conn net.Conn) {
 			}
 		case "RESUME":
 			args := fields
-			sem <- struct{}{}
+			acquire()
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				defer func() { <-sem }()
+				defer release()
 				start := time.Now()
 				observeRequest("RESUME", s.handleResume(sc, args), start)
 			}()
@@ -1262,11 +1261,11 @@ func (s *Server) handleConn(conn net.Conn) {
 			// recipients' tokens at once, and they must not queue behind
 			// each other on this connection (#2724).
 			args := fields
-			sem <- struct{}{}
+			acquire()
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				defer func() { <-sem }()
+				defer release()
 				start := time.Now()
 				observeRequest("CONSUME", s.handleConsume(sc, args), start)
 			}()

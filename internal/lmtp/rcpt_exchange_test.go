@@ -173,7 +173,7 @@ func TestRcptTokensRetiredAtOnceBesideARcpt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pl := &loginproto.PreambleListener{Listener: inner, AuthAddr: authLn.Addr().String(),
+	pl := &loginproto.PreambleListener{ReadTimeout: 5 * time.Second, Listener: inner, AuthAddr: authLn.Addr().String(),
 		AuthClient: authrelay.OptionsFrom(config.Defaults().AuthClient), ExpectedService: "lmtp", RecipientTokens: true}
 	t.Cleanup(func() { pl.Close() }) //nolint:errcheck
 	go func() {
