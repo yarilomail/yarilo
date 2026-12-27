@@ -2,7 +2,9 @@ package login
 
 import (
 	"bufio"
+	"crypto/tls"
 	"fmt"
+	"log/slog"
 	"net"
 	"strings"
 	"sync/atomic"
@@ -156,6 +158,23 @@ func TestRerouteLookupUsesTheResolvedIdentity(t *testing.T) {
 		sessions: make(map[string][]*liveSession),
 	}
 
+	// On a failure the row tells what the pod did with the backend address:
+	// each dial's result and the pod's log of the session (#3037).
+	var logs syncBuffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	var dials syncBuffer
+	real := dialBackendFn
+	t.Cleanup(func() { dialBackendFn = real })
+	dialBackendFn = func(addr string, tlsCfg *tls.Config, deadline time.Time, ut time.Duration) (net.Conn, error) {
+		start := time.Now()
+		fmt.Fprintf(&dials, "dial %s: started, deadline in %s\n", addr, time.Until(deadline).Round(time.Millisecond))
+		c, err := real(addr, tlsCfg, deadline, ut)
+		fmt.Fprintf(&dials, "dial %s: after %s conn=%v err=%v\n", addr, time.Since(start).Round(time.Millisecond), c != nil, err)
+		return c, err
+	}
+
 	srv, cli := pipePair(t)
 	go s.handleConn(srv)
 	crd := bufio.NewReader(cli)
@@ -173,24 +192,19 @@ func TestRerouteLookupUsesTheResolvedIdentity(t *testing.T) {
 			}
 		case <-deadline:
 			if seen == 0 {
-				t.Fatal("no director lookup happened")
+				t.Fatalf("no director lookup happened\n%s\npod log:\n%s", dials.String(), logs.String())
 			}
-			t.Fatalf("only %d lookup(s) observed; the re-route never re-looked-up", seen)
+			t.Fatalf("only %d lookup(s) observed; the re-route never re-looked-up\nbackend %s\n%s\npod log:\n%s", seen, dead, dials.String(), logs.String())
 		}
 	}
 }
 
-// deadBackendAddr is an address nothing listens on, so every dial fails and the
-// re-route path runs.
+// deadBackendAddr is an address that refuses every dial, so the re-route
+// path runs. Port 1 is not one a test gets from 127.0.0.1:0, so no listener
+// takes it; a closed listener's port is free for another one (#3037).
 func deadBackendAddr(t *testing.T) string {
 	t.Helper()
-	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen: %v", err)
-	}
-	addr := ln.Addr().String()
-	ln.Close() //nolint:errcheck
-	return addr
+	return "127.0.0.1:1"
 }
 
 // lookupNameCapturingDirector answers every LOOKUP with the same (dead) backend
