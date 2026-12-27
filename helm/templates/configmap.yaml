@@ -1514,6 +1514,7 @@ data:
       login_proxy_timeout: {{ .Values.login.login_proxy_timeout | int64 }}
       login_greeting_timeout: {{ .Values.login.login_greeting_timeout | int64 }}
       backend_resume_window: {{ .Values.login.backend_resume_window | int64 }}
+      backend_leave_wait: {{ .Values.login.backend_leave_wait | int64 }}
       backend_user_timeout: {{ .Values.login.backend_user_timeout | int64 }}
       resume_held_commands: {{ .Values.login.resume_held_commands | int64 }}
       pre_auth_timeout: {{ .Values.login.pre_auth_timeout | int64 }}

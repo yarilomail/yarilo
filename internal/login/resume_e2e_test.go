@@ -10,6 +10,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -84,6 +85,9 @@ type e2eStack struct {
 	login    *Server
 	director string
 	pods     map[string]*podListener // by backend IP
+	// frozen stops a backend answering the login pod without closing a
+	// connection, as a pod gone with no FIN (#3048).
+	frozen map[string]*atomic.Bool
 }
 
 // newE2EStack runs yarilo-auth with resume tickets, a director with two
@@ -97,7 +101,7 @@ func newE2EStack(t *testing.T) *e2eStack {
 // newE2EStackWith is newE2EStack with protocol.imap.session_survival.enabled of the
 // login pod as survival, and yarilo-auth issuing resume tickets as tickets;
 // the login pod's resume window stays 10 s.
-func newE2EStackWith(t *testing.T, survival, tickets bool) *e2eStack {
+func newE2EStackWith(t *testing.T, survival, tickets bool, mods ...func(*Options)) *e2eStack {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -123,7 +127,7 @@ func newE2EStackWith(t *testing.T, survival, tickets bool) *e2eStack {
 	dir := director.NewWithOptions(director.Options{Times: director.ConfigTimes(config.Defaults()), Limits: director.ConfigLimits(config.Defaults()),
 		PingInterval: 24 * time.Hour, PingTimeout: 10 * time.Second, UserExpire: 15 * time.Minute, DomainExpire: 15 * time.Minute,
 		DomainRebalanceInterval: time.Minute, UserKillTimeout: 15 * time.Second})
-	st := &e2eStack{t: t, pods: map[string]*podListener{}}
+	st := &e2eStack{t: t, pods: map[string]*podListener{}, frozen: map[string]*atomic.Bool{}}
 	// The director keys a backend by its IP, and a host has one loopback
 	// address: the pods take names in the ring, and the login's dial goes
 	// from the name to the pod's port.
@@ -131,13 +135,19 @@ func newE2EStackWith(t *testing.T, survival, tickets bool) *e2eStack {
 	real := dialBackendFn
 	t.Cleanup(func() { dialBackendFn = real })
 	dialBackendFn = func(addr string, tlsCfg *tls.Config, deadline time.Time, ut time.Duration) (net.Conn, error) {
-		if ip, _, err := net.SplitHostPort(addr); err == nil && podAt[ip] != "" {
+		ip, _, _ := net.SplitHostPort(addr)
+		if podAt[ip] != "" {
 			addr = podAt[ip]
 		}
-		return real(addr, tlsCfg, deadline, ut)
+		c, err := real(addr, tlsCfg, deadline, ut)
+		if err != nil || st.frozen[ip] == nil {
+			return c, err
+		}
+		return &freezeConn{Conn: c, frozen: st.frozen[ip], closed: make(chan struct{})}, nil
 	}
 	for _, ip := range []string{"10.255.0.1", "10.255.0.2"} {
 		pod := &podListener{Listener: listen("127.0.0.1:0")}
+		st.frozen[ip] = new(atomic.Bool)
 		podAt[ip] = pod.Addr().String()
 		st.pods[ip] = pod
 		srv := imapserver.New(imapserver.Options{
@@ -156,7 +166,7 @@ func newE2EStackWith(t *testing.T, survival, tickets bool) *e2eStack {
 	go dir.Serve(ctx, dirLn) //nolint:errcheck
 	st.director = dirLn.Addr().String()
 
-	st.login = New(testOpts(Options{
+	opts := Options{
 		Protocol:            ProtocolIMAP,
 		AuthAddr:            authAddr,
 		AuthClient:          yauth.OptionsFrom(config.Defaults().AuthClient),
@@ -166,7 +176,11 @@ func newE2EStackWith(t *testing.T, survival, tickets bool) *e2eStack {
 		BackendResumeWindow: 10 * time.Second,
 		ResumePace:          50 * time.Millisecond,
 		ResumeHeldCommands:  4,
-	}))
+	}
+	for _, m := range mods {
+		m(&opts)
+	}
+	st.login = New(testOpts(opts))
 	go st.login.Watch(ctx)
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -440,6 +454,90 @@ func TestSessionSurvivalOffEndsTheSessionWithItsBackend(t *testing.T) {
 			}
 			if got := resumedNow() - before; got != 1 {
 				t.Fatalf("sessions resumed %v, want 1", got)
+			}
+		})
+	}
+}
+
+// freezeConn is a login pod's connection to a backend that, once frozen,
+// takes every write and answers nothing until the login pod closes it.
+type freezeConn struct {
+	net.Conn
+	frozen *atomic.Bool
+	once   sync.Once
+	closed chan struct{}
+}
+
+func (c *freezeConn) Read(p []byte) (int, error) {
+	if c.frozen.Load() {
+		<-c.closed
+		return 0, net.ErrClosed
+	}
+	return c.Conn.Read(p)
+}
+
+func (c *freezeConn) Write(p []byte) (int, error) {
+	if c.frozen.Load() {
+		return len(p), nil
+	}
+	return c.Conn.Write(p)
+}
+
+func (c *freezeConn) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return c.Conn.Close()
+}
+
+// A backend that stops answering without closing a connection, a FETCH in
+// flight on it, and a backend-removed kick: the leg is closed
+// login.backend_leave_wait after the kick and the FETCH is answered by the
+// next backend, not at a TCP timeout. A second kick does not move that
+// deadline: it is one from the first kick (#3048).
+func TestACommandInFlightOnAFrozenRemovedBackendIsAnsweredAfterTheLeaveWait(t *testing.T) {
+	const wait = time.Second
+	for _, tc := range []struct {
+		name       string
+		secondKick time.Duration // 0: one kick
+	}{
+		{"one kick", 0},
+		{"a second kick within the wait", 800 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newE2EStackWith(t, true, true, func(o *Options) { o.BackendLeaveWait = wait })
+			c := st.client()
+			c.send("s1 SELECT INBOX")
+			if r := c.reply("s1"); !strings.Contains(r, "s1 OK") {
+				t.Fatalf("SELECT: %q", r)
+			}
+			before := resumedNow()
+			old := st.backendOf()
+			st.frozen[old].Store(true)
+			c.send("f1 FETCH 1:* (FLAGS)")
+			// The frozen backend took the FETCH; it never answers it.
+			time.Sleep(100 * time.Millisecond)
+			start := time.Now()
+			st.remove(old)
+			if tc.secondKick > 0 {
+				time.AfterFunc(tc.secondKick, func() {
+					st.login.kickUser("alice@test.com", proto.KickBackendRemoved, old)
+				})
+			}
+			r := c.reply("f1")
+			took := time.Since(start)
+			if !strings.Contains(r, "f1 OK") {
+				t.Fatalf("the FETCH in flight: %q", r)
+			}
+			if took < wait {
+				t.Errorf("answered %v after the kick, before the %v leave wait", took, wait)
+			}
+			if took > wait+600*time.Millisecond {
+				t.Errorf("answered %v after the kick, want within the %v leave wait plus the resume", took, wait)
+			}
+			if got := resumedNow() - before; got != 1 {
+				t.Fatalf("sessions resumed %v, want 1", got)
+			}
+			if now := st.backendOf(); now == old {
+				t.Fatalf("the director still routes to the removed backend %s", old)
 			}
 		})
 	}

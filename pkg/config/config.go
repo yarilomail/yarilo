@@ -1284,6 +1284,11 @@ type LoginConfig struct {
 	// the backend the director names. 0 turns resume off: a break ends the
 	// session.
 	BackendResumeWindow int `koanf:"backend_resume_window"`
+	// BackendLeaveWait bounds, in seconds from a backend-removed kick, how
+	// long an IMAP session with a command other than IDLE in flight waits for
+	// the quiet point; then the leg is closed and the session resumed from the
+	// break (#3048). 0 waits without a bound. Below BackendResumeWindow.
+	BackendLeaveWait int `koanf:"backend_leave_wait"`
 	// BackendUserTimeout bounds, in seconds, how long data to a backend may
 	// stay unacknowledged (TCP_USER_TIMEOUT where the system has it) and paces
 	// keepalive on an idle leg, so a node gone without a FIN is found. 0
@@ -3697,6 +3702,7 @@ func Defaults() *Config {
 	c.Login.LoginProxyTimeout = 30
 	c.Login.LoginGreetingTimeout = 10
 	c.Login.BackendResumeWindow = 120
+	c.Login.BackendLeaveWait = 5
 	c.Login.BackendUserTimeout = 20
 	c.Login.ResumeHeldCommands = 32
 	c.Login.PreAuthTimeout = 60
@@ -4812,7 +4818,7 @@ func (cfg *Config) SubmissionHostname() string {
 // rendered at. Raised in the same commit that starts reading a key the chart
 // did not render before, together with the entry in schemaAdditions below and
 // the bump in values.yaml.
-const minConfigSchema = 45
+const minConfigSchema = 46
 
 // schemaAdditions names what each schema version started rendering, so a
 // warning can say which settings are being defaulted rather than only that a
@@ -4871,6 +4877,7 @@ var schemaAdditions = map[int][]string{
 	40: {"auth.mechanisms", "login.login_greeting_timeout"},
 	41: {"protocol.imap.compress_deflate", "protocol.imap.compress_memory_guard"},
 	42: {"storage.autoexpunge_batch", "storage.autoexpunge_rename_stamp_skew"},
+	46: {"login.backend_leave_wait"},
 	45: {"protocol.imap.session_survival.enabled", "protocol.jmap.session_survival.enabled"},
 	44: {"login.backend_resume_window", "login.backend_user_timeout", "login.resume_held_commands",
 		"protocol.imap.imap_resume_state_max_size", "auth_service.resume_ticket_key",

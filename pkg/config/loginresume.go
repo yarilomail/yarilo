@@ -33,6 +33,9 @@ func checkLoginResume(c *Config) error {
 	directed := i.BackendAddr == "" && i.DirectorAddr != ""
 	size := c.Protocol.IMAP.ResumeStateMaxSize
 	switch {
+	case w > 0 && l.BackendLeaveWait >= w:
+		return fmt.Errorf("config: login.backend_leave_wait %d must stay below login.backend_resume_window %d, or a session that leaves a removed backend has no resume left",
+			l.BackendLeaveWait, w)
 	case w > 0 && ut > 0 && touch+ut >= w:
 		return fmt.Errorf("config: backend_register.readiness_touch_interval %d plus login.backend_user_timeout %d must stay below login.backend_resume_window %d, or a resume that reaches a backend gone again has no attempt left",
 			touch, ut, w)
