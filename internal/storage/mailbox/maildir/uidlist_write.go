@@ -279,7 +279,7 @@ func (u *userMailbox) appendUIDRowHeld(folder string, rec uidRecord) (bool, erro
 	}
 	// Synced under the hold: the row is what tells the next reader this file
 	// already has a uid, and a lost row hands the same name a second one.
-	if serr := syncFile(f); serr != nil {
+	if serr := fsyncFile(f); serr != nil {
 		return false, fmt.Errorf("maildir/uidlist: sync row: %w", serr)
 	}
 	return true, nil
@@ -370,7 +370,7 @@ func (u *userMailbox) writeUIDListLocked(folder string, l *uidList) error {
 	// Synced before the rename: a crash in between otherwise leaves a list of
 	// zero length, and every file behind it takes a fresh uid.
 	if u.b.fsync.SyncsList() {
-		if err := syncFile(f); err != nil {
+		if err := fsyncFile(f); err != nil {
 			f.Close()      //nolint:errcheck
 			os.Remove(tmp) //nolint:errcheck
 			return fmt.Errorf("maildir/uidlist: sync: %w", err)

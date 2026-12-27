@@ -15,6 +15,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/dboxindex"
+	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxmetrics"
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
 )
@@ -395,7 +396,7 @@ func (m *Map) writeBaseLocked(keep func(*MapEntry) bool) error {
 	if _, err := f.WriteAt(encodeBaseHeader(m.headerLocked(n, sum)), 0); err != nil {
 		return fail(err)
 	}
-	if err := f.Sync(); err != nil {
+	if err := mailboxmetrics.TimeFsync(mapDriver, f.Sync); err != nil {
 		return fail(err)
 	}
 	noteSync("file")
@@ -412,7 +413,7 @@ func (m *Map) writeBaseLocked(keep func(*MapEntry) bool) error {
 		os.Remove(tmp) //nolint:errcheck
 		return fmt.Errorf("mdboxmap/write: rename: %w", err)
 	}
-	if err := syncDir(filepath.Dir(m.path)); err != nil {
+	if err := mailboxmetrics.TimeFsync(mapDriver, func() error { return syncDir(filepath.Dir(m.path)) }); err != nil {
 		return fmt.Errorf("mdboxmap/write: sync dir: %w", err)
 	}
 	return m.readBaseLocked()
@@ -852,3 +853,6 @@ func looksForeignMapBase(path string) (bool, error) {
 	}
 	return true, nil
 }
+
+// mapDriver is the driver the map belongs to, for the storage metrics.
+const mapDriver = "mdbox"

@@ -520,7 +520,10 @@ func (u *userMailbox) SaveReceived(folder string, r io.Reader, _ uint32, _ int64
 		if err != nil {
 			return fmt.Errorf("sdbox/save: create %s: %w", tempPath, mailboxmetrics.ClassifyWrite(driverName, folder, err))
 		}
-		if _, err := f.Write(buf.Bytes()); err != nil {
+		tWrite := time.Now()
+		wn, err := f.Write(buf.Bytes())
+		mailboxmetrics.ObserveIO(driverName, mailboxmetrics.OpMessageWrite, time.Since(tWrite), int64(wn))
+		if err != nil {
 			_ = f.Close()
 			_ = os.Remove(tempPath)
 			return fmt.Errorf("sdbox/save: write: %w", mailboxmetrics.ClassifyWrite(driverName, folder, err))
@@ -528,7 +531,7 @@ func (u *userMailbox) SaveReceived(folder string, r io.Reader, _ uint32, _ int64
 		// Before the answer, not after: a node that loses power in between
 		// answered for bytes it does not have (#1847).
 		if u.b.fsync.SyncsBody() {
-			if serr := syncFile(f); serr != nil {
+			if serr := fsyncFile(f); serr != nil {
 				_ = f.Close()
 				_ = os.Remove(tempPath)
 				return fmt.Errorf("sdbox/save: sync body: %w", mailboxmetrics.ClassifyWrite(driverName, folder, serr))

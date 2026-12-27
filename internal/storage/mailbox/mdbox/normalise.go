@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/mdbox/mdboxmap"
+	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxmetrics"
 )
 
 // brokenSuffix names the copy of the original kept beside a rewritten file, as
@@ -168,7 +169,7 @@ func replaceWithNormalised(path string, head []byte, frames []frame) ([]placed, 
 			}
 			at += uint32(len(hdr) + len(fr.bodyAndTrailer))
 		}
-		return out.Sync()
+		return mailboxmetrics.TimeFsync(driverName, out.Sync)
 	}()
 	if cerr := out.Close(); cerr != nil && writeErr == nil {
 		writeErr = cerr

@@ -157,7 +157,7 @@ func (u *userMailbox) publishFromTemp(folder, filename string, received time.Tim
 	}
 	// The entry, not the file: a crash here loses the name, not the bytes.
 	if u.b.fsync.SyncsDir() {
-		if err := syncDir(filepath.Join(dir, sub)); err != nil {
+		if err := fsyncDir(filepath.Join(dir, sub)); err != nil {
 			return false, fmt.Errorf("maildir/assign: sync %s: %w", sub, err)
 		}
 	}

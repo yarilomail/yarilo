@@ -71,7 +71,7 @@ func (u *userMailbox) RewriteRecord(folder string, m *mailbox.MessageMeta, rw ma
 		return fmt.Errorf("maildir/rewrite: %w", err)
 	}
 	if _, _, err = rw.Fill(raw, f); err == nil {
-		err = syncFile(f)
+		err = fsyncFile(f)
 	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
@@ -148,7 +148,7 @@ func (u *userMailbox) swapHeld(folder, base, tmp string, before os.FileInfo, rec
 		return fmt.Errorf("maildir/rewrite %s: %w", base, err)
 	}
 	u.folderCacheFor(folder).invalidateDir("own-write")
-	if err := syncDir(filepath.Dir(path)); err != nil {
+	if err := fsyncDir(filepath.Dir(path)); err != nil {
 		return fmt.Errorf("maildir/rewrite %s: sync dir: %w", base, err)
 	}
 	return nil

@@ -135,6 +135,11 @@ func NewWithOptions(opts Options) *Server {
 	metrics := promhttp.Handler()
 	if opts.Registry != nil {
 		metrics = promhttp.HandlerFor(opts.Registry, promhttp.HandlerOpts{})
+		if reg, ok := opts.Registry.(prometheus.Registerer); ok {
+			registerProcessIO(reg)
+		}
+	} else {
+		registerProcessIO(prometheus.DefaultRegisterer)
 	}
 
 	mux := http.NewServeMux()
