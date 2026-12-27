@@ -22,7 +22,7 @@ func (p *backendProxy) serveEventSource(w http.ResponseWriter, r *http.Request, 
 		writeBackendError(w, l, err)
 		return
 	}
-	resp, err := (&retryTransport{p: p, l: l}).RoundTrip(req)
+	resp, err := p.roundTripper(l).RoundTrip(req)
 	if err != nil {
 		writeBackendError(w, l, err)
 		return

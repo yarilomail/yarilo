@@ -119,9 +119,18 @@ func (p *backendProxy) setHeaders(h http.Header, l leg) {
 	}
 }
 
+// roundTripper is the retry transport, or the plain one when session
+// survival is off.
+func (p *backendProxy) roundTripper(l leg) http.RoundTripper {
+	if !p.timing.SessionSurvival {
+		return p.transport
+	}
+	return &retryTransport{p: p, l: l}
+}
+
 func (p *backendProxy) serve(w http.ResponseWriter, r *http.Request, l leg) {
 	rp := &httputil.ReverseProxy{
-		Transport: &retryTransport{p: p, l: l},
+		Transport: p.roundTripper(l),
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme = p.scheme
 			pr.Out.URL.Host = l.backend

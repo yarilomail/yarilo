@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -90,6 +91,14 @@ type e2eStack struct {
 // of each part, in this process (#3043).
 func newE2EStack(t *testing.T) *e2eStack {
 	t.Helper()
+	return newE2EStackWith(t, true, true)
+}
+
+// newE2EStackWith is newE2EStack with login.session_survival.enabled of the
+// login pod as survival, and yarilo-auth issuing resume tickets as tickets;
+// the login pod's resume window stays 10 s.
+func newE2EStackWith(t *testing.T, survival, tickets bool) *e2eStack {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	listen := func(addr string) net.Listener {
@@ -102,8 +111,11 @@ func newE2EStack(t *testing.T) *e2eStack {
 	}
 
 	authLn := listen("127.0.0.1:0")
-	auth := authprotocol.NewServer([]authprotocol.Passdb{e2ePassdb{}},
-		authprotocol.WithTokenStore(authtoken.New(time.Hour)), authprotocol.WithResume([]byte("e2e-key"), allLive{}))
+	authOpts := []authprotocol.ServerOption{authprotocol.WithTokenStore(authtoken.New(time.Hour))}
+	if tickets {
+		authOpts = append(authOpts, authprotocol.WithResume([]byte("e2e-key"), allLive{}))
+	}
+	auth := authprotocol.NewServer([]authprotocol.Passdb{e2ePassdb{}}, authOpts...)
 	go auth.Serve(ctx, authLn) //nolint:errcheck
 	authAddr := authLn.Addr().String()
 
@@ -150,6 +162,7 @@ func newE2EStack(t *testing.T) *e2eStack {
 		AuthClient:          yauth.OptionsFrom(config.Defaults().AuthClient),
 		DirectorAddr:        st.director,
 		LocalIP:             "127.0.0.1",
+		SessionSurvival:     survival,
 		BackendResumeWindow: 10 * time.Second,
 		ResumePace:          50 * time.Millisecond,
 		ResumeHeldCommands:  4,
@@ -355,5 +368,79 @@ func TestAQuietSessionLeavesARemovedBackendThatStillRuns(t *testing.T) {
 	c.send("n1 NOOP")
 	if r := c.reply("n1"); !strings.Contains(r, "n1 OK") {
 		t.Fatalf("NOOP after the removal: %q", r)
+	}
+}
+
+// closed says the client's connection ends within d, whatever it reads
+// before the end.
+func (c *e2eClient) closed(d time.Duration) bool {
+	c.t.Helper()
+	c.conn.SetReadDeadline(time.Now().Add(d)) //nolint:errcheck
+	for {
+		if _, err := c.rd.ReadString('\n'); err != nil {
+			var ne net.Error
+			return !errors.As(err, &ne) || !ne.Timeout()
+		}
+	}
+}
+
+// login.session_survival.enabled false with a resume window of 10 s works as
+// before session survival: a backend-removed kick closes an IDLE session, and
+// so does the end of its backend pod, before the director drops it; nothing
+// is resumed. With the switch on the same session goes on in both.
+func TestSessionSurvivalOffEndsTheSessionWithItsBackend(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		survival bool
+		tickets  bool // yarilo-auth issues resume tickets
+		kick     bool // the director removes the backend; else only the pod ends
+	}{
+		{"on, kick", true, true, true},
+		{"off, kick", false, false, true},
+		{"on, pod ends", true, true, false},
+		{"off, pod ends", false, false, false},
+		// The login pod's switch alone: yarilo-auth still issues tickets.
+		{"off in the login pod, kick", false, true, true},
+		{"off in the login pod, pod ends", false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newE2EStackWith(t, tc.survival, tc.tickets)
+			c := st.client()
+			c.send("s1 SELECT INBOX")
+			if r := c.reply("s1"); !strings.Contains(r, "s1 OK") {
+				t.Fatalf("SELECT: %q", r)
+			}
+			c.send("i1 IDLE")
+			if l := c.line(); !strings.HasPrefix(l, "+") {
+				t.Fatalf("IDLE: %q", l)
+			}
+			before := resumedNow()
+			old := st.backendOf()
+			if tc.kick {
+				st.remove(old)
+			} else {
+				st.pods[old].end()
+			}
+			if !tc.survival {
+				if !c.closed(5 * time.Second) {
+					t.Fatal("the session outlived its backend with session survival off")
+				}
+				if got := resumedNow() - before; got != 0 {
+					t.Fatalf("sessions resumed %v with session survival off, want 0", got)
+				}
+				return
+			}
+			if !tc.kick {
+				// The resume needs the director to name another backend.
+				st.remove(old)
+			}
+			c.send("DONE")
+			if r := c.reply("i1"); !strings.Contains(r, "i1 OK") {
+				t.Fatalf("DONE: %q", r)
+			}
+			if got := resumedNow() - before; got != 1 {
+				t.Fatalf("sessions resumed %v, want 1", got)
+			}
+		})
 	}
 }

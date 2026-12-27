@@ -305,3 +305,85 @@ func TestNoBackendWithinTheWindowIs502(t *testing.T) {
 		})
 	}
 }
+
+// Session survival off with the retry window on: a request is sent once, with
+// no 100 Continue hold, and a backend that refuses it is a 502 after one
+// LOOKUP; the next backend sees nothing.
+func TestARequestIsSentOnceWithSessionSurvivalOff(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		off         bool
+		wantStatus  int
+		wantExpect  string
+		wantLookups int
+	}{
+		{"survival on", false, 200, "100-continue", 2},
+		{"survival off", true, 502, "", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var expect atomic.Value
+			expect.Store("unset")
+			live := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				expect.Store(r.Header.Get("Expect"))
+				_, _ = io.Copy(io.Discard, r.Body)
+				_, _ = io.WriteString(w, "answered")
+			}))
+			t.Cleanup(live.Close)
+			rt := &seqRouter{addrs: []string{refusedAddr(t), live.Listener.Addr().String()}}
+			tm := retryTiming(2 * time.Second)
+			if tc.off {
+				tm = survivalOffTiming()
+			}
+			_, base := startServer(t, Options{Router: rt, Timing: tm})
+			req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, base+"/jmap/api", strings.NewReader(retryBody))
+			req.Header.Set("Authorization", basic("u1", "pw"))
+			resp, err := (&http.Client{Transport: &http.Transport{}}).Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != tc.wantStatus {
+				t.Errorf("status %d, want %d", resp.StatusCode, tc.wantStatus)
+			}
+			if n := rt.lookups(); n != tc.wantLookups {
+				t.Errorf("%d LOOKUPs, want %d", n, tc.wantLookups)
+			}
+			if tc.off {
+				if got := expect.Load(); got != "unset" {
+					t.Errorf("the next backend got a request (Expect %q), want none", got)
+				}
+				return
+			}
+			if got := expect.Load(); got != tc.wantExpect {
+				t.Errorf("Expect %q, want %q", got, tc.wantExpect)
+			}
+		})
+	}
+}
+
+// Session survival off: a request a live backend answers carries no
+// Expect header, the way it went before the retry.
+func TestNoContinueHoldWithSessionSurvivalOff(t *testing.T) {
+	var expect atomic.Value
+	live := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		expect.Store(r.Header.Get("Expect"))
+		_, _ = io.Copy(io.Discard, r.Body)
+		_, _ = io.WriteString(w, "answered")
+	}))
+	t.Cleanup(live.Close)
+	_, base := startServer(t, Options{Router: &seqRouter{addrs: []string{live.Listener.Addr().String()}}, Timing: survivalOffTiming()})
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, base+"/jmap/api", strings.NewReader(retryBody))
+	req.Header.Set("Authorization", basic("u1", "pw"))
+	resp, err := (&http.Client{Transport: &http.Transport{}}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if got, _ := expect.Load().(string); got != "" {
+		t.Errorf("Expect %q, want none", got)
+	}
+}

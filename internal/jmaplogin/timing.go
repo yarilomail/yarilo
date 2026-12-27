@@ -21,6 +21,10 @@ type Timing struct {
 	// connection and sets its keepalive; 0 leaves the kernel's own.
 	BackendUserTimeout time.Duration
 
+	// SessionSurvival is jmap_login_service.session_survival.enabled: false
+	// sends each request once, with no 100 Continue hold, and closes a push
+	// stream whose backend went away; the windows are then 0.
+	SessionSurvival bool
 	// RetryPause is the wait between attempts after the second, which
 	// follows the first at once.
 	RetryWindow time.Duration
@@ -50,7 +54,15 @@ type Timing struct {
 func TimingFrom(c *config.Config) Timing {
 	j := c.JMAPLoginService
 	sec := func(n int) time.Duration { return time.Duration(n) * time.Second }
+	on := j.SessionSurvival.Enabled
+	window := func(n int) time.Duration {
+		if !on {
+			return 0
+		}
+		return sec(n)
+	}
 	return Timing{
+		SessionSurvival:              on,
 		ReadHeaderTimeout:            sec(j.HTTPReadHeaderTimeout),
 		Timeout:                      sec(j.HTTPTimeout),
 		IdleTimeout:                  sec(j.HTTPIdleTimeout),
@@ -59,8 +71,8 @@ func TimingFrom(c *config.Config) Timing {
 		BackendIdleConns:             j.BackendIdleConns,
 		BackendDialTimeout:           sec(j.BackendDialTimeout),
 		BackendUserTimeout:           sec(j.BackendUserTimeout),
-		RetryWindow:                  sec(j.BackendRetryWindow),
-		PushWindow:                   sec(j.PushReconnectWindow),
+		RetryWindow:                  window(j.BackendRetryWindow),
+		PushWindow:                   window(j.PushReconnectWindow),
 		RetryPause:                   sec(c.BackendRegister.ReadinessTouchInterval),
 		PushBackendPing:              sec(j.PushBackendPing),
 		PushBackendSilence:           sec(j.PushBackendSilence),

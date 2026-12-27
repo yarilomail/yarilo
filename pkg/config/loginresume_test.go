@@ -71,3 +71,53 @@ func TestLoginResumeDefaults(t *testing.T) {
 			c.Login.BackendUserTimeout, c.Login.ResumeHeldCommands, c.Protocol.IMAP.ResumeStateMaxSize)
 	}
 }
+
+// The window rules hold only while the switch is on: each body the rules
+// refuse loads with login.session_survival.enabled false; the state bound
+// is not a window and is still refused.
+func TestLoginResumeWindowRulesFollowTheSwitch(t *testing.T) {
+	directed := "imap_login_service:\n  director_addr: director:9090\n"
+	off := "  session_survival:\n    enabled: false\n"
+	for _, tc := range []struct {
+		name, body string
+		refusedOff bool
+	}{
+		{"touch plus user timeout not below the window", "login:\n" + off + "  backend_resume_window: 25\n", false},
+		{"user timeout fills the window", "login:\n" + off + "  backend_user_timeout: 115\n", false},
+		{"touch interval fills the window", "backend_register:\n  readiness_touch_interval: 100\nlogin:\n" + off, false},
+		{"window below backend expire plus touch", directed + "login:\n" + off + "  backend_resume_window: 34\n  backend_user_timeout: 0\n", false},
+		{"backend expire leaves no LOOKUP", directed + "director_service:\n  backend_expire: 116\nlogin:\n" + off, false},
+		{"state bound below its least", "protocol:\n  imap:\n    imap_resume_state_max_size: 1023\nlogin:\n" + off, true},
+	} {
+		on := strings.Replace(tc.body, off, "", 1)
+		if _, err := loadYAML(t, on); err == nil {
+			t.Errorf("%s: loaded with the switch on", tc.name)
+		}
+		_, err := loadYAML(t, tc.body)
+		if got := err != nil; got != tc.refusedOff {
+			t.Errorf("%s: refused %v with the switch off, want %v (%v)", tc.name, got, tc.refusedOff, err)
+		}
+	}
+}
+
+// Both switches default to true; an explicit false in the file reaches the
+// config, and each section's switch is its own.
+func TestSessionSurvivalSwitchesLoad(t *testing.T) {
+	for _, tc := range []struct {
+		body             string
+		wantLogin, wantJ bool
+	}{
+		{"", true, true},
+		{"login:\n  session_survival:\n    enabled: false\n", false, true},
+		{"jmap_login_service:\n  session_survival:\n    enabled: false\n", true, false},
+	} {
+		c, err := loadYAML(t, tc.body)
+		if err != nil {
+			t.Fatalf("%q: %v", tc.body, err)
+		}
+		if c.Login.SessionSurvival.Enabled != tc.wantLogin || c.JMAPLoginService.SessionSurvival.Enabled != tc.wantJ {
+			t.Errorf("%q: login %v, jmap %v; want %v, %v", tc.body, c.Login.SessionSurvival.Enabled,
+				c.JMAPLoginService.SessionSurvival.Enabled, tc.wantLogin, tc.wantJ)
+		}
+	}
+}

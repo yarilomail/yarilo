@@ -231,6 +231,7 @@ func resumeServer(t *testing.T, backend, auth string, window time.Duration) *Ser
 			AuthAddr:            auth,
 			AuthClient:          yauth.OptionsFrom(config.Defaults().AuthClient),
 			BackendAddr:         backend,
+			SessionSurvival:     true,
 			BackendResumeWindow: window,
 			ResumePace:          50 * time.Millisecond,
 			ResumeHeldCommands:  4,
