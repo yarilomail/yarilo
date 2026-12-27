@@ -697,6 +697,13 @@ func loginKickLine(user, reason string) string {
 	return "USER-KICKED\t" + user + "\t" + proto.KickReasonField + reason
 }
 
+// loginRemovedKickLine is the login form of a backend-removed kick: it names
+// the backend, so the login moves a resumable session off it and leaves a
+// session on another backend alone (#3043).
+func loginRemovedKickLine(user, backendIP string) string {
+	return loginKickLine(user, proto.KickBackendRemoved+proto.KickBackendField+backendIP)
+}
+
 // originateUserKick authors a kick: logins get the login form, the ring gets
 // the ring form. A non-empty oldBackend makes it conditional - kick the user
 // off that backend, and drop the sticky pin only where it still points there.
@@ -1443,7 +1450,7 @@ func (s *Server) kickSessionsForBackend(ip string) {
 	}
 
 	kickOne := func(rec *sessionRec) {
-		_ = rec.cl.WriteLine(loginKickLine(rec.user, proto.KickBackendRemoved))
+		_ = rec.cl.WriteLine(loginRemovedKickLine(rec.user, ip))
 		slog.Info("director: kicked session", "session", rec.id, "user", rec.user, "backend", ip)
 	}
 

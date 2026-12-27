@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	authclient "github.com/yarilomail/yarilo/v2/internal/auth/client"
@@ -104,6 +105,14 @@ type resumable struct {
 	// heldRead until it is 0 (#3040).
 	reading  int
 	heldRead *sync.Cond
+
+	// legOK says the leg of the moment can be resumed from: the backend takes
+	// RESUME, the login has a ticket and no password goes to the backend. The
+	// backend-to-client goroutine sets it; a kick reads it (#3043).
+	legOK atomic.Bool
+	// leaving says the director removed the backend: the session leaves it at
+	// its next quiet point, its new commands held from the kick.
+	leaving  atomic.Bool
 	inflight []*resumeCmd
 	held     []*resumeCmd
 	// syncTag is the command waiting for the backend's "+" to send its
@@ -172,6 +181,15 @@ func (s *Server) proxyResumable(clientRd *bufio.Reader, client net.Conn, bs *bac
 	r := &resumable{s: s, m: m, sess: sess, log: log, authUser: est.user, sessID: sess.id, tag: est.tag,
 		clientIP: est.clientIP, localIP: est.localIP, ticket: est.ticket, conn: bs.conn,
 		canResume: bs.canResume, noSnap: bs.noSnap, lex: newReplyLexer()}
+	r.noteLeg()
+	s.sessMu.Lock()
+	sess.leave = r.leave
+	s.sessMu.Unlock()
+	defer func() {
+		s.sessMu.Lock()
+		sess.leave = nil
+		s.sessMu.Unlock()
+	}()
 	in := &inboundReader{rd: clientRd, inflating: &m.inflating}
 	defer in.close()
 	done := make(chan struct{})
@@ -474,6 +492,59 @@ func (r *resumable) pump() error {
 
 var errClientGone = errors.New("login: client gone")
 
+// errLeaving ends a leg the session leaves because the director removed its
+// backend (#3043).
+var errLeaving = errors.New("login: the director removed the backend")
+
+// noteLeg publishes whether the leg of the moment can be resumed from.
+func (r *resumable) noteLeg() {
+	r.legOK.Store(r.canResume && r.ticket != "" && r.noSnap != loginproto.NoSnapPassword)
+}
+
+// leave moves the session off a backend the director removed, and says
+// whether the session goes on. One that cannot resume returns false and is
+// closed by the caller. One that is resuming goes on with it. Otherwise the
+// client's new commands are held from now, as during a resume, and the
+// backend-to-client goroutine leaves the backend at the next quiet point; a
+// leg that breaks first is resumed from the break. The end of the backend
+// pod bounds the wait: there is no timer of its own.
+func (r *resumable) leave() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch {
+	case r.ended:
+		return false
+	case r.resuming:
+		return true
+	case !r.legOK.Load():
+		return false
+	}
+	r.resuming = true
+	r.leaving.Store(true)
+	r.log.Debug("login: leaving a removed backend at the next quiet point", "user", r.authUser, "session", r.sessID)
+	return true
+}
+
+// leaveNow says the session leaves its backend here: it was asked to, the
+// backend's stream is between lines, and nothing but an IDLE is in flight
+// (replay starts an IDLE again unseen). It closes the leg it leaves.
+func (r *resumable) leaveNow() bool {
+	if !r.leaving.Load() || !r.lex.lineStart || r.dropping || r.lex.inLit > 0 {
+		return false
+	}
+	r.mu.Lock()
+	for _, c := range r.inflight {
+		if c.name != "IDLE" {
+			r.mu.Unlock()
+			return false
+		}
+	}
+	conn := r.conn
+	r.mu.Unlock()
+	conn.Close() //nolint:errcheck
+	return true
+}
+
 // carry runs one leg until it ends; errClientGone when the client went.
 func (r *resumable) carry() error {
 	m := r.m
@@ -489,6 +560,9 @@ func (r *resumable) carry() error {
 			if err := r.control(msg); err != nil {
 				return err
 			}
+			if r.leaveNow() {
+				return errLeaving
+			}
 			continue
 		}
 		bp, _ := payloadPool.Get().(*[]byte)
@@ -501,6 +575,10 @@ func (r *resumable) carry() error {
 		payloadPool.Put(bp)
 		if err != nil {
 			return err
+		}
+		// After the whole frame: a frame can hold more than one line.
+		if r.leaveNow() {
+			return errLeaving
 		}
 	}
 }
@@ -618,11 +696,25 @@ func (r *resumable) toClient(p []byte) error {
 
 // resume opens the session again after its leg broke, and says whether it did.
 func (r *resumable) resume(cause error) bool {
+	defer r.leaving.Store(false)
 	start := time.Now()
 	r.mu.Lock()
 	ended, kicked := r.ended, r.sess.kicked.Load()
 	r.mu.Unlock()
-	if ended || kicked || r.byeSeen || r.loggingOut() {
+	skip := ""
+	switch {
+	case ended:
+		skip = "ended"
+	case kicked:
+		skip = "kicked"
+	case r.byeSeen:
+		skip = "bye"
+	case r.loggingOut():
+		skip = "logout"
+	}
+	if skip != "" {
+		resumeSkipped.WithLabelValues(string(r.s.opts.Protocol), skip).Inc()
+		r.log.Debug("login: resume not tried", "user", r.authUser, "session", r.sessID, "reason", skip, "err", cause)
 		return false
 	}
 	reason, cont := r.resumeCheck()
@@ -777,6 +869,7 @@ func (r *resumable) swap(st *leg.Start, addr string, cont *loginproto.FetchCont)
 	r.mu.Unlock()
 	r.m.demux, r.m.backend = st.Demux, conn
 	r.canResume, r.noSnap = st.CanResume, st.NoSnap
+	r.noteLeg()
 	r.viewOpen, r.snapParts, r.byeSeen = false, nil, false
 	if cont == nil {
 		r.lex = newReplyLexer()

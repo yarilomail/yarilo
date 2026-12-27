@@ -553,7 +553,7 @@ func TestAKickedSessionIsNotResumed(t *testing.T) {
 	})
 	s := resumeServer(t, backend, auth.start(t), 2*time.Second)
 	c := loginSession(t, s)
-	s.kickUser("alice", "test")
+	s.kickUser("alice", "test", "")
 	io.ReadAll(c.rd) //nolint:errcheck
 	if conns.Load() != 1 || auth.resumes.Load() != 0 {
 		t.Fatalf("after a kick: %d legs, %d RESUME", conns.Load(), auth.resumes.Load())

@@ -725,7 +725,8 @@ func TestBackendDown_KicksActiveSessions(t *testing.T) {
 	lines := []string{readLine(t, loginSc), readLine(t, loginSc)}
 	var kicked bool
 	for _, l := range lines {
-		if l == "USER-KICKED\tdave@example.com\treason=backend-removed" {
+		// The kick names the removed backend (#3043).
+		if l == "USER-KICKED\tdave@example.com\treason=backend-removed backend=10.0.0.10" {
 			kicked = true
 		}
 	}

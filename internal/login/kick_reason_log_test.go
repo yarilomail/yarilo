@@ -21,7 +21,7 @@ func TestAKickedSessionLogsItsReason(t *testing.T) {
 	s.sessions["u@example.com"] = []*liveSession{sess}
 	_ = client
 
-	s.kickUser("u@example.com", "backend-removed")
+	s.kickUser("u@example.com", "backend-removed", "")
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):

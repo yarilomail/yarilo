@@ -122,6 +122,19 @@ var (
 		Name:      "sessions_resumed_total",
 		Help:      "Sessions carried to another backend after their backend leg broke, by protocol.",
 	}, []string{"protocol"})
+	// The two ways a session leaves no other trace of its resume (#3043).
+	sessionsUnresumable = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "yarilo",
+		Subsystem: "login",
+		Name:      "sessions_unresumable_total",
+		Help:      "Sessions that started outside the resumable proxy although resume is on, by protocol and reason: no_ticket (the AUTH answer had no resume ticket) or no_mux (the backend leg is not multiplexed).",
+	}, []string{"protocol", "reason"})
+	resumeSkipped = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "yarilo",
+		Subsystem: "login",
+		Name:      "resume_skipped_total",
+		Help:      "Broken backend legs of a resumable session that resume did not try, by protocol and reason: ended (the client is gone), kicked (closed on purpose), bye (the backend said BYE) or logout (LOGOUT in flight).",
+	}, []string{"protocol", "reason"})
 	sessionsDropped = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "yarilo",
 		Subsystem: "login",

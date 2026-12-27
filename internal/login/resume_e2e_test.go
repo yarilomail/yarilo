@@ -1,0 +1,324 @@
+package login
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"fmt"
+	"io"
+	"net"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
+	yauth "github.com/yarilomail/yarilo/v2/internal/auth/client"
+	authprotocol "github.com/yarilomail/yarilo/v2/internal/auth/protocol"
+	"github.com/yarilomail/yarilo/v2/internal/cluster/proto"
+	"github.com/yarilomail/yarilo/v2/internal/director"
+	imapserver "github.com/yarilomail/yarilo/v2/internal/imap"
+	"github.com/yarilomail/yarilo/v2/internal/storage/index/file"
+	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/maildir"
+	"github.com/yarilomail/yarilo/v2/pkg/authtoken"
+	"github.com/yarilomail/yarilo/v2/pkg/config"
+	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
+	"github.com/yarilomail/yarilo/v2/pkg/sqlvars"
+)
+
+// e2ePassdb admits one user.
+type e2ePassdb struct{}
+
+func (e2ePassdb) Authenticate(r *authprotocol.Request) (authprotocol.Result, error) {
+	if r.Username == "alice@test.com" && r.Password == "pw" {
+		return authprotocol.ResultOK, nil
+	}
+	return authprotocol.ResultFail, nil
+}
+
+// LookupPassdb is what RESUME checks the user against, as a new login would.
+func (e2ePassdb) LookupPassdb(name string, _ sqlvars.Vars) (*authprotocol.PassdbAnswer, error) {
+	if name != "alice@test.com" {
+		return nil, nil
+	}
+	return &authprotocol.PassdbAnswer{Fields: map[string]string{}}, nil
+}
+
+// allLive stands in for warden's session list: every session is live. The
+// warden is not what this row is about, and it has no in-process server.
+type allLive struct{}
+
+func (allLive) Live(string, string) (bool, error) { return true, nil }
+
+// podListener is a backend pod's listener: end closes it and every
+// connection it accepted, as the pod's end does.
+type podListener struct {
+	net.Listener
+	mu    sync.Mutex
+	conns []net.Conn
+}
+
+func (l *podListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err == nil {
+		l.mu.Lock()
+		l.conns = append(l.conns, c)
+		l.mu.Unlock()
+	}
+	return c, err
+}
+
+func (l *podListener) end() {
+	l.Listener.Close() //nolint:errcheck
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, c := range l.conns {
+		c.Close() //nolint:errcheck
+	}
+}
+
+type e2eStack struct {
+	t        *testing.T
+	login    *Server
+	director string
+	pods     map[string]*podListener // by backend IP
+}
+
+// newE2EStack runs yarilo-auth with resume tickets, a director with two
+// backends, two IMAP backends on one store, and a login pod: the real servers
+// of each part, in this process (#3043).
+func newE2EStack(t *testing.T) *e2eStack {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	listen := func(addr string) net.Listener {
+		ln, err := new(net.ListenConfig).Listen(ctx, "tcp", addr)
+		if err != nil {
+			t.Fatalf("listen %s: %v", addr, err)
+		}
+		t.Cleanup(func() { ln.Close() }) //nolint:errcheck
+		return ln
+	}
+
+	authLn := listen("127.0.0.1:0")
+	auth := authprotocol.NewServer([]authprotocol.Passdb{e2ePassdb{}},
+		authprotocol.WithTokenStore(authtoken.New(time.Hour)), authprotocol.WithResume([]byte("e2e-key"), allLive{}))
+	go auth.Serve(ctx, authLn) //nolint:errcheck
+	authAddr := authLn.Addr().String()
+
+	root := t.TempDir()
+	dir := director.NewWithOptions(director.Options{Times: director.ConfigTimes(config.Defaults()), Limits: director.ConfigLimits(config.Defaults()),
+		PingInterval: 24 * time.Hour, PingTimeout: 10 * time.Second, UserExpire: 15 * time.Minute, DomainExpire: 15 * time.Minute,
+		DomainRebalanceInterval: time.Minute, UserKillTimeout: 15 * time.Second})
+	st := &e2eStack{t: t, pods: map[string]*podListener{}}
+	// The director keys a backend by its IP, and a host has one loopback
+	// address: the pods take names in the ring, and the login's dial goes
+	// from the name to the pod's port.
+	podAt := map[string]string{}
+	real := dialBackendFn
+	t.Cleanup(func() { dialBackendFn = real })
+	dialBackendFn = func(addr string, tlsCfg *tls.Config, deadline time.Time, ut time.Duration) (net.Conn, error) {
+		if ip, _, err := net.SplitHostPort(addr); err == nil && podAt[ip] != "" {
+			addr = podAt[ip]
+		}
+		return real(addr, tlsCfg, deadline, ut)
+	}
+	for _, ip := range []string{"10.255.0.1", "10.255.0.2"} {
+		pod := &podListener{Listener: listen("127.0.0.1:0")}
+		podAt[ip] = pod.Addr().String()
+		st.pods[ip] = pod
+		srv := imapserver.New(imapserver.Options{
+			Mailbox:             maildir.New(),
+			Index:               file.New(),
+			Resolver:            &mailbox.Resolver{Root: root, HomeTemplate: "%d/%n"},
+			ResumeStateMaxSize:  64 << 10,
+			AuthAddr:            authAddr,
+			AuthClient:          yauth.OptionsFrom(config.Defaults().AuthClient),
+			PreambleReadTimeout: 5 * time.Second,
+		})
+		go srv.Serve(pod) //nolint:errcheck
+		dir.AddBackend(ip, pod.Addr().(*net.TCPAddr).Port, "", 100)
+	}
+	dirLn := listen("127.0.0.1:0")
+	go dir.Serve(ctx, dirLn) //nolint:errcheck
+	st.director = dirLn.Addr().String()
+
+	st.login = New(testOpts(Options{
+		Protocol:            ProtocolIMAP,
+		AuthAddr:            authAddr,
+		AuthClient:          yauth.OptionsFrom(config.Defaults().AuthClient),
+		DirectorAddr:        st.director,
+		LocalIP:             "127.0.0.1",
+		BackendResumeWindow: 10 * time.Second,
+		ResumePace:          50 * time.Millisecond,
+		ResumeHeldCommands:  4,
+	}))
+	go st.login.Watch(ctx)
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		st.login.watchMu.RLock()
+		up := st.login.watch != nil
+		st.login.watchMu.RUnlock()
+		if up {
+			return st
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("the login pod does not watch the director")
+	return nil
+}
+
+type e2eClient struct {
+	t    *testing.T
+	conn net.Conn
+	rd   *bufio.Reader
+}
+
+func (st *e2eStack) client() *e2eClient {
+	st.t.Helper()
+	srv, cli := pipePair(st.t)
+	go st.login.handleConn(srv)
+	cli.SetDeadline(time.Now().Add(20 * time.Second)) //nolint:errcheck
+	c := &e2eClient{t: st.t, conn: cli, rd: bufio.NewReader(cli)}
+	c.line() // greeting
+	c.send("a1 LOGIN alice@test.com pw")
+	if r := c.reply("a1"); !strings.Contains(r, "a1 OK") {
+		st.t.Fatalf("LOGIN: %q", r)
+	}
+	return c
+}
+
+func (c *e2eClient) send(line string) {
+	c.t.Helper()
+	if _, err := io.WriteString(c.conn, line+"\r\n"); err != nil {
+		c.t.Fatalf("client write: %v", err)
+	}
+}
+
+func (c *e2eClient) line() string {
+	c.t.Helper()
+	l, err := c.rd.ReadString('\n')
+	if err != nil {
+		c.t.Fatalf("client read: %v (got %q)", err, l)
+	}
+	return l
+}
+
+// reply reads up to the tagged line of tag and returns what it read.
+func (c *e2eClient) reply(tag string) string {
+	c.t.Helper()
+	var b strings.Builder
+	for {
+		l := c.line()
+		b.WriteString(l)
+		if strings.HasPrefix(l, tag+" ") {
+			return b.String()
+		}
+	}
+}
+
+// remove takes ip out of the ring the way a backend pod that ends does: its
+// registration says BACKEND-DOWN, then the pod's connections close.
+func (st *e2eStack) remove(ip string) {
+	st.t.Helper()
+	c, err := proto.Dial(st.director, ip, 0, 5*time.Second)
+	if err != nil {
+		st.t.Fatalf("dial director: %v", err)
+	}
+	defer c.Close() //nolint:errcheck
+	if err := c.BackendDown(ip); err != nil {
+		st.t.Fatalf("BACKEND-DOWN: %v", err)
+	}
+}
+
+// backendOf is the IP the director routes alice to now.
+func (st *e2eStack) backendOf() string {
+	st.t.Helper()
+	addr, err := st.login.directorLookup("alice@test.com", "")
+	if err != nil {
+		st.t.Fatalf("lookup: %v", err)
+	}
+	ip, _, _ := net.SplitHostPort(addr)
+	return ip
+}
+
+func resumedNow() float64 {
+	return testutil.ToFloat64(sessionsResumed.WithLabelValues(string(ProtocolIMAP)))
+}
+
+// When the director removes the backend of a resumable session, the session
+// is not kicked: it leaves the backend and goes on with the next one. An IDLE
+// session stays open across the move and sees the next message (#3043).
+func TestASessionOutlivesTheRemovalOfItsBackend(t *testing.T) {
+	st := newE2EStack(t)
+	c := st.client()
+	c.send("s1 SELECT INBOX")
+	if r := c.reply("s1"); !strings.Contains(r, "s1 OK") {
+		t.Fatalf("SELECT: %q", r)
+	}
+	c.send("i1 IDLE")
+	if l := c.line(); !strings.HasPrefix(l, "+") {
+		t.Fatalf("IDLE: %q", l)
+	}
+	before := resumedNow()
+	old := st.backendOf()
+	st.remove(old)
+	st.pods[old].end()
+
+	c.send("DONE")
+	if r := c.reply("i1"); !strings.Contains(r, "i1 OK") {
+		t.Fatalf("the IDLE did not end with OK across the move: %q", r)
+	}
+	if got := resumedNow() - before; got != 1 {
+		t.Fatalf("sessions resumed %v, want 1", got)
+	}
+	if now := st.backendOf(); now == old {
+		t.Fatalf("the director still routes to the removed backend %s", old)
+	}
+	msg := "From: a@test.com\r\nSubject: after the move\r\n\r\nhello\r\n"
+	c.send(fmt.Sprintf("a2 APPEND INBOX {%d}", len(msg)))
+	if l := c.line(); !strings.HasPrefix(l, "+") {
+		t.Fatalf("APPEND: %q", l)
+	}
+	if _, err := io.WriteString(c.conn, msg+"\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	r := c.reply("a2")
+	if !strings.Contains(r, "a2 OK") {
+		t.Fatalf("APPEND after the move: %q", r)
+	}
+	c.send("n1 NOOP")
+	if r += c.reply("n1"); !strings.Contains(r, "* 1 EXISTS") {
+		t.Fatalf("the message is not seen after the move: %q", r)
+	}
+}
+
+// A command in flight when the director removes the backend ends on that
+// backend, and the session then leaves it: the next command is answered by
+// the next backend (#3043).
+func TestACommandInFlightAtTheRemovalEnds(t *testing.T) {
+	st := newE2EStack(t)
+	c := st.client()
+	c.send("s1 SELECT INBOX")
+	if r := c.reply("s1"); !strings.Contains(r, "s1 OK") {
+		t.Fatalf("SELECT: %q", r)
+	}
+	before := resumedNow()
+	old := st.backendOf()
+	c.send("f1 FETCH 1:* (FLAGS)")
+	st.remove(old)
+	if r := c.reply("f1"); !strings.Contains(r, "f1 OK") {
+		t.Fatalf("the FETCH in flight at the removal: %q", r)
+	}
+	// A kick that came after f1 found the session quiet: it leaves when the
+	// pod ends, and a command sent before that waits for the move.
+	c.send("n1 NOOP")
+	st.pods[old].end()
+	if r := c.reply("n1"); !strings.Contains(r, "n1 OK") {
+		t.Fatalf("NOOP across the move: %q", r)
+	}
+	if got := resumedNow() - before; got != 1 {
+		t.Fatalf("sessions resumed %v, want 1", got)
+	}
+}
