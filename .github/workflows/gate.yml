@@ -248,10 +248,14 @@ jobs:
       ## tier-to-tier protocol joined when the backend began delivering a
       ## transaction's recipients in parallel and lmtp-login began sharing a
       ## backend connection across messages (#2724): two races in their tests
-      ## had passed this gate unseen (reviewer, 2026-12-02).
+      ## had passed this gate unseen (reviewer, 2026-12-02). The login tier
+      ## joined with the end-to-end resume tests: a session moves between
+      ## backends there with an IDLE ending on one of them, and the data race
+      ## that showed in the backend was not seen by this gate (#3046).
       RACE_PACKAGES: >-
         ./internal/storage/... ./internal/imap/... ./internal/msgcache/...
         ./internal/lmtp/... ./internal/lmtplogin/... ./internal/loginproto/...
+        ./internal/login/...
       ## Tests in those packages that cannot run under the detector: they
       ## measure allocations, and the detector allocates on its own. They get a
       ## plain call of their own, and the step that makes it fails on any other
@@ -259,6 +263,7 @@ jobs:
       PLAIN_ONLY_TESTS: >-
         internal/lmtp:TestADeliveryCostsNothingAFolderMessage
         internal/storage/mailboxbase:TestAWalkCostsWhatTheBudgetWeighs
+        internal/login:TestMuxCopyAllocatesNothingPerFrame
     steps:
       - name: Checkout
         uses: actions/checkout@v7.0.1
