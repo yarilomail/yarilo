@@ -3,10 +3,12 @@ package login
 import (
 	"bufio"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -98,16 +100,45 @@ func scriptedBackends(t *testing.T, scripts ...legScript) (string, *atomic.Int32
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { ln.Close() }) //nolint:errcheck
+	// The backends end with the test: a script that still runs after it
+	// would report to a test that is over, and that stops the package (#3040).
+	var (
+		wg     sync.WaitGroup
+		mu     sync.Mutex
+		conns  []net.Conn
+		closed bool
+	)
+	t.Cleanup(func() {
+		ln.Close() //nolint:errcheck
+		mu.Lock()
+		closed = true
+		for _, c := range conns {
+			c.Close() //nolint:errcheck
+		}
+		mu.Unlock()
+		wg.Wait()
+	})
 	var n atomic.Int32
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		for {
 			c, err := ln.Accept()
 			if err != nil {
 				return
 			}
+			mu.Lock()
+			if closed {
+				mu.Unlock()
+				c.Close() //nolint:errcheck
+				return
+			}
+			conns = append(conns, c)
+			wg.Add(1)
+			mu.Unlock()
 			i := int(n.Add(1)) - 1
 			go func(c net.Conn) {
+				defer wg.Done()
 				defer c.Close() //nolint:errcheck
 				if i >= len(scripts) {
 					return
@@ -152,7 +183,8 @@ func legAnswer(t *testing.T, c net.Conn, tag, text string) {
 func readCmd(t *testing.T, rd *bufio.Reader) string {
 	t.Helper()
 	l, err := rd.ReadString('\n')
-	if err != nil {
+	if err != nil && !errors.Is(err, net.ErrClosed) {
+		// net.ErrClosed is the test's end closing the backend.
 		t.Errorf("backend read: %v", err)
 	}
 	return strings.TrimRight(l, "\r\n")

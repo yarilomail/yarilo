@@ -6,6 +6,7 @@ import (
 	"compress/flate"
 	"crypto/tls"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -30,7 +31,8 @@ func writeFrame(t *testing.T, w io.Writer, typ byte, p []byte) {
 	t.Helper()
 	h := []byte{typ, 0, 0}
 	binary.BigEndian.PutUint16(h[1:], uint16(len(p))) //nolint:gosec
-	if _, err := w.Write(append(h, p...)); err != nil {
+	if _, err := w.Write(append(h, p...)); err != nil && !errors.Is(err, net.ErrClosed) {
+		// net.ErrClosed is the test's end closing the backend.
 		t.Errorf("backend write: %v", err)
 	}
 }
