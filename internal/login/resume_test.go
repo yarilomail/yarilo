@@ -24,6 +24,8 @@ type resumeAuth struct {
 	ticket  string
 	refuse  atomic.Bool
 	resumes atomic.Int32
+	// resumed, when set, gets a value at each RESUME.
+	resumed chan struct{}
 }
 
 func (a *resumeAuth) start(t *testing.T) string {
@@ -61,6 +63,12 @@ func (a *resumeAuth) start(t *testing.T) string {
 						fmt.Fprintf(c, "OK\t%s\tuser=alice\ttoken=tok-login%s\n", f[1], extra)
 					case "RESUME":
 						a.resumes.Add(1)
+						if a.resumed != nil {
+							select {
+							case a.resumed <- struct{}{}:
+							default:
+							}
+						}
 						if a.refuse.Load() || !strings.Contains(line, "\tticket="+a.ticket+"\t") {
 							fmt.Fprintf(c, "FAIL\t%s\treason=ticket\n", f[1])
 							continue
@@ -441,6 +449,61 @@ func TestNoResumeAsksForNoSnapshots(t *testing.T) {
 			}
 			if auth.resumes.Load() != 0 {
 				t.Fatal("RESUME asked")
+			}
+		})
+	}
+}
+
+// A client that leaves while the pod waits for a backend is not a drop of the
+// resume: the window did not run out. One that stays to the end of the window
+// is a window drop and reads BYE.
+func TestTheWaitEndsByTheClientOrTheWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		leaves bool
+		window time.Duration
+		want   string // the reason counted, "" none
+	}{
+		{"client leaves", true, 5 * time.Second, ""},
+		{"window ends", false, 300 * time.Millisecond, dropWindow},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			auth := &resumeAuth{ticket: "tkt1", resumed: make(chan struct{}, 1)}
+			// Every later leg closes at once, so the pod keeps waiting.
+			backend, _ := scriptedBackends(t, selectThenBreak(nil))
+			open := testutil.ToFloat64(sessionsGauge.WithLabelValues(string(ProtocolIMAP)))
+			reasons := []string{dropPassword, dropNotResumable, dropNoSnapshot, dropViewOpen, dropMidLine, dropWindow, dropHeldFull, dropCredential, dropRefused}
+			before := map[string]float64{}
+			for _, r := range reasons {
+				before[r] = dropped(r)
+			}
+			c := selected(t, resumeServer(t, backend, auth.start(t), tc.window))
+			c.send("n1 NOOP")
+			select {
+			case <-auth.resumed:
+			case <-time.After(3 * time.Second):
+				t.Fatal("no RESUME was asked")
+			}
+			if tc.leaves {
+				c.conn.Close() //nolint:errcheck
+			} else if rest, _ := io.ReadAll(c.rd); !strings.Contains(string(rest), "* BYE [UNAVAILABLE]") {
+				t.Fatalf("at the end of the window the client read %q, want BYE", rest)
+			}
+			deadline := time.Now().Add(3 * time.Second)
+			for testutil.ToFloat64(sessionsGauge.WithLabelValues(string(ProtocolIMAP))) != open {
+				if time.Now().After(deadline) {
+					t.Fatal("the session did not end")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			for _, r := range reasons {
+				want := before[r]
+				if r == tc.want {
+					want++
+				}
+				if got := dropped(r); got != want {
+					t.Errorf("dropped{%s} %v → %v, want %v", r, before[r], got, want)
+				}
 			}
 		})
 	}

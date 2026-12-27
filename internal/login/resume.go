@@ -37,6 +37,10 @@ const (
 	dropRefused      = "refused"
 )
 
+// clientEnded is the outcome of a resume the client ended by leaving or being
+// kicked: not a drop, so not counted.
+const clientEnded = "client_ended"
+
 // resumeOn says this pod asks IMAP backends for snapshots.
 func (s *Server) resumeOn() bool {
 	return (s.opts.Protocol == ProtocolIMAP || s.opts.Protocol == ProtocolIMAPS) &&
@@ -650,7 +654,7 @@ func (r *resumable) reopen(cont *loginproto.FetchCont) (*leg.Start, string, stri
 		ended := r.ended
 		r.mu.Unlock()
 		if ended {
-			return nil, "", dropWindow
+			return nil, "", clientEnded
 		}
 		st, addr, final, err := r.attempt(cont)
 		if err == nil {
@@ -780,7 +784,7 @@ func (r *resumable) replay(cont *loginproto.FetchCont) string {
 		r.drop(c)
 		r.mu.Unlock()
 		if err := r.refuse(c.tag); err != nil {
-			return dropWindow
+			return clientEnded
 		}
 	}
 	for {
@@ -806,7 +810,7 @@ func (r *resumable) replay(cont *loginproto.FetchCont) string {
 		for _, c := range batch {
 			if !heldGoesOn(c) {
 				if err := r.refuse(c.tag); err != nil {
-					return dropWindow
+					return clientEnded
 				}
 				continue
 			}
@@ -831,6 +835,12 @@ func (r *resumable) refuse(tag string) error {
 // giveUp ends a session that is not resumed: BYE when a line can still be
 // sent, and the counter.
 func (r *resumable) giveUp(reason string, cause error) {
+	if reason == clientEnded {
+		r.log.Debug("login: client left during a resume", "user", r.authUser, "session", r.sessID, "err", cause)
+		r.end()
+		r.sess.clientConn.Close() //nolint:errcheck
+		return
+	}
 	sessionsDropped.WithLabelValues(string(r.s.opts.Protocol), reason).Inc()
 	r.log.Info("login: session not resumed", "user", r.authUser, "session", r.sessID, "reason", reason, "err", cause)
 	if r.lex.lineStart && !r.dropping {
