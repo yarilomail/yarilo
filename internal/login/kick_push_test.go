@@ -90,21 +90,26 @@ func TestWatch_MalformedKickIsRefused(t *testing.T) {
 	for _, push := range []string{
 		"USER-KICKED\t",
 		"USER-KICKED\tu@example.com\t10.0.0.20\textra",
+		// The backend is for a backend-removed kick only, and names one.
+		"USER-KICKED\tu@example.com\treason=admin backend=10.0.0.20",
+		"USER-KICKED\tu@example.com\treason=backend-removed backend=",
+		"USER-KICKED\tu@example.com\treason=backend-removed backend=10.0.0.20\textra",
 	} {
-		if _, _, ok := kickedUser(push); ok {
+		if _, _, _, ok := kickedUser(push); ok {
 			t.Errorf("kickedUser(%q) accepted a malformed push", push)
 		}
 	}
 	// The reason travels by its prefix; an older director's evacuation field is
 	// no reason at all (#2263).
-	for _, tc := range []struct{ push, reason string }{
-		{"USER-KICKED\tu@example.com\treason=backend-removed", "backend-removed"},
-		{"USER-KICKED\tu@example.com\t10.0.0.20", ""},
-		{"USER-KICKED\tu@example.com", ""},
+	for _, tc := range []struct{ push, reason, backend string }{
+		{"USER-KICKED\tu@example.com\treason=backend-removed backend=10.0.0.20", "backend-removed", "10.0.0.20"},
+		{"USER-KICKED\tu@example.com\treason=backend-removed", "backend-removed", ""},
+		{"USER-KICKED\tu@example.com\t10.0.0.20", "", ""},
+		{"USER-KICKED\tu@example.com", "", ""},
 	} {
-		u, reason, ok := kickedUser(tc.push)
-		if !ok || u != "u@example.com" || reason != tc.reason {
-			t.Errorf("kickedUser(%q) = %q %q %v, want u@example.com %q", tc.push, u, reason, ok, tc.reason)
+		u, reason, backend, ok := kickedUser(tc.push)
+		if !ok || u != "u@example.com" || reason != tc.reason || backend != tc.backend {
+			t.Errorf("kickedUser(%q) = %q %q %q %v, want u@example.com %q %q", tc.push, u, reason, backend, ok, tc.reason, tc.backend)
 		}
 	}
 }

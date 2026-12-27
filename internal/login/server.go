@@ -224,6 +224,10 @@ type liveSession struct {
 	proto     string
 	// kicked says close ended it on purpose: a broken leg is not resumed.
 	kicked atomic.Bool
+	// leave, set while the resumable proxy carries the session, moves it off
+	// a backend the director removed and says whether it goes on (#3043).
+	// Under the server's sessMu.
+	leave func() bool
 }
 
 // watchConn is the persistent director connection. LOOKUP rides it too, the
@@ -1057,6 +1061,14 @@ func (s *Server) handleConn(conn net.Conn) {
 
 	proto := string(s.opts.Protocol)
 	sessionsGauge.WithLabelValues(proto).Inc()
+	if s.resumeOn() && (est.bs.demux == nil || est.ticket == "") {
+		why := "no_ticket"
+		if est.bs.demux == nil {
+			why = "no_mux"
+		}
+		sessionsUnresumable.WithLabelValues(proto, why).Inc()
+		log.Debug("login: session is not resumable", "user", est.user, "session", sess.id, "reason", why)
+	}
 	switch {
 	case est.bs.demux != nil && s.resumeOn() && est.ticket != "":
 		s.proxyResumable(authRd, authConn, est.bs, sess, est, log)
@@ -1461,14 +1473,14 @@ func (s *Server) watchReadLoop(c *proto.Conn, wc *watchConn) error {
 				wc.deliver(fields[1], line)
 			}
 		case strings.HasPrefix(line, "USER-KICKED\t"):
-			user, reason, ok := kickedUser(line)
+			user, reason, backend, ok := kickedUser(line)
 			if !ok {
 				// Arity checked, not trimmed: ignoring the extra fields let a ring
 				// field travel into the username and kick nobody (#1363).
 				slog.Warn("login: malformed USER-KICKED push, ignored", "line", line)
 				break
 			}
-			s.kickUser(user, reason)
+			s.kickUser(user, reason, backend)
 		case line == "PING":
 			wc.pong()
 		}
@@ -1476,19 +1488,27 @@ func (s *Server) watchReadLoop(c *proto.Conn, wc *watchConn) error {
 	}
 }
 
-// kickedUser takes the username and the reason from a USER-KICKED push: the
-// user, then reason=<r> (#2263) or the evacuation form an older director sends.
-func kickedUser(line string) (user, reason string, ok bool) {
+// kickedUser takes the username, the reason and the removed backend from a
+// USER-KICKED push: the user, then reason=<r> (#2263) or the evacuation form
+// an older director sends; a backend-removed reason can name the backend,
+// reason=backend-removed backend=<ip> (#3043).
+func kickedUser(line string) (user, reason, backend string, ok bool) {
 	fields := strings.Split(line, "\t")
 	if len(fields) < 2 || len(fields) > 3 || fields[1] == "" {
-		return "", "", false
+		return "", "", "", false
 	}
 	if len(fields) == 3 {
 		if r, has := strings.CutPrefix(fields[2], proto.KickReasonField); has {
 			reason = r
 		}
 	}
-	return fields[1], reason, true
+	if r, b, has := strings.Cut(reason, proto.KickBackendField); has {
+		if r != proto.KickBackendRemoved || b == "" {
+			return "", "", "", false
+		}
+		reason, backend = r, b
+	}
+	return fields[1], reason, backend, true
 }
 
 // sessionSyncIDsPerLine keeps a line inside the director's 4 KiB read buffer:
@@ -1579,10 +1599,17 @@ func (s *Server) reannounceSessions() {
 
 // kickUser closes all active backend connections for the given username,
 // causing biProxy to terminate and those sessions to be dropped.
-func (s *Server) kickUser(username, reason string) {
+func (s *Server) kickUser(username, reason, backend string) {
+	type kicked struct {
+		sess      *liveSession
+		backendIP string
+		leave     func() bool
+	}
 	s.sessMu.RLock()
-	sessions := make([]*liveSession, len(s.sessions[username]))
-	copy(sessions, s.sessions[username])
+	sessions := make([]kicked, 0, len(s.sessions[username]))
+	for _, sess := range s.sessions[username] {
+		sessions = append(sessions, kicked{sess, sess.backendIP, sess.leave})
+	}
 	s.sessMu.RUnlock()
 
 	// Logged with the count, zero included: a kick that matched nothing must
@@ -1592,8 +1619,19 @@ func (s *Server) kickUser(username, reason string) {
 	if reason == "" {
 		reason = "not given"
 	}
-	for _, sess := range sessions {
-		sess.close("kicked: " + reason)
+	for _, k := range sessions {
+		if reason == proto.KickBackendRemoved {
+			// A late kick of a backend the session already left breaks nothing.
+			if backend != "" && k.backendIP != backend {
+				slog.Debug("login: backend-removed kick for another backend, ignored", "user", username,
+					"session", k.sess.id, "backend", k.backendIP, "removed", backend)
+				continue
+			}
+			if k.leave != nil && k.leave() {
+				continue
+			}
+		}
+		k.sess.close("kicked: " + reason)
 	}
 }
 

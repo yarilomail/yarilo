@@ -208,6 +208,14 @@ const (
 // KickReasonField is the USER-KICKED field naming the reason.
 const KickReasonField = "reason="
 
+// KickBackendField names the removed backend of a backend-removed kick, in
+// the reason field after a space: reason=backend-removed backend=<ip>. In the
+// reason field and not a field of its own, so a login of an earlier build,
+// which takes at most three fields, still reads the kick; it reads the whole
+// field as the reason and closes the session, as it did. A session on another
+// backend keeps its leg (#3043).
+const KickBackendField = " backend="
+
 // SessionOpen registers an active proxied session with the director.
 // sessionID is a login-pod-local unique ID; backendIP is the IP of the backend serving the session.
 // The director uses this to send USER-KICKED when the backend goes down.
