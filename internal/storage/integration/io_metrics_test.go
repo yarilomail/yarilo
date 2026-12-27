@@ -69,14 +69,37 @@ func TestAWriteAndAReadAreInTheStorageMetrics(t *testing.T) {
 			if err := mailboxbase.RecordSaved(idx, box, f.ID, "INBOX", saved, m); err != nil {
 				t.Fatal(err)
 			}
+			// The body keeps what the driver's body offers: FETCH reads a
+			// RangeReader through ReadAt, and a SizeReader for its size.
+			raw, err := mailbox.Driver(box).(mailbox.UIDAddressable).OpenRecord("INBOX", m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, rawRanged := raw.(mailbox.RangeReader)
+			_, rawSized := raw.(mailbox.SizeReader)
+			raw.Close() //nolint:errcheck
 			rc, err := mailboxbase.OpenMessage(box, "INBOX", m)
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := io.ReadAll(rc)
+			rr, ranged := rc.(mailbox.RangeReader)
+			_, sized := rc.(mailbox.SizeReader)
+			if ranged != rawRanged || sized != rawSized {
+				t.Fatalf("OpenMessage body: RangeReader %v, SizeReader %v; the driver's body: %v, %v", ranged, sized, rawRanged, rawSized)
+			}
+			var got []byte
+			if ranged {
+				got = make([]byte, rr.Size())
+				_, err = rr.ReadAt(got, 0)
+				if err == io.EOF {
+					err = nil
+				}
+			} else {
+				got, err = io.ReadAll(rc)
+			}
 			rc.Close() //nolint:errcheck
 			if err != nil || string(got) != body {
-				t.Fatalf("read back %q, %v", got, err)
+				t.Fatalf("read back %q, %v (ranged %v)", got, err, ranged)
 			}
 
 			after := ioNow(tc.driver)

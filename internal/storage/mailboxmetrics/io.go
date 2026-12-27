@@ -8,6 +8,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	dto "github.com/prometheus/client_model/go"
+
+	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
 // The storage operations whose disk cost is measured (#3038). The label set
@@ -50,33 +52,89 @@ func TimeFsync(driver string, sync func() error) error {
 }
 
 // CountedBody counts the bytes of a message body read for a client and the
-// time inside its reads, and records them as one body_read when it is closed.
-// The time the caller takes between two reads is not in it.
+// time inside its reads, Read and ReadAt alike, and records them as one
+// body_read when it is closed. The time the caller takes between two reads
+// is not in it. The body keeps what rc offers beyond a stream: random access
+// with its size (mailbox.RangeReader) and a size that can fail
+// (mailbox.SizeReader), and offers neither when rc does not (#3038).
 func CountedBody(driver string, opened time.Duration, rc io.ReadCloser) io.ReadCloser {
-	return &countedBody{rc: rc, driver: driver, took: opened}
+	b := &countedBody{rc: rc, driver: driver, took: opened}
+	rr, ranged := rc.(mailbox.RangeReader)
+	sr, sized := rc.(mailbox.SizeReader)
+	switch {
+	case ranged && sized:
+		return &rangedSizedBody{rangedBody{b, rr}, sr}
+	case ranged:
+		return &rangedBody{b, rr}
+	case sized:
+		return &sizedBody{b, sr}
+	}
+	return b
 }
 
 type countedBody struct {
 	rc     io.ReadCloser
 	driver string
 	once   sync.Once
+	mu     sync.Mutex
 	took   time.Duration
 	n      int64
+}
+
+func (b *countedBody) count(start time.Time, n int) {
+	b.mu.Lock()
+	b.took += time.Since(start)
+	b.n += int64(n)
+	b.mu.Unlock()
 }
 
 func (b *countedBody) Read(p []byte) (int, error) {
 	start := time.Now()
 	n, err := b.rc.Read(p)
-	b.took += time.Since(start)
-	b.n += int64(n)
+	b.count(start, n)
 	return n, err
 }
 
 func (b *countedBody) Close() error {
 	err := b.rc.Close()
-	b.once.Do(func() { ObserveIO(b.driver, OpBodyRead, b.took, b.n) })
+	b.once.Do(func() {
+		b.mu.Lock()
+		took, n := b.took, b.n
+		b.mu.Unlock()
+		ObserveIO(b.driver, OpBodyRead, took, n)
+	})
 	return err
 }
+
+// rangedBody is a counted body with random access.
+type rangedBody struct {
+	*countedBody
+	rr mailbox.RangeReader
+}
+
+func (b *rangedBody) ReadAt(p []byte, off int64) (int, error) {
+	start := time.Now()
+	n, err := b.rr.ReadAt(p, off)
+	b.count(start, n)
+	return n, err
+}
+
+func (b *rangedBody) Size() int64 { return b.rr.Size() }
+
+// sizedBody is a counted body whose size can fail to be known.
+type sizedBody struct {
+	*countedBody
+	sr mailbox.SizeReader
+}
+
+func (b *sizedBody) SizeErr() (int64, error) { return b.sr.SizeErr() }
+
+type rangedSizedBody struct {
+	rangedBody
+	sr mailbox.SizeReader
+}
+
+func (b *rangedSizedBody) SizeErr() (int64, error) { return b.sr.SizeErr() }
 
 // IOCount is what the counters hold for a driver and an operation: the bytes
 // and the number of observations of its histogram. For the tests that assert
