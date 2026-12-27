@@ -114,11 +114,12 @@ func TestAnEventSourceStreamIsNotReopened(t *testing.T) {
 			for _, r := range []string{"reconnected", "gave_up", "not_tried"} {
 				counted[r] = counterDelta(metricPushReconnects, "eventsource", r)
 			}
+			// Before the stream opens, so before the break the window counts from.
+			start := time.Now()
 			ids := openStreamQuery(t, base, tc.query)
 			if got, ok := nextID(ids, 2*time.Second); !ok || got != "1" {
 				t.Fatalf("first event %q, want 1", got)
 			}
-			start := time.Now()
 			if !ended(ids, tc.window+2*time.Second) {
 				t.Fatal("the stream stayed open")
 			}
