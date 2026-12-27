@@ -112,7 +112,12 @@ type resumable struct {
 	legOK atomic.Bool
 	// leaving says the director removed the backend: the session leaves it at
 	// its next quiet point, its new commands held from the kick.
-	leaving  atomic.Bool
+	leaving atomic.Bool
+	// quiet says the backend-to-client goroutine waits for the backend's next
+	// frame between lines; a kick then wakes it by the read deadline. Under
+	// quietMu, which also orders the deadline against that goroutine.
+	quietMu  sync.Mutex
+	quiet    bool
 	inflight []*resumeCmd
 	held     []*resumeCmd
 	// syncTag is the command waiting for the backend's "+" to send its
@@ -522,7 +527,41 @@ func (r *resumable) leave() bool {
 	r.resuming = true
 	r.leaving.Store(true)
 	r.log.Debug("login: leaving a removed backend at the next quiet point", "user", r.authUser, "session", r.sessID)
+	r.quietMu.Lock()
+	if r.quiet {
+		r.m.backend.SetReadDeadline(time.Now()) //nolint:errcheck
+	}
+	r.quietMu.Unlock()
 	return true
+}
+
+// awaitFrame waits, between lines, for the backend's next frame without
+// taking a byte of it, so a kick can wake it and the session leave at once.
+// It reports a leave.
+func (r *resumable) awaitFrame() (bool, error) {
+	m := r.m
+	if !r.lex.lineStart || r.dropping || r.lex.inLit > 0 || m.demux.Buffered() {
+		return false, nil
+	}
+	r.quietMu.Lock()
+	r.quiet = true
+	r.quietMu.Unlock()
+	var err error
+	if !r.leaving.Load() {
+		err = m.demux.Wait()
+	}
+	r.quietMu.Lock()
+	r.quiet = false
+	derr := m.backend.SetReadDeadline(time.Time{})
+	r.quietMu.Unlock()
+	var ne net.Error
+	if err == nil || (errors.As(err, &ne) && ne.Timeout()) {
+		if r.leaveNow() {
+			return true, nil
+		}
+		return false, derr
+	}
+	return false, err
 }
 
 // leaveNow says the session leaves its backend here: it was asked to, the
@@ -550,6 +589,11 @@ func (r *resumable) carry() error {
 	m := r.m
 	for {
 		if err := m.awaitQuiet(); err != nil {
+			return err
+		}
+		if left, err := r.awaitFrame(); left {
+			return errLeaving
+		} else if err != nil {
 			return err
 		}
 		typ, _, msg, err := m.demux.Next()

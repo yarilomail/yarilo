@@ -322,3 +322,38 @@ func TestACommandInFlightAtTheRemovalEnds(t *testing.T) {
 		t.Fatalf("sessions resumed %v, want 1", got)
 	}
 }
+
+// A quiet session leaves a removed backend at once, while that backend still
+// runs: an IDLE is on the next backend before the first one ends, and a
+// command sent after the removal is answered without waiting for that end
+// (#3043).
+func TestAQuietSessionLeavesARemovedBackendThatStillRuns(t *testing.T) {
+	st := newE2EStack(t)
+	c := st.client()
+	c.send("s1 SELECT INBOX")
+	if r := c.reply("s1"); !strings.Contains(r, "s1 OK") {
+		t.Fatalf("SELECT: %q", r)
+	}
+	c.send("i1 IDLE")
+	if l := c.line(); !strings.HasPrefix(l, "+") {
+		t.Fatalf("IDLE: %q", l)
+	}
+	before := resumedNow()
+	old := st.backendOf()
+	st.remove(old)
+	deadline := time.Now().Add(5 * time.Second)
+	for resumedNow() == before && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := resumedNow() - before; got != 1 {
+		t.Fatalf("sessions resumed %v while the removed backend runs, want 1", got)
+	}
+	c.send("DONE")
+	if r := c.reply("i1"); !strings.Contains(r, "i1 OK") {
+		t.Fatalf("DONE after the move: %q", r)
+	}
+	c.send("n1 NOOP")
+	if r := c.reply("n1"); !strings.Contains(r, "n1 OK") {
+		t.Fatalf("NOOP after the removal: %q", r)
+	}
+}
