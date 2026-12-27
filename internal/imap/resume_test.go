@@ -3,7 +3,9 @@ package imap_test
 import (
 	"bufio"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"path/filepath"
 	"strings"
@@ -305,6 +307,22 @@ func TestAContinuedFetchWritesTheRestOfTheReply(t *testing.T) {
 	lines, _, _ = upTo(t, v, "f7")
 	if got, want := strings.Join(lines, ""), msg2[skip:]; got != want {
 		t.Fatalf("continued reply\n%q\nwant\n%q", got, want)
+	}
+}
+
+// A continued FETCH that passes the message without meeting it closes the
+// connection: the client holds part of a reply nothing can finish.
+func TestAContinuedFetchThatPassesItsMessageCloses(t *testing.T) {
+	st := newResumeStore(t)
+	st.seed(3)
+	snap := selectSnapshot(t, st)
+	v := st.open(0, resuming(snap, &loginproto.FetchCont{UID: 2, Skip: 3, Command: []byte("f FETCH 3 (UID BODY.PEEK[])\r\n")}))
+	greeted(t, v, true)
+	v.conn.SetReadDeadline(time.Now().Add(3 * time.Second)) //nolint:errcheck
+	rest, err := io.ReadAll(v.rd)
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		t.Fatalf("the connection stayed open and silent after %q", rest)
 	}
 }
 

@@ -190,6 +190,12 @@ func (s *session) fetchEnds() {
 	if s.snap.cont == nil {
 		return
 	}
+	s.contMissed()
+}
+
+// contMissed closes a session whose resumed FETCH did not meet the message
+// its reply broke in: the client holds part of a reply nothing can finish.
+func (s *session) contMissed() {
 	slog.Error("imap: resumed FETCH did not reach the message whose reply broke; closing",
 		"user", s.username(), "sid", s.sid, "uid", s.snap.cont.UID)
 	s.snap.cont = nil
@@ -206,10 +212,12 @@ func (s *session) fetchMessage(uid uint32) (skip bool) {
 		if uid < c.UID {
 			return true
 		}
-		s.snap.cont = nil
-		if uid == c.UID {
-			s.mux.SkipData(c.Skip)
+		if uid > c.UID {
+			s.contMissed()
+			return true
 		}
+		s.snap.cont = nil
+		s.mux.SkipData(c.Skip)
 	}
 	if s.snap.fetchMsgs {
 		if err := s.mux.Control(fmt.Sprintf("%s %d", loginproto.ControlFetchMsg, uid)); err != nil {
