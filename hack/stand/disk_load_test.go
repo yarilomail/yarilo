@@ -254,3 +254,69 @@ func TestARenderedJobMustNotRemoveItself(t *testing.T) {
 		t.Errorf("need refused a job without a TTL: %q", got)
 	}
 }
+
+// The idle folder step expunges the newest messages over the target and the
+// arm is not valid before the load when the folder does not hold the target
+// after it, with the way to fill one that holds fewer.
+func TestTheIdleFolderStartsAtItsTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name, count string
+		stuck       bool   // the expunge leaves the count as it was
+		trim        string // the search the step must send, "" none
+		want        []string
+		notValid    bool
+	}{
+		{"more", "5994", false, "c SEARCH RETURN (SAVE) 5001:5994",
+			[]string{"held 5994 messages before the step, 5000 after it, target 5000"}, false},
+		{"equal", "5000", false, "",
+			[]string{"held 5000 messages before the step, 5000 after it, target 5000"}, false},
+		{"less", "4800", false, "",
+			[]string{"NOT VALID: u31@d00001.test INBOX holds 4800 messages, not 5000", "fill-mailboxes.sh 31 31 200"}, true},
+		{"the expunge took nothing", "5994", true, "c SEARCH RETURN (SAVE) 5001:5994",
+			[]string{"NOT VALID: u31@d00001.test INBOX holds 5994 messages, not 5000"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, filepath.Join(dir, "count"), tc.count)
+			stuck := ""
+			if tc.stuck {
+				stuck = "1"
+			}
+			fake := `D='` + dir + `'; OUT="$D"; PASSWORD=secret; KUBECONFIG=k; STUCK='` + stuck + `'
+dl_imap() {
+  printf '%b' "$1" >> "$D/sent"
+  case "$1" in
+    *STATUS*) printf '* STATUS INBOX (MESSAGES %s)\na OK\n' "$(cat "$D/count")" ;;
+    *SEARCH*)
+      if [ -z "$STUCK" ]; then
+        from=$(printf '%b' "$1" | sed -n 's/^c SEARCH RETURN (SAVE) \([0-9]*\):.*/\1/p')
+        echo $(( from - 1 )) > "$D/count"
+      fi
+      echo "f OK" ;;
+  esac
+}
+`
+			funcs := scriptFuncs(t, "disk-load.sh", "dl_count", "dl_set_folder")
+			got := runFuncs(t, funcs, fake+`dl_set_folder u31@d00001.test 5000`)
+			for _, w := range tc.want {
+				if !strings.Contains(got, w) {
+					t.Errorf("output has no %q:\n%s", w, got)
+				}
+			}
+			if strings.Contains(got, "NOT VALID") != tc.notValid {
+				t.Errorf("NOT VALID is %v, want %v:\n%s", !tc.notValid, tc.notValid, got)
+			}
+			sent, _ := os.ReadFile(filepath.Join(dir, "sent"))
+			if tc.trim == "" && strings.Contains(string(sent), "EXPUNGE") {
+				t.Errorf("the step expunged a folder at or under the target:\n%s", sent)
+			}
+			if tc.trim != "" && (!strings.Contains(string(sent), tc.trim) || !strings.Contains(string(sent), `UID STORE $ +FLAGS.SILENT (\Deleted)`) ||
+				!strings.Contains(string(sent), "UID EXPUNGE $")) {
+				t.Errorf("the trim is not %q with a UID STORE and UID EXPUNGE of the saved set:\n%s", tc.trim, sent)
+			}
+			if strings.Contains(got, "secret") {
+				t.Errorf("the output carries the password:\n%s", got)
+			}
+		})
+	}
+}

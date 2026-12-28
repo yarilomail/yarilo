@@ -5,7 +5,11 @@
 #   DL_ARM=idle    DL_IDLE_SESSIONS sessions in IDLE on one large INBOX, a
 #                  delivery into it DL_IDLE_DELIVER_RATE times a second: the
 #                  delivery rate and time, and the time from a delivery to the
-#                  EXISTS that shows it.
+#                  EXISTS that shows it. Before the load the INBOX is
+#                  brought to DL_IDLE_FOLDER messages over IMAP: the newest
+#                  over it are expunged, and a folder that holds another
+#                  count after that makes the arm not valid. So the arms of
+#                  a window start from the same folder.
 #   DL_ARM=resume  survival-imap.sh with SURV_DELETE=force, first with no
 #                  background load, then with it: resume seconds, sessions
 #                  dropped by reason, mix logins again. Over the threshold
@@ -43,6 +47,10 @@ export KUBECONFIG="${KUBECONFIG:-$HOME/.kube/config}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # shellcheck source=hack/stand/survival-lib.sh
 . "$REPO/hack/stand/survival-lib.sh"
+# shellcheck source=hack/stand/session.sh
+. "$REPO/hack/stand/session.sh"
+# shellcheck source=hack/sandbox/creds.sh
+. "$REPO/hack/sandbox/creds.sh"
 
 DL_ARM="${DL_ARM:-idle}"
 DL_NODE="${DL_NODE:-sb-k8s-01}"
@@ -72,6 +80,9 @@ DL_JOB_GRACE="${DL_JOB_GRACE:-900}"
 # Seconds between two reads of the job states while the script waits.
 DL_POLL="${DL_POLL:-5}"
 LMTP_ADDR="${DL_LMTP_ADDR:-yarilo-lmtp-login.$NS.svc.cluster.local:24}"
+# Seconds one IMAP conversation of the folder step may take (an expunge of
+# a few thousand messages).
+DL_FOLDER_LIMIT="${DL_FOLDER_LIMIT:-300}"
 
 case "$DL_ARM" in idle | resume | compare) ;; *) echo "FAIL DL_ARM '$DL_ARM': idle, resume or compare"; exit 1 ;; esac
 case "$DL_PROCESS_METRICS" in required | absent) ;; *) echo "FAIL DL_PROCESS_METRICS '$DL_PROCESS_METRICS': required or absent"; exit 1 ;; esac
@@ -308,6 +319,37 @@ dl_compare() {
   }'
 }
 
+# dl_imap runs one IMAP conversation through imap-login, as accept.sh does.
+dl_imap() {
+  YARILO_NS="$NS" stand_session yarilo-backend-0 yarilo-imap yarilo-imap-login 143 "$DL_FOLDER_LIMIT" "$1" | tr -d '\r'
+}
+
+# dl_count prints the message count of a STATUS reply; nothing without one.
+dl_count() {
+  sed -n 's/^\* STATUS [^ ]* (MESSAGES \([0-9]*\)).*/\1/p' | head -1
+}
+
+# dl_set_folder brings the INBOX of user $1 to $2 messages: it reads the
+# count, expunges the newest messages over $2, reads the count again and
+# prints both. NOT VALID when the count after it is not $2, with the way to
+# fill a folder that holds fewer.
+dl_set_folder() {
+  local user=$1 want=$2 before after n
+  before=$(dl_imap "a LOGIN $user $PASSWORD\r\nb STATUS INBOX (MESSAGES)\r\nc LOGOUT\r\n" | dl_count)
+  if [ -n "$before" ] && [ "$before" -gt "$want" ]; then
+    dl_imap "a LOGIN $user $PASSWORD\r\nb SELECT INBOX\r\nc SEARCH RETURN (SAVE) $(( want + 1 )):$before\r\nd UID STORE \$ +FLAGS.SILENT (\\\\Deleted)\r\ne UID EXPUNGE \$\r\nf LOGOUT\r\n" > "$OUT/idle-folder-trim.imap"
+  fi
+  after=$(dl_imap "a LOGIN $user $PASSWORD\r\nb STATUS INBOX (MESSAGES)\r\nc LOGOUT\r\n" | dl_count)
+  echo "-- idle folder: $user INBOX held ${before:-no count} messages before the step, ${after:-no count} after it, target $want"
+  if [ "$after" != "$want" ]; then
+    echo "NOT VALID: $user INBOX holds ${after:-no count} messages, not $want, before the load"
+    if [ -n "$after" ] && [ "$after" -lt "$want" ]; then
+      n=${user%%@*}; n=${n#u}
+      echo "-- fill it: YARILO_FILL_DOMAIN=${user#*@} KUBECONFIG=$KUBECONFIG bash hack/stand/fill-mailboxes.sh $n $n $(( want - after ))"
+    fi
+  fi
+}
+
 mkdir -p "$OUT"
 exec > >(tee "$OUT/disk-load.log") 2>&1
 if [ "$DL_ARM" = compare ]; then
@@ -324,6 +366,13 @@ echo "-- tooling: $(git -C "$REPO" log --oneline -1) image=$(kube get pod yarilo
 echo "-- arm=$DL_ARM loadtest=$DL_IMAGE process_metrics=$DL_PROCESS_METRICS late_pct=$DL_LATE_PCT"
 
 if [ "$DL_ARM" = idle ]; then
+  PASSWORD="$(sandbox_password)"
+  folder=$(dl_set_folder "$DL_IDLE_USER" "$DL_IDLE_FOLDER")
+  echo "$folder"
+  if grep -q '^NOT VALID' <<< "$folder"; then
+    echo "== verdict: not valid"
+    exit 1
+  fi
   render_job imap yarilo-diskload-idle "$DL_IDLE_DURATION" -e "/- -max-errors-in-row=/d" -e "/- -mailboxes-per-user=/d" \
     -e "s|- -users=.*|- -users=$DL_IDLE_USER:1|" -e "s|- -concurrency=.*|- -concurrency=0|" -e "s|- -msgs=.*|- -msgs=$DL_IDLE_FOLDER|" \
     -e "s|- -interval=.*|- -interval=0\n        - -json\n        - -mailboxes=INBOX\n        - -idle=$DL_IDLE_SESSIONS\n        - -idle-deliver-addr=$LMTP_ADDR\n        - -idle-deliver-rate=$DL_IDLE_DELIVER_RATE|" > "$OUT/idle-job.yaml"
