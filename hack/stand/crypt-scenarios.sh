@@ -77,7 +77,7 @@ save_logs() {
   mkdir -p "$OUT/logs/$1"
   for pod in $(kube get pods -l app.kubernetes.io/component=backend -o name | cut -d/ -f2); do
     for c in $(kube get pod "$pod" -o jsonpath='{.spec.containers[*].name}'); do
-      kube logs "$pod" -c "$c" --timestamps > "$OUT/logs/$1/$c-$pod.log" 2>&1
+      kube logs "$pod" -c "$c" --timestamps 2>&1 | bash "$HERE/mask-login.sh" > "$OUT/logs/$1/$c-$pod.log"
     done
   done
 }
@@ -149,7 +149,7 @@ evidence() {
   kube get events --sort-by=.lastTimestamp > "$d/events.txt" 2>&1
   for pod in $(kube get pods -l app.kubernetes.io/component=backend -o name | cut -d/ -f2); do
     kube exec "$pod" -c yarilo-backend-api -- yarctl backend crypt job "$KILL_USER" > "$d/job-$pod.txt" 2>&1
-    kube logs "$pod" -c yarilo-backend-api --timestamps > "$d/backend-api-$pod.log" 2>&1
+    kube logs "$pod" -c yarilo-backend-api --timestamps 2>&1 | bash "$HERE/mask-login.sh" > "$d/backend-api-$pod.log"
   done
 }
 
@@ -303,7 +303,7 @@ for t in $TYPES; do
   during=$?
   job_done && ended_under=0 || ended_under=1
   kube wait --for=condition=complete --timeout=300s job/imaptest > /dev/null 2>&1
-  kube logs job/imaptest -c imaptest > "$OUT/imaptest-load-$name.log" 2>&1
+  kube logs job/imaptest -c imaptest 2>&1 | bash "$HERE/mask-login.sh" > "$OUT/imaptest-load-$name.log"
   errors=$(grep -ac '^Error' "$OUT/imaptest-load-$name.log" || true)
   crypt reencrypt "$lu" --rate 0 >> "$OUT/load.log" 2>&1
   rerun=$?

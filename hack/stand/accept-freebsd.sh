@@ -738,7 +738,7 @@ cm=$(master_pid); cl=$(log_pid); m0=$(cpu_s "$cm"); l0=$(cpu_s "$cl"); t0=$(date
 for spec in d00001.test:3-20 d00002.test:53-70 d00003.test:103-120; do
   dom=${spec%%:*}
   sample_start "imaptest-$dom"
-  as_client "$IMAPTEST host=127.0.0.1 port=143 user=u%d@$dom users=${spec##*:} pass='$PASS' clients=50 msgs=500 secs=$IMAPTEST_SECS mbox=$MBOX" > "$OUT/logs/imaptest-$dom.log" 2>&1 || true
+  as_client "$IMAPTEST host=127.0.0.1 port=143 user=u%d@$dom users=${spec##*:} pass='$PASS' clients=50 msgs=500 secs=$IMAPTEST_SECS mbox=$MBOX" 2>&1 | bash "${BASH_SOURCE[0]%/*}/mask-login.sh" > "$OUT/logs/imaptest-$dom.log" || true
   sample_stop
   errors=$(grep -ac '^Error' "$OUT/logs/imaptest-$dom.log" || true)
   stalls=$(grep -ac 'stalled' "$OUT/logs/imaptest-$dom.log" || true)

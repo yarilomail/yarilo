@@ -41,17 +41,19 @@ DB_NS="${DB_NS:-db}"
 DB_POD="${DB_POD:-mysql-0}"
 KCFG="${KUBECONFIG:-$HOME/.kube/config}"
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../sandbox/creds.sh"
-DB_PASSWORD="$(sandbox_db_password)"
 ACCOUNT_PASSWORD="$(sandbox_password)"
 
+# The database password stays in the pod: mysql reads MYSQL_PWD, set there
+# from the pod's own MYSQL_PASSWORD, so no command line carries it.
 mysql_do() {
   kubectl --kubeconfig="$KCFG" exec -i -n "$DB_NS" "$DB_POD" -- \
-    mysql -u yarilo -p"$DB_PASSWORD" yarilo "$@"
+    sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql -u yarilo yarilo "$@"' mysql "$@"
 }
 
 echo "Generating SHA512-CRYPT hash ..."
-PLAIN_HASH=$(kubectl --kubeconfig="$KCFG" exec -n "$DB_NS" "$DB_POD" -- \
-  openssl passwd -6 "$ACCOUNT_PASSWORD")
+# The password goes over stdin, not on a command line.
+PLAIN_HASH=$(printf '%s\n' "$ACCOUNT_PASSWORD" | kubectl --kubeconfig="$KCFG" exec -i -n "$DB_NS" "$DB_POD" -- \
+  openssl passwd -6 -stdin)
 
 echo "Ensuring quota_clone mapped table (quota) exists ..."
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

@@ -172,7 +172,7 @@ for t in $TYPES; do
     wait "$pid" || { echo "store-parallel: a $PROFILE capture of $t was not taken" >&2; exit 1; }
   done
   for box in pusha pushb; do
-    kube logs job/store-parallel -c "$box" > "$OUT/store-$LABEL-$t-$box.log" 2>&1
+    kube logs job/store-parallel -c "$box" 2>&1 | bash "$REPO/hack/stand/mask-login.sh" > "$OUT/store-$LABEL-$t-$box.log"
   done
   backend_metrics > "$OUT/store-$LABEL-$t-after.txt"
   a=$(stores "$OUT/store-$LABEL-$t-pusha.log"); b=$(stores "$OUT/store-$LABEL-$t-pushb.log")

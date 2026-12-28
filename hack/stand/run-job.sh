@@ -37,14 +37,14 @@ deadline=$(( $(date +%s) + TIMEOUT ))
 # under pipefail can read a match as none (docs-internal#391).
 until cond=$(kube get job "$NAME" -o jsonpath='{.status.conditions[*].type}' 2>/dev/null) && grep -qE 'Complete|Failed' <<< "$cond"; do
   if [ "$(date +%s)" -ge "$deadline" ]; then
-    kube logs "job/$NAME" > "$LOGPATH" 2>&1 || true
+    kube logs "job/$NAME" 2>&1 | bash "${BASH_SOURCE[0]%/*}/mask-login.sh" > "$LOGPATH" || true
     echo "run-job: $NAME did not finish within ${TIMEOUT}s; partial log in $LOGPATH" >&2
     exit 1
   fi
   sleep 5
 done
 
-kube logs "job/$NAME" > "$LOGPATH" 2>&1
+kube logs "job/$NAME" 2>&1 | bash "${BASH_SOURCE[0]%/*}/mask-login.sh" > "$LOGPATH"
 cond=$(kube get job "$NAME" -o jsonpath='{.status.conditions[*].type}')
 if grep -q Failed <<< "$cond"; then
   echo "run-job: $NAME failed; log in $LOGPATH" >&2

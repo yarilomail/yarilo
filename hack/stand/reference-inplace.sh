@@ -44,8 +44,8 @@ mkdir -p "$OUT"
 : > "$RESULT"
 
 kube() { kubectl --kubeconfig="$KCFG" -n "$NS" --request-timeout=60s "$@"; }
-DB_PASSWORD="$(sandbox_db_password)"
-mysql_do() { kubectl --kubeconfig="$KCFG" exec -i -n "$DB_NS" "$DB_POD" -- mysql -u yarilo -p"$DB_PASSWORD" yarilo "$@"; }
+# The database password stays in the pod (MYSQL_PWD from its MYSQL_PASSWORD).
+mysql_do() { kubectl --kubeconfig="$KCFG" exec -i -n "$DB_NS" "$DB_POD" -- sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql -u yarilo yarilo "$@"' mysql "$@"; }
 verdict() { printf '%s %s: %s\n' "$1" "$2" "$3" | tee -a "$RESULT"; [ "$1" = PASS ] || failed=1; }
 failed=0
 BACKENDS=$(kube get pods -l app.kubernetes.io/component=backend -o name | cut -d/ -f2)

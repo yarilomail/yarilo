@@ -561,7 +561,7 @@ mx_probe() {
       [ "$phase" != Succeeded ] && [ "$phase" != Failed ] && [ "$waited" -lt "$MX_PROBE_WAIT" ]; do
       sleep 2; waited=$((waited + 2))
     done
-    kube logs "$pod" > "$out" 2>&1 || true
+    kube logs "$pod" 2>&1 | bash "$REPO/hack/stand/mask-login.sh" > "$out" || true
     [ "$phase" = Succeeded ] || [ "$phase" = Failed ] || echo "mx_probe: pod $pod still '${phase:-unknown}' after ${waited}s" >> "$out"
   fi
   kube delete pod "$pod" --ignore-not-found --wait=false > /dev/null 2>&1 || true
@@ -933,7 +933,7 @@ for spec in d00001.test:3-20 d00002.test:53-70 d00003.test:103-120; do
   kube delete job imaptest --ignore-not-found > /dev/null
   sed -e "s/u%d@d00001\.test/u%d@$dom/" -e "s/users=1-20/users=${spec##*:}/" "$REPO/hack/imaptest/job.yaml" | kube apply -f - > /dev/null
   kube wait --for=condition=complete --timeout=300s job/imaptest > /dev/null 2>&1 || true
-  kube logs job/imaptest -c imaptest > "$OUT/imaptest-$dom.log" 2>&1 || true
+  kube logs job/imaptest -c imaptest 2>&1 | bash "$REPO/hack/stand/mask-login.sh" > "$OUT/imaptest-$dom.log" || true
   errors=$(grep -ac '^Error' "$OUT/imaptest-$dom.log" || true)
   stalls=$(grep -ac 'stalled' "$OUT/imaptest-$dom.log" || true)
   logins=$(tail -1 "$OUT/imaptest-$dom.log" | awk '{print $1}')
@@ -1014,7 +1014,7 @@ for spec in $JMAP_RANGES; do
     [ "$(kube get job yarilo-loadtest-jmap -o jsonpath='{.status.failed}' 2>/dev/null)" = 1 ] && { result=failed; break; }
     sleep 5
   done
-  kube logs job/yarilo-loadtest-jmap > "$OUT/jmap-$dom.log" 2>&1 || true
+  kube logs job/yarilo-loadtest-jmap 2>&1 | bash "$REPO/hack/stand/mask-login.sh" > "$OUT/jmap-$dom.log" || true
   echo "$dom start $start end $(date -u +%FT%TZ) job=$result" >> "$OUT/jmap-times.txt"
   ran=$(sed -n 's/^  "durationSeconds": \([0-9.]*\),$/\1/p' "$OUT/jmap-$dom.log" | tail -1)
   errors=$(sed -n 's/^  "errors": \([0-9]*\),$/\1/p' "$OUT/jmap-$dom.log" | tail -1)
@@ -1148,8 +1148,8 @@ echo "== logs of every pod since $START"
 pod_state > "$OUT/pods-end.txt"
 for pod in $(kube get pods -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}'); do
   for c in $(kube get pod "$pod" -o jsonpath='{.spec.containers[*].name}'); do
-    kube logs "$pod" -c "$c" --since-time="$START" > "$OUT/logs/$pod.$c.log" 2>/dev/null || true
-    kube logs "$pod" -c "$c" --previous > "$OUT/logs/$pod.$c.previous.log" 2>/dev/null || rm -f "$OUT/logs/$pod.$c.previous.log"
+    kube logs "$pod" -c "$c" --since-time="$START" 2>/dev/null | bash "$REPO/hack/stand/mask-login.sh" > "$OUT/logs/$pod.$c.log" || true
+    kube logs "$pod" -c "$c" --previous 2>/dev/null | bash "$REPO/hack/stand/mask-login.sh" > "$OUT/logs/$pod.$c.previous.log" || rm -f "$OUT/logs/$pod.$c.previous.log"
   done
 done
 
