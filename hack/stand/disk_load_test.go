@@ -11,7 +11,7 @@ import (
 
 func diskFuncs(t *testing.T) string {
 	t.Helper()
-	return scriptFuncs(t, "disk-load.sh", "dl_rows", "dl_late", "dl_axis", "dl_series_delta", "dl_per_second", "dl_window_drops", "dl_deliver", "dl_compare")
+	return scriptFuncs(t, "disk-load.sh", "dl_rows", "dl_late", "dl_axis", "dl_trim_plan", "dl_series_delta", "dl_per_second", "dl_window_drops", "dl_deliver", "dl_compare")
 }
 
 // lmtpSummary is a loadtest summary as -json prints it: two-space indent, one
@@ -454,4 +454,23 @@ func repeat(s string, n int) []string {
 		out[i] = s
 	}
 	return out
+}
+
+// The trim plan expunges only the oldest messages over the limit, and only in
+// a folder over it; nothing at all when no folder is (docs-internal#651).
+func TestTheTrimPlanCutsOnlyFoldersOverTheLimit(t *testing.T) {
+	block := func(k, folder, n string) string {
+		return `t` + k + `a SELECT ` + folder + `\r\nt` + k + `b SEARCH RETURN (SAVE) 1:` + n + `\r\nt` + k +
+			`c UID STORE $ +FLAGS.SILENT (\\Deleted)\r\nt` + k + `d UID EXPUNGE $\r\n`
+	}
+	for _, tc := range []struct{ name, in, want string }{
+		{"under the limit", "INBOX 200\nLoad1 12\n", ""},
+		{"over the limit", "INBOX 350\nLoad1 200\nLoad2 201\n", block("1", "INBOX", "150") + block("2", "Load2", "1")},
+		{"empty input", "", ""},
+	} {
+		in := write(t, filepath.Join(t.TempDir(), "counts"), tc.in)
+		if got := runFuncs(t, diskFuncs(t), `dl_trim_plan 200 < '`+in+`'`); got != tc.want {
+			t.Errorf("%s:\n got %q\nwant %q", tc.name, got, tc.want)
+		}
+	}
 }
