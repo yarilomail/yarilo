@@ -20,6 +20,9 @@ func TestASavedClientLogHidesTheLoginPassword(t *testing.T) {
 		{`"firstError": "imap: LOGIN \"u29@d00001.test\" \"zz9-Q\": NO [UNAVAILABLE]",`, `"firstError": "imap: LOGIN \"u29@d00001.test\" <PW>: NO [UNAVAILABLE]",`},
 		{`a1 LOGIN u1 plainpw`, `a1 LOGIN u1 <PW>`},
 		{`a2 AUTHENTICATE PLAIN AHUxAHB3`, `a2 AUTHENTICATE PLAIN <PW>`},
+		{`a3 login u1@d00001.test lowpw`, `a3 login u1@d00001.test <PW>`},
+		{`a4 Login "u2@d00001.test" "Mixed pw"`, `a4 Login "u2@d00001.test" <PW>`},
+		{`a5 authenticate plain AHUyAHB3`, `a5 authenticate plain <PW>`},
 		{`a3 SELECT INBOX`, `a3 SELECT INBOX`},
 		{`imap: LOGIN: NO [AUTHENTICATIONFAILED]`, `imap: LOGIN: NO [AUTHENTICATIONFAILED]`},
 	} {
