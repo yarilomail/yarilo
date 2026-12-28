@@ -11,12 +11,21 @@ import (
 
 func diskFuncs(t *testing.T) string {
 	t.Helper()
-	return scriptFuncs(t, "disk-load.sh", "dl_rows", "dl_late", "dl_delta", "dl_cadvisor_sum", "dl_window_drops", "dl_rate", "dl_compare")
+	return scriptFuncs(t, "disk-load.sh", "dl_rows", "dl_late", "dl_delta", "dl_cadvisor_sum", "dl_window_drops", "dl_deliver", "dl_compare")
 }
 
 // lmtpSummary is a loadtest summary as -json prints it: two-space indent, one
 // key per line.
 func lmtpSummary(rows map[string][2]string) string {
+	full := make(map[string][5]string, len(rows))
+	for k, v := range rows {
+		full[k] = [5]string{v[0], v[1], "2", "3", "5"}
+	}
+	return summary(full)
+}
+
+// summary is lmtpSummary with count, perSecond, median, p95 and max per row.
+func summary(rows map[string][5]string) string {
 	var b strings.Builder
 	b.WriteString("{\"time\":\"2026-12-28T10:00:00Z\",\"level\":\"INFO\",\"msg\":\"loadtest: done\"}\n{\n  \"durationSeconds\": 600.1,\n  \"commands\": {\n")
 	var keys []string
@@ -26,7 +35,8 @@ func lmtpSummary(rows map[string][2]string) string {
 	sort.Strings(keys)
 	for i, k := range keys {
 		b.WriteString("    \"" + k + "\": {\n      \"count\": " + rows[k][0] + ",\n      \"errors\": 0,\n      \"cancelled\": 0,\n" +
-			"      \"perSecond\": " + rows[k][1] + ",\n      \"minMs\": 1,\n      \"medianMs\": 2,\n      \"p95Ms\": 3,\n      \"p99Ms\": 4,\n      \"maxMs\": 5\n    }")
+			"      \"perSecond\": " + rows[k][1] + ",\n      \"minMs\": 1,\n      \"medianMs\": " + rows[k][2] + ",\n      \"p95Ms\": " + rows[k][3] +
+			",\n      \"p99Ms\": " + rows[k][3] + ",\n      \"maxMs\": " + rows[k][4] + "\n    }")
 		if i < len(keys)-1 {
 			b.WriteString(",")
 		}
@@ -69,29 +79,36 @@ func TestTheBackgroundIsNotValidAboveTheLateShare(t *testing.T) {
 	}
 }
 
-func TestTheIdleWindowComparesBWithTheLowerA(t *testing.T) {
+// The window compares the median delivery time of B with the higher A, not
+// the rate: one serial client on a schedule shows no rate above it.
+func TestTheIdleWindowComparesBWithTheHigherA(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
-		rates   [3]string // A B A; "" is a run with no DELIVER row
+		medians [3]string // A B A; "" is a run with no DELIVER row
 		invalid int       // 1-based run that is not valid, 0 none
 		over    string    // the OVER THRESHOLD line wanted, "" none
 	}{
-		{"B at the lower A", [3]string{"2", "1.8", "1.9"}, 0, ""},
-		{"B just above the floor", [3]string{"2", "1.72", "1.9"}, 0, ""},
-		{"B under the lower A, not the higher", [3]string{"2", "1.70", "1.9"}, 0, "OVER THRESHOLD: B 1.70/s is more than 10 % under the lower A 1.9/s"},
-		{"B above both", [3]string{"1", "2", "1"}, 0, ""},
-		{"an A run not valid", [3]string{"2", "2", "2"}, 3, "is not valid: NOT VALID: 70 late"},
-		{"B with no row", [3]string{"2", "", "2"}, 0, "has no DELIVER row"},
+		{"B at the higher A", [3]string{"400", "420", "420"}, 0, ""},
+		{"B just under the ceiling", [3]string{"400", "461", "420"}, 0, ""},
+		{"B over the higher A, not the lower", [3]string{"400", "463", "420"}, 0, "OVER THRESHOLD: B 463 ms is more than 10 % over the higher A 420 ms"},
+		{"B faster than both", [3]string{"400", "200", "420"}, 0, ""},
+		{"the rate is no measure", [3]string{"400", "400", "400"}, 0, ""},
+		{"an A run not valid", [3]string{"400", "400", "400"}, 3, "is not valid: NOT VALID: 70 late"},
+		{"B with no row", [3]string{"400", "", "400"}, 0, "has no DELIVER row"},
 	} {
 		dir := t.TempDir()
 		var dirs []string
-		for i, r := range tc.rates {
+		for i, m := range tc.medians {
 			d := filepath.Join(dir, string(rune('1'+i)))
-			rows := map[string][2]string{"IDLE seen": {"800", "1.9"}}
-			if r != "" {
-				rows["DELIVER"] = [2]string{"840", r}
+			rows := map[string][5]string{"IDLE seen": {"800", "1.9", "1", "21", "300"}}
+			if m != "" {
+				rate := "1.94"
+				if tc.name == "the rate is no measure" && i == 1 {
+					rate = "1.2"
+				}
+				rows["DELIVER"] = [5]string{"814", rate, m, "919", "1856"}
 			}
-			log := write(t, filepath.Join(d, "idle.log"), lmtpSummary(rows))
+			log := write(t, filepath.Join(d, "idle.log"), summary(rows))
 			runFuncs(t, diskFuncs(t), `dl_rows '`+log+`' > '`+d+`/idle-rows.txt'`)
 			body := "== verdict: ran\n"
 			if tc.invalid == i+1 {
@@ -106,6 +123,9 @@ func TestTheIdleWindowComparesBWithTheLowerA(t *testing.T) {
 		}
 		if tc.over != "" && !strings.Contains(got, tc.over) {
 			t.Errorf("%s: no %q in:\n%s", tc.name, tc.over, got)
+		}
+		if tc.medians[1] != "" && !strings.Contains(got, "p95 919 ms") || !strings.Contains(got, "delivery to EXISTS p95 21 ms") {
+			t.Errorf("%s: the run lines have no p95, rate or EXISTS p95:\n%s", tc.name, got)
 		}
 	}
 }

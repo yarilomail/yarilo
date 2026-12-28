@@ -11,9 +11,11 @@
 #                  dropped by reason, mix logins again. Over the threshold
 #                  when either run dropped a session with reason window.
 #   DL_ARM=compare the idle arm of an A/B/A window: three idle runs given
-#                  as directories, A B A. Over the threshold when the
-#                  delivery rate of B is more than DL_RATE_DROP_PCT % under
-#                  the lower A, or when one of the runs is not valid.
+#                  as directories, A B A. Over the threshold when the median
+#                  delivery time of B is more than DL_DELIVER_RISE_PCT % over
+#                  the higher A, or when one of the runs is not valid. One
+#                  serial client on a schedule cannot show a rate above the
+#                  schedule, so the time is the measure, not the rate.
 #
 # A job does not remove itself: its log and status (conditions, exit code and
 # reason) are kept as soon as it ends, and a job that fails ends the wait.
@@ -56,9 +58,9 @@ DL_BG_IMAP_MIX="${DL_BG_IMAP_MIX:-append=45,fetch2=45,select=10}"
 # Seconds the background runs before an arm starts.
 DL_BG_WARMUP="${DL_BG_WARMUP:-60}"
 DL_LATE_PCT="${DL_LATE_PCT:-1}"
-# Arm idle across an A/B/A window: how far B's delivery rate may fall under
-# the lower A.
-DL_RATE_DROP_PCT="${DL_RATE_DROP_PCT:-10}"
+# Arm idle across an A/B/A window: how far B's median delivery time may rise
+# over the higher A.
+DL_DELIVER_RISE_PCT="${DL_DELIVER_RISE_PCT:-10}"
 # Arm idle.
 DL_IDLE_USER="${DL_IDLE_USER:-u31@d00001.test}"
 DL_IDLE_SESSIONS="${DL_IDLE_SESSIONS:-20}"
@@ -272,34 +274,37 @@ end_background() {
   dl_late "$OUT/bg-lmtp-rows.txt" "$DL_LATE_PCT" | tee "$OUT/bg-late.txt"
 }
 
-# dl_rate prints the delivery rate of an idle run, per second of its DELIVER
-# row; nothing when the row is not there.
-dl_rate() {
-  awk '$1 == "DELIVER" && $2 ~ /^[0-9]+$/ { print $4; exit }' "$1"
+# dl_deliver prints the median ms, p95 ms and rate of an idle run's DELIVER
+# row and the p95 ms of its IDLE seen row; nothing without a DELIVER row.
+dl_deliver() {
+  awk '$1 == "DELIVER" && $2 ~ /^[0-9]+$/ { med = $5; p95 = $6; rate = $4 }
+       $1 == "IDLE" && $2 == "seen" { seen = $7 }
+       END { if (med != "") print med, p95, rate, (seen == "" ? "-" : seen) }' "$1"
 }
 
-# dl_compare prints the delivery rate of three idle runs A B A and why the
-# window is over the threshold: B more than pct % under the lower A, or a run
-# that is not valid or has no rate.
+# dl_compare prints the delivery of three idle runs A B A and why the window
+# is over the threshold: the median delivery time of B more than pct % over
+# the higher A, or a run that is not valid or has no DELIVER row.
 dl_compare() {
-  local pct=$1 d r tag rates=(); shift
+  local pct=$1 d s tag med p95 rate seen meds=(); shift
   for d in "$@"; do
-    if [ "${#rates[@]}" -eq 1 ]; then tag=B; else tag=A; fi
+    if [ "${#meds[@]}" -eq 1 ]; then tag=B; else tag=A; fi
     if grep -q '^NOT VALID' "$d/disk-load.log" 2> /dev/null; then
       echo "OVER THRESHOLD: $tag $d is not valid: $(grep '^NOT VALID' "$d/disk-load.log" | head -1)"
     fi
-    r=$(dl_rate "$d/idle-rows.txt" 2> /dev/null || true)
-    if [ -z "$r" ]; then
+    s=$(dl_deliver "$d/idle-rows.txt" 2> /dev/null || true)
+    if [ -z "$s" ]; then
       echo "OVER THRESHOLD: $tag $d has no DELIVER row"
-      r=0
+      s="0 - - -"
     fi
-    echo "-- $tag $d: delivery rate $r/s"
-    rates+=("$r")
+    read -r med p95 rate seen <<< "$s"
+    echo "-- $tag $d: delivery median $med ms, p95 $p95 ms, rate $rate/s; delivery to EXISTS p95 $seen ms"
+    meds+=("$med")
   done
-  awk -v a1="${rates[0]}" -v b="${rates[1]}" -v a2="${rates[2]}" -v pct="$pct" 'BEGIN {
-    lo = a1 < a2 ? a1 : a2
-    printf "== delivery rate: lower A %s/s, B %s/s, floor %.3f/s (%s %% under the lower A)\n", lo, b, lo * (100 - pct) / 100, pct
-    if (b * 100 < lo * (100 - pct)) printf "OVER THRESHOLD: B %s/s is more than %s %% under the lower A %s/s\n", b, pct, lo
+  awk -v a1="${meds[0]}" -v b="${meds[1]}" -v a2="${meds[2]}" -v pct="$pct" 'BEGIN {
+    hi = a1 > a2 ? a1 : a2
+    printf "== median delivery: higher A %s ms, B %s ms, ceiling %.3f ms (%s %% over the higher A)\n", hi, b, hi * (100 + pct) / 100, pct
+    if (b * 100 > hi * (100 + pct)) printf "OVER THRESHOLD: B %s ms is more than %s %% over the higher A %s ms\n", b, pct, hi
   }'
 }
 
@@ -307,7 +312,7 @@ mkdir -p "$OUT"
 exec > >(tee "$OUT/disk-load.log") 2>&1
 if [ "$DL_ARM" = compare ]; then
   [ $# -eq 4 ] || { echo "FAIL compare takes three run directories after the output directory: A B A"; exit 1; }
-  dl_compare "$DL_RATE_DROP_PCT" "$2" "$3" "$4"
+  dl_compare "$DL_DELIVER_RISE_PCT" "$2" "$3" "$4"
   if grep -q '^OVER THRESHOLD' "$OUT/disk-load.log"; then
     echo "== verdict: over threshold"
     exit 1
