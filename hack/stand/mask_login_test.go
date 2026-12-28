@@ -86,3 +86,36 @@ func TestNoScriptPutsAPasswordOnACommandLine(t *testing.T) {
 		t.Fatalf("walked %d scripts: %v", n, err)
 	}
 }
+
+// A job template gives a password through env and a -*-env flag that names
+// the variable; $(VAR) in args puts the value in the argv of the pod's
+// process (#3063). imaptest reads its password only from argv, so its job is
+// the one exception.
+func TestNoJobTemplatePutsAPasswordInItsArgs(t *testing.T) {
+	bad := regexp.MustCompile(`^\s*- -[a-z0-9-]+=.*\$\([A-Z_]*PASSWORD\)`)
+	n := 0
+	for _, dir := range []string{"../loadtest", "../smoketest"} {
+		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".yaml") {
+				return err
+			}
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			n++
+			for i, l := range strings.Split(string(b), "\n") {
+				if bad.MatchString(l) {
+					t.Errorf("%s:%d puts a password in its args: %s", path, i+1, strings.TrimSpace(l))
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n < 7 {
+		t.Fatalf("read %d job templates, want the 6 loadtest ones and the smoketest one", n)
+	}
+}
