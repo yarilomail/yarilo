@@ -2847,19 +2847,14 @@ func (s *session) Expunge(w *imapserver.ExpungeWriter, uids *imaplib.UIDSet) err
 	if err != nil {
 		return err
 	}
-	// Highest sequence number first, so removing one does not shift those still
-	// to come; the base owns the order and the shared-body rule (#1794).
-	seqOf := make(map[uint32]uint32, len(msgs))
+	// Highest UID first; the base owns the order and the shared-body rule (#1794).
 	var doomed []*mailbox.MessageMeta
-	seqNum := uint32(len(msgs))
 	for i := len(msgs) - 1; i >= 0; i-- {
 		m := msgs[i]
 		if hasFlag(m.Flags, `\Deleted`) &&
 			(uids == nil || uids.Contains(imaplib.UID(m.UID))) {
-			seqOf[m.UID] = seqNum
 			doomed = append(doomed, m)
 		}
-		seqNum--
 	}
 
 	virtualSel := s.isVirtualSelected()
@@ -2877,25 +2872,45 @@ func (s *session) Expunge(w *imapserver.ExpungeWriter, uids *imaplib.UIDSet) err
 	} else if removed, _, herr = s.ops.ExpungeMarked(s.folderMailbox(), s.folder, s.folder.Name, doomed); herr != nil {
 		return herr
 	}
-	var expunge_count int
+	// Numbered by the session's view, highest first; a message the session was
+	// never told of gets no line (RFC 9051 §7.5.1, #3068).
+	expunge_count := len(removed)
+	s.statsExpunged += expunge_count
+	gone := make(map[uint32]struct{}, len(removed))
 	for _, m := range removed {
-		s.statsExpunged++
-		expunge_count++
-		seq := seqOf[m.UID]
+		gone[m.UID] = struct{}{}
+	}
+	for i := len(s.knownMsgs) - 1; i >= 0; i-- {
+		if _, ok := gone[s.knownMsgs[i].uid]; !ok {
+			continue
+		}
 		s.viewChanging()
-		if err := w.WriteExpunge(seq); err != nil {
+		if err := w.WriteExpunge(uint32(i + 1)); err != nil {
 			return err
 		}
 		// Remove from knownMsgs so Poll does not re-deliver this expunge.
-		kIdx := int(seq) - 1
-		if kIdx >= 0 && kIdx < len(s.knownMsgs) {
-			s.knownMsgs = append(s.knownMsgs[:kIdx], s.knownMsgs[kIdx+1:]...)
-		}
+		s.knownMsgs = append(s.knownMsgs[:i], s.knownMsgs[i+1:]...)
 	}
 	slog.Debug("imap: expunge timing",
 		"user", s.userInfo.Username, "folder", s.folder.Name,
 		"count", expunge_count, "total_ms", time.Since(tExpunge).Milliseconds())
 	return nil
+}
+
+// viewSeqs numbers a folder message as the session's view does: an expunge not
+// yet sent keeps its slot (RFC 9051 §7.5.1, #3067); an unannounced one is out.
+func (s *session) viewSeqs() func(i int, uid uint32) (uint32, bool) {
+	if s.knownMsgs == nil {
+		return func(i int, _ uint32) (uint32, bool) { return uint32(i + 1), true }
+	}
+	seq := make(map[uint32]uint32, len(s.knownMsgs))
+	for i, km := range s.knownMsgs {
+		seq[km.uid] = uint32(i + 1)
+	}
+	return func(_ int, uid uint32) (uint32, bool) {
+		n, ok := seq[uid]
+		return n, ok
+	}
 }
 
 // matchMessage answers whether one message satisfies the criteria, and hands
@@ -2990,8 +3005,12 @@ func (s *session) Search(kind imapserver.NumKind, criteria *imaplib.SearchCriter
 		byReason    = map[string]int{}
 		lastReadErr error
 	)
+	viewSeq := s.viewSeqs()
 	for i, m := range msgs {
-		seqNum := uint32(i + 1)
+		seqNum, inView := viewSeq(i, m.UID)
+		if !inView {
+			continue
+		}
 
 		matchCrit, needRaw := criteria, needsBody
 		if ftsF != nil {

@@ -138,8 +138,12 @@ func (s *session) scanForOrdering(kind imapserver.NumKind, criteria *imaplib.Sea
 	}
 
 	out := make([]imapthread.Message, 0, len(msgs))
+	viewSeq := s.viewSeqs()
 	for i, m := range msgs {
-		seqNum := uint32(i + 1)
+		seqNum, inView := viewSeq(i, m.UID)
+		if !inView {
+			continue
+		}
 		matched, raw, readErr := s.matchMessage(seqNum, m, criteria, needsBody)
 		if readErr != nil {
 			// Excluded, not silently matched: see matchMessage (#1283).
