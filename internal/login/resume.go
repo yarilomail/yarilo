@@ -587,10 +587,11 @@ func (r *resumable) awaitFrame() (bool, error) {
 }
 
 // leaveNow says the session leaves its backend here: it was asked to, the
-// backend's stream is between lines, and nothing but an IDLE is in flight
-// (replay starts an IDLE again unseen). It closes the leg it leaves.
+// backend's stream is between lines, no view is open (a break there cannot be
+// resumed, #3053), and nothing but an IDLE is in flight (replay starts an IDLE
+// again unseen). It closes the leg it leaves.
 func (r *resumable) leaveNow() bool {
-	if !r.leaving.Load() || !r.lex.lineStart || r.dropping || r.lex.inLit > 0 {
+	if !r.leaving.Load() || !r.lex.lineStart || r.dropping || r.lex.inLit > 0 || r.viewOpen {
 		return false
 	}
 	r.mu.Lock()
