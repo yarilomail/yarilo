@@ -340,7 +340,10 @@ func ftsCopyAccounts() []ftsAccount {
 	}
 	var out []ftsAccount
 	for _, entry := range strings.Split(*flagFTSCopyUsers, ",") {
-		user, pass, _ := strings.Cut(strings.TrimSpace(entry), ":")
+		user, pass, hasPass := strings.Cut(strings.TrimSpace(entry), ":")
+		if !hasPass {
+			pass = sharedPassword
+		}
 		if user != "" {
 			out = append(out, ftsAccount{user, pass})
 		}

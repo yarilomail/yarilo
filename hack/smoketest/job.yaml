@@ -75,11 +75,12 @@ spec:
         - -smtp-sub-send
         - -smtp-host=yarilo-submission-login
         - -smtp-sub-port=587
+        # Every -*-pass but -static-pass takes this variable, so no password
+        # is in the argv of the process in the pod (#3063).
+        - -password-env=SANDBOX_PASSWORD
         - -imap-user=u1@d00001.test
-        - -imap-pass=$(SANDBOX_PASSWORD)
         # Made new by accept.sh before each run, as a copy of -imap-user's row.
         - -welcome-user=welcome-new@d00001.test
-        - -welcome-pass=$(SANDBOX_PASSWORD)
         - -lmtp-login
         # Certificates are verified: client-facing ones against the stand's
         # public name, the admin APIs against the pinned internal name.
@@ -92,25 +93,21 @@ spec:
         # The maildrop cycle: STAT/LIST/RETR/UIDL and a deletion, on a message
         # this run delivers and removes again (#1734).
         - -pop3-user=u1@d00001.test
-        - -pop3-pass=$(SANDBOX_PASSWORD)
         - -managesieve
         - -managesieve-port=4190
         - -managesieve-user=u1@d00001.test
-        - -managesieve-pass=$(SANDBOX_PASSWORD)
         - -sieve
         - -delivery-host=yarilo-lmtp-login
         - -delivery-port=24
         - -delivery-proto=lmtp
         - -passwd-file-user=u1@d00001.test
-        - -passwd-file-pass=$(SANDBOX_PASSWORD)
         # The static passdb matches every username, so this names an account
         # that exists nowhere else; the password reaches the job the same way
         # it reaches the server, from the secret, and works only from inside
         # the cluster network (allow_nets).
         - -static-user=static@d00001.test
-        - -static-pass=$(YARILO_STATIC_PASSWORD)
+        - -static-pass-env=YARILO_STATIC_PASSWORD
         - -quota-user=u1@d00001.test
-        - -quota-pass=$(SANDBOX_PASSWORD)
         # The MX runs in its own namespace: inbound mail is not this release's
         # submission host, so it carries its own address (#1855).
         - -smtp-mx
@@ -122,25 +119,18 @@ spec:
         - -proxy-protocol-port=10025
         - -alias-rcpt=limit42@d00001.test
         - -alias-user=u42@d00001.test
-        - -alias-pass=$(SANDBOX_PASSWORD)
         - -scram-user=scram@d00001.test
-        - -scram-pass=$(SANDBOX_PASSWORD)
         - -quota-over-user=over@d00001.test
-        - -quota-over-pass=$(SANDBOX_PASSWORD)
         - -acl-user=u1@d00001.test
-        - -acl-pass=$(SANDBOX_PASSWORD)
         # The owner-templated namespace, not Public/: the owner creates in its
         # own store and the peer reaches it through user/<owner>/ (#1858).
         - -acl-peer-user=u2@d00001.test
-        - -acl-peer-pass=$(SANDBOX_PASSWORD)
         - -acl-shared-prefix=user/u1@d00001.test/
         - -envelope-user=u1@d00001.test
-        - -envelope-pass=$(SANDBOX_PASSWORD)
         - -fts-user=u1@d00001.test
-        - -fts-pass=$(SANDBOX_PASSWORD)
         # One account per storage driver, and the drivers are split by domain
         # on this stand: d00001 mdbox, d00002 maildir, d00003 sdbox.
-        - -fts-copy-users=u1@d00001.test:$(SANDBOX_PASSWORD),u51@d00002.test:$(SANDBOX_PASSWORD),u101@d00003.test:$(SANDBOX_PASSWORD)
+        - -fts-copy-users=u1@d00001.test,u51@d00002.test,u101@d00003.test
         - -director-api=https://yarilo-director-api:9103
         # The service is yarilo-backend (not -backend-api) and 9105 is HTTPS.
         - -backend-api=https://yarilo-backend:9105
@@ -151,5 +141,4 @@ spec:
         - -jmap-host=10.50.80.29
         - -jmap-port=443
         - -jmap-user=u1@d00001.test
-        - -jmap-pass=$(SANDBOX_PASSWORD)
         - -jmap-conn-limit=20
