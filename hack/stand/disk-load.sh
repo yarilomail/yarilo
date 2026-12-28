@@ -73,6 +73,12 @@ DL_BG_IMAP_CLIENTS="${DL_BG_IMAP_CLIENTS:-16}"
 DL_BG_IMAP_MIX="${DL_BG_IMAP_MIX:-append=45,fetch2=45,select=10}"
 # Seconds the background runs before an arm starts.
 DL_BG_WARMUP="${DL_BG_WARMUP:-60}"
+# The background users keep what every run delivers and appends, and a full
+# quota refuses the next delivery (docs-internal#651): before the background
+# starts, each of these folders of each background user is brought down to at
+# most DL_BG_FOLDER_MAX messages, oldest first.
+DL_BG_FOLDER_MAX="${DL_BG_FOLDER_MAX:-200}"
+DL_BG_FOLDERS="${DL_BG_FOLDERS:-INBOX Load1 Load2 Load3 Load4}"
 # Arm resume: background users of each store that the directors place off the
 # backend the run deletes.
 DL_BG_RESUME_MIN="${DL_BG_RESUME_MIN:-20}"
@@ -469,6 +475,51 @@ dl_pick_background() {
   (IFS=,; echo "${kept[*]}") > "$OUT/bg-users.txt"
 }
 
+# dl_folder_counts prints "folder count" for each of DL_BG_FOLDERS of user $1
+# that exists.
+dl_folder_counts() {
+  local u=$1 f i=0 cmd
+  cmd="a LOGIN $u $PASSWORD\r\n"
+  for f in $DL_BG_FOLDERS; do i=$(( i + 1 )); cmd+="s$i STATUS $f (MESSAGES)\r\n"; done
+  dl_imap "${cmd}z LOGOUT\r\n" | sed -n 's/^\* STATUS "\{0,1\}\([^" ]*\)"\{0,1\} (MESSAGES \([0-9]*\)).*/\1 \2/p'
+}
+
+# dl_trim_plan reads "folder count" lines and prints the IMAP commands that
+# expunge the oldest messages over $1 in each folder; nothing when no folder
+# is over it.
+dl_trim_plan() {
+  awk -v max="$1" '$2 ~ /^[0-9]+$/ && $2 > max {
+    k++
+    printf "t%da SELECT %s\\r\\nt%db SEARCH RETURN (SAVE) 1:%d\\r\\nt%dc UID STORE $ +FLAGS.SILENT (\\\\Deleted)\\r\\nt%dd UID EXPUNGE $\\r\\n", k, $1, k, $2 - max, k, k
+  }'
+}
+
+# dl_trim_background brings the folders of every background user in list $1
+# to at most $2 messages and prints how many users it trimmed and the largest
+# folder left. NOT VALID when a folder is still over $2 after the step. The
+# counts of each user before and after go to $OUT/bg-trim.txt.
+dl_trim_background() {
+  local list=$1 max=$2 u before plan after trimmed=0 users=0 worst=0 w
+  : > "$OUT/bg-trim.txt"
+  while read -r u; do
+    users=$(( users + 1 ))
+    before=$(dl_folder_counts "$u")
+    plan=$(dl_trim_plan "$max" <<< "$before")
+    if [ -n "$plan" ]; then
+      trimmed=$(( trimmed + 1 ))
+      dl_imap "a LOGIN $u $PASSWORD\r\n${plan}z LOGOUT\r\n" > /dev/null
+      after=$(dl_folder_counts "$u")
+    else
+      after=$before
+    fi
+    echo "$u before: $(tr '\n' ' ' <<< "$before")after: $(tr '\n' ' ' <<< "$after")" >> "$OUT/bg-trim.txt"
+    w=$(awk -v m=0 '$2 > m { m = $2 } END { print m + 0 }' <<< "$after")
+    [ "$w" -le "$worst" ] || worst=$w
+    [ "$w" -le "$max" ] || echo "NOT VALID: $u still holds a folder of $w messages, over $max, before the load"
+  done < <(dl_expand "$list")
+  echo "-- background folders: $trimmed of $users users trimmed to $max messages a folder; the largest folder left holds $worst"
+}
+
 mkdir -p "$OUT"
 exec > >(tee "$OUT/disk-load.log") 2>&1
 if [ "$DL_ARM" = compare ]; then
@@ -489,6 +540,11 @@ if [ "$DL_ARM" = idle ]; then
   folder=$(dl_set_folder "$DL_IDLE_USER" "$DL_IDLE_FOLDER")
   echo "$folder"
   if grep -q '^NOT VALID' <<< "$folder"; then
+    echo "== verdict: not valid"
+    exit 1
+  fi
+  dl_trim_background "$DL_BG_USERS" "$DL_BG_FOLDER_MAX"
+  if grep -q '^NOT VALID' "$OUT/disk-load.log"; then
     echo "== verdict: not valid"
     exit 1
   fi
@@ -537,6 +593,11 @@ else
     exit 1
   fi
   DL_BG_USERS=$(cat "$OUT/bg-users.txt")
+  dl_trim_background "$DL_BG_USERS" "$DL_BG_FOLDER_MAX"
+  if grep -q '^NOT VALID' "$OUT/disk-load.log"; then
+    echo "== verdict: not valid"
+    exit 1
+  fi
   start_background
   sleep "$DL_BG_WARMUP"
   echo "== resume arm, with the background load"
