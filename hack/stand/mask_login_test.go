@@ -1,8 +1,11 @@
 package stand
 
 import (
+	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -54,5 +57,32 @@ func TestEverySavedClientLogGoesThroughTheFilter(t *testing.T) {
 		if n == 0 {
 			t.Errorf("%s: no saved client log found; the check no longer sees the script", f)
 		}
+	}
+}
+
+// No script of hack/ puts a password on a command line, where the process
+// list of the runner or of a pod shows it: mysql reads MYSQL_PWD, openssl
+// reads stdin (docs-internal#651).
+func TestNoScriptPutsAPasswordOnACommandLine(t *testing.T) {
+	bad := regexp.MustCompile(`mysql\b[^\n|]*\s-p["$]|openssl passwd( -[0-9a-z]+)* "\$`)
+	n := 0
+	err := filepath.WalkDir("..", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".sh") {
+			return err
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		n++
+		for i, l := range strings.Split(string(b), "\n") {
+			if bad.MatchString(l) {
+				t.Errorf("%s:%d puts a password on a command line: %s", path, i+1, strings.TrimSpace(l))
+			}
+		}
+		return nil
+	})
+	if err != nil || n == 0 {
+		t.Fatalf("walked %d scripts: %v", n, err)
 	}
 }

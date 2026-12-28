@@ -13,7 +13,7 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ZONE="$DIR/stand-dns/test.db"
 
 rows=$(kubectl -n db --request-timeout=30s exec mysql-0 -- sh -c \
-  'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" yarilo -N -B -e "SELECT lower(trim(domain)), selector, public_key FROM dkim WHERE public_key IS NOT NULL AND public_key <> \"\" ORDER BY 1, 2"' \
+  'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot yarilo -N -B -e "SELECT lower(trim(domain)), selector, public_key FROM dkim WHERE public_key IS NOT NULL AND public_key <> \"\" ORDER BY 1, 2"' \
   2> >(grep -v 'Using a password' >&2))
 [ -n "$rows" ] || { echo "dns-zone: no dkim row with a public key" >&2; exit 1; }
 
