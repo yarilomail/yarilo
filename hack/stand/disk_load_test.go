@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 )
 
 func diskFuncs(t *testing.T) string {
@@ -172,5 +173,64 @@ func TestTheSurvivalRunKeepsTheLogsOfItsCause(t *testing.T) {
 	del := strings.Index(src, `kube delete pod "$pod"`)
 	if read < 0 || del < 0 || read > del {
 		t.Errorf("the forced delete's pod log is not read before the delete")
+	}
+}
+
+// A background job that fails while the idle arm runs ends the wait at once,
+// not at the limit, and the job's reason and exit code are kept.
+func TestAFailedJobEndsTheWaitAndKeepsItsReason(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "polls"), "0")
+	funcs := scriptFuncs(t, "disk-load.sh", "job_state", "wait_job", "save_job", "job_ended")
+	fake := `D='` + dir + `'; OUT="$D"; DL_POLL=0.1
+kube() {
+  case "$*" in
+    "get job yarilo-diskload-idle -o jsonpath={.status.succeeded}/{.status.failed}") echo "/" ;;
+    "get job yarilo-diskload-lmtp -o jsonpath={.status.succeeded}/{.status.failed}")
+      n=$(cat "$D/polls"); echo $(( n + 1 )) > "$D/polls"
+      if [ "$n" -ge 2 ]; then echo "/1"; else echo "/"; fi ;;
+    "get job yarilo-diskload-lmtp -o jsonpath="*) echo "condition Failed=True reason=BackoffLimitExceeded message=Job has reached the specified backoff limit" ;;
+    "get pods -l job-name=yarilo-diskload-lmtp"*) echo "pod yarilo-diskload-lmtp-x phase=Failed exit=1 reason=Error" ;;
+    "logs job/yarilo-diskload-lmtp") echo "the loadtest log" ;;
+    *) echo "unexpected kube $*" >&2; return 1 ;;
+  esac
+}
+`
+	start := time.Now()
+	got := runFuncs(t, funcs, fake+`st=$(wait_job yarilo-diskload-idle 30 yarilo-diskload-lmtp)
+echo "$st"; job_ended "$st" "the idle job"; save_job yarilo-diskload-lmtp bg-lmtp`)
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("the wait took %v: it ran to the limit, not to the failure", took)
+	}
+	for _, want := range []string{
+		"yarilo-diskload-lmtp failed\n",
+		"NOT VALID: yarilo-diskload-lmtp failed, while the script waited for the idle job\n",
+		"-- bg-lmtp: condition Failed=True reason=BackoffLimitExceeded",
+		"-- bg-lmtp: pod yarilo-diskload-lmtp-x phase=Failed exit=1 reason=Error\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output has no %q:\n%s", want, got)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "bg-lmtp.log")); err != nil || string(b) != "the loadtest log\n" {
+		t.Errorf("bg-lmtp.log is %q (%v), want the job's log", b, err)
+	}
+	status, err := os.ReadFile(filepath.Join(dir, "bg-lmtp.status"))
+	if err != nil || !strings.Contains(string(status), "exit=1 reason=Error") {
+		t.Errorf("bg-lmtp.status is %q (%v), want the exit code and reason", status, err)
+	}
+}
+
+// A rendered job that removes itself after it ends is refused before the run.
+func TestARenderedJobMustNotRemoveItself(t *testing.T) {
+	dir := t.TempDir()
+	f := write(t, filepath.Join(dir, "job.yaml"), "name: x\nspec:\n  ttlSecondsAfterFinished: 600\n")
+	got := runFuncs(t, scriptFuncs(t, "disk-load.sh", "need"), `need '`+f+`' "name: x" || true`)
+	if !strings.Contains(got, "removes itself") {
+		t.Errorf("need passed a job with a TTL: %q", got)
+	}
+	f = write(t, filepath.Join(dir, "ok.yaml"), "name: x\n")
+	if got := runFuncs(t, scriptFuncs(t, "disk-load.sh", "need"), `need '`+f+`' "name: x"`); got != "" {
+		t.Errorf("need refused a job without a TTL: %q", got)
 	}
 }

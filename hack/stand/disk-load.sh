@@ -15,7 +15,10 @@
 #                  delivery rate of B is more than DL_RATE_DROP_PCT % under
 #                  the lower A, or when one of the runs is not valid.
 #
-# The disk figures come before and after each run, from cadvisor of the node
+# A job does not remove itself: its log and status (conditions, exit code and
+# reason) are kept as soon as it ends, and a job that fails ends the wait.
+#
+# The disk figures come before the background starts and when it ends, from cadvisor of the node
 # (file system bytes, operations and I/O time of the yarilo pods) and, unless
 # DL_PROCESS_METRICS=absent (an image before yarilo#3042), from the backend
 # pods (bytes and operations by process; time of fsync, message write and
@@ -64,6 +67,8 @@ DL_IDLE_DELIVER_RATE="${DL_IDLE_DELIVER_RATE:-2}"
 DL_IDLE_DURATION="${DL_IDLE_DURATION:-420}"
 # Seconds a job may run past its duration (the fill of a large folder).
 DL_JOB_GRACE="${DL_JOB_GRACE:-900}"
+# Seconds between two reads of the job states while the script waits.
+DL_POLL="${DL_POLL:-5}"
 LMTP_ADDR="${DL_LMTP_ADDR:-yarilo-lmtp-login.$NS.svc.cluster.local:24}"
 
 case "$DL_ARM" in idle | resume | compare) ;; *) echo "FAIL DL_ARM '$DL_ARM': idle, resume or compare"; exit 1 ;; esac
@@ -151,7 +156,7 @@ read_backend() {
   return 1
 }
 
-read_disk() { read_cadvisor "$1" && read_backend "$1"; }
+read_disk() { read_cadvisor "$1" && read_backend "$1" && eval "DISK_T_$1=$(date +%s)"; }
 
 report_disk() {
   local secs="$1"
@@ -170,7 +175,7 @@ report_disk() {
 render_job() {
   local t=$1 name=$2 dur=$3; shift 3
   sed -e "s|image: ghcr.io/yarilomail/yarilo-loadtest:latest|image: $DL_IMAGE|" -e "s|name: yarilo-loadtest-$t|name: $name|" \
-      -e "s|- -duration=.*|- -duration=${dur}s|" -e "/^        # /d" "$@" "$REPO/hack/loadtest/$t-job.yaml"
+      -e "s|- -duration=.*|- -duration=${dur}s|" -e "/^        # /d" -e "/ttlSecondsAfterFinished:/d" "$@" "$REPO/hack/loadtest/$t-job.yaml"
 }
 
 # need checks that each string is in a rendered job.
@@ -179,10 +184,54 @@ need() {
   for w in "$@"; do
     grep -qF -- "$w" "$f" || { echo "FAIL '$w' not in $f: the template changed shape"; return 1; }
   done
+  ! grep -q ttlSecondsAfterFinished "$f" || { echo "FAIL $f removes itself: its log would go before the script reads it"; return 1; }
 }
 
-run_job_wait() { # job file name timeout
-  kube wait --for=condition=complete "job/$2" --timeout="$3s" > /dev/null 2>&1
+# job_state prints complete, failed or running for a job, gone when it is
+# not there.
+job_state() {
+  local s
+  s=$(kube get job "$1" -o jsonpath='{.status.succeeded}/{.status.failed}' 2> /dev/null) || { echo gone; return 0; }
+  case "$s" in
+    [1-9]*/*) echo complete ;;
+    */[1-9]*) echo failed ;;
+    *) echo running ;;
+  esac
+}
+
+# wait_job waits at most $2 seconds for job $1 to end, or for one of the jobs
+# after it to fail, whichever comes first, and prints that job and its state.
+wait_job() {
+  local target=$1 end j st; end=$(( $(date +%s) + $2 )); shift 2
+  while :; do
+    for j in "$target" "$@"; do
+      st=$(job_state "$j")
+      if [ "$j" = "$target" ] && [ "$st" != running ]; then echo "$j $st"; return 0; fi
+      if [ "$st" = failed ] || [ "$st" = gone ]; then echo "$j $st"; return 0; fi
+    done
+    [ "$(date +%s)" -lt "$end" ] || { echo "$target timeout"; return 0; }
+    sleep "$DL_POLL"
+  done
+}
+
+# save_job keeps a job's log and its status (conditions, exit code and
+# reason of its container) as $OUT/$2.log and $OUT/$2.status.
+save_job() {
+  kube logs "job/$1" > "$OUT/$2.log" 2>&1 || true
+  {
+    kube get job "$1" -o jsonpath='{range .status.conditions[*]}condition {.type}={.status} reason={.reason} message={.message}{"\n"}{end}' 2>&1 || true
+    kube get pods -l "job-name=$1" -o jsonpath='{range .items[*]}pod {.metadata.name} phase={.status.phase}{range .status.containerStatuses[*]} exit={.state.terminated.exitCode} reason={.state.terminated.reason}{end}{"\n"}{end}' 2>&1 || true
+  } > "$OUT/$2.status"
+  sed "s/^/-- $2: /" "$OUT/$2.status"
+}
+
+# job_ended prints NOT VALID when a job's end, as wait_job printed it, is not
+# complete.
+job_ended() {
+  case "$1" in
+    *" complete") ;;
+    *) echo "NOT VALID: $1, while the script waited for $2" ;;
+  esac
 }
 
 start_background() {
@@ -199,12 +248,22 @@ start_background() {
   echo "-- background started $(date -u +%FT%TZ): lmtp rate=$DL_BG_RATE clients=$DL_BG_LMTP_CLIENTS, imap clients=$DL_BG_IMAP_CLIENTS mix=$DL_BG_IMAP_MIX, users=$DL_BG_USERS, ${DL_BG_DURATION}s"
 }
 
+# end_background waits for the background to end, reads the disk at that
+# moment, then keeps the logs and status of both jobs before any verdict.
 end_background() {
-  local left=$(( BG_START + DL_BG_DURATION + DL_JOB_GRACE - $(date +%s) ))
-  run_job_wait "" yarilo-diskload-lmtp "$(( left > 1 ? left : 1 ))" || echo "-- the background lmtp job did not complete"
-  run_job_wait "" yarilo-diskload-imap 60 || echo "-- the background imap job did not complete"
-  kube logs job/yarilo-diskload-lmtp > "$OUT/bg-lmtp.log" 2>&1 || true
-  kube logs job/yarilo-diskload-imap > "$OUT/bg-imap.log" 2>&1 || true
+  local left st
+  left=$(( BG_START + DL_BG_DURATION + DL_JOB_GRACE - $(date +%s) ))
+  st=$(wait_job yarilo-diskload-lmtp "$(( left > 1 ? left : 1 ))" yarilo-diskload-imap)
+  job_ended "$st" "the background lmtp job"
+  case "$st" in
+    "yarilo-diskload-lmtp complete")
+      st=$(wait_job yarilo-diskload-imap 60)
+      job_ended "$st" "the background imap job" ;;
+  esac
+  read_disk after
+  echo "-- background ended $(date -u +%FT%TZ), $(( DISK_T_after - BG_START )) s after its start"
+  save_job yarilo-diskload-lmtp bg-lmtp
+  save_job yarilo-diskload-imap bg-imap
   kube delete job yarilo-diskload-lmtp yarilo-diskload-imap --ignore-not-found > /dev/null
   echo "== background lmtp: operation count errors per_s median_ms p95_ms max_ms"
   dl_rows "$OUT/bg-lmtp.log" | tee "$OUT/bg-lmtp-rows.txt"
@@ -274,15 +333,15 @@ if [ "$DL_ARM" = idle ]; then
   echo "-- idle arm started $(date -u +%FT%TZ): $DL_IDLE_SESSIONS sessions on $DL_IDLE_USER INBOX of $DL_IDLE_FOLDER, $DL_IDLE_DELIVER_RATE deliveries a second, ${DL_IDLE_DURATION}s"
   [ $(( DL_BG_WARMUP + DL_IDLE_DURATION )) -lt "$DL_BG_DURATION" ] ||
     echo "-- note: the background ends before the idle arm can: DL_BG_DURATION $DL_BG_DURATION, warmup $DL_BG_WARMUP, idle ${DL_IDLE_DURATION}s"
-  run_job_wait "" yarilo-diskload-idle $(( DL_IDLE_DURATION + DL_JOB_GRACE )) || echo "-- the idle job did not complete"
-  kube logs job/yarilo-diskload-idle > "$OUT/idle.log" 2>&1 || true
-  kube delete job yarilo-diskload-idle --ignore-not-found > /dev/null
+  st=$(wait_job yarilo-diskload-idle $(( DL_IDLE_DURATION + DL_JOB_GRACE )) yarilo-diskload-lmtp yarilo-diskload-imap)
   t1=$(date +%s)
+  job_ended "$st" "the idle job"
+  save_job yarilo-diskload-idle idle
+  kube delete job yarilo-diskload-idle --ignore-not-found > /dev/null
   end_background
-  read_disk after
   echo "== idle arm: operation count errors per_s median_ms p95_ms max_ms"
   dl_rows "$OUT/idle.log" | tee "$OUT/idle-rows.txt"
-  report_disk $(( $(date +%s) - BG_START ))
+  report_disk $(( DISK_T_after - DISK_T_before ))
   echo "-- idle arm ran $(( t1 - t0 )) s"
 else
   read_disk before
@@ -296,8 +355,7 @@ else
   [ "$surv_end" -le $(( BG_START + DL_BG_DURATION )) ] ||
     echo "NOT VALID: the background ended before the survival run: background end $(( BG_START + DL_BG_DURATION )), run end $surv_end"
   end_background
-  read_disk after
-  report_disk $(( $(date +%s) - BG_START ))
+  report_disk $(( DISK_T_after - DISK_T_before ))
   for m in quiet busy; do
     if [ -e "$OUT/surv-$m/counters-before.txt" ] && [ -s "$OUT/surv-$m/counters-after.txt" ]; then
       w=$(dl_window_drops "$OUT/surv-$m/counters-before.txt" "$OUT/surv-$m/counters-after.txt")
