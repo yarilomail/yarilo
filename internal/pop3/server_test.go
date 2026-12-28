@@ -232,7 +232,11 @@ func newPOP3Session(t *testing.T, opts Options) (net.Conn, *bufio.Reader) {
 	s.SetDeadline(deadline) //nolint:errcheck
 
 	srv := New(opts)
-	go srv.newSession(s).serve()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		srv.newSession(s).serve()
+	}()
 
 	br := bufio.NewReader(c)
 	greeting, err := br.ReadString('\n')
@@ -242,8 +246,15 @@ func newPOP3Session(t *testing.T, opts Options) (net.Conn, *bufio.Reader) {
 	if !strings.HasPrefix(greeting, "+OK") {
 		t.Fatalf("unexpected greeting: %q", greeting)
 	}
+	// A session that ends without QUIT still writes its read marks (#3055):
+	// the row's TempDir goes only after the session has ended.
 	t.Cleanup(func() {
 		c.Close() //nolint:errcheck
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("the session did not end after the client went away")
+		}
 	})
 	return c, br
 }

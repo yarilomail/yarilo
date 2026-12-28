@@ -145,7 +145,29 @@ func (s *session) serve() {
 			break
 		}
 	}
+	if s.state == stateTrans {
+		s.applyReadMarks()
+	}
 	s.autoexpunge()
+}
+
+// applyReadMarks ends a session that saw no QUIT: the reads are kept, the
+// deletions are not, as RFC 1939 §6 has no UPDATE state without QUIT (#3055).
+func (s *session) applyReadMarks() {
+	if s.srv.opts.NoFlagUpdates {
+		return
+	}
+	adds := make(map[uint32][]string)
+	for i, seen := range s.seenMsgs {
+		if seen {
+			adds[s.msgs[i].UID] = []string{`\Seen`}
+		}
+	}
+	flags := s.writeFlagBatch(adds)
+	slog.Debug("pop3: read marks without quit",
+		"sid", s.sid, "user", s.userInfo.Username,
+		"seen_updates", flags.applied,
+		"index_refused", flags.indexRefused, "store_refused", flags.storeRefused)
 }
 
 func (s *session) dispatch(line string) {
