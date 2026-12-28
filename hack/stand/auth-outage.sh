@@ -319,7 +319,7 @@ sleep 20
 through=$(kube exec auth-outage-cold -- sh -c '/tmp/login "$0" > /dev/null 2>&1 && echo OK || echo FAIL' "$THROUGH_DB")
 p "one login through the database ($THROUGH_DB, never logged in by a run): $through"
 for s in warm cold; do
-  kube logs "auth-outage-$s" > "$W/prober-$s.txt" 2>&1
+  kube logs "auth-outage-$s" 2>&1 | bash "$HERE/mask-login.sh" > "$W/prober-$s.txt"
   kube delete pod "auth-outage-$s" --ignore-not-found --wait=false > /dev/null
 done
 kube delete pod auth-outage-ct --ignore-not-found --wait=false > /dev/null
@@ -327,7 +327,7 @@ touch "$W/sampler.stop"
 wait "$SAMPLER"
 for t in d00001 d00002 d00003; do
   kube wait --for=condition=complete "job/auth-outage-imaptest-$t" --timeout=180s > /dev/null || p "imaptest $t did not complete"
-  kube logs "job/auth-outage-imaptest-$t" > "$W/imaptest-$t.log" 2>&1
+  kube logs "job/auth-outage-imaptest-$t" 2>&1 | bash "$HERE/mask-login.sh" > "$W/imaptest-$t.log"
 done
 echo "$T0 $T_CUT $T_BACK" > "$W/marks.txt"
 # The expired-entry answers, from the auth pods' own logs before they are

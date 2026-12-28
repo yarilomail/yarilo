@@ -50,8 +50,9 @@ mysql_do() {
 }
 
 echo "Generating SHA512-CRYPT hash ..."
-PLAIN_HASH=$(kubectl --kubeconfig="$KCFG" exec -n "$DB_NS" "$DB_POD" -- \
-  openssl passwd -6 "$ACCOUNT_PASSWORD")
+# The password goes over stdin, not on a command line.
+PLAIN_HASH=$(printf '%s\n' "$ACCOUNT_PASSWORD" | kubectl --kubeconfig="$KCFG" exec -i -n "$DB_NS" "$DB_POD" -- \
+  openssl passwd -6 -stdin)
 
 echo "Ensuring quota_clone mapped table (quota) exists ..."
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

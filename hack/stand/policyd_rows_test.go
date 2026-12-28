@@ -145,7 +145,11 @@ func TestTheMXProbeReadsTheLogOfItsPod(t *testing.T) {
 	} {
 		dir := t.TempDir()
 		out, calls := filepath.Join(dir, "t.smtp"), filepath.Join(dir, "calls")
-		fake := `MX_PROBE_IMAGE=alpine MX_PROBE_WAIT=4 RELAY_NS=yarilo-relay
+		repo, err := filepath.Abs("../..")
+		if err != nil {
+			t.Fatal(err)
+		}
+		fake := `MX_PROBE_IMAGE=alpine MX_PROBE_WAIT=4 RELAY_NS=yarilo-relay REPO=` + repo + `
 sleep() { :; }
 date() { echo 1000000000000; }
 kube() {
