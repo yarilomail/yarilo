@@ -2,8 +2,9 @@
 # Stage 1 under disk load (docs-internal#635): mail load from yarilo-loadtest
 # on users of the same storage keeps the disk busy while one arm runs.
 #
-#   DL_ARM=idle    DL_IDLE_SESSIONS sessions in IDLE on one large INBOX, a
-#                  delivery into it DL_IDLE_DELIVER_RATE times a second: the
+#   DL_ARM=idle    DL_IDLE_SESSIONS sessions in IDLE on one INBOX of
+#                  DL_IDLE_FOLDER messages, a delivery into it
+#                  DL_IDLE_DELIVER_RATE times a second: the
 #                  delivery rate and time, and the time from a delivery to the
 #                  EXISTS that shows it. Before the load the INBOX is
 #                  brought to DL_IDLE_FOLDER messages over IMAP: the newest
@@ -72,7 +73,9 @@ DL_DELIVER_RISE_PCT="${DL_DELIVER_RISE_PCT:-10}"
 # Arm idle.
 DL_IDLE_USER="${DL_IDLE_USER:-u31@d00001.test}"
 DL_IDLE_SESSIONS="${DL_IDLE_SESSIONS:-20}"
-DL_IDLE_FOLDER="${DL_IDLE_FOLDER:-5000}"
+# A run adds about 840 messages; the quota of u31 refused at about 2195
+# (docs-internal#651).
+DL_IDLE_FOLDER="${DL_IDLE_FOLDER:-1000}"
 DL_IDLE_DELIVER_RATE="${DL_IDLE_DELIVER_RATE:-2}"
 DL_IDLE_DURATION="${DL_IDLE_DURATION:-420}"
 # Seconds a job may run past its duration (the fill of a large folder).
