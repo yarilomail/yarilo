@@ -35,7 +35,11 @@
 # index journal write; bytes by storage operation). An empty read stops the run before the load starts and keeps
 # the read's error text. A run whose background LMTP started more than
 # DL_LATE_PCT % of its deliveries late is not valid: the disk load it meant to
-# make did not run.
+# make did not run. In the resume arm only the late starts outside the delete
+# window (from the delete to the last resumed session) count; those in it are
+# a result, printed per 10 s on the axis of the delete with the second each
+# director stopped giving the deleted address (yarilo-loadtest 0.13.0 or
+# later: it prints each late start).
 #
 # Usage:
 #   KUBECONFIG=~/.kube/sbox.yaml DL_ARM=idle bash hack/stand/disk-load.sh ~/windows/<name>
@@ -58,7 +62,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 DL_ARM="${DL_ARM:-idle}"
 DL_NODE="${DL_NODE:-sb-k8s-01}"
-DL_IMAGE="${DL_IMAGE:-ghcr.io/yarilomail/yarilo-loadtest:0.12.0}"
+DL_IMAGE="${DL_IMAGE:-ghcr.io/yarilomail/yarilo-loadtest:0.13.0}"
 DL_PROCESS_METRICS="${DL_PROCESS_METRICS:-required}"
 # Background load: other users than the arms, on maildir and sdbox.
 DL_BG_USERS="${DL_BG_USERS:-u51@d00002.test:50,u101@d00003.test:50}"
@@ -120,7 +124,69 @@ dl_late() {
     END {
       printf "background deliveries %d, started late %d\n", n, late
       if (!n) { print "NOT VALID: the background LMTP made no delivery"; exit }
-      if (late * 100 > n * pct) printf "NOT VALID: %d late is above %s %% of %d deliveries\n", late, pct, n
+      if (pct != "-" && late * 100 > n * pct) printf "NOT VALID: %d late is above %s %% of %d deliveries\n", late, pct, n
+    }' "$1"
+}
+
+# dl_axis prints one run of survival-imap.sh on a time axis from its pod
+# delete: the second each director stopped giving the deleted address, the
+# seconds of the first and the last resumed session. With the background
+# LMTP log, the rate and the late share, it adds the late starts per 10 s and
+# splits them at the delete window (from the delete to the last resumed
+# session): late starts in it are a result, and only those outside it make
+# the run not valid when above pct % of the deliveries outside it.
+# Args: survival output, survival directory, user; then LMTP log, rate, pct.
+dl_axis() {
+  awk -v user="$3" -v pins="$2/pins.txt" -v lmtp="${4:-}" -v rate="${5:-0}" -v pct="${6:-0}" '
+    function epoch(s,  y, mo, d, se) {
+      y = substr(s, 1, 4) + 0; mo = substr(s, 6, 2) + 0; d = substr(s, 9, 2) + 0
+      se = substr(s, 18); sub(/Z$/, "", se)
+      if (mo <= 2) { y--; mo += 12 }
+      d = 365 * y + int(y / 4) - int(y / 100) + int(y / 400) + int((153 * (mo - 3) + 2) / 5) + d - 719469
+      return d * 86400 + substr(s, 12, 2) * 3600 + substr(s, 15, 2) * 60 + se
+    }
+    function bin(x) { return (x < 0 ? -int((-x + 9.999999) / 10) : int(x / 10)) * 10 }
+    $1 == "--" && $2 == user && $3 == "on" && ip == "" { ip = $4 }
+    $1 == "--" && $2 == "deleting" && $4 == "at" { sub(/,$/, "", $5); del = epoch($5); at = $6 + 0; pod = $3 }
+    /^== imap-login resume lines/ { inres = 1; next }
+    /^== / { inres = 0 }
+    inres && $2 == "session" && $3 == "resumed" { t = epoch($1) - del; if (t >= 0) { if (first == "" || t < first) first = t; if (t > last) last = t } }
+    END {
+      if (del == "") { print "NOT VALID: no delete in the survival output"; exit }
+      printf "-- axis from the delete of %s (%s), %d s into the run\n", pod, ip, at
+      while ((getline l < pins) > 0) {
+        n = split(l, f, " "); s = f[1] + 0
+        for (i = 2; i <= n; i++) {
+          split(f[i], kv, "="); name = kv[1]
+          if (!(name in seen)) { seen[name] = 1; names[++nn] = name }
+          if (s >= at && kv[2] != ip && !(name in stop)) stop[name] = s - at
+        }
+      }
+      for (i = 1; i <= nn; i++)
+        if (names[i] in stop) printf "director %s stopped giving %s at +%d s\n", names[i], ip, stop[names[i]]
+        else printf "director %s gave %s in every sample after the delete\n", names[i], ip
+      if (first == "") { print "NOT VALID: no session resumed after the delete"; exit }
+      printf "sessions resumed from +%.1f s to +%.1f s\n", first, last
+      if (lmtp == "") exit
+      while ((getline l < lmtp) > 0) {
+        if (l ~ /"msg":"loadtest: late start"/ && l ~ /"row":"RATE late"/) {
+          p = l; sub(/.*"planned":"/, "", p); sub(/".*/, "", p); t = epoch(p) - del
+          lines++; b = bin(t); cnt[b]++
+          if (t >= 0 && t <= last) inw++
+        }
+        if (l ~ /^    "DATA": \{/) data = 1
+        if (data && l ~ /^      "count": /) { n = l; sub(/.*: /, "", n); sub(/,$/, "", n); total = n + 0; data = 0 }
+        if (l ~ /^    "RATE late": \{/) rl = 1
+        if (rl && l ~ /^      "count": /) { n = l; sub(/.*: /, "", n); sub(/,$/, "", n); late = n + 0; rl = 0 }
+      }
+      if (lines != late) { printf "NOT VALID: %d late lines for %d late starts: the loadtest image prints no late line\n", lines, late; exit }
+      m = 0; for (b in cnt) keys[++m] = b + 0
+      for (i = 1; i <= m; i++) for (j = i + 1; j <= m; j++) if (keys[j] < keys[i]) { x = keys[i]; keys[i] = keys[j]; keys[j] = x }
+      for (i = 1; i <= m; i++) printf "late from %+d s: %d\n", keys[i], cnt[keys[i]]
+      win = int(last * rate + 0.5); out = total - win; outl = late - inw
+      printf "late in the delete window (+0 to +%.1f s): %d; outside it: %d of %d deliveries\n", last, inw, outl, out
+      if (out <= 0) { print "NOT VALID: no delivery outside the delete window"; exit }
+      if (outl * 100 > out * pct) printf "NOT VALID: %d late outside the delete window is above %s %% of %d deliveries\n", outl, pct, out
     }' "$1"
 }
 
@@ -286,7 +352,7 @@ start_background() {
 # end_background waits for the background to end, reads the disk at that
 # moment, then keeps the logs and status of both jobs before any verdict.
 end_background() {
-  local left st
+  local pct="${1:-$DL_LATE_PCT}" left st
   left=$(( BG_START + DL_BG_DURATION + DL_JOB_GRACE - $(date +%s) ))
   st=$(wait_job yarilo-diskload-lmtp "$(( left > 1 ? left : 1 ))" yarilo-diskload-imap)
   job_ended "$st" "the background lmtp job"
@@ -304,7 +370,7 @@ end_background() {
   dl_rows "$OUT/bg-lmtp.log" | tee "$OUT/bg-lmtp-rows.txt"
   echo "== background imap"
   dl_rows "$OUT/bg-imap.log"
-  dl_late "$OUT/bg-lmtp-rows.txt" "$DL_LATE_PCT" | tee "$OUT/bg-late.txt"
+  dl_late "$OUT/bg-lmtp-rows.txt" "$pct" | tee "$OUT/bg-late.txt"
 }
 
 # dl_deliver prints the median ms, p95 ms and rate of an idle run's DELIVER
@@ -453,7 +519,7 @@ if [ "$DL_ARM" = idle ]; then
 else
   read_disk before
   echo "== resume arm, no background load"
-  SURV_DELETE=force bash "$REPO/hack/stand/survival-imap.sh" "$OUT/surv-quiet" || echo "-- survival-imap.sh exited $? (no background)"
+  SURV_DELETE=force bash "$REPO/hack/stand/survival-imap.sh" "$OUT/surv-quiet" | tee "$OUT/surv-quiet.out" || echo "-- survival-imap.sh exited $? (no background)"
   PASSWORD="$(sandbox_password)"
   directors=$(kube get pods -l app.kubernetes.io/component=director -o go-template='{{range .items}}{{if not .metadata.deletionTimestamp}}{{.metadata.name}}{{"\n"}}{{end}}{{end}}' | tr '\n' ' ')
   DIRECTOR=${directors%% *}
@@ -480,7 +546,11 @@ else
   surv_end=$(date +%s)
   [ "$surv_end" -le $(( BG_START + DL_BG_DURATION )) ] ||
     echo "NOT VALID: the background ended before the survival run: background end $(( BG_START + DL_BG_DURATION )), run end $surv_end"
-  end_background
+  end_background -
+  echo "== quiet run on the axis of its delete"
+  dl_axis "$OUT/surv-quiet.out" "$OUT/surv-quiet" "$surv_user"
+  echo "== busy run on the axis of its delete"
+  dl_axis "$OUT/surv-busy.out" "$OUT/surv-busy" "$surv_user" "$OUT/bg-lmtp.log" "$DL_BG_RATE" "$DL_LATE_PCT" | tee "$OUT/bg-axis.txt"
   report_disk $(( DISK_T_after - DISK_T_before ))
   for m in quiet busy; do
     if [ -e "$OUT/surv-$m/counters-before.txt" ] && [ -s "$OUT/surv-$m/counters-after.txt" ]; then

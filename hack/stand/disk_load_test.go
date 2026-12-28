@@ -11,7 +11,7 @@ import (
 
 func diskFuncs(t *testing.T) string {
 	t.Helper()
-	return scriptFuncs(t, "disk-load.sh", "dl_rows", "dl_late", "dl_series_delta", "dl_per_second", "dl_window_drops", "dl_deliver", "dl_compare")
+	return scriptFuncs(t, "disk-load.sh", "dl_rows", "dl_late", "dl_axis", "dl_series_delta", "dl_per_second", "dl_window_drops", "dl_deliver", "dl_compare")
 }
 
 // lmtpSummary is a loadtest summary as -json prints it: two-space indent, one
@@ -66,13 +66,18 @@ func TestTheBackgroundIsNotValidAboveTheLateShare(t *testing.T) {
 		{"at the share", "6000", "60", "background deliveries 6000, started late 60\n"},
 		{"above the share", "6000", "61", "background deliveries 6000, started late 61\nNOT VALID: 61 late is above 1 % of 6000 deliveries\n"},
 		{"no delivery", "0", "", "background deliveries 0, started late 0\nNOT VALID: the background LMTP made no delivery\n"},
+		{"resume arm prints only", "6000", "240", "background deliveries 6000, started late 240\n"},
 	} {
 		rows := map[string][2]string{"DATA": {tc.data, "10"}}
 		if tc.late != "" {
 			rows["RATE late"] = [2]string{tc.late, "0.1"}
 		}
 		log := write(t, filepath.Join(dir, tc.name+".log"), lmtpSummary(rows))
-		got := runFuncs(t, diskFuncs(t), `dl_rows '`+log+`' > '`+log+`.rows'; dl_late '`+log+`.rows' 1`)
+		pct := "1"
+		if tc.name == "resume arm prints only" {
+			pct = "-"
+		}
+		got := runFuncs(t, diskFuncs(t), `dl_rows '`+log+`' > '`+log+`.rows'; dl_late '`+log+`.rows' `+pct)
 		if got != tc.want {
 			t.Errorf("%s:\n%s\nwant:\n%s", tc.name, got, tc.want)
 		}
@@ -387,4 +392,66 @@ dl_imap() {
 			}
 		})
 	}
+}
+
+// The resume arm puts one survival run on the axis of its delete: when each
+// director stopped giving the deleted address, the first and last resumed
+// session, and the late starts per 10 s. Only the late starts outside the
+// delete window make the run not valid (docs-internal#651).
+func TestTheResumeArmSplitsLateStartsAtTheDeleteWindow(t *testing.T) {
+	surv := "-- u26@d00001.test on 10.1.114.5 (yarilo-backend-0)\n" +
+		"-- deleting yarilo-backend-0 at 2026-12-28T12:16:07Z, 30 s in\n" +
+		"== imap-login resume lines: time message user (the pod was deleted at 2026-12-28T12:16:07Z)\n" +
+		"2026-12-28T12:11:08.5Z session resumed u29@d00001.test\n" +
+		"2026-12-28T12:16:33.6Z session resumed u28@d00001.test\n" +
+		"2026-12-28T12:17:03.4Z session resumed u30@d00001.test\n" +
+		"== yarilo-backend-0 again\n"
+	noResume := strings.Replace(strings.Replace(surv, "12:16:33.6Z", "12:10:33.6Z", 1), "12:17:03.4Z", "12:10:03.4Z", 1)
+	pins := "29s d1=10.1.114.5 d2=10.1.114.5\n31s d1=10.1.114.5 d2=10.1.114.5\n55s d1= d2=10.1.114.5\n56s d1=10.1.114.27 d2=10.1.114.5\n"
+	late := func(planned ...string) string {
+		var b strings.Builder
+		for _, p := range planned {
+			b.WriteString(`{"time":"x","level":"INFO","msg":"loadtest: late start","row":"RATE late","planned":"` + p + `","delay_ms":1793.1}` + "\n")
+		}
+		return b.String()
+	}
+	head := "-- axis from the delete of yarilo-backend-0 (10.1.114.5), 30 s into the run\n" +
+		"director d1 stopped giving 10.1.114.5 at +25 s\n" +
+		"director d2 gave 10.1.114.5 in every sample after the delete\n"
+	for _, tc := range []struct {
+		name, surv, lines, late, want string
+	}{
+		{name: "late only in the window", surv: surv, late: "3",
+			lines: late("2026-12-28T12:16:07.1Z", "2026-12-28T12:16:19.9Z", "2026-12-28T12:17:03.0Z"),
+			want: head + "sessions resumed from +26.6 s to +56.4 s\nlate from +0 s: 1\nlate from +10 s: 1\nlate from +50 s: 1\n" +
+				"late in the delete window (+0 to +56.4 s): 3; outside it: 0 of 5436 deliveries\n"},
+		{name: "late outside the window above the share", surv: surv, late: "56",
+			lines: late(append([]string{"2026-12-28T12:16:20Z"}, repeat("2026-12-28T12:15:59.5Z", 55)...)...),
+			want: head + "sessions resumed from +26.6 s to +56.4 s\nlate from -10 s: 55\nlate from +10 s: 1\n" +
+				"late in the delete window (+0 to +56.4 s): 1; outside it: 55 of 5436 deliveries\n" +
+				"NOT VALID: 55 late outside the delete window is above 1 % of 5436 deliveries\n"},
+		{name: "a loadtest that prints no late line", surv: surv, late: "240",
+			want: head + "sessions resumed from +26.6 s to +56.4 s\nNOT VALID: 0 late lines for 240 late starts: the loadtest image prints no late line\n"},
+		{name: "no session resumed after the delete", surv: noResume, late: "1", lines: late("2026-12-28T12:16:20Z"),
+			want: head + "NOT VALID: no session resumed after the delete\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			out := write(t, filepath.Join(dir, "surv-busy.out"), tc.surv)
+			write(t, filepath.Join(dir, "surv-busy", "pins.txt"), pins)
+			log := write(t, filepath.Join(dir, "bg-lmtp.log"), tc.lines+lmtpSummary(map[string][2]string{"DATA": {"6000", "10"}, "RATE late": {tc.late, "0.4"}}))
+			got := runFuncs(t, diskFuncs(t), `dl_axis '`+out+`' '`+dir+`/surv-busy' u26@d00001.test '`+log+`' 10 1`)
+			if got != tc.want {
+				t.Errorf("got:\n%s\nwant:\n%s", got, tc.want)
+			}
+		})
+	}
+}
+
+func repeat(s string, n int) []string {
+	out := make([]string, n)
+	for i := range out {
+		out[i] = s
+	}
+	return out
 }
