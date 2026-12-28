@@ -1,0 +1,176 @@
+package stand
+
+import (
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+)
+
+func diskFuncs(t *testing.T) string {
+	t.Helper()
+	return scriptFuncs(t, "disk-load.sh", "dl_rows", "dl_late", "dl_delta", "dl_cadvisor_sum", "dl_window_drops", "dl_rate", "dl_compare")
+}
+
+// lmtpSummary is a loadtest summary as -json prints it: two-space indent, one
+// key per line.
+func lmtpSummary(rows map[string][2]string) string {
+	var b strings.Builder
+	b.WriteString("{\"time\":\"2026-12-28T10:00:00Z\",\"level\":\"INFO\",\"msg\":\"loadtest: done\"}\n{\n  \"durationSeconds\": 600.1,\n  \"commands\": {\n")
+	var keys []string
+	for k := range rows {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for i, k := range keys {
+		b.WriteString("    \"" + k + "\": {\n      \"count\": " + rows[k][0] + ",\n      \"errors\": 0,\n      \"cancelled\": 0,\n" +
+			"      \"perSecond\": " + rows[k][1] + ",\n      \"minMs\": 1,\n      \"medianMs\": 2,\n      \"p95Ms\": 3,\n      \"p99Ms\": 4,\n      \"maxMs\": 5\n    }")
+		if i < len(keys)-1 {
+			b.WriteString(",")
+		}
+		b.WriteString("\n")
+	}
+	b.WriteString("  },\n  \"errors\": 0\n}\n")
+	return b.String()
+}
+
+func write(t *testing.T, path, body string) string {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestTheBackgroundIsNotValidAboveTheLateShare(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name, data, late, want string
+	}{
+		{"none late", "6000", "", "background deliveries 6000, started late 0\n"},
+		{"at the share", "6000", "60", "background deliveries 6000, started late 60\n"},
+		{"above the share", "6000", "61", "background deliveries 6000, started late 61\nNOT VALID: 61 late is above 1 % of 6000 deliveries\n"},
+		{"no delivery", "0", "", "background deliveries 0, started late 0\nNOT VALID: the background LMTP made no delivery\n"},
+	} {
+		rows := map[string][2]string{"DATA": {tc.data, "10"}}
+		if tc.late != "" {
+			rows["RATE late"] = [2]string{tc.late, "0.1"}
+		}
+		log := write(t, filepath.Join(dir, tc.name+".log"), lmtpSummary(rows))
+		got := runFuncs(t, diskFuncs(t), `dl_rows '`+log+`' > '`+log+`.rows'; dl_late '`+log+`.rows' 1`)
+		if got != tc.want {
+			t.Errorf("%s:\n%s\nwant:\n%s", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestTheIdleWindowComparesBWithTheLowerA(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		rates   [3]string // A B A; "" is a run with no DELIVER row
+		invalid int       // 1-based run that is not valid, 0 none
+		over    string    // the OVER THRESHOLD line wanted, "" none
+	}{
+		{"B at the lower A", [3]string{"2", "1.8", "1.9"}, 0, ""},
+		{"B just above the floor", [3]string{"2", "1.72", "1.9"}, 0, ""},
+		{"B under the lower A, not the higher", [3]string{"2", "1.70", "1.9"}, 0, "OVER THRESHOLD: B 1.70/s is more than 10 % under the lower A 1.9/s"},
+		{"B above both", [3]string{"1", "2", "1"}, 0, ""},
+		{"an A run not valid", [3]string{"2", "2", "2"}, 3, "is not valid: NOT VALID: 70 late"},
+		{"B with no row", [3]string{"2", "", "2"}, 0, "has no DELIVER row"},
+	} {
+		dir := t.TempDir()
+		var dirs []string
+		for i, r := range tc.rates {
+			d := filepath.Join(dir, string(rune('1'+i)))
+			rows := map[string][2]string{"IDLE seen": {"800", "1.9"}}
+			if r != "" {
+				rows["DELIVER"] = [2]string{"840", r}
+			}
+			log := write(t, filepath.Join(d, "idle.log"), lmtpSummary(rows))
+			runFuncs(t, diskFuncs(t), `dl_rows '`+log+`' > '`+d+`/idle-rows.txt'`)
+			body := "== verdict: ran\n"
+			if tc.invalid == i+1 {
+				body = "NOT VALID: 70 late is above 1 % of 6000 deliveries\n"
+			}
+			write(t, filepath.Join(d, "disk-load.log"), body)
+			dirs = append(dirs, "'"+d+"'")
+		}
+		got := runFuncs(t, diskFuncs(t), `dl_compare 10 `+strings.Join(dirs, " "))
+		if tc.over == "" && strings.Contains(got, "OVER THRESHOLD") {
+			t.Errorf("%s: over the threshold:\n%s", tc.name, got)
+		}
+		if tc.over != "" && !strings.Contains(got, tc.over) {
+			t.Errorf("%s: no %q in:\n%s", tc.name, tc.over, got)
+		}
+	}
+}
+
+func TestTheResumeArmCountsOnlyWindowDrops(t *testing.T) {
+	dir := t.TempDir()
+	before := write(t, filepath.Join(dir, "before"), `yarilo_login_sessions_dropped_total{protocol="imap",reason="window"} 2
+yarilo_login_sessions_dropped_total{protocol="imap",reason="view_open"} 5
+`)
+	for _, tc := range []struct{ name, after, want string }{
+		{"no new drop", `yarilo_login_sessions_dropped_total{protocol="imap",reason="window"} 2
+yarilo_login_sessions_dropped_total{protocol="imap",reason="view_open"} 9
+`, "0\n"},
+		{"one window drop", `yarilo_login_sessions_dropped_total{protocol="imap",reason="window"} 3
+`, "1\n"},
+	} {
+		after := write(t, filepath.Join(dir, tc.name), tc.after)
+		if got := runFuncs(t, diskFuncs(t), `dl_window_drops '`+before+`' '`+after+`'`); got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	empty := write(t, filepath.Join(dir, "empty"), "")
+	after := write(t, filepath.Join(dir, "first"), `yarilo_login_sessions_dropped_total{protocol="imap",reason="window"} 4
+`)
+	if got := runFuncs(t, diskFuncs(t), `dl_window_drops '`+empty+`' '`+after+`'`); got != "4\n" {
+		t.Errorf("no series before: %q, want 4", got)
+	}
+}
+
+func TestTheDiskDeltaSumsTheContainers(t *testing.T) {
+	dir := t.TempDir()
+	before := write(t, filepath.Join(dir, "before"), `container_fs_writes_bytes_total{container="imap",device="/dev/sda",namespace="yarilo-sb",pod="yarilo-backend-0"} 100 1766916000000
+container_fs_writes_bytes_total{container="lmtp",device="/dev/sda",namespace="yarilo-sb",pod="yarilo-backend-0"} 50 1766916000000
+`)
+	after := write(t, filepath.Join(dir, "after"), `container_fs_writes_bytes_total{container="imap",device="/dev/sda",namespace="yarilo-sb",pod="yarilo-backend-0"} 400 1766916600000
+container_fs_writes_bytes_total{container="lmtp",device="/dev/sda",namespace="yarilo-sb",pod="yarilo-backend-0"} 250 1766916600000
+container_fs_io_time_seconds_total{container="imap",device="/dev/sda",namespace="yarilo-sb",pod="yarilo-backend-0"} 7 1766916600000
+`)
+	got := runFuncs(t, diskFuncs(t), `dl_cadvisor_sum '`+before+`' > '`+before+`.sum'; dl_cadvisor_sum '`+after+`' > '`+after+`.sum'
+dl_delta '`+before+`.sum' '`+after+`.sum'`)
+	want := "container_fs_io_time_seconds_total 7\ncontainer_fs_writes_bytes_total 500\n"
+	if got != want {
+		t.Errorf("delta:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// A run whose cause cannot be read afterwards is half a run (docs-internal#635):
+// the survival run keeps the directors' log and the deleted pod's log.
+func TestTheSurvivalRunKeepsTheLogsOfItsCause(t *testing.T) {
+	raw, err := os.ReadFile("survival-imap.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(raw)
+	for _, want := range []string{
+		`component=director --since=15m --tail=-1 --prefix`,
+		`kube logs "$pod" --all-containers=true --prefix --tail=-1 > "$OUT/backend-deleted.log"`,
+		`kubectl -n "$NS" logs -f "$pod" --all-containers=true --prefix --tail=-1 > "$OUT/backend-deleted.log"`,
+	} {
+		if !strings.Contains(src, want) {
+			t.Errorf("survival-imap.sh has no %q", want)
+		}
+	}
+	read := strings.Index(src, `kube logs "$pod"`)
+	del := strings.Index(src, `kube delete pod "$pod"`)
+	if read < 0 || del < 0 || read > del {
+		t.Errorf("the forced delete's pod log is not read before the delete")
+	}
+}

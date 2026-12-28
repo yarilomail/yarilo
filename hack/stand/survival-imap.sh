@@ -4,7 +4,8 @@
 # IDLE on the same INBOX, the backend pod that serves them is deleted
 # SURV_RESTART_AT seconds in, and the run reports the rows, how many sessions
 # logged in again, imap-login's resume counters before and after, and its
-# resume log lines. It exits 1 when the job hung or left no summary, or not
+# resume log lines. Next to the imap-login log it keeps the directors' log and
+# the log of the deleted backend pod. It exits 1 when the job hung or left no summary, or not
 # every IDLE client opened.
 #
 # Usage:
@@ -147,6 +148,16 @@ left=$(( SURV_RESTART_AT - ($(date +%s) - start) ))
 [ "$left" -gt 0 ] && sleep "$left"
 deleted=$(date -u +%FT%TZ)
 echo "-- deleting $pod at $deleted, $(( $(date +%s) - start )) s in"
+# The deleted pod's log: its replacement has the same name, so the log is
+# read before a forced delete and followed through a graceful one until the
+# container ends.
+follower=
+if [ "$SURV_DELETE" = force ]; then
+  kube logs "$pod" --all-containers=true --prefix --tail=-1 > "$OUT/backend-deleted.log" 2>&1 || true
+else
+  kubectl -n "$NS" logs -f "$pod" --all-containers=true --prefix --tail=-1 > "$OUT/backend-deleted.log" 2>&1 &
+  follower=$!
+fi
 kube delete pod "$pod" "${DELETE_ARGS[@]}" > /dev/null 2>&1
 end=$(( start + SURV_DURATION ))
 while [ "$(date +%s)" -lt "$end" ]; do
@@ -165,6 +176,11 @@ done
 kube logs job/yarilo-survival-imap > "$OUT/job.log" 2>&1 || true
 kube delete job yarilo-survival-imap --ignore-not-found > /dev/null
 kube logs -l app.kubernetes.io/component=imap-login --since=15m --tail=-1 > "$OUT/imap-login.log" 2>&1 || true
+kube logs -l app.kubernetes.io/component=director --since=15m --tail=-1 --prefix --max-log-requests=10 > "$OUT/director.log" 2>&1 || true
+if [ -n "$follower" ]; then
+  kill "$follower" 2> /dev/null || true
+  wait "$follower" 2> /dev/null || true
+fi
 echo "== result: job=$result"
 echo "== rows: operation count errors max_ms (IDLE stream = ended by the server, IDLE count errors = fell with no EXPUNGE)"
 survival_rows "$OUT/job.log" > "$OUT/rows.txt"
