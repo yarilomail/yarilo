@@ -2,6 +2,7 @@ package login
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -22,6 +23,7 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/cluster/proto"
 	"github.com/yarilomail/yarilo/v2/internal/director"
 	imapserver "github.com/yarilomail/yarilo/v2/internal/imap"
+	"github.com/yarilomail/yarilo/v2/internal/loginproto"
 	"github.com/yarilomail/yarilo/v2/internal/storage/index/file"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/maildir"
 	"github.com/yarilomail/yarilo/v2/pkg/authtoken"
@@ -91,6 +93,42 @@ type e2eStack struct {
 	frozen map[string]*atomic.Bool
 	// dialGate, when set, runs before a dial to a backend, by IP.
 	dialGate func(ip string)
+	// hold, when armed, stops a backend's stream to the login pod right
+	// after a marker, until released.
+	hold *streamHold
+}
+
+// streamHold stops a backend's stream after the first marker it carries:
+// the frames up to the marker reach the login pod, the rest waits.
+type streamHold struct {
+	marker  []byte
+	mu      sync.Mutex
+	armed   bool
+	stopped chan struct{} // closed when the stream stopped at the marker
+	release chan struct{}
+	once    sync.Once
+}
+
+func newStreamHold(marker string) *streamHold {
+	return &streamHold{marker: []byte(marker), stopped: make(chan struct{}), release: make(chan struct{})}
+}
+
+func (h *streamHold) arm() { h.mu.Lock(); h.armed = true; h.mu.Unlock() }
+
+// cut returns how much of p goes on now, and whether the rest waits.
+func (h *streamHold) cut(p []byte) (int, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.armed {
+		return len(p), false
+	}
+	i := bytes.Index(p, h.marker)
+	if i < 0 {
+		return len(p), false
+	}
+	h.armed = false
+	h.once.Do(func() { close(h.stopped) })
+	return i + len(h.marker), true
 }
 
 // newE2EStack runs yarilo-auth with resume tickets, a director with two
@@ -149,7 +187,7 @@ func newE2EStackWith(t *testing.T, survival, tickets bool, mods ...func(*Options
 		if err != nil || st.frozen[ip] == nil {
 			return c, err
 		}
-		return &freezeConn{Conn: c, frozen: st.frozen[ip], closed: make(chan struct{})}, nil
+		return &freezeConn{Conn: c, frozen: st.frozen[ip], closed: make(chan struct{}), hold: st.hold}, nil
 	}
 	for _, ip := range []string{"10.255.0.1", "10.255.0.2"} {
 		pod := &podListener{Listener: listen("127.0.0.1:0")}
@@ -470,10 +508,13 @@ func TestSessionSurvivalOffEndsTheSessionWithItsBackend(t *testing.T) {
 // read deadline passes, as a pod gone with no FIN.
 type freezeConn struct {
 	net.Conn
-	frozen   *atomic.Bool
-	once     sync.Once
-	closed   chan struct{}
-	deadline atomic.Pointer[time.Time]
+	frozen      *atomic.Bool
+	once        sync.Once
+	closed      chan struct{}
+	deadline    atomic.Pointer[time.Time]
+	hold        *streamHold
+	held        []byte
+	waitRelease bool
 }
 
 func (c *freezeConn) SetDeadline(t time.Time) error {
@@ -501,7 +542,30 @@ func (c *freezeConn) Read(p []byte) (int, error) {
 			return 0, os.ErrDeadlineExceeded
 		}
 	}
-	return c.Conn.Read(p)
+	if c.waitRelease {
+		select {
+		case <-c.hold.release:
+		case <-c.closed:
+			return 0, net.ErrClosed
+		}
+		c.waitRelease = false
+	}
+	if len(c.held) > 0 {
+		n := copy(p, c.held)
+		c.held = c.held[n:]
+		return n, nil
+	}
+	n, err := c.Conn.Read(p)
+	if c.hold == nil || n == 0 {
+		return n, err
+	}
+	keep, wait := c.hold.cut(p[:n])
+	if wait {
+		// The frames up to the marker go on; the next Read waits.
+		c.held = append([]byte(nil), p[keep:n]...)
+		c.waitRelease = true
+	}
+	return keep, err
 }
 
 func (c *freezeConn) Write(p []byte) (int, error) {
@@ -793,5 +857,75 @@ func TestALoginWithAnOlderDirectorWaitsAsBefore(t *testing.T) {
 	c.send("a2 LOGIN alice@test.com pw")
 	if r := c.reply("a2"); !strings.Contains(r, "a2 OK") {
 		t.Fatalf("the next LOGIN: %q", r)
+	}
+}
+
+// A backend-removed kick that comes while the backend's view of the folder is
+// open, an EXPUNGE in flight: after the tagged reply the session does not
+// leave where the view is still open, which it could not resume from; it
+// leaves when the snapshot closes the view, within the leave wait, and goes
+// on on the next backend (#3053).
+func TestARemovalWithTheViewOpenWaitsForTheViewToClose(t *testing.T) {
+	const wait = 3 * time.Second
+	st := newE2EStackWith(t, true, true, func(o *Options) { o.BackendLeaveWait = wait })
+	st.hold = newStreamHold(loginproto.ControlView)
+	c := st.client()
+	c.send("s1 SELECT INBOX")
+	if r := c.reply("s1"); !strings.Contains(r, "s1 OK") {
+		t.Fatalf("SELECT: %q", r)
+	}
+	msg := "From: a@test.com\r\nSubject: to expunge\r\n\r\nhello\r\n"
+	c.send(fmt.Sprintf("a1 APPEND INBOX {%d}", len(msg)))
+	if l := c.line(); !strings.HasPrefix(l, "+") {
+		t.Fatalf("APPEND: %q", l)
+	}
+	if _, err := io.WriteString(c.conn, msg+"\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	if r := c.reply("a1"); !strings.Contains(r, "a1 OK") {
+		t.Fatalf("APPEND: %q", r)
+	}
+	c.send("n0 NOOP")
+	c.reply("n0")
+	c.send("f1 STORE 1 +FLAGS (\\Deleted)")
+	if r := c.reply("f1"); !strings.Contains(r, "f1 OK") {
+		t.Fatalf("STORE: %q", r)
+	}
+	dropped := func() float64 {
+		return testutil.ToFloat64(sessionsDropped.WithLabelValues(string(ProtocolIMAP), "view_open"))
+	}
+	closed := func() float64 { return testutil.ToFloat64(leaveWaitClosed.WithLabelValues(string(ProtocolIMAP))) }
+	before, droppedBefore, closedBefore := resumedNow(), dropped(), closed()
+	old := st.backendOf()
+
+	st.hold.arm()
+	c.send("e1 EXPUNGE")
+	select {
+	case <-st.hold.stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the backend never opened a view for the EXPUNGE")
+	}
+	st.remove(old)
+	time.Sleep(300 * time.Millisecond)
+	close(st.hold.release)
+
+	if r := c.reply("e1"); !strings.Contains(r, "* 1 EXPUNGE") || !strings.Contains(r, "e1 OK") {
+		t.Fatalf("EXPUNGE across the removal: %q", r)
+	}
+	c.send("n1 NOOP")
+	if r := c.reply("n1"); !strings.Contains(r, "n1 OK") {
+		t.Fatalf("NOOP after the removal: %q", r)
+	}
+	if got := dropped() - droppedBefore; got != 0 {
+		t.Fatalf("dropped as view_open %v, want 0", got)
+	}
+	if got := resumedNow() - before; got != 1 {
+		t.Fatalf("sessions resumed %v, want 1", got)
+	}
+	if got := closed() - closedBefore; got != 0 {
+		t.Errorf("legs closed at the end of the leave wait %v, want 0: the view closed in time", got)
+	}
+	if now := st.backendOf(); now == old {
+		t.Fatalf("the director still routes to the removed backend %s", old)
 	}
 }
