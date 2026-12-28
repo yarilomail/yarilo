@@ -15,6 +15,9 @@
 #                  background load, then with it: resume seconds, sessions
 #                  dropped by reason, mix logins again. Over the threshold
 #                  when either run dropped a session with reason window.
+#                  The background runs on users the director places off the
+#                  backend the run deletes, at least DL_BG_RESUME_MIN of each
+#                  store; the disk delta over a deleted pod is a lower bound.
 #   DL_ARM=compare the idle arm of an A/B/A window: three idle runs given
 #                  as directories, A B A. Over the threshold when the median
 #                  delivery time of B is more than DL_DELIVER_RISE_PCT % over
@@ -66,6 +69,9 @@ DL_BG_IMAP_CLIENTS="${DL_BG_IMAP_CLIENTS:-16}"
 DL_BG_IMAP_MIX="${DL_BG_IMAP_MIX:-append=45,fetch2=45,select=10}"
 # Seconds the background runs before an arm starts.
 DL_BG_WARMUP="${DL_BG_WARMUP:-60}"
+# Arm resume: background users of each store that the directors place off the
+# backend the run deletes.
+DL_BG_RESUME_MIN="${DL_BG_RESUME_MIN:-20}"
 DL_LATE_PCT="${DL_LATE_PCT:-1}"
 # Arm idle across an A/B/A window: how far B's median delivery time may rise
 # over the higher A.
@@ -118,16 +124,26 @@ dl_late() {
     }' "$1"
 }
 
-# dl_delta prints each series of two reads, after less before; a series not
-# there before was 0.
-dl_delta() {
-  awk 'FILENAME == ARGV[1] { b[$1] = $2; next } { printf "%s %.0f\n", $1, $2 - b[$1] }' "$1" "$2"
-}
-
-# dl_cadvisor_sum prints the named cadvisor counters, summed over the
-# containers of the read.
-dl_cadvisor_sum() {
-  awk '{ m = $1; sub(/\{.*/, "", m); v = $0; sub(/\{.*\}/, "", v); split(v, f, " "); s[m] += f[2] } END { for (k in s) printf "%s %.0f\n", k, s[k] }' "$1" | sort
+# dl_series_delta prints after less before per counter name, summed over its
+# series: a cadvisor name over its labels, a backend name over its pods ($3
+# is cadvisor or backend). A series that started again counts its after
+# value, a new one counts in full and one gone counts nothing; the last line
+# then says the sums are a lower bound.
+dl_series_delta() {
+  local out
+  out=$(awk -v mode="$3" '
+    function name(k) { if (mode == "cadvisor") sub(/\{.*/, "", k); else sub(/\|.*/, "", k); return k }
+    FILENAME == ARGV[1] { b[$1] = $2; next }
+    { n = name($1); seen[$1] = 1
+      if (!($1 in b)) d = $2
+      else if ($2 + 0 >= b[$1] + 0) d = $2 - b[$1]
+      else { d = $2; reset++ }
+      s[n] += d }
+    END { for (k in b) if (!(k in seen)) { gone++; n = name(k); s[n] += 0 }
+          for (n in s) printf "%s %.0f\n", n, s[n]
+          if (reset + gone > 0) printf "~ lower bound: %d series started again and %d ended between the two reads\n", reset, gone }' "$1" "$2")
+  grep -v '^~ ' <<< "$out" | sort
+  grep '^~ ' <<< "$out" || true
 }
 
 # dl_window_drops prints the sessions dropped with reason window between two
@@ -165,7 +181,7 @@ read_backend() {
     for port in $(kube get pod "$p" -o jsonpath='{range .spec.containers[*].ports[*]}{.containerPort}{"\n"}{end}' 2>> "$err" | grep -E '^80[0-9]{2}$' | sort -u); do
       kubectl --request-timeout=20s get --raw "/api/v1/namespaces/$NS/pods/$p:$port/proxy/metrics" 2>> "$err" |
         grep -E '^(yarilo_process_(disk_read_bytes|disk_write_bytes|read_ops|write_ops)_total|mailbox_io_seconds_(sum|count)\{.*op="(fsync|message_write|index_journal_write)"|mailbox_io_bytes_total)' || true
-    done
+    done | sed "s/ /|$p /"
   done | awk '{ s[$1] += $2 } END { for (k in s) print k, s[k] }' | sort > "$OUT/backend-$1.txt"
   grep -q '^yarilo_process_disk_write_bytes_total' "$OUT/backend-$1.txt" && return 0
   echo "FAIL the backend read ($1) has no yarilo_process_disk_write_bytes_total: $(tr '\n' ' ' < "$err")"
@@ -174,15 +190,18 @@ read_backend() {
 
 read_disk() { read_cadvisor "$1" && read_backend "$1" && eval "DISK_T_$1=$(date +%s)"; }
 
+# dl_per_second adds the rate over $1 seconds to each delta line.
+dl_per_second() {
+  awk -v d="$1" '/^~ / { print; next } { printf "%s %s (%.1f/s)\n", $1, $2, $2 / d }'
+}
+
 report_disk() {
   local secs="$1"
   echo "== disk: cadvisor of $DL_NODE, namespace $NS, after less before, over $secs s"
-  dl_cadvisor_sum "$OUT/cadvisor-before.txt" > "$OUT/cadvisor-before.sum"
-  dl_cadvisor_sum "$OUT/cadvisor-after.txt" > "$OUT/cadvisor-after.sum"
-  dl_delta "$OUT/cadvisor-before.sum" "$OUT/cadvisor-after.sum" | awk -v d="$secs" '{ printf "%s %s (%.1f/s)\n", $1, $2, $2 / d }'
+  dl_series_delta "$OUT/cadvisor-before.txt" "$OUT/cadvisor-after.txt" cadvisor | dl_per_second "$secs"
   if [ "$DL_PROCESS_METRICS" = required ]; then
     echo "== disk: backend pods, after less before"
-    dl_delta "$OUT/backend-before.txt" "$OUT/backend-after.txt" | awk -v d="$secs" '{ printf "%s %s (%.1f/s)\n", $1, $2, $2 / d }'
+    dl_series_delta "$OUT/backend-before.txt" "$OUT/backend-after.txt" backend | dl_per_second "$secs"
   fi
 }
 
@@ -353,6 +372,37 @@ dl_set_folder() {
   fi
 }
 
+# dl_expand prints one user a line from a loadtest user list.
+dl_expand() {
+  local part u n i k
+  for part in ${1//,/ }; do
+    u=${part%%:*}; n=${part##*:}
+    [ "$n" = "$part" ] && n=1
+    i=${u%%@*}; i=${i#u}
+    for (( k = 0; k < n; k++ )); do echo "u$(( i + k ))@${u#*@}"; done
+  done
+}
+
+# dl_pick_background pins each background user with a login and keeps those
+# the director places off backend $1, the one the run deletes. It prints how
+# many users of each store landed on each backend, writes the kept users as a
+# loadtest list to $OUT/bg-users.txt, and prints NOT VALID when a store keeps
+# fewer than $2.
+dl_pick_background() {
+  local del=$1 min=$2 u pin kept=()
+  : > "$OUT/bg-pins.txt"
+  while read -r u; do
+    dl_imap "a LOGIN $u $PASSWORD\r\nb LOGOUT\r\n" > /dev/null
+    pin=$(director_pin "$DIRECTOR" "$u")
+    echo "$u ${u#*@} ${pin:-none}" >> "$OUT/bg-pins.txt"
+    if [ -n "$pin" ] && [ "$pin" != "$del" ]; then kept+=("$u"); fi
+  done < <(dl_expand "$DL_BG_USERS")
+  awk -v del="$del" -v min="$min" '{ n[$2 " " $3]++; s[$2] = 1; if ($3 != del && $3 != "none") k[$2]++ }
+    END { for (x in n) { split(x, f, " "); printf "-- background users of %s on %s: %d%s\n", f[1], f[2], n[x], (f[2] == del ? ", the backend the run deletes" : "") }
+          for (d in s) if (k[d] + 0 < min) printf "NOT VALID: %d background users of %s are off the backend the run deletes (%s), fewer than %d\n", k[d], d, del, min }' "$OUT/bg-pins.txt" | sort
+  (IFS=,; echo "${kept[*]}") > "$OUT/bg-users.txt"
+}
+
 mkdir -p "$OUT"
 exec > >(tee "$OUT/disk-load.log") 2>&1
 if [ "$DL_ARM" = compare ]; then
@@ -404,10 +454,29 @@ else
   read_disk before
   echo "== resume arm, no background load"
   SURV_DELETE=force bash "$REPO/hack/stand/survival-imap.sh" "$OUT/surv-quiet" || echo "-- survival-imap.sh exited $? (no background)"
+  PASSWORD="$(sandbox_password)"
+  directors=$(kube get pods -l app.kubernetes.io/component=director -o go-template='{{range .items}}{{if not .metadata.deletionTimestamp}}{{.metadata.name}}{{"\n"}}{{end}}{{end}}' | tr '\n' ' ')
+  DIRECTOR=${directors%% *}
+  IFS=: read -r surv_dom surv_from _ <<< "${SURV_RANGE:-d00001.test:26:30}"
+  surv_user="u${surv_from}@${surv_dom}"
+  dl_imap "a LOGIN $surv_user $PASSWORD\r\nb LOGOUT\r\n" > /dev/null
+  del=$(director_pin "$DIRECTOR" "$surv_user")
+  del_pod=$(pod_of "$del")
+  echo "-- the run will delete $surv_user's backend ${del:-none} (${del_pod:-no pod})"
+  [ -n "$del_pod" ] || { echo "NOT VALID: $surv_user is not pinned to a pod"; echo "== verdict: not valid"; exit 1; }
+  picked=$(dl_pick_background "$del" "$DL_BG_RESUME_MIN")
+  echo "$picked"
+  if grep -q '^NOT VALID' <<< "$picked"; then
+    echo "== verdict: not valid"
+    exit 1
+  fi
+  DL_BG_USERS=$(cat "$OUT/bg-users.txt")
   start_background
   sleep "$DL_BG_WARMUP"
   echo "== resume arm, with the background load"
-  SURV_DELETE=force bash "$REPO/hack/stand/survival-imap.sh" "$OUT/surv-busy" || echo "-- survival-imap.sh exited $? (background)"
+  SURV_DELETE=force bash "$REPO/hack/stand/survival-imap.sh" "$OUT/surv-busy" | tee "$OUT/surv-busy.out" || echo "-- survival-imap.sh exited $? (background)"
+  grep -qF -- "-- restarting $surv_user's pod $del_pod" "$OUT/surv-busy.out" ||
+    echo "NOT VALID: the run did not delete $del_pod, the backend the background was kept off: $(grep -- "-- restarting" "$OUT/surv-busy.out")"
   surv_end=$(date +%s)
   [ "$surv_end" -le $(( BG_START + DL_BG_DURATION )) ] ||
     echo "NOT VALID: the background ended before the survival run: background end $(( BG_START + DL_BG_DURATION )), run end $surv_end"

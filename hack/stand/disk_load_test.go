@@ -11,7 +11,7 @@ import (
 
 func diskFuncs(t *testing.T) string {
 	t.Helper()
-	return scriptFuncs(t, "disk-load.sh", "dl_rows", "dl_late", "dl_delta", "dl_cadvisor_sum", "dl_window_drops", "dl_deliver", "dl_compare")
+	return scriptFuncs(t, "disk-load.sh", "dl_rows", "dl_late", "dl_series_delta", "dl_per_second", "dl_window_drops", "dl_deliver", "dl_compare")
 }
 
 // lmtpSummary is a loadtest summary as -json prints it: two-space indent, one
@@ -155,20 +155,88 @@ yarilo_login_sessions_dropped_total{protocol="imap",reason="view_open"} 9
 	}
 }
 
-func TestTheDiskDeltaSumsTheContainers(t *testing.T) {
-	dir := t.TempDir()
-	before := write(t, filepath.Join(dir, "before"), `container_fs_writes_bytes_total{container="imap",device="/dev/sda",namespace="yarilo-sb",pod="yarilo-backend-0"} 100 1766916000000
-container_fs_writes_bytes_total{container="lmtp",device="/dev/sda",namespace="yarilo-sb",pod="yarilo-backend-0"} 50 1766916000000
-`)
-	after := write(t, filepath.Join(dir, "after"), `container_fs_writes_bytes_total{container="imap",device="/dev/sda",namespace="yarilo-sb",pod="yarilo-backend-0"} 400 1766916600000
-container_fs_writes_bytes_total{container="lmtp",device="/dev/sda",namespace="yarilo-sb",pod="yarilo-backend-0"} 250 1766916600000
-container_fs_io_time_seconds_total{container="imap",device="/dev/sda",namespace="yarilo-sb",pod="yarilo-backend-0"} 7 1766916600000
-`)
-	got := runFuncs(t, diskFuncs(t), `dl_cadvisor_sum '`+before+`' > '`+before+`.sum'; dl_cadvisor_sum '`+after+`' > '`+after+`.sum'
-dl_delta '`+before+`.sum' '`+after+`.sum'`)
-	want := "container_fs_io_time_seconds_total 7\ncontainer_fs_writes_bytes_total 500\n"
-	if got != want {
-		t.Errorf("delta:\n%s\nwant:\n%s", got, want)
+// The delta is taken per series and summed per name: a series that started
+// again (a deleted pod) counts its after value, a new one in full, one gone
+// nothing, and then the sums are said to be a lower bound.
+func TestTheDiskDeltaHandlesCounterResets(t *testing.T) {
+	const w = `container_fs_writes_bytes_total`
+	const ts = " 1766916000000\n"
+	for _, tc := range []struct {
+		name, mode, before, after, want string
+	}{
+		{"growth summed over the containers", "cadvisor",
+			w + `{container="imap",id="/a",pod="yarilo-backend-0"} 100` + ts + w + `{container="lmtp",id="/b",pod="yarilo-backend-0"} 50` + ts,
+			w + `{container="imap",id="/a",pod="yarilo-backend-0"} 400` + ts + w + `{container="lmtp",id="/b",pod="yarilo-backend-0"} 250` + ts,
+			w + " 500 (5.0/s)\n"},
+		{"a container replaced: the new series counts, the old one is gone", "cadvisor",
+			w + `{container="imap",id="/a",pod="yarilo-backend-0"} 900` + ts,
+			w + `{container="imap",id="/c",pod="yarilo-backend-0"} 30` + ts,
+			w + " 30 (0.3/s)\n~ lower bound: 0 series started again and 1 ended between the two reads\n"},
+		{"a backend pod restarted: its counter started again", "backend",
+			"yarilo_process_write_ops_total|yarilo-backend-0 1000\nyarilo_process_write_ops_total|yarilo-backend-1 500\n",
+			"yarilo_process_write_ops_total|yarilo-backend-0 70\nyarilo_process_write_ops_total|yarilo-backend-1 800\n",
+			"yarilo_process_write_ops_total 370 (3.7/s)\n~ lower bound: 1 series started again and 0 ended between the two reads\n"},
+		{"labels of a backend name are kept", "backend",
+			"mailbox_io_seconds_count{driver=\"maildir\",op=\"fsync\"}|yarilo-backend-0 10\n",
+			"mailbox_io_seconds_count{driver=\"maildir\",op=\"fsync\"}|yarilo-backend-0 25\n",
+			"mailbox_io_seconds_count{driver=\"maildir\",op=\"fsync\"} 15 (0.1/s)\n"},
+	} {
+		dir := t.TempDir()
+		b := write(t, filepath.Join(dir, "before"), tc.before)
+		a := write(t, filepath.Join(dir, "after"), tc.after)
+		got := runFuncs(t, diskFuncs(t), `dl_series_delta '`+b+`' '`+a+`' `+tc.mode+` | dl_per_second 100`)
+		if got != tc.want {
+			t.Errorf("%s:\n%s\nwant:\n%s", tc.name, got, tc.want)
+		}
+	}
+}
+
+// The resume arm keeps the background users the director places off the
+// backend the run deletes, prints the count of each store on each backend,
+// and is not valid before the load when a store keeps fewer than it needs.
+func TestTheResumeBackgroundStaysOffTheDeletedBackend(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		min      string
+		want     []string
+		kept     string
+		notValid bool
+	}{
+		{"enough on the other backend", "2",
+			[]string{"-- background users of d00002.test on 10.0.0.1: 2, the backend the run deletes", "-- background users of d00002.test on 10.0.0.2: 2",
+				"-- background users of d00003.test on 10.0.0.2: 2", "-- background users of d00003.test on none: 1"},
+			"u52@d00002.test,u54@d00002.test,u101@d00003.test,u103@d00003.test", false},
+		{"too few of one store", "3",
+			[]string{"NOT VALID: 2 background users of d00002.test are off the backend the run deletes (10.0.0.1), fewer than 3",
+				"NOT VALID: 2 background users of d00003.test"},
+			"u52@d00002.test,u54@d00002.test,u101@d00003.test,u103@d00003.test", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			fake := `OUT='` + dir + `'; PASSWORD=secret; DIRECTOR=d0; DL_BG_USERS='u51@d00002.test:4,u101@d00003.test:3'
+dl_imap() { :; }
+director_pin() {
+  case "$2" in
+    u51@*|u53@*) echo 10.0.0.1 ;;
+    u102@*) ;;
+    *) echo 10.0.0.2 ;;
+  esac
+}
+`
+			got := runFuncs(t, scriptFuncs(t, "disk-load.sh", "dl_expand", "dl_pick_background"), fake+`dl_pick_background 10.0.0.1 `+tc.min)
+			for _, w := range tc.want {
+				if !strings.Contains(got, w) {
+					t.Errorf("output has no %q:\n%s", w, got)
+				}
+			}
+			if strings.Contains(got, "NOT VALID") != tc.notValid {
+				t.Errorf("NOT VALID is %v, want %v:\n%s", !tc.notValid, tc.notValid, got)
+			}
+			kept, _ := os.ReadFile(filepath.Join(dir, "bg-users.txt"))
+			if strings.TrimSpace(string(kept)) != tc.kept {
+				t.Errorf("kept %q, want %q", kept, tc.kept)
+			}
+		})
 	}
 }
 
