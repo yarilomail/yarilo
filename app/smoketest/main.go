@@ -137,7 +137,7 @@ var (
 	// One entry per storage driver: the index lives per user, but what the
 	// drivers do with a copy differs, so each type carries its own row.
 	flagFTSCopyUsers = flag.String("fts-copy-users", "",
-		"comma-separated user:pass list for the FTS copy-scope check, one per storage type (defaults to -fts-user)")
+		"comma-separated user:pass list for the FTS copy-scope check, one per storage type (defaults to -fts-user); an entry without :pass takes the -password-env password")
 
 	flagDirectorAPI      = flag.String("director-api", "", "director admin API base URL, e.g. http://yarilo-director-api:9103 (enables the check, #755)")
 	flagDirectorAPIToken = flag.String("director-api-token", "", "director admin API bearer token (defaults to env DIRECTOR_API_TOKEN / YARILO_ADMIN_TOKEN)")
@@ -241,6 +241,10 @@ func smtpHost() string {
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
 	flag.Parse()
+	if err := applyPasswordEnv(flag.CommandLine, os.LookupEnv); err != nil {
+		fmt.Fprintln(os.Stderr, "smoketest:", err)
+		os.Exit(2)
+	}
 
 	if ran, err := runMailtrap(); ran {
 		if err != nil {
