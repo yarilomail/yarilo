@@ -428,3 +428,20 @@ func TestNonSyncLiteralsRewritesOnlyTheMarks(t *testing.T) {
 		}
 	}
 }
+
+// A break with LOGOUT in flight ends the session as the client asked: no
+// RESUME is asked, and the skip is counted.
+func TestALogoutInFlightIsNotResumed(t *testing.T) {
+	backend, _ := scriptedBackends(t, firstLeg(0, true, ""))
+	a := &resumeAuth{ticket: "t1"}
+	before := testutil.ToFloat64(resumeSkipped.WithLabelValues(string(ProtocolManageSieve), "logout"))
+	c := sieveLogin(t, sieveServer(t, backend, a.start(t), true))
+	c.send("LOGOUT")
+	c.closed()
+	if n := a.resumes.Load(); n != 0 {
+		t.Errorf("%d RESUME asked, want none", n)
+	}
+	if d := testutil.ToFloat64(resumeSkipped.WithLabelValues(string(ProtocolManageSieve), "logout")) - before; d != 1 {
+		t.Errorf("resume_skipped{logout} rose by %v, want 1", d)
+	}
+}

@@ -32,7 +32,7 @@ import (
 var sieveRefused = map[string]bool{"DELETESCRIPT": true, "RENAMESCRIPT": true}
 
 // sieveEnds are the commands that end the session as the client asked.
-var sieveEnds = map[string]bool{"LOGOUT": true, "UNAUTHENTICATE": true}
+var sieveEnds = map[string]bool{"LOGOUT": true}
 
 const (
 	sieveTryLater = "NO (TRYLATER) \"Server restarted, command not completed.\"\r\n"
