@@ -264,7 +264,7 @@ func (r *resumable) up(rd *bufio.Reader) error {
 			if sync {
 				ch = r.armSync(c.tag)
 			}
-			if !r.send(c, line, bound) {
+			if !r.send(c, line, bound, !isLit) {
 				r.disarmSync(ch)
 				return io.EOF
 			}
@@ -282,9 +282,16 @@ func (r *resumable) up(rd *bufio.Reader) error {
 				return err
 			}
 		}
+		if f := imapAfterLastPiece.Load(); f != nil {
+			(*f)(c.name)
+		}
 		r.completed(c)
 	}
 }
+
+// imapAfterLastPiece, when set by a test, runs between a command's last piece
+// and completed: the backend can answer in that time.
+var imapAfterLastPiece atomic.Pointer[func(name string)]
 
 // idleDone forwards a DONE that ends the IDLE in flight.
 func (r *resumable) idleDone(line []byte) bool {
@@ -311,9 +318,10 @@ func (r *resumable) idleDone(line []byte) bool {
 	return true
 }
 
-// send hands b of command c to the backend, or holds it during a resume. It
-// reports false once the session has ended.
-func (r *resumable) send(c *resumeCmd, b []byte, bound int) bool {
+// send hands b of command c to the backend, or holds it during a resume. The
+// last piece makes the command complete before it goes out, so its reply finds
+// it so (#3076). It reports false once the session has ended.
+func (r *resumable) send(c *resumeCmd, b []byte, bound int, last bool) bool {
 	r.mu.Lock()
 	if r.ended {
 		r.mu.Unlock()
@@ -329,6 +337,7 @@ func (r *resumable) send(c *resumeCmd, b []byte, bound int) bool {
 	conn, held := r.conn, c.held
 	if !held {
 		c.sent = true
+		c.complete = c.complete || last
 	}
 	r.mu.Unlock()
 	if !held {
@@ -353,7 +362,7 @@ func (r *resumable) sendLiteral(c *resumeCmd, rd *bufio.Reader, n int64, bound i
 	buf := make([]byte, min(n, int64(32<<10)))
 	for n > 0 {
 		k, err := io.ReadFull(rd, buf[:min(n, int64(len(buf)))])
-		if k > 0 && !r.send(c, buf[:k], bound) {
+		if k > 0 && !r.send(c, buf[:k], bound, false) {
 			return io.EOF
 		}
 		if err != nil {
@@ -408,7 +417,8 @@ func (r *resumable) awaitContinuation(c *resumeCmd, ch chan bool) bool {
 	return ok
 }
 
-// completed records that c was read whole: a held one waits for the resume.
+// completed records that c was read whole: a held one waits for the resume,
+// and one sent whole is complete since its last piece went out.
 func (r *resumable) completed(c *resumeCmd) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
