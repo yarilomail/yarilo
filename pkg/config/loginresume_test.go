@@ -27,6 +27,10 @@ func TestLoginResumeOutOfOrderIsRefused(t *testing.T) {
 			[]string{"protocol.imap.imap_resume_state_max_size"}},
 		{"state bound over the preamble line", "protocol:\n  imap:\n    imap_resume_state_max_size: 783361\n",
 			[]string{"protocol.imap.imap_resume_state_max_size"}},
+		{"POP3 state bound below its least", "protocol:\n  pop3:\n    pop3_resume_state_max_size: 1023\n",
+			[]string{"protocol.pop3.pop3_resume_state_max_size"}},
+		{"POP3 state bound over the preamble line", "protocol:\n  pop3:\n    pop3_resume_state_max_size: 783361\n",
+			[]string{"protocol.pop3.pop3_resume_state_max_size"}},
 		{"held commands zero", "login:\n  resume_held_commands: 0\n", []string{"login.resume_held_commands"}},
 		{"leave wait fills the window", "login:\n  backend_leave_wait: 120\n",
 			[]string{"login.backend_leave_wait", "login.backend_resume_window"}},
@@ -57,6 +61,8 @@ func TestLoginResumeOutOfOrderIsRefused(t *testing.T) {
 		directed + "login:\n  backend_resume_window: 0\n  backend_user_timeout: 300\n",
 		"protocol:\n  imap:\n    imap_resume_state_max_size: 1024\n",
 		"protocol:\n  imap:\n    imap_resume_state_max_size: 783360\n",
+		"protocol:\n  pop3:\n    pop3_resume_state_max_size: 1024\n",
+		"protocol:\n  pop3:\n    pop3_resume_state_max_size: 783360\n",
 		"login:\n  resume_held_commands: 1\n",
 		// Just inside, and off: 0 waits without a bound.
 		"login:\n  backend_leave_wait: 119\n",
@@ -74,20 +80,22 @@ func TestLoginResumeOutOfOrderIsRefused(t *testing.T) {
 func TestLoginResumeDefaults(t *testing.T) {
 	c := Defaults()
 	if c.Login.BackendResumeWindow != 120 || c.Login.BackendUserTimeout != 20 || c.Login.ResumeHeldCommands != 32 ||
-		c.Protocol.IMAP.ResumeStateMaxSize != 64<<10 {
-		t.Fatalf("defaults: window %d, user timeout %d, held %d, state %d", c.Login.BackendResumeWindow,
-			c.Login.BackendUserTimeout, c.Login.ResumeHeldCommands, c.Protocol.IMAP.ResumeStateMaxSize)
+		c.Protocol.IMAP.ResumeStateMaxSize != 64<<10 || c.Protocol.POP3.ResumeStateMaxSize != 64<<10 {
+		t.Fatalf("defaults: window %d, user timeout %d, held %d, state %d, POP3 state %d", c.Login.BackendResumeWindow,
+			c.Login.BackendUserTimeout, c.Login.ResumeHeldCommands, c.Protocol.IMAP.ResumeStateMaxSize,
+			c.Protocol.POP3.ResumeStateMaxSize)
 	}
 }
 
-// The window rules hold while either switch is on: each body the rules refuse
-// is still refused with one switch off, and loads with the IMAP and the
-// ManageSieve switch off; a rule with no window is refused either way.
+// The window rules hold while any switch is on: each body the rules refuse
+// is still refused with one switch off, and loads with the IMAP, POP3 and
+// ManageSieve switches off; a rule with no window is refused either way.
 func TestLoginResumeWindowRulesFollowTheSwitch(t *testing.T) {
 	directed := "imap_login_service:\n  director_addr: director:9090\n"
 	imapOff := "protocol:\n  imap:\n    session_survival:\n      enabled: false\n"
 	sieveOff := "protocol:\n  managesieve:\n    session_survival:\n      enabled: false\n"
-	off := "protocol:\n  imap:\n    session_survival:\n      enabled: false\n  managesieve:\n    session_survival:\n      enabled: false\n"
+	popOff := "protocol:\n  pop3:\n    session_survival:\n      enabled: false\n"
+	off := "protocol:\n  imap:\n    session_survival:\n      enabled: false\n  pop3:\n    session_survival:\n      enabled: false\n  managesieve:\n    session_survival:\n      enabled: false\n"
 	for _, tc := range []struct {
 		name, body string
 		refusedOff bool
@@ -100,7 +108,7 @@ func TestLoginResumeWindowRulesFollowTheSwitch(t *testing.T) {
 		{"leave wait fills the window", "login:\n  backend_leave_wait: 120\n", false},
 		{"held commands zero", "login:\n  resume_held_commands: 0\n", true},
 	} {
-		for _, on := range []string{"", imapOff, sieveOff} {
+		for _, on := range []string{"", imapOff, popOff, sieveOff} {
 			if _, err := loadYAML(t, tc.body+on); err == nil {
 				t.Errorf("%s: loaded with a switch on (%q)", tc.name, on)
 			}
@@ -116,13 +124,14 @@ func TestLoginResumeWindowRulesFollowTheSwitch(t *testing.T) {
 // config, and each protocol's switch is its own.
 func TestSessionSurvivalSwitchesLoad(t *testing.T) {
 	for _, tc := range []struct {
-		body                   string
-		wantIMAP, wantJ, wantS bool
+		body                          string
+		wantIMAP, wantJ, wantP, wantS bool
 	}{
-		{"", true, true, true},
-		{"protocol:\n  imap:\n    session_survival:\n      enabled: false\n", false, true, true},
-		{"protocol:\n  jmap:\n    session_survival:\n      enabled: false\n", true, false, true},
-		{"protocol:\n  managesieve:\n    session_survival:\n      enabled: false\n", true, true, false},
+		{"", true, true, true, true},
+		{"protocol:\n  imap:\n    session_survival:\n      enabled: false\n", false, true, true, true},
+		{"protocol:\n  jmap:\n    session_survival:\n      enabled: false\n", true, false, true, true},
+		{"protocol:\n  pop3:\n    session_survival:\n      enabled: false\n", true, true, false, true},
+		{"protocol:\n  managesieve:\n    session_survival:\n      enabled: false\n", true, true, true, false},
 	} {
 		c, err := loadYAML(t, tc.body)
 		if err != nil {
@@ -130,9 +139,10 @@ func TestSessionSurvivalSwitchesLoad(t *testing.T) {
 		}
 		p := c.Protocol
 		if p.IMAP.SessionSurvival.Enabled != tc.wantIMAP || p.JMAP.SessionSurvival.Enabled != tc.wantJ ||
-			p.ManageSieve.SessionSurvival.Enabled != tc.wantS {
-			t.Errorf("%q: imap %v, jmap %v, managesieve %v; want %v, %v, %v", tc.body, p.IMAP.SessionSurvival.Enabled,
-				p.JMAP.SessionSurvival.Enabled, p.ManageSieve.SessionSurvival.Enabled, tc.wantIMAP, tc.wantJ, tc.wantS)
+			p.POP3.SessionSurvival.Enabled != tc.wantP || p.ManageSieve.SessionSurvival.Enabled != tc.wantS {
+			t.Errorf("%q: imap %v, jmap %v, pop3 %v, managesieve %v; want %v, %v, %v, %v", tc.body, p.IMAP.SessionSurvival.Enabled,
+				p.JMAP.SessionSurvival.Enabled, p.POP3.SessionSurvival.Enabled, p.ManageSieve.SessionSurvival.Enabled,
+				tc.wantIMAP, tc.wantJ, tc.wantP, tc.wantS)
 		}
 	}
 }
