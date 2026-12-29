@@ -112,14 +112,14 @@ func (l *Lazy) Lookup(user string, m fts.MailboxRef, q fts.Query) (fts.Result, e
 }
 
 // Status implements Service.
-func (l *Lazy) Status(user string, m fts.MailboxRef) (uint32, uint32, error) {
-	var last, sum uint32
+func (l *Lazy) Status(user string, m fts.MailboxRef) (fts.Status, error) {
+	var st fts.Status
 	err := l.do(func(c *Remote) error {
 		var e error
-		last, sum, e = c.Status(user, m)
+		st, e = c.Status(user, m)
 		return e
 	})
-	return last, sum, err
+	return st, err
 }
 
 // Counts implements Service.

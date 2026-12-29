@@ -17,7 +17,7 @@
 //	< OK[\t<payload>]\n | NO\t<message>\n | NO\t<code>\t<message>\n
 //
 // LOOKUP's payload is base64(JSON fts.Result); STATUS's payload is
-// "<lastuid>\t<checksum>". Fields never contain TAB/LF (usernames and folder
+// "<lastuid>\t<checksum>\t<job state>". Fields never contain TAB/LF (usernames and folder
 // names are validated upstream); the query travels base64-encoded.
 package ftsproto
 
@@ -43,7 +43,9 @@ import (
 const (
 	// ProtocolVersion 2: EXPUNGE carries the message GUID, since the index
 	// names messages and a copy is not found from (folder, uid) alone (#1986).
-	ProtocolVersion = "2"
+	// 3: STATUS carries the folder's job state, so a search waits out a pass
+	// that has not had its turn (#3064).
+	ProtocolVersion = "3"
 )
 
 // The command verbs, one per Service method plus the handshake.
@@ -96,8 +98,9 @@ type Service interface {
 	Expunge(user string, mbox fts.MailboxRef, uid uint32, guid [16]byte) error
 	// Lookup runs q against one folder.
 	Lookup(user string, mbox fts.MailboxRef, q fts.Query) (fts.Result, error)
-	// Status reports the last indexed UID and the checksum recorded for mbox.
-	Status(user string, mbox fts.MailboxRef) (lastUID, checksum uint32, err error)
+	// Status reports the last indexed UID and the checksum recorded for mbox,
+	// and where the service is with its pass.
+	Status(user string, mbox fts.MailboxRef) (fts.Status, error)
 	// Rescan reconciles the index of mbox with the folder's messages.
 	Rescan(user string, mbox fts.MailboxRef) error
 	// RescanUser reconciles every folder of user under one hold, returning those done.
@@ -350,21 +353,25 @@ func (r *Remote) Lookup(user string, m fts.MailboxRef, q fts.Query) (fts.Result,
 }
 
 // Status implements Service.
-func (r *Remote) Status(user string, m fts.MailboxRef) (uint32, uint32, error) {
+func (r *Remote) Status(user string, m fts.MailboxRef) (fts.Status, error) {
 	payload, err := r.call(append([]string{CmdStatus, user}, MboxFields(m)...)...)
 	if err != nil {
-		return 0, 0, err
+		return fts.Status{}, err
 	}
-	last, sum, ok := strings.Cut(payload, "\t")
-	if !ok {
-		return 0, 0, fmt.Errorf("ftsproto: bad STATUS payload %q", payload)
+	f := strings.Split(payload, "\t")
+	if len(f) != 3 {
+		return fts.Status{}, fmt.Errorf("ftsproto: bad STATUS payload %q", payload)
 	}
-	l, err1 := strconv.ParseUint(last, 10, 32)
-	s, err2 := strconv.ParseUint(sum, 10, 32)
-	if err1 != nil || err2 != nil {
-		return 0, 0, fmt.Errorf("ftsproto: bad STATUS payload %q", payload)
+	l, err1 := strconv.ParseUint(f[0], 10, 32)
+	s, err2 := strconv.ParseUint(f[1], 10, 32)
+	job := fts.JobState(f[2])
+	switch {
+	case err1 != nil || err2 != nil:
+		return fts.Status{}, fmt.Errorf("ftsproto: bad STATUS payload %q", payload)
+	case job != fts.JobIdle && job != fts.JobQueued && job != fts.JobDeferred && job != fts.JobRunning:
+		return fts.Status{}, fmt.Errorf("ftsproto: STATUS names no job state: %q", payload)
 	}
-	return uint32(l), uint32(s), nil
+	return fts.Status{LastUID: uint32(l), Checksum: uint32(s), Job: job}, nil
 }
 
 // Rescan implements Service.

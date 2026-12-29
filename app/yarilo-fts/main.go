@@ -118,6 +118,9 @@ func main() {
 		// that guard does not cover is OpenFolder creating an index for a folder
 		// that has none - an indexer has nothing to index there anyway.
 		Workers:           fc.IndexWorkers,
+		BusyRetries:       fc.IndexBusyRetries,
+		BusyRetryDelay:    time.Duration(fc.IndexBusyRetryDelayMs) * time.Millisecond,
+		BusyRetryMaxDelay: time.Duration(fc.IndexBusyRetryMaxDelay) * time.Second,
 		HandleIdleTimeout: time.Duration(cfg.FTS.HandleIdleTimeoutSecs) * time.Second,
 		PrefetchDepth:     fc.PrefetchDepth,
 		PrefetchMaxBytes:  fc.PrefetchMaxBytes,

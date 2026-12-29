@@ -46,7 +46,9 @@ func (f *ftsSeen) Prepend(string, fts.MailboxRef, uint32) error    { return nil 
 func (f *ftsSeen) Lookup(string, fts.MailboxRef, fts.Query) (fts.Result, error) {
 	return fts.Result{}, nil
 }
-func (f *ftsSeen) Status(string, fts.MailboxRef) (uint32, uint32, error) { return 0, 0, nil }
+func (f *ftsSeen) Status(string, fts.MailboxRef) (fts.Status, error) {
+	return fts.Status{LastUID: 0, Checksum: 0, Job: fts.JobIdle}, nil
+}
 func (f *ftsSeen) Rescan(string, fts.MailboxRef) error                   { return nil }
 func (f *ftsSeen) RescanUser(string) ([]string, error)                   { return nil, nil }
 func (f *ftsSeen) Counts(string) (uint64, uint64, uint64, uint64, error) { return 0, 0, 0, 0, nil }

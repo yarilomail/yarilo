@@ -714,6 +714,11 @@ data:
       fts_commit_limit: {{ $.Values.fts.fts_commit_limit }}
       fts_search_timeout: {{ $.Values.fts.fts_search_timeout_secs }}
       fts_search_first_index_grace: {{ $.Values.fts.fts_search_first_index_grace | int64 }}
+      fts_search_poll_interval_ms: {{ $.Values.fts.fts_search_poll_interval_ms | int64 }}
+      fts_search_stall_timeout_ms: {{ $.Values.fts.fts_search_stall_timeout_ms | int64 }}
+      fts_index_busy_retries: {{ $.Values.fts.fts_index_busy_retries | int64 }}
+      fts_index_busy_retry_delay_ms: {{ $.Values.fts.fts_index_busy_retry_delay_ms | int64 }}
+      fts_index_busy_retry_max_delay: {{ $.Values.fts.fts_index_busy_retry_max_delay | int64 }}
       fts_handle_idle_timeout: {{ $.Values.fts.fts_handle_idle_timeout | int64 }}
       language_tokenizer_generic_token_maxlen: {{ $.Values.fts.fts_language_tokenizer_generic_token_maxlen }}
       language_tokenizer_address_token_maxlen: {{ $.Values.fts.fts_language_tokenizer_address_token_maxlen }}

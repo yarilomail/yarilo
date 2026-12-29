@@ -48,10 +48,10 @@ func (g *guidFTS) Lookup(_ string, m fts.MailboxRef, _ fts.Query) (fts.Result, e
 	return fts.Result{}, nil
 }
 
-func (g *guidFTS) Status(_ string, m fts.MailboxRef) (uint32, uint32, error) {
+func (g *guidFTS) Status(_ string, m fts.MailboxRef) (fts.Status, error) {
 	g.gmu.Lock()
 	defer g.gmu.Unlock()
-	return g.indexed[m.GUID], 1, nil
+	return fts.Status{LastUID: g.indexed[m.GUID], Checksum: 1, Job: fts.JobRunning}, nil
 }
 
 // renameServer is one store with ACL, METADATA and FTS on, and a dial for as

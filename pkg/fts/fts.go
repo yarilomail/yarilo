@@ -64,6 +64,26 @@ type MailboxRef struct {
 	UIDValidity uint32
 }
 
+// JobState is where the index service is with a folder's pass.
+type JobState string
+
+const (
+	// JobIdle means no pass is queued or running for the folder.
+	JobIdle JobState = "idle"
+	// JobQueued means a pass waits for a worker.
+	JobQueued JobState = "queued"
+	// JobDeferred means a pass waits to retry after the folder was busy.
+	JobDeferred JobState = "deferred"
+	// JobRunning means a worker is in the folder's pass.
+	JobRunning JobState = "running"
+)
+
+// Status is a folder's index checkpoint and the state of its pass.
+type Status struct {
+	LastUID, Checksum uint32
+	Job               JobState
+}
+
 // Caps declares what an engine supports so the core can adapt query building
 // and the indexing stream.
 type Caps struct {

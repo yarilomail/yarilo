@@ -33,6 +33,10 @@ type Options struct {
 	Strict       bool
 	// FirstIndexGrace bounds the wait for a mailbox with nothing indexed yet.
 	FirstIndexGrace time.Duration
+	// PollInterval and StallTimeout are fts_search_poll_interval_ms and
+	// fts_search_stall_timeout_ms: how often a catch-up reads the status, and
+	// how long a running pass may leave the checkpoint flat.
+	PollInterval, StallTimeout time.Duration
 	// Enabled gates searching only; indexing keeps running without it.
 	Enabled bool
 }
@@ -156,7 +160,8 @@ func (o Options) CatchUp(user string, mbox fts.MailboxRef, msgs []*mailbox.Messa
 		return false, nil
 	}
 	maxUID := msgs[len(msgs)-1].UID
-	last, _, err := o.Client.Status(user, mbox)
+	st, err := o.Client.Status(user, mbox)
+	last := st.LastUID
 	if err == nil && last >= maxUID {
 		return false, nil
 	}
@@ -184,12 +189,13 @@ func (o Options) CatchUp(user string, mbox fts.MailboxRef, msgs []*mailbox.Messa
 }
 
 // wait polls the checkpoint until it reaches maxUID, stalls, or the timeout
-// passes; a cold index is given its grace before a stall counts (#1379).
+// passes; a cold index is given its grace before a stall counts (#1379). Only
+// a running pass stalls: a queued or deferred one has not had its turn, and a
+// folder with no pass is asked for again (#3064).
 func (o Options) wait(user string, mbox fts.MailboxRef, last, maxUID uint32) (bool, error) {
 	timeout := o.Timeout
 	deadline := time.Now().Add(timeout)
-	// ~2s of a flat checkpoint is a broken engine, not a slow one.
-	const maxStallPolls = 8
+	stallPolls := StallPolls(o.StallTimeout, o.PollInterval)
 	best, stalls, reason := last, 0, "timed out"
 	cold := last == 0
 	coldGrace := o.FirstIndexGrace
@@ -199,18 +205,26 @@ func (o Options) wait(user string, mbox fts.MailboxRef, last, maxUID uint32) (bo
 	coldDeadline := time.Now().Add(coldGrace)
 	var serviceErr error
 	for time.Now().Before(deadline) {
-		time.Sleep(250 * time.Millisecond)
-		cur, _, serr := o.Client.Status(user, mbox)
+		time.Sleep(o.PollInterval)
+		st, serr := o.Client.Status(user, mbox)
 		if serr != nil {
 			serviceErr, reason = serr, "status error"
 			break
 		}
+		cur := st.LastUID
 		last = cur
 		if cur >= maxUID {
 			return true, nil
 		}
 		if cur > best {
 			best, stalls, cold = cur, 0, false
+			continue
+		}
+		if waiting, perr := NotItsTurn(o.Client, user, mbox, st.Job, maxUID); perr != nil {
+			serviceErr, reason = perr, "prepend error"
+			break
+		} else if waiting {
+			stalls = 0
 			continue
 		}
 		if cold {
@@ -220,7 +234,7 @@ func (o Options) wait(user string, mbox fts.MailboxRef, last, maxUID uint32) (bo
 			}
 			continue
 		}
-		if stalls++; stalls >= maxStallPolls {
+		if stalls++; stalls >= stallPolls {
 			reason = "no progress"
 			break
 		}
@@ -231,6 +245,27 @@ func (o Options) wait(user string, mbox fts.MailboxRef, last, maxUID uint32) (bo
 	slog.Warn("search: fts catch-up giving up", "user", user, "folder", mbox.Name,
 		"reason", reason, "indexed", last, "want", maxUID, "cold", cold)
 	return false, serviceErr
+}
+
+// NotItsTurn says the folder's pass has not run yet: it is queued, deferred,
+// or gone, and then it is asked for again.
+func NotItsTurn(c ftsproto.Client, user string, mbox fts.MailboxRef, job fts.JobState, maxUID uint32) (bool, error) {
+	switch job {
+	case fts.JobQueued, fts.JobDeferred:
+		return true, nil
+	case fts.JobIdle:
+		return true, c.Prepend(user, mbox, maxUID)
+	}
+	return false, nil
+}
+
+// StallPolls is how many flat polls of a running pass make the stall timeout,
+// at least one.
+func StallPolls(stall, poll time.Duration) int {
+	if poll <= 0 || stall <= poll {
+		return 1
+	}
+	return int((stall + poll - 1) / poll)
 }
 
 // Match decides one message; raw is its bytes when the criteria read them.

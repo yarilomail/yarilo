@@ -33,7 +33,9 @@ func (d *dropRecorder) Expunge(string, fts.MailboxRef, uint32, [16]byte) error {
 func (d *dropRecorder) Lookup(string, fts.MailboxRef, fts.Query) (fts.Result, error) {
 	return fts.Result{}, nil
 }
-func (d *dropRecorder) Status(string, fts.MailboxRef) (uint32, uint32, error) { return 0, 0, nil }
+func (d *dropRecorder) Status(string, fts.MailboxRef) (fts.Status, error) {
+	return fts.Status{LastUID: 0, Checksum: 0, Job: fts.JobIdle}, nil
+}
 func (d *dropRecorder) Rescan(string, fts.MailboxRef) error                   { return nil }
 func (d *dropRecorder) RescanUser(string) ([]string, error)                   { return nil, nil }
 func (d *dropRecorder) Counts(string) (uint64, uint64, uint64, uint64, error) { return 0, 0, 0, 0, nil }

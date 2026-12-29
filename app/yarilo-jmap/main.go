@@ -388,5 +388,7 @@ func ftsSearch(cfg *config.Config, client ftsproto.Client, chain *language.Multi
 		AddMissing:   cfg.FTS.SearchAddMissing,
 		Timeout:      time.Duration(cfg.FTS.SearchTimeoutSecs) * time.Second,
 		ReadFallback: cfg.FTS.SearchReadFallback,
+		PollInterval: time.Duration(cfg.FTS.SearchPollIntervalMs) * time.Millisecond,
+		StallTimeout: time.Duration(cfg.FTS.SearchStallTimeoutMs) * time.Millisecond,
 	}
 }

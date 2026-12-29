@@ -104,7 +104,7 @@ func (s *Server) handleFTSStatus(w http.ResponseWriter, r *http.Request) {
 		apiError(w, "fts status: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	last, checksum, err := s.opts.FTSClient.Status(user, mbox)
+	st, err := s.opts.FTSClient.Status(user, mbox)
 	if err != nil {
 		apiError(w, "fts status: "+err.Error(), http.StatusBadGateway)
 		return
@@ -116,7 +116,7 @@ func (s *Server) handleFTSStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	apiJSON(w, ftsStatusResponse{
 		User: user, Folder: folder,
-		LastIndexedUID: last, SettingsChecksum: checksum,
+		LastIndexedUID: st.LastUID, SettingsChecksum: st.Checksum,
 		Documents: docs, Copies: copies, Messages: messages, UnrecordedCopies: unrecorded,
 	})
 }

@@ -1744,6 +1744,17 @@ type FTSConfig struct {
 	SearchFirstIndexGraceSecs int  `koanf:"fts_search_first_index_grace"`
 	SearchTimeoutSecsAlias    int  `koanf:"fts_search_timeout_secs"`
 	SearchStrict              bool `koanf:"fts_search_strict"`
+	// SearchPollIntervalMs: how often a search waiting for the index reads its
+	// status. SearchStallTimeoutMs: how long a running pass may leave the
+	// checkpoint flat before the search stops waiting (#3064).
+	SearchPollIntervalMs int `koanf:"fts_search_poll_interval_ms"`
+	SearchStallTimeoutMs int `koanf:"fts_search_stall_timeout_ms"`
+	// IndexBusyRetries, IndexBusyRetryDelayMs, IndexBusyRetryMaxDelay: a pass
+	// that finds its folder busy is tried again this many times, after the
+	// delay doubled per attempt up to the max delay (seconds).
+	IndexBusyRetries       int `koanf:"fts_index_busy_retries"`
+	IndexBusyRetryDelayMs  int `koanf:"fts_index_busy_retry_delay_ms"`
+	IndexBusyRetryMaxDelay int `koanf:"fts_index_busy_retry_max_delay"`
 	// Search disables FTS SEARCH while indexing keeps running (#726 item
 	// 3) - incident degradation (bad query results, engine misbehaving)
 	// without losing index freshness. Sessions treat Search=false as "no
@@ -3817,6 +3828,11 @@ func Defaults() *Config {
 	c.FTS.IndexWorkers = 1
 	c.FTS.CommitLimit = 500
 	c.FTS.SearchTimeoutSecs = 30
+	c.FTS.SearchPollIntervalMs = 250
+	c.FTS.SearchStallTimeoutMs = 2000
+	c.FTS.IndexBusyRetries = 6
+	c.FTS.IndexBusyRetryDelayMs = 500
+	c.FTS.IndexBusyRetryMaxDelay = 30
 	c.FTS.DecoderTimeoutSecs = 30
 	c.FTS.DecoderMaxAttempts = 2
 	c.FTS.FlatcurveCommitLimit = 500
@@ -4840,7 +4856,7 @@ func (cfg *Config) SubmissionHostname() string {
 // rendered at. Raised in the same commit that starts reading a key the chart
 // did not render before, together with the entry in schemaAdditions below and
 // the bump in values.yaml.
-const minConfigSchema = 50
+const minConfigSchema = 51
 
 // schemaAdditions names what each schema version started rendering, so a
 // warning can say which settings are being defaulted rather than only that a
@@ -4856,6 +4872,8 @@ var schemaAdditions = map[int][]string{
 	48: {"protocol.pop3.session_survival.enabled", "protocol.pop3.pop3_resume_state_max_size"},
 	49: {"sieve.sieve_scripts_lock_wait"},
 	50: {"protocol.pop3.pop3_idle_timeout", "protocol.pop3.pop3_max_bad_commands"},
+	51: {"fts.fts_search_poll_interval_ms", "fts.fts_search_stall_timeout_ms", "fts.fts_index_busy_retries",
+		"fts.fts_index_busy_retry_delay_ms", "fts.fts_index_busy_retry_max_delay"},
 	2:  {"mailboxes", "lda_mailbox_autocreate", "lda_mailbox_autosubscribe"},
 	3:  {"quota_full_tempfail"},
 	4:  {"quota_status_success", "quota_status_toolarge", "quota_status_overquota"},

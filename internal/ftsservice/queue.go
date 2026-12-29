@@ -26,6 +26,9 @@ type job struct {
 	// lock contention. It bounds the retry: a mailbox that is busy forever must
 	// not be retried forever.
 	attempt int
+	// front: a search asked for the pass, so it keeps its place ahead of
+	// autoindex work when it is merged, requeued or deferred.
+	front bool
 }
 
 // jobKey identifies the work, which is a mailbox - not a request. Several
@@ -79,12 +82,15 @@ type queue struct {
 	// user, so two passes over one user's mailboxes serialise inside it: they
 	// would occupy two workers to do one user's work while other users wait.
 	// Dispatch therefore skips a user that is already running.
-	busy   map[string]int
-	closed bool
+	busy map[string]int
+	// waiting holds the passes deferred after a busy folder until their retry
+	// pushes them again.
+	waiting map[jobKey]bool
+	closed  bool
 }
 
 func newQueue() *queue {
-	q := &queue{order: list.New(), index: make(map[jobKey]*entry), busy: make(map[string]int)}
+	q := &queue{order: list.New(), index: make(map[jobKey]*entry), busy: make(map[string]int), waiting: make(map[jobKey]bool)}
 	q.cond = sync.NewCond(&q.mu)
 	return q
 }
@@ -96,7 +102,9 @@ func (q *queue) push(j job, front bool) {
 	if q.closed {
 		return
 	}
+	j.front = j.front || front
 	key := j.key()
+	delete(q.waiting, key)
 	if e, ok := q.index[key]; ok {
 		e.merge(j)
 		metricQueueMerged.Inc()
@@ -126,6 +134,7 @@ func (q *queue) push(j job, front bool) {
 // be skipped. max_recent takes the smaller bound, 0 (none) included: a search
 // catch-up merged into an autoindex request is never skipped, as in the reference.
 func (e *entry) merge(j job) {
+	e.job.front = e.job.front || j.front
 	if j.maxUID > e.job.maxUID {
 		e.job.maxUID = j.maxUID
 	}
@@ -238,6 +247,28 @@ func (q *queue) done(j job) {
 		e.el = q.order.PushBack(e)
 	}
 	q.wake()
+}
+
+// deferred records that the pass of key waits for its retry.
+func (q *queue) deferred(key jobKey) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.waiting[key] = true
+}
+
+// state is where the queue is with the pass of key.
+func (q *queue) state(key jobKey) fts.JobState {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	switch e, ok := q.index[key]; {
+	case ok && e.running:
+		return fts.JobRunning
+	case ok:
+		return fts.JobQueued
+	case q.waiting[key]:
+		return fts.JobDeferred
+	}
+	return fts.JobIdle
 }
 
 func (q *queue) close() {

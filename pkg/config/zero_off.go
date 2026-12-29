@@ -121,6 +121,11 @@ func requiredKeys(cfg *Config) []intKey {
 	d := &cfg.DirectorService
 	return []intKey{
 		{"protocol.pop3.pop3_idle_timeout", &cfg.Protocol.POP3.IdleTimeout},
+		{"fts.fts_search_poll_interval_ms", &cfg.FTS.SearchPollIntervalMs},
+		{"fts.fts_search_stall_timeout_ms", &cfg.FTS.SearchStallTimeoutMs},
+		{"fts.fts_index_busy_retries", &cfg.FTS.IndexBusyRetries},
+		{"fts.fts_index_busy_retry_delay_ms", &cfg.FTS.IndexBusyRetryDelayMs},
+		{"fts.fts_index_busy_retry_max_delay", &cfg.FTS.IndexBusyRetryMaxDelay},
 		{"protocol.pop3.pop3_max_bad_commands", &cfg.Protocol.POP3.MaxBadCommands},
 		{"storage.mail_lock_ttl", &cfg.Storage.MailLockTTL},
 		{"storage.mail_lock_wait", &cfg.Storage.MailLockWait},
@@ -317,6 +322,9 @@ func checkNumbers(cfg *Config) error {
 	}
 	if t := cfg.Protocol.POP3.IdleTimeout; t < pop3MinIdleTimeout {
 		return fmt.Errorf("config: protocol.pop3.pop3_idle_timeout %d must be at least %d: RFC 1939 §3 sets the autologout timer to at least 10 minutes", t, pop3MinIdleTimeout)
+	}
+	if err := checkFTSWaits(cfg); err != nil {
+		return err
 	}
 	if err := checkLockTimes(cfg); err != nil {
 		return err

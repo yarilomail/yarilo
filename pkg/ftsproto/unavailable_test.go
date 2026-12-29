@@ -31,8 +31,8 @@ func (f failingService) Optimize(string) error { return f.err }
 func (f failingService) Lookup(string, fts.MailboxRef, fts.Query) (fts.Result, error) {
 	return fts.Result{}, f.err
 }
-func (f failingService) Status(string, fts.MailboxRef) (uint32, uint32, error) {
-	return 0, 0, f.err
+func (f failingService) Status(string, fts.MailboxRef) (fts.Status, error) {
+	return fts.Status{}, f.err
 }
 
 func serveFailing(t *testing.T, err error) *Remote {
@@ -118,7 +118,7 @@ func TestUnavailabilitySurvivesTheWire(t *testing.T) {
 // same outage.
 func TestUnavailabilityOnTheStatusPath(t *testing.T) {
 	r := serveFailing(t, fmt.Errorf("ftsservice: userdb: %w", authclient.ErrUnavailable))
-	if _, _, err := r.Status("u@example.com", testMbox); !errors.Is(err, ErrUnavailable) {
+	if _, err := r.Status("u@example.com", testMbox); !errors.Is(err, ErrUnavailable) {
 		t.Errorf("STATUS did not carry the outage: %v", err)
 	}
 	if err := r.Prepend("u@example.com", testMbox, 5); !errors.Is(err, ErrUnavailable) {
@@ -211,7 +211,7 @@ func TestAnUnreachableServiceIsUnavailable(t *testing.T) {
 	}
 	t.Cleanup(func() { r.Close() }) //nolint:errcheck
 	close(drop)
-	if _, _, err := r.Status("u@example.com", testMbox); !errors.Is(err, ErrUnavailable) {
+	if _, err := r.Status("u@example.com", testMbox); !errors.Is(err, ErrUnavailable) {
 		t.Errorf("dropped connection = %v, want ErrUnavailable", err)
 	}
 }

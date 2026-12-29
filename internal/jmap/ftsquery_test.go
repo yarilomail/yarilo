@@ -47,6 +47,9 @@ type stubFTS struct {
 	// so -- searching a stale index is refused now, not answered.
 	statusUID uint32
 	prepends  int32
+	// queuedFor answers that many Status calls with a queued pass at
+	// statusUID, then the folder caught up by a running one.
+	queuedFor int
 
 	asked    []string
 	statuses map[string]int // Status calls per folder
@@ -96,14 +99,21 @@ func (s *stubFTS) Rescan(string, fts.MailboxRef) error                    { retu
 func (s *stubFTS) RescanUser(string) ([]string, error)                    { return nil, nil }
 func (s *stubFTS) Counts(string) (uint64, uint64, uint64, uint64, error)  { return 0, 0, 0, 0, nil }
 func (s *stubFTS) Optimize(string) error                                  { return nil }
-func (s *stubFTS) Status(_ string, mbox fts.MailboxRef) (uint32, uint32, error) {
+func (s *stubFTS) Status(_ string, mbox fts.MailboxRef) (fts.Status, error) {
 	s.mu.Lock()
 	if s.statuses == nil {
 		s.statuses = map[string]int{}
 	}
 	s.statuses[mbox.Name]++
+	n := s.statuses[mbox.Name]
 	s.mu.Unlock()
-	return s.statusUID, 0, nil
+	switch {
+	case s.queuedFor > 0 && n <= s.queuedFor:
+		return fts.Status{LastUID: s.statusUID, Job: fts.JobQueued}, nil
+	case s.queuedFor > 0:
+		return fts.Status{LastUID: 1, Job: fts.JobRunning}, nil
+	}
+	return fts.Status{LastUID: s.statusUID, Checksum: 0, Job: fts.JobRunning}, nil
 }
 func (s *stubFTS) Close() error { return nil }
 
@@ -471,6 +481,21 @@ func TestEmailQueryWaitsForALaggingIndexThenAsksForARetry(t *testing.T) {
 		}
 		if n := atomic.LoadInt32(&stub.prepends); n != 0 {
 			t.Errorf("queued %d indexing requests without the knob, want 0", n)
+		}
+	})
+
+	// A pass that waits for a worker longer than the stall time is not a
+	// stalled index: the query waits for it and answers (#3064).
+	t.Run("queued past the stall time, then caught up", func(t *testing.T) {
+		stub := &stubFTS{queuedFor: 50, byFolder: map[string]fts.Result{"INBOX": {Definite: []uint32{1}}}}
+		s := searchServer(t, stub, 4, 8, map[string]string{"INBOX": "needle here"})
+		s.opts.FTS.AddMissing = "priority"
+		s.opts.FTS.Timeout = 5 * time.Second
+		s.opts.FTS.PollInterval, s.opts.FTS.StallTimeout = time.Millisecond, 10*time.Millisecond
+
+		got := emailQuery(t, s, `{"accountId":"`+testAccount+`","filter":{"text":"needle"}}`)
+		if ids := idsOf(t, got); len(ids) != 1 {
+			t.Errorf("ids = %v, want the hit once the queued pass ran", ids)
 		}
 	})
 

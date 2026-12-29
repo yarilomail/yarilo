@@ -112,13 +112,13 @@ func (f *fakeFTS) Lookup(_ string, _ fts.MailboxRef, q fts.Query) (fts.Result, e
 	return f.lookup, f.lookupErr
 }
 
-func (f *fakeFTS) Status(_ string, m fts.MailboxRef) (uint32, uint32, error) {
+func (f *fakeFTS) Status(_ string, m fts.MailboxRef) (fts.Status, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.behind[m.Name] {
-		return 0, 1, nil
+		return fts.Status{LastUID: 0, Checksum: 1, Job: fts.JobRunning}, nil
 	}
-	return f.lastUID, 1, nil
+	return fts.Status{LastUID: f.lastUID, Checksum: 1, Job: fts.JobRunning}, nil
 }
 
 func (f *fakeFTS) DropFolder(_ string, m fts.MailboxRef) error {

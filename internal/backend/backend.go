@@ -362,6 +362,8 @@ func New(cfg *config.Config) (*Server, error) {
 				ReadFallback:    cfg.FTS.SearchReadFallback,
 				Timeout:         time.Duration(cfg.FTS.SearchTimeoutSecs) * time.Second,
 				FirstIndexGrace: time.Duration(cfg.FTS.SearchFirstIndexGraceSecs) * time.Second,
+				PollInterval:    time.Duration(cfg.FTS.SearchPollIntervalMs) * time.Millisecond,
+				StallTimeout:    time.Duration(cfg.FTS.SearchStallTimeoutMs) * time.Millisecond,
 				Strict:          cfg.FTS.SearchStrict,
 				Autoindex:       cfg.FTS.Autoindex,
 				MaxRecent:       cfg.FTS.AutoindexMaxRecentMsgs,
@@ -1190,6 +1192,8 @@ func SearchOptions(cfg *config.Config, client ftsproto.Client, chain *language.M
 		Client: client, Chain: chain, AddMissing: cfg.FTS.SearchAddMissing, ReadFallback: cfg.FTS.SearchReadFallback,
 		Timeout:         time.Duration(cfg.FTS.SearchTimeoutSecs) * time.Second,
 		FirstIndexGrace: time.Duration(cfg.FTS.SearchFirstIndexGraceSecs) * time.Second,
+		PollInterval:    time.Duration(cfg.FTS.SearchPollIntervalMs) * time.Millisecond,
+		StallTimeout:    time.Duration(cfg.FTS.SearchStallTimeoutMs) * time.Millisecond,
 		Strict:          cfg.FTS.SearchStrict, Enabled: cfg.FTS.Search,
 	}
 }

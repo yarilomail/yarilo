@@ -44,13 +44,13 @@ func (f *slowFTS) Lookup(string, fts.MailboxRef, fts.Query) (fts.Result, error) 
 	return fts.Result{Definite: []uint32{1}}, nil
 }
 
-func (f *slowFTS) Status(string, fts.MailboxRef) (uint32, uint32, error) {
+func (f *slowFTS) Status(string, fts.MailboxRef) (fts.Status, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.neverStarts || f.queuedAt.IsZero() || time.Since(f.queuedAt) < f.delay {
-		return 0, 1, nil // nothing indexed yet
+		return fts.Status{LastUID: 0, Checksum: 1, Job: fts.JobRunning}, nil // nothing indexed yet
 	}
-	return f.maxUID, 1, nil
+	return fts.Status{LastUID: f.maxUID, Checksum: 1, Job: fts.JobRunning}, nil
 }
 
 func (f *slowFTS) Rescan(string, fts.MailboxRef) error                   { return nil }

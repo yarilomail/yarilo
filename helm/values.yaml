@@ -12,7 +12,7 @@ hostname: ""
 ## the binary compares it against what it needs and says which settings it will
 ## be defaulting silently. The chart version cannot do this job: it does not
 ## move on develop (#1528).
-config_schema_version: 50
+config_schema_version: 51
 
 ## Size limit of the /tmp emptyDir in every pod; empty: none. Past it kubelet
 ## evicts the pod. storage.mail_temp_dir lives there, with its
@@ -3551,6 +3551,20 @@ fts:
   ## measures queue latency, not indexing speed, which is why it is separate
   ## from fts_search_timeout_secs.
   fts_search_first_index_grace: 10
+  ## Milliseconds between two reads of the index status while a search waits
+  ## for the index. Below fts_search_stall_timeout_ms.
+  fts_search_poll_interval_ms: 250
+  ## Milliseconds a running index pass may leave the checkpoint flat before a
+  ## waiting search stops waiting. A pass still queued, or waiting to retry a
+  ## busy folder, does not count. Below fts_search_timeout_secs.
+  fts_search_stall_timeout_ms: 2000
+  ## A pass that finds its folder busy (a session is writing it) is tried
+  ## again this many times. The first retry waits
+  ## fts_index_busy_retry_delay_ms, doubled each time, up to
+  ## fts_index_busy_retry_max_delay seconds.
+  fts_index_busy_retries: 6
+  fts_index_busy_retry_delay_ms: 500
+  fts_index_busy_retry_max_delay: 30
   ## Seconds an unused per-user index handle stays open. The handle owns a
   ## writable index, which holds the on-disk write lock, so a user who moves to
   ## another backend leaves the old one holding that lock until this expires --

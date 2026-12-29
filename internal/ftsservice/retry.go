@@ -18,21 +18,14 @@ import (
 // is one by default: waiting would park the only worker on one contended
 // mailbox and stall indexing for every other user. Requeueing keeps the worker
 // moving and lets the contended mailbox come back when the writer is done.
-const (
-	// maxIndexAttempts bounds the retry so a permanently contended mailbox
-	// cannot occupy the queue forever.
-	maxIndexAttempts = 6
-	// retryBaseDelay is doubled per attempt: 0.5s, 1s, 2s … so a brief write
-	// burst is ridden out quickly while sustained contention backs off.
-	retryBaseDelay = 500 * time.Millisecond
-	retryMaxDelay  = 30 * time.Second
-)
 
-// retryDelay is the wait before attempt n runs (n counted from zero).
-func retryDelay(attempt int) time.Duration {
-	d := retryBaseDelay << attempt //nolint:gosec // attempt is bounded by maxIndexAttempts
-	if d > retryMaxDelay || d <= 0 {
-		return retryMaxDelay
+// retryDelay is the wait before attempt n runs (n counted from zero):
+// fts_index_busy_retry_delay_ms doubled per attempt, at most
+// fts_index_busy_retry_max_delay.
+func (s *Service) retryDelay(attempt int) time.Duration {
+	d := s.opts.BusyRetryDelay << attempt //nolint:gosec // attempt is bounded by BusyRetries
+	if d > s.opts.BusyRetryMaxDelay || d <= 0 {
+		return s.opts.BusyRetryMaxDelay
 	}
 	return d
 }
@@ -47,7 +40,7 @@ func (s *Service) deferJob(j job, err error) bool {
 	if !errors.Is(err, locks.ErrBusy) {
 		return false
 	}
-	if j.attempt+1 >= maxIndexAttempts {
+	if j.attempt+1 >= s.opts.BusyRetries {
 		// Out of budget: this is now a real dropped pass, and it is counted as
 		// one so "the index is behind" is measurable rather than inferred from
 		// log volume.
@@ -58,13 +51,16 @@ func (s *Service) deferJob(j job, err error) bool {
 	}
 	next := j
 	next.attempt = j.attempt + 1
-	delay := retryDelay(j.attempt)
+	delay := s.retryDelay(j.attempt)
 	metricIndexDeferred.Inc()
 	slog.Debug("fts: index job deferred, mailbox is locked",
 		"job_id", j.id, "user", j.user, "folder", j.mbox.Name,
 		"attempt", next.attempt, "retry_in", delay)
 	// A push into a closed queue is a no-op, so a timer that fires after
 	// shutdown costs nothing.
-	time.AfterFunc(delay, func() { s.queue.push(next, false) })
+	// A pass a search asked for comes back at the front, and the queue answers
+	// "deferred" for it until then (#3064).
+	s.queue.deferred(next.key())
+	time.AfterFunc(delay, func() { s.queue.push(next, next.front) })
 	return true
 }

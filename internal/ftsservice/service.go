@@ -40,6 +40,12 @@ type Options struct {
 	CommitLimit int
 	// Workers is the number of concurrent index workers (default 1).
 	Workers int
+	// BusyRetries, BusyRetryDelay and BusyRetryMaxDelay are
+	// fts_index_busy_retries, fts_index_busy_retry_delay_ms and
+	// fts_index_busy_retry_max_delay: how a pass that found its folder busy
+	// is tried again.
+	BusyRetries                       int
+	BusyRetryDelay, BusyRetryMaxDelay time.Duration
 	// HandleIdleTimeout bounds how long an unused per-user handle -- and the
 	// write lock its index holds -- is kept open. Zero selects the default.
 	HandleIdleTimeout time.Duration
@@ -484,7 +490,7 @@ func (s *Service) Prepend(user string, mbox fts.MailboxRef, maxUID uint32) error
 	id := nextJobID()
 	slog.Debug("fts: index job queued", "job_id", id, "user", user, "folder", mbox.Name, "guid", mbox.GUID,
 		"uidvalidity", mbox.UIDValidity, "max_uid", maxUID, "priority", true)
-	s.queue.push(job{id: id, user: user, mbox: mbox, maxUID: maxUID}, true)
+	s.queue.push(job{id: id, user: user, mbox: mbox, maxUID: maxUID, front: true}, true)
 	return nil
 }
 
@@ -652,10 +658,10 @@ func (h *userHandle) resolveSetHits(res fts.Result, folders []string) (fts.SetRe
 	return out, err
 }
 
-func (s *Service) Status(user string, mbox fts.MailboxRef) (uint32, uint32, error) {
+func (s *Service) Status(user string, mbox fts.MailboxRef) (fts.Status, error) {
 	h, err := s.handle(user)
 	if err != nil {
-		return 0, 0, err
+		return fts.Status{}, err
 	}
 	defer s.release(h)
 	last, storedUIDV, sum, err := h.ui.Checkpoint(mbox)
@@ -670,7 +676,7 @@ func (s *Service) Status(user string, mbox fts.MailboxRef) (uint32, uint32, erro
 	slog.Debug("fts: status", "user", user, "folder", mbox.Name,
 		"last_indexed_uid", last, "settings_checksum", sum,
 		"stored_uidvalidity", storedUIDV, "mbox_uidvalidity", mbox.UIDValidity, "stale_uidvalidity", staleUIDV, "err", err)
-	return last, sum, err
+	return fts.Status{LastUID: last, Checksum: sum, Job: s.queue.state(jobKey{user: user, folder: mbox.Name})}, err
 }
 
 func (s *Service) Rescan(user string, mbox fts.MailboxRef) error {

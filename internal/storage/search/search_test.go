@@ -25,8 +25,10 @@ type fakeIndex struct {
 	indexed         uint32
 }
 
-func (f *fakeIndex) Status(string, fts.MailboxRef) (uint32, uint32, error) { return f.indexed, 0, nil }
-func (f *fakeIndex) Prepend(string, fts.MailboxRef, uint32) error          { return nil }
+func (f *fakeIndex) Status(string, fts.MailboxRef) (fts.Status, error) {
+	return fts.Status{LastUID: f.indexed, Checksum: 0, Job: fts.JobRunning}, nil
+}
+func (f *fakeIndex) Prepend(string, fts.MailboxRef, uint32) error { return nil }
 func (f *fakeIndex) Lookup(string, fts.MailboxRef, fts.Query) (fts.Result, error) {
 	return fts.Result{Definite: f.definite, Maybe: f.maybe}, f.err
 }
