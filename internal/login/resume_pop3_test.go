@@ -474,3 +474,64 @@ func TestAThousandPOP3DeletionsMoveWithTheSession(t *testing.T) {
 	}
 	<-got
 }
+
+// A session the backend ends itself, after its END frame, is not opened
+// again: the client gets the backend's last line, if any, and the close.
+func TestAPOP3SessionTheBackendEndsIsNotResumed(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason, last string
+	}{
+		{"too many bad commands", "bad_commands", "-ERR too many errors, closing\r\n"},
+		{"the idle timeout", "idle", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first := func(t *testing.T, pre loginproto.Preamble, c net.Conn, rd *bufio.Reader) {
+				pop3Greet(t, pre, c, 1)
+				readCmd(t, rd)
+				if tc.last != "" {
+					data(t, c, tc.last)
+					ctl(t, c, loginproto.ControlDone)
+				}
+				ctl(t, c, loginproto.ControlEnd+" "+tc.reason)
+			}
+			backend, conns := scriptedBackends(t, first)
+			a := &resumeAuth{ticket: "t1"}
+			before := testutil.ToFloat64(resumeSkipped.WithLabelValues("pop3", "backend_end"))
+			c := pop3Login(t, pop3Server(t, backend, a.start(t), true))
+			c.send("XYZZY")
+			if r := c.rest(); r != tc.last {
+				t.Fatalf("client read %q, want %q and the close", r, tc.last)
+			}
+			if got := testutil.ToFloat64(resumeSkipped.WithLabelValues("pop3", "backend_end")) - before; got != 1 || conns.Load() != 1 || a.resumes.Load() != 0 {
+				t.Fatalf("skipped %v, %d legs, %d RESUME", got, conns.Load(), a.resumes.Load())
+			}
+		})
+	}
+}
+
+// A QUIT on a session with no listing ends it as the client asked: the
+// client gets the QUIT reply alone, and no drop is counted.
+func TestAPOP3QuitWithNoListingIsNotADrop(t *testing.T) {
+	first := func(t *testing.T, pre loginproto.Preamble, c net.Conn, rd *bufio.Reader) {
+		ctl(t, c, fmt.Sprintf("%s %d", loginproto.ControlResumeOK, loginproto.SnapshotVersion))
+		ctl(t, c, loginproto.ControlNoSnap+" "+loginproto.NoSnapTooLarge)
+		data(t, c, "+OK yarilo POP3 server ready\r\n")
+		ctl(t, c, loginproto.ControlDone)
+		readCmd(t, rd)
+		pop3Answer(t, c, "+OK 1 10\r\n")
+		readCmd(t, rd)
+		pop3Answer(t, c, "+OK yarilo signing off\r\n")
+	}
+	backend, _ := scriptedBackends(t, first)
+	before := pop3Dropped(dropNotResumable)
+	c := pop3Login(t, pop3Server(t, backend, (&resumeAuth{ticket: "t1"}).start(t), true))
+	c.send("STAT")
+	c.line()
+	c.send("QUIT")
+	if r := c.rest(); r != "+OK yarilo signing off\r\n" {
+		t.Fatalf("client read %q, want the QUIT reply alone", r)
+	}
+	if got := pop3Dropped(dropNotResumable) - before; got != 0 {
+		t.Fatalf("dropped not_resumable %v, want 0", got)
+	}
+}

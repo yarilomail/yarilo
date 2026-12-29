@@ -117,3 +117,35 @@ func TestAPOP3SessionOutlivesTheRemovalOfItsBackend(t *testing.T) {
 		t.Fatalf("cur/ has %d messages, %d read: %v; want 2 and 1", len(ents), seen, ents)
 	}
 }
+
+// The backend's limit of bad commands still ends a resumable session: the
+// login pod does not open it again on the next backend.
+func TestTooManyBadPOP3CommandsEndTheSessionEndToEnd(t *testing.T) {
+	st := newE2EStackFor(t, ProtocolPOP3, true, true)
+	st.seedPOP3(1)
+	before := testutil.ToFloat64(sessionsResumed.WithLabelValues(string(ProtocolPOP3)))
+	srv, cli := pipePair(t)
+	go st.login.handleConn(srv)
+	cli.SetDeadline(time.Now().Add(20 * time.Second)) //nolint:errcheck
+	c := &pop3Client{t: t, conn: cli, rd: bufio.NewReader(cli)}
+	c.line()
+	c.send("USER alice@test.com")
+	c.line()
+	c.send("PASS pw")
+	c.line()
+	var last string
+	for range 20 {
+		c.send("XYZZY")
+		last = c.line()
+	}
+	if !strings.HasPrefix(last, "-ERR") {
+		t.Fatalf("last bad command answered %q", last)
+	}
+	c.send("STAT")
+	if r := c.rest(); !strings.Contains(r, "too many errors") || strings.Contains(r, "+OK") {
+		t.Fatalf("after the limit the client read %q, want the backend's last line and the close", r)
+	}
+	if got := testutil.ToFloat64(sessionsResumed.WithLabelValues(string(ProtocolPOP3))) - before; got != 0 {
+		t.Fatalf("sessions resumed %v, want 0", got)
+	}
+}

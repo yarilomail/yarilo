@@ -133,7 +133,7 @@ var (
 		Namespace: "yarilo",
 		Subsystem: "login",
 		Name:      "resume_skipped_total",
-		Help:      "Broken backend legs of a resumable session that resume did not try, by protocol and reason: ended (the client is gone), kicked (closed on purpose), bye (the backend said BYE) or logout (LOGOUT in flight, or a POP3 QUIT answered).",
+		Help:      "Broken backend legs of a resumable session that resume did not try, by protocol and reason: ended (the client is gone), kicked (closed on purpose), bye (the backend said BYE), logout (LOGOUT in flight, or a POP3 QUIT answered) or backend_end (the backend ended the session itself: too many bad commands, the idle timeout).",
 	}, []string{"protocol", "reason"})
 	handshakesRemoved = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "yarilo",

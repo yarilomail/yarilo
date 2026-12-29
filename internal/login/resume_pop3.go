@@ -76,8 +76,11 @@ type pop3Resumable struct {
 	pending  []string
 	midReply bool
 	// replied counts the bytes of the reply in progress the client has.
-	replied  int64
+	replied int64
+	// quitDone says a QUIT was answered, and endedBy is the reason of the
+	// backend's END: the session is over, not broken.
 	quitDone bool
+	endedBy  string
 }
 
 func (s *Server) proxyPOP3Resumable(clientRd *bufio.Reader, client net.Conn, bs *backendSession, sess *liveSession, est *established, log *slog.Logger) {
@@ -169,7 +172,8 @@ func (r *pop3Resumable) send(c *pop3Cmd) bool {
 		}
 		return true
 	}
-	if r.track {
+	if r.canResume {
+		// The backend ends each reply with DONE, which takes the command off.
 		r.inflight = append(r.inflight, c)
 	}
 	r.mu.Unlock()
@@ -247,6 +251,8 @@ func (r *pop3Resumable) control(msg string) error {
 	case loginproto.ControlNoSnap:
 		r.snap, r.pending = nil, nil
 		r.legOK.Store(false)
+	case loginproto.ControlEnd:
+		r.endedBy = arg
 	default:
 		return fmt.Errorf("%w %q", errUnknownControl, msg)
 	}
@@ -381,6 +387,9 @@ func (r *pop3Resumable) resume(cause error) bool {
 		skip = "kicked"
 	case r.quitDone:
 		skip = "logout"
+	case r.endedBy != "":
+		skip = "backend_end"
+		cause = fmt.Errorf("the backend ended the session (%s): %w", r.endedBy, cause)
 	}
 	if skip != "" {
 		resumeSkipped.WithLabelValues(string(r.s.opts.Protocol), skip).Inc()
