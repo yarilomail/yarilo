@@ -50,6 +50,9 @@ type stubFTS struct {
 	// queuedFor answers that many Status calls with a queued pass at
 	// statusUID, then the folder caught up by a running one.
 	queuedFor int
+	// jobs, when set, is the job state of the Status calls in a circle, at
+	// statusUID.
+	jobs []fts.JobState
 
 	asked    []string
 	statuses map[string]int // Status calls per folder
@@ -108,6 +111,8 @@ func (s *stubFTS) Status(_ string, mbox fts.MailboxRef) (fts.Status, error) {
 	n := s.statuses[mbox.Name]
 	s.mu.Unlock()
 	switch {
+	case len(s.jobs) > 0:
+		return fts.Status{LastUID: s.statusUID, Job: s.jobs[(n-1)%len(s.jobs)]}, nil
 	case s.queuedFor > 0 && n <= s.queuedFor:
 		return fts.Status{LastUID: s.statusUID, Job: fts.JobQueued}, nil
 	case s.queuedFor > 0:
@@ -498,6 +503,35 @@ func TestEmailQueryWaitsForALaggingIndexThenAsksForARetry(t *testing.T) {
 			t.Errorf("ids = %v, want the hit once the queued pass ran", ids)
 		}
 	})
+
+	// Once the pass has had its turn, a flat checkpoint is a stall whatever the
+	// state, and a missing pass is asked for once: the query gives up within
+	// the stall time (#3064).
+	for name, jobs := range map[string][]fts.JobState{
+		"idle on every poll":                {fts.JobIdle},
+		"idle, queued, running in a circle": {fts.JobIdle, fts.JobQueued, fts.JobRunning},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stub := &stubFTS{jobs: jobs, byFolder: map[string]fts.Result{"INBOX": {Definite: []uint32{1}}}}
+			s := searchServer(t, stub, 4, 8, map[string]string{"INBOX": "needle here"})
+			s.opts.FTS.AddMissing = "priority"
+			s.opts.FTS.Timeout = 5 * time.Second
+			s.opts.FTS.PollInterval, s.opts.FTS.StallTimeout = time.Millisecond, 10*time.Millisecond
+
+			err := emailQueryError(t, s, `{"accountId":"`+testAccount+`","filter":{"text":"needle"}}`)
+			if err["type"] != "serverUnavailable" {
+				t.Errorf("type = %v, want serverUnavailable", err["type"])
+			}
+			if n := atomic.LoadInt32(&stub.prepends); n != 2 {
+				t.Errorf("%d PREPENDs, want 2: the first and one again", n)
+			}
+			stub.mu.Lock()
+			defer stub.mu.Unlock()
+			if n := stub.statuses["INBOX"]; n > 14 {
+				t.Errorf("%d Status calls, want at most 14: it waited past the stall", n)
+			}
+		})
+	}
 
 	// Caught up in time: the same wiring must then answer normally, or the
 	// case above would pass with a catch-up that never succeeds.

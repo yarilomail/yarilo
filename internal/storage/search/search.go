@@ -196,6 +196,7 @@ func (o Options) wait(user string, mbox fts.MailboxRef, last, maxUID uint32) (bo
 	timeout := o.Timeout
 	deadline := time.Now().Add(timeout)
 	stallPolls := StallPolls(o.StallTimeout, o.PollInterval)
+	var turn Turn
 	best, stalls, reason := last, 0, "timed out"
 	cold := last == 0
 	coldGrace := o.FirstIndexGrace
@@ -218,9 +219,10 @@ func (o Options) wait(user string, mbox fts.MailboxRef, last, maxUID uint32) (bo
 		}
 		if cur > best {
 			best, stalls, cold = cur, 0, false
+			turn.Moved()
 			continue
 		}
-		if waiting, perr := NotItsTurn(o.Client, user, mbox, st.Job, maxUID); perr != nil {
+		if waiting, perr := turn.Waiting(o.Client, user, mbox, st.Job, maxUID); perr != nil {
 			serviceErr, reason = perr, "prepend error"
 			break
 		} else if waiting {
@@ -247,15 +249,28 @@ func (o Options) wait(user string, mbox fts.MailboxRef, last, maxUID uint32) (bo
 	return false, serviceErr
 }
 
-// NotItsTurn says the folder's pass has not run yet: it is queued, deferred,
-// or gone, and then it is asked for again.
-func NotItsTurn(c ftsproto.Client, user string, mbox fts.MailboxRef, job fts.JobState, maxUID uint32) (bool, error) {
-	switch job {
-	case fts.JobQueued, fts.JobDeferred:
+// Turn follows one catch-up's pass across the polls. Only the wait for the
+// pass's first turn is not a stall: once it has run, or there is none, every
+// flat poll counts, and a missing pass is asked for once per move of the
+// checkpoint (#3064).
+type Turn struct {
+	ran, asked bool
+}
+
+// Moved is called when the checkpoint moved: a pass is at work again.
+func (t *Turn) Moved() { t.ran, t.asked = false, false }
+
+// Waiting says a flat poll in state job is the pass waiting for its turn,
+// which is not a stall; it asks for a pass again the first time it finds none.
+func (t *Turn) Waiting(c ftsproto.Client, user string, mbox fts.MailboxRef, job fts.JobState, maxUID uint32) (bool, error) {
+	switch {
+	case !t.ran && (job == fts.JobQueued || job == fts.JobDeferred):
 		return true, nil
-	case fts.JobIdle:
-		return true, c.Prepend(user, mbox, maxUID)
+	case job == fts.JobIdle && !t.asked:
+		t.ran, t.asked = true, true
+		return false, c.Prepend(user, mbox, maxUID)
 	}
+	t.ran = true
 	return false, nil
 }
 

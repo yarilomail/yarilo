@@ -251,6 +251,7 @@ func (e *ftsEvaluator) catchUp(ctx context.Context, h *userHandle, sf scopeFolde
 	// Give up early when a running pass leaves the checkpoint flat, as IMAP
 	// does (#629); a pass that has not had its turn is waited for (#3064).
 	stallPolls := search.StallPolls(e.fts.StallTimeout, e.fts.PollInterval)
+	var turn search.Turn
 	best, stalls := last, 0
 	for time.Now().Before(e.deadline) {
 		select {
@@ -268,9 +269,10 @@ func (e *ftsEvaluator) catchUp(ctx context.Context, h *userHandle, sf scopeFolde
 		}
 		if cur > best {
 			best, stalls = cur, 0
+			turn.Moved()
 			continue
 		}
-		if waiting, perr := search.NotItsTurn(e.fts.Client, e.user, mbox, st.Job, maxUID); perr != nil {
+		if waiting, perr := turn.Waiting(e.fts.Client, e.user, mbox, st.Job, maxUID); perr != nil {
 			return fmt.Errorf("jmap: fts prepend %q: %w", sf.name, perr)
 		} else if waiting {
 			stalls = 0

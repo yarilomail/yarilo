@@ -14,11 +14,13 @@ import (
 )
 
 // scriptedIndex answers STATUS from a script, one entry per call, the last
-// repeated; it counts the calls and the PREPENDs.
+// repeated, or the whole script again with loop; it counts the calls and the
+// PREPENDs.
 type scriptedIndex struct {
 	fakeIndex
 	mu       sync.Mutex
 	script   []scripted
+	loop     bool
 	statuses int
 	prepends int
 }
@@ -33,7 +35,10 @@ func (s *scriptedIndex) Status(string, fts.MailboxRef) (fts.Status, error) {
 	defer s.mu.Unlock()
 	s.statuses++
 	v := s.script[0]
-	if len(s.script) > 1 {
+	switch {
+	case s.loop:
+		s.script = append(s.script[1:], v)
+	case len(s.script) > 1:
 		s.script = s.script[1:]
 	}
 	return v.st, v.err
@@ -69,24 +74,31 @@ func TestASearchWaitsForAPassThatHasNotHadItsTurn(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		script   []scripted
+		loop     bool
 		answered bool
 		err      error
-		// maxPolls bounds the STATUS calls; minPrepends counts the asks.
-		maxPolls, minPrepends int
+		// maxPolls bounds the STATUS calls; prepends counts the asks, the
+		// first CatchUp's included.
+		maxPolls, prepends int
 	}{
 		{name: "a worker busy with another user past the stall time",
 			script: append(append([]scripted{{st: behind(fts.JobQueued)}}, times(50, behind(fts.JobQueued))...), scripted{st: done}), answered: true},
 		{name: "a pass deferred on a busy folder, then the folder freed",
 			script: append(append([]scripted{{st: behind(fts.JobQueued)}}, times(50, behind(fts.JobDeferred))...), scripted{st: done}), answered: true},
-		{name: "a pass gone, asked for again",
-			script: append(append([]scripted{{st: behind(fts.JobQueued)}}, times(3, behind(fts.JobIdle))...), scripted{st: done}), answered: true, minPrepends: 4},
+		{name: "a pass gone, asked for again once",
+			script: append(append([]scripted{{st: behind(fts.JobQueued)}}, times(3, behind(fts.JobIdle))...), scripted{st: done}), answered: true, prepends: 2},
+		{name: "a pass that ran and left the checkpoint, idle on every poll",
+			script: []scripted{{st: behind(fts.JobQueued)}, {st: behind(fts.JobIdle)}}, err: ErrStillIndexing, maxPolls: 12, prepends: 2},
+		{name: "idle, queued, running in a circle with a flat checkpoint",
+			script: []scripted{{st: behind(fts.JobIdle)}, {st: behind(fts.JobQueued)}, {st: behind(fts.JobRunning)}}, loop: true,
+			err: ErrStillIndexing, maxPolls: 13, prepends: 2},
 		{name: "a running pass that does not move",
 			script: append([]scripted{{st: behind(fts.JobQueued)}}, times(1, behind(fts.JobRunning))...), err: ErrStillIndexing, maxPolls: 12},
 		{name: "the index service gone",
 			script: []scripted{{st: behind(fts.JobQueued)}, {err: ftsproto.ErrUnavailable}}, err: ftsproto.ErrUnavailable, maxPolls: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			idx := &scriptedIndex{fakeIndex: fakeIndex{definite: []uint32{1}}, script: tc.script}
+			idx := &scriptedIndex{fakeIndex: fakeIndex{definite: []uint32{1}}, script: tc.script, loop: tc.loop}
 			o := Options{Client: idx, Chain: chain(t), Enabled: true, AddMissing: "priority",
 				Timeout: 5 * time.Second, FirstIndexGrace: time.Second, PollInterval: time.Millisecond, StallTimeout: 10 * time.Millisecond}
 			p, err := o.Plan("u", ref, c, msgs)
@@ -102,8 +114,8 @@ func TestASearchWaitsForAPassThatHasNotHadItsTurn(t *testing.T) {
 			if tc.maxPolls > 0 && idx.statuses > tc.maxPolls {
 				t.Errorf("%d STATUS calls, want at most %d: it waited past the stall", idx.statuses, tc.maxPolls)
 			}
-			if idx.prepends < tc.minPrepends {
-				t.Errorf("%d PREPENDs, want at least %d", idx.prepends, tc.minPrepends)
+			if tc.prepends > 0 && idx.prepends != tc.prepends {
+				t.Errorf("%d PREPENDs, want %d", idx.prepends, tc.prepends)
 			}
 		})
 	}
