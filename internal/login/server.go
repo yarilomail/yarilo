@@ -1091,6 +1091,8 @@ func (s *Server) handleConn(conn net.Conn) {
 	switch {
 	case est.bs.demux != nil && s.resumeOn() && est.ticket != "" && s.opts.Protocol == ProtocolManageSieve:
 		s.proxySieveResumable(authRd, authConn, est.bs, sess, est, log)
+	case est.bs.demux != nil && s.resumeOn() && est.ticket != "" && s.isPOP3():
+		s.proxyPOP3Resumable(authRd, authConn, est.bs, sess, est, log)
 	case est.bs.demux != nil && s.resumeOn() && est.ticket != "":
 		s.proxyResumable(authRd, authConn, est.bs, sess, est, log)
 	case est.bs.demux != nil:
@@ -1198,6 +1200,8 @@ type backendSession struct {
 	// a NOSNAP it sent at the start.
 	canResume bool
 	noSnap    string
+	// listing is the POP3 listing the backend sent before its greeting.
+	listing []byte
 }
 
 // openBackendSession brings a session up to the point the client may be told
@@ -1284,7 +1288,7 @@ func (s *Server) openBackendSession(hs *handshake, pre *preamble, authResult *au
 	// Without a ticket the session cannot be resumed, so its snapshots would be
 	// work for nothing. ManageSieve resumes without one.
 	resume := s.resumeOn() && authResult.ResumeTicket != ""
-	snap := resume && s.isIMAP()
+	snap := resume && (s.isIMAP() || s.isPOP3())
 	// The backend's PreambleListener reads this line and calls yarilo-auth VERIFY.
 	pre2 := loginproto.Preamble{
 		Addr:      clientIP,
@@ -1314,8 +1318,17 @@ func (s *Server) openBackendSession(hs *handshake, pre *preamble, authResult *au
 	var demux *loginproto.Demux
 	var caps, refusal, noSnap string
 	var canResume bool
+	var listing []byte
 	var gerr error
 	switch {
+	case pre2.Mux && s.isPOP3():
+		var st *leg.Start
+		if st, gerr = leg.ReadPOP3Start(rd, lineio.MaxClient); gerr == nil {
+			demux, canResume, noSnap, listing = st.Demux, st.CanResume, st.NoSnap, st.Snap
+			if strings.HasPrefix(st.Greeting, "-ERR") {
+				refusal = st.Greeting
+			}
+		}
 	case pre2.Mux && s.opts.Protocol == ProtocolManageSieve:
 		var st *leg.Start
 		if st, gerr = leg.ReadReplyStart(rd, lineio.MaxClient); gerr == nil {
@@ -1364,7 +1377,7 @@ func (s *Server) openBackendSession(hs *handshake, pre *preamble, authResult *au
 	conn.SetDeadline(time.Time{}) //nolint:errcheck
 	ok = true
 	return &backendSession{conn: conn, rd: rd, addr: addr, caps: caps, refusal: refusal, demux: demux,
-		canResume: canResume, noSnap: noSnap}, addr, nil
+		canResume: canResume, noSnap: noSnap, listing: listing}, addr, nil
 }
 
 // dialBackendWithReroute reports a dead backend and re-LOOKUPs once. The same

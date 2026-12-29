@@ -2,6 +2,7 @@ package leg
 
 import (
 	"bufio"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net"
@@ -162,5 +163,44 @@ func TestReadReplyStartReadsTheGreetingToItsEnd(t *testing.T) {
 	go fmt.Fprint(b, "OK plain\r\n") //nolint:errcheck
 	if _, err := ReadReplyStart(bufio.NewReader(a), 4096); err == nil {
 		t.Error("a plain stream was taken")
+	}
+}
+
+// A POP3 start: RESUME-OK and the listing, possibly in parts, or NOSNAP, then
+// the greeting to DONE. A far end with no RESUME-OK frames its greeting line
+// alone. A -ERR greeting is returned for the caller to read; a frame inside
+// the greeting, or an unknown one before it, is an error.
+func TestReadPOP3StartTakesTheListing(t *testing.T) {
+	listing := base64.StdEncoding.EncodeToString([]byte("listing bytes"))
+	for _, tc := range []struct {
+		name       string
+		steps      []string
+		wantResume bool
+		wantSnap   string
+		wantNoSnap string
+		wantGreet  string
+		wantErr    string
+	}{
+		{"listing", []string{"!" + resumeOK, "!SNAP " + listing, "+OK ready\r\n", "!DONE"}, true, "listing bytes", "", "+OK ready\r\n", ""},
+		{"listing in parts", []string{"!" + resumeOK, "!SNAP+ " + listing[:4], "!SNAP " + listing[4:], "+OK ready\r\n", "!DONE"}, true, "listing bytes", "", "+OK ready\r\n", ""},
+		{"too large", []string{"!" + resumeOK, "!NOSNAP too_large", "+OK ready\r\n", "!DONE"}, true, "", "too_large", "+OK ready\r\n", ""},
+		{"no RESUME-OK", []string{"+OK re", "ady\r\n"}, false, "", "", "+OK ready\r\n", ""},
+		{"refused", []string{"!" + resumeOK, "-ERR [IN-USE] busy\r\n", "!DONE"}, true, "", "", "-ERR [IN-USE] busy\r\n", ""},
+		{"a frame in the greeting", []string{"!" + resumeOK, "+OK", "!MARK del 1"}, false, "", "", "", "control"},
+		{"an unknown frame", []string{"!" + resumeOK, "!TAGGED a1"}, false, "", "", "", "control"},
+		{"a listing that does not decode", []string{"!" + resumeOK, "!SNAP %%%"}, false, "", "", "", "decode"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := ReadPOP3Start(frames(t, tc.steps...), 4096)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err %v, want one naming %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || st.CanResume != tc.wantResume || string(st.Snap) != tc.wantSnap || st.NoSnap != tc.wantNoSnap || st.Greeting != tc.wantGreet {
+				t.Fatalf("got %+v, %v", st, err)
+			}
+		})
 	}
 }
