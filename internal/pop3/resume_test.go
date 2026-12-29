@@ -383,3 +383,24 @@ func TestALastLineAndItsDoneGoInOneWrite(t *testing.T) {
 		t.Errorf("%d writes ended with DONE, want 10", n)
 	}
 }
+
+// A resumed QUIT whose deletion set names a UID already gone answers +OK: the
+// UID counts as deleted, and only the present ones are removed.
+func TestAResumedQuitCountsAGoneUIDAsDeleted(t *testing.T) {
+	st := newMuxStore(t, 1, 2)
+	snap := loginproto.NewPOP3Snapshot(1700, []uint32{1, 2, 7})
+	for _, m := range []string{"del 2", "del 3"} {
+		if err := snap.Apply(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l := st.resumeLeg(snap, nil)
+	l.reply()
+	l.send("QUIT")
+	if data, _ := l.reply(); data != "+OK yarilo signing off\r\n" {
+		t.Fatalf("QUIT %q", data)
+	}
+	if fmt.Sprint(st.idx.expunged) != "[2]" {
+		t.Fatalf("expunged %v, want [2]", st.idx.expunged)
+	}
+}
