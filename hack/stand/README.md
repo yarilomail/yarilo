@@ -553,7 +553,7 @@ driver needs yarilo-loadtest 0.15.0 or later.
 |:---|:---|:---|
 | `SURV_DELETE` | `graceful` | `graceful`: the pod gets SIGTERM and its grace; `force`: deleted with no grace |
 | `SURV_RESTART_AT` | 30 | seconds into the run the pod is deleted |
-| `SURV_RANGE` | `d00001.test:31:35` | the store and accounts, apart from accept.sh's ranges and the other survival scenarios |
+| `SURV_RANGE` | `d00003.test:126:130` | the store and accounts, apart from every other stand script's accounts |
 | `SURV_CLIENTS` | 8 | sessions |
 | `SURV_MIX` | empty | the driver's `-profile`; empty is its default mix |
 | `SURV_SCRIPTS` | 2 | scripts each client keeps |
@@ -570,6 +570,50 @@ lines, when the new pod was Ready, and the directors' answers for the account.
 The verdict exits 1 when the job hung, ended without a summary, or fewer
 logins succeeded than `SURV_CLIENTS`; errors, wrong answers and drops are the
 measurement and do not change it.
+
+## Backend restart under held POP3 sessions
+
+```
+KUBECONFIG=~/.kube/sbox.yaml SURV_DELETE=force bash hack/stand/survival-pop3.sh ~/windows/<name>
+```
+
+The accounts of `SURV_RANGE` are emptied and filled with `SURV_FILL` messages
+each, so every message starts unread. The POP3 job of
+`hack/loadtest/pop3-job.yaml` then holds one session per account
+(`-hold`). Each session reads every message twice and compares the two reads,
+checks its numbering and STAT, and marks every second message with DELE; after
+QUIT, or after a lost session, a new session checks which messages are left.
+The backend pod the director pins the first account to is deleted
+`SURV_RESTART_AT` seconds in. It runs on the image that is deployed. One run on
+one image; bash 5, so the runner. The held sessions need yarilo-loadtest
+0.16.0 or later.
+
+| knob | default | what it changes |
+|:---|:---|:---|
+| `SURV_DELETE` | `graceful` | `graceful`: the pod gets SIGTERM and its grace; `force`: deleted with no grace |
+| `SURV_RESTART_AT` | 30 | seconds into the run the pod is deleted |
+| `SURV_RANGE` | `d00002.test:76:80` | the store and accounts, apart from every other stand script's accounts; emptied at the start |
+| `SURV_FILL` | 40 | messages each account is filled with |
+| `SURV_CLIENTS` | 5 | held sessions at a time; not above the accounts, as a held session locks its maildrop |
+| `SURV_HOLD` | 60 | seconds one held session lasts |
+| `SURV_PACE` | `1s` | the pause between the commands of a held session |
+| `SURV_RETR` | 10 | messages one held session retrieves |
+| `SURV_DURATION` | 180 | seconds of load |
+| `SURV_CLIENT_TIMEOUT` | 150 | the load clients' own timeout, seconds; the run refuses a value not above `login.backend_resume_window` read from ConfigMap `yarilo` |
+
+It prints the job's rows (count, errors, max ms), then the sessions lost, the
+command errors per row, and the wrong answers (errors in the rows
+`RETR check`, `UIDL check`, `STAT check`, `QUIT check` and `drop check`).
+Then per account the messages and read marks IMAP finds (`EXAMINE`,
+`SEARCH SEEN`) against what the job's `pop3: held session ended` lines give: a
+QUIT removes what its session deleted, a session with no QUIT removes nothing,
+and what any session retrieved and no QUIT removed stays read. Then
+pop3-login's `sessions_resumed_total`, `sessions_dropped_total` per reason and
+`resume_seconds` count and sum before and after, its resume log lines, when the
+new pod was Ready, and the directors' answers for the account. The verdict
+exits 1 when the job hung, ended without a summary, or fewer logins succeeded
+than `SURV_CLIENTS`; errors, wrong answers, mismatched accounts and drops are
+the measurement and do not change it.
 
 ## A silent peer and the kernel
 

@@ -19,7 +19,7 @@ spec:
       restartPolicy: Never
       containers:
       - name: loadtest
-        image: ghcr.io/yarilomail/yarilo-loadtest:0.15.0
+        image: ghcr.io/yarilomail/yarilo-loadtest:0.16.0
         env:
         - name: SANDBOX_PASSWORD
           valueFrom:
@@ -33,7 +33,7 @@ spec:
         # sandbox certificate is not verified.
         - -starttls
         - -insecure
-        - -users=u31@d00001.test:5
+        - -users=u126@d00003.test:5
         - -password-env=SANDBOX_PASSWORD
         - -concurrency=8
         - -duration=3m

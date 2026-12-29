@@ -23,7 +23,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 # The store and accounts, apart from accept.sh's ranges and the other
 # survival scenarios.
-SURV_RANGE="${SURV_RANGE:-d00001.test:31:35}"
+SURV_RANGE="${SURV_RANGE:-d00003.test:126:130}"
 SURV_CLIENTS="${SURV_CLIENTS:-8}"
 # Empty: the driver's default mix.
 SURV_MIX="${SURV_MIX:-}"
