@@ -36,6 +36,8 @@ fts:
   fts_index_lock_ttl: 61
 dict_service:
   dict_file_lock_wait: 9
+sieve:
+  sieve_scripts_lock_wait: 2
 `)
 	if err != nil {
 		t.Fatal(err)
@@ -53,6 +55,7 @@ dict_service:
 		"jmap wait":      {got.JMAPWait, 3 * time.Second},
 		"fts ttl":        {got.FTSIndexTTL, 61 * time.Second},
 		"dict file wait": {got.DictFileWait, 9 * time.Second},
+		"sieve wait":     {got.SieveScriptsWait, 2 * time.Second},
 		"late read wait": {got.ThreadLateWait, 700 * time.Millisecond},
 		"late read max":  {time.Duration(got.ThreadLateMax), 9},
 	} {
@@ -70,6 +73,8 @@ func TestALockPairOutOfOrderIsRefused(t *testing.T) {
 	}{
 		{"mail wait not above ttl", "storage:\n  mail_lock_ttl: 30\n  mail_lock_wait: 30\n",
 			[]string{"storage.mail_lock_wait", "storage.mail_lock_ttl"}},
+		{"sieve wait not below its lease", "sieve:\n  sieve_scripts_lock_wait: 5\n  sieve_scripts_lock_ttl: 5\n",
+			[]string{"sieve_scripts_lock_wait", "sieve_scripts_lock_ttl"}},
 		{"thread wait not below timeout", "threading:\n  threading_lock_wait: 10\n  threading_lock_timeout: 10\n",
 			[]string{"threading_lock_wait", "threading_lock_timeout"}},
 		{"merge wait not below thread wait", "threading:\n  threading_lock_wait: 2\n  threading_merge_lock_wait_ms: 2000\n",
@@ -96,5 +101,26 @@ func TestALockPairOutOfOrderIsRefused(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// sieve_scripts_lock_wait defaults to 3 s, and an explicit 0 is kept: the
+// lock does not wait.
+func TestTheSieveLockWaitDefaultAndOff(t *testing.T) {
+	t.Cleanup(func() { locktimes.Set(locktimes.Defaults()) })
+	for _, tc := range []struct {
+		name, yaml string
+		want       time.Duration
+	}{
+		{"left out", "", 3 * time.Second},
+		{"off", "sieve:\n  sieve_scripts_lock_wait: 0\n", 0},
+	} {
+		cfg, err := loadYAML(t, tc.yaml)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got := cfg.LockTimes().SieveScriptsWait; got != tc.want {
+			t.Errorf("%s: wait %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

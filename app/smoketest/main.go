@@ -1250,7 +1250,7 @@ func checkManageSieve() error {
 	// PUTSCRIPT - non-synchronising literal ({N+}) so no continuation needed.
 	const scriptName = "smoke-check.sieve"
 	const scriptBody = "keep;\n"
-	fmt.Fprintf(conn, "PUTSCRIPT %q {%d+}\r\n%s", scriptName, len(scriptBody), scriptBody)
+	fmt.Fprintf(conn, "PUTSCRIPT %q {%d+}\r\n%s\r\n", scriptName, len(scriptBody), scriptBody)
 	line, err := readLine(conn)
 	if err != nil {
 		return fmt.Errorf("PUTSCRIPT response: %w", err)

@@ -71,8 +71,9 @@ func withSieveLock(ctx context.Context, l locks.Locker, username, resource strin
 	}
 	// The id rides the context: the store interface has no place for one, and
 	// managesieve and delivery both set it at their entry (#1672).
-	return locks.WithLock(locks.WithSite(ctx, "sieve-write"), l, resource, locks.Owner(username, locks.IDFrom(ctx)),
-		locktimes.Get().SieveScriptsTTL, locktimes.Renew(locktimes.Get().SieveScriptsTTL), fn)
+	lt := locktimes.Get()
+	return locks.WithLockWaiting(locks.WithSite(ctx, "sieve-write"), l, resource, locks.Owner(username, locks.IDFrom(ctx)),
+		lt.SieveScriptsTTL, locktimes.Renew(lt.SieveScriptsTTL), lt.SieveScriptsWait, fn)
 }
 
 func (ss *FsScriptStore) ActiveScriptName(_ context.Context, _, homeDir string) (string, error) {

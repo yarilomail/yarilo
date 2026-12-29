@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/yarilomail/yarilo/v2/internal/sieve"
+	"github.com/yarilomail/yarilo/v2/pkg/locks"
 )
 
 type testClient struct {
@@ -58,6 +59,7 @@ func runSessionLimits(t *testing.T, store *sieve.FsScriptStore, homeDir string, 
 	t.Helper()
 	client, server := net.Pipe()
 	sess := &session{
+		sid:        locks.NewID(),
 		conn:       server,
 		r:          bufio.NewReader(server),
 		w:          bufio.NewWriter(server),
@@ -124,7 +126,7 @@ var sessionCases = []sessionCase{
 			wantIn  string
 			wantNot string
 		}{
-			{send: "PUTSCRIPT \"test.sieve\" {6+}\r\nkeep;\n", wantOK: true},
+			{send: "PUTSCRIPT \"test.sieve\" {6+}\r\nkeep;\n\r\n", wantOK: true},
 			{send: "LISTSCRIPTS\r\n", wantOK: true, wantIn: "test.sieve"},
 		},
 	},
@@ -136,7 +138,7 @@ var sessionCases = []sessionCase{
 			wantIn  string
 			wantNot string
 		}{
-			{send: "PUTSCRIPT \"bad.sieve\" {15+}\r\nrequire INVALID;\n", wantOK: false},
+			{send: "PUTSCRIPT \"bad.sieve\" {15+}\r\nrequire INVALID;\n\r\n", wantOK: false},
 		},
 	},
 	{
@@ -233,7 +235,7 @@ var sessionCases = []sessionCase{
 			wantIn  string
 			wantNot string
 		}{
-			{send: "CHECKSCRIPT {6+}\r\nkeep;\n", wantOK: true},
+			{send: "CHECKSCRIPT {6+}\r\nkeep;\n\r\n", wantOK: true},
 		},
 	},
 	{
@@ -244,7 +246,7 @@ var sessionCases = []sessionCase{
 			wantIn  string
 			wantNot string
 		}{
-			{send: "CHECKSCRIPT {5+}\r\nBAD!!", wantOK: false},
+			{send: "CHECKSCRIPT {5+}\r\nBAD!!\r\n", wantOK: false},
 		},
 	},
 	{

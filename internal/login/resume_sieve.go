@@ -471,7 +471,9 @@ func (r *sieveResumable) replyDone() error {
 		r.byeSeen = true
 	}
 	r.line, r.last = r.line[:0], r.last[:0]
-	if len(r.inflight) > 0 && r.inflight[0].complete {
+	// Replies come in order: one before the head's last piece is still the
+	// head's, and its rest goes out with no reply to wait for (#3082).
+	if len(r.inflight) > 0 {
 		r.inflight = r.inflight[1:]
 	}
 	n := r.localHead()

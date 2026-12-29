@@ -23,7 +23,7 @@ func setLockTimeDefaults(c *Config) {
 	c.Threading.ThreadingLockWait = sec(d.ThreadWait)
 	c.Threading.ThreadingLockTimeout = sec(d.ThreadTimeout)
 	c.Threading.ThreadingMergeLockWaitMs = ms(d.ThreadMergeWait)
-	c.Sieve.ScriptsLockTTL = sec(d.SieveScriptsTTL)
+	c.Sieve.ScriptsLockTTL, c.Sieve.ScriptsLockWait = sec(d.SieveScriptsTTL), sec(d.SieveScriptsWait)
 	c.Protocol.JMAP.LockTTL, c.Protocol.JMAP.LockWait = sec(d.JMAPTTL), sec(d.JMAPWait)
 	c.BackendAPI.IndexRebuildLockTTL, c.BackendAPI.IndexRebuildLockWait = sec(d.IndexRebuildTTL), sec(d.IndexRebuildWait)
 	c.FTS.IndexLockTTL, c.FTS.IndexLockWait = sec(d.FTSIndexTTL), sec(d.FTSIndexWait)
@@ -53,6 +53,7 @@ func (c *Config) LockTimes() locktimes.Times {
 		ThreadTimeout:         sec(c.Threading.ThreadingLockTimeout),
 		ThreadMergeWait:       ms(c.Threading.ThreadingMergeLockWaitMs),
 		SieveScriptsTTL:       sec(c.Sieve.ScriptsLockTTL),
+		SieveScriptsWait:      sec(c.Sieve.ScriptsLockWait),
 		JMAPTTL:               sec(c.Protocol.JMAP.LockTTL),
 		JMAPWait:              sec(c.Protocol.JMAP.LockWait),
 		IndexRebuildTTL:       sec(c.BackendAPI.IndexRebuildLockTTL),
@@ -92,6 +93,9 @@ func checkLockTimes(c *Config) error {
 	case time.Duration(th.ThreadingLateLockWaitMs)*time.Millisecond >= time.Duration(th.ThreadingLockWait)*time.Second:
 		return fmt.Errorf("config: threading.threading_late_lock_wait_ms %d must stay below threading.threading_lock_wait %d s, so a read never waits longer than a write",
 			th.ThreadingLateLockWaitMs, th.ThreadingLockWait)
+	case c.Sieve.ScriptsLockWait >= c.Sieve.ScriptsLockTTL:
+		return fmt.Errorf("config: sieve.sieve_scripts_lock_wait %d must stay below sieve.sieve_scripts_lock_ttl %d, so a script command answers before a holder that died would",
+			c.Sieve.ScriptsLockWait, c.Sieve.ScriptsLockTTL)
 	case c.BackendAPI.UserLockWait <= c.BackendAPI.UserLockTTL:
 		return fmt.Errorf("config: backend_api.user_lock_wait %d must exceed backend_api.user_lock_ttl %d, so a waiter outlasts a command that died",
 			c.BackendAPI.UserLockWait, c.BackendAPI.UserLockTTL)

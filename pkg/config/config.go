@@ -135,6 +135,9 @@ type SieveConfig struct {
 	// ScriptsLockTTL: seconds of lease of a user's Sieve scripts lock; a held
 	// lock renews it every third. Unset 5.
 	ScriptsLockTTL int `koanf:"sieve_scripts_lock_ttl"`
+	// ScriptsLockWait: seconds a Sieve lock request waits for another
+	// session's hold; 0 does not wait. Below ScriptsLockTTL. Unset 3.
+	ScriptsLockWait int `koanf:"sieve_scripts_lock_wait"`
 	// Enabled activates Sieve script execution during LMTP delivery.
 	Enabled bool `koanf:"sieve_enabled"`
 	// MaxScriptSize is the maximum compiled script size in bytes. Default: 65536.
@@ -4830,7 +4833,7 @@ func (cfg *Config) SubmissionHostname() string {
 // rendered at. Raised in the same commit that starts reading a key the chart
 // did not render before, together with the entry in schemaAdditions below and
 // the bump in values.yaml.
-const minConfigSchema = 48
+const minConfigSchema = 49
 
 // schemaAdditions names what each schema version started rendering, so a
 // warning can say which settings are being defaulted rather than only that a
@@ -4844,6 +4847,7 @@ var schemaAdditions = map[int][]string{
 	1:  {"chart_version", "config_schema_version", "hostname", "lmtp_add_message_id"},
 	47: {"protocol.managesieve.session_survival.enabled"},
 	48: {"protocol.pop3.session_survival.enabled", "protocol.pop3.pop3_resume_state_max_size"},
+	49: {"sieve.sieve_scripts_lock_wait"},
 	2:  {"mailboxes", "lda_mailbox_autocreate", "lda_mailbox_autosubscribe"},
 	3:  {"quota_full_tempfail"},
 	4:  {"quota_status_success", "quota_status_toolarge", "quota_status_overquota"},

@@ -14,9 +14,9 @@ func TestScriptQuota(t *testing.T) {
 		send string
 		want string // prefix of the tagged reply
 	}{
-		{"PUTSCRIPT of a new name past the count", "PUTSCRIPT \"c\" {6+}\r\nkeep;\n",
+		{"PUTSCRIPT of a new name past the count", "PUTSCRIPT \"c\" {6+}\r\nkeep;\n\r\n",
 			`NO (QUOTA/MAXSCRIPTS) "Script count quota exceeded (max 2 scripts)."`},
-		{"PUTSCRIPT replacing a stored name at the count", "PUTSCRIPT \"b\" {6+}\r\nkeep;\n", "OK"},
+		{"PUTSCRIPT replacing a stored name at the count", "PUTSCRIPT \"b\" {6+}\r\nkeep;\n\r\n", "OK"},
 		{"HAVESPACE within quota", "HAVESPACE \"b\" 100\r\n", `OK "Putscript would succeed."`},
 		{"HAVESPACE of a new name past the count", "HAVESPACE \"c\" 10\r\n",
 			`NO (QUOTA/MAXSCRIPTS) "Script count quota exceeded (max 2 scripts)."`},
@@ -65,7 +65,7 @@ func TestAZeroScriptCountLiftsTheLimit(t *testing.T) {
 	store, home := newTestStore(), t.TempDir()
 	c := runSessionLimits(t, store, home, 100, 0, 0)
 	for _, n := range []string{"a", "b", "c"} {
-		c.send("PUTSCRIPT \"" + n + "\" {6+}\r\nkeep;\n")
+		c.send("PUTSCRIPT \"" + n + "\" {6+}\r\nkeep;\n\r\n")
 		if lines, ok := c.readUntilResult(); !ok {
 			t.Fatalf("PUTSCRIPT %s = %q, want OK", n, lines)
 		}
@@ -80,9 +80,9 @@ func TestScriptStorageQuota(t *testing.T) {
 	cases := []struct {
 		name, send, want string
 	}{
-		{"PUTSCRIPT of a new name past the storage", "PUTSCRIPT \"c\" {9+}\r\ndiscard;\n",
+		{"PUTSCRIPT of a new name past the storage", "PUTSCRIPT \"c\" {9+}\r\ndiscard;\n\r\n",
 			`NO (QUOTA/MAXSTORAGE) "Script storage quota exceeded (max 20 bytes)."`},
-		{"PUTSCRIPT filling the storage exactly", "PUTSCRIPT \"c\" {8+}\r\nstop;\n\n\n", "OK"},
+		{"PUTSCRIPT filling the storage exactly", "PUTSCRIPT \"c\" {8+}\r\nstop;\n\n\n\r\n", "OK"},
 		{"HAVESPACE past the storage", "HAVESPACE \"c\" 9\r\n",
 			`NO (QUOTA/MAXSTORAGE) "Script storage quota exceeded (max 20 bytes)."`},
 		{"HAVESPACE replacing a stored script", "HAVESPACE \"b\" 14\r\n", `OK "Putscript would succeed."`},
