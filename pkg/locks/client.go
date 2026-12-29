@@ -1024,15 +1024,22 @@ func withLockEvents(ctx context.Context, l Locker, resource, owner string, ttl, 
 	}
 	// The hold renews on ctx's values, never its deadline (#2835).
 	h := startHold(ctx, l, lock, resource, ttl, renewEvery)
-	workCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	// A caller that cancels stops fn; a deadline that passes does not. With no
+	// deadline fn's context is the caller's child, so a cancel reaches it at once (#3074).
+	var workCtx context.Context
+	var cancel context.CancelFunc
+	if _, has := ctx.Deadline(); !has {
+		workCtx, cancel = context.WithCancel(ctx)
+	} else {
+		workCtx, cancel = context.WithCancel(context.WithoutCancel(ctx))
+		stopOnCancel := context.AfterFunc(ctx, func() {
+			if errors.Is(ctx.Err(), context.Canceled) {
+				cancel()
+			}
+		})
+		defer stopOnCancel()
+	}
 	defer cancel()
-	// A caller that cancels still stops fn; a deadline that passes does not.
-	stopOnCancel := context.AfterFunc(ctx, func() {
-		if errors.Is(ctx.Err(), context.Canceled) {
-			cancel()
-		}
-	})
-	defer stopOnCancel()
 	stopOnLost := context.AfterFunc(lostContext(h), cancel)
 	defer stopOnLost()
 	fnErr := fn(workCtx)
