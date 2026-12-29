@@ -251,11 +251,13 @@ jobs:
       ## had passed this gate unseen (reviewer, 2026-12-02). The login tier
       ## joined with the end-to-end resume tests: a session moves between
       ## backends there with an IDLE ending on one of them, and the data race
-      ## that showed in the backend was not seen by this gate (#3046).
+      ## that showed in the backend was not seen by this gate (#3046). The
+      ## backend API joined when a data race in its test fakes was found on
+      ## develop by hand (#3074).
       RACE_PACKAGES: >-
         ./internal/storage/... ./internal/imap/... ./internal/msgcache/...
         ./internal/lmtp/... ./internal/lmtplogin/... ./internal/loginproto/...
-        ./internal/login/...
+        ./internal/login/... ./internal/backendapi/...
       ## Tests in those packages that cannot run under the detector: they
       ## measure allocations, and the detector allocates on its own. They get a
       ## plain call of their own, and the step that makes it fails on any other
