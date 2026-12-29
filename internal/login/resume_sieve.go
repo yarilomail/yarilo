@@ -125,6 +125,8 @@ type sieveResumable struct {
 	// midReply says the client has part of a reply.
 	midReply bool
 	byeSeen  bool
+	// line holds the start of the reply line being read, last that of the line before.
+	line, last []byte
 }
 
 // bound is how much of a command is kept to send again: the script bound the
@@ -425,10 +427,39 @@ func (r *sieveResumable) noteData(p []byte) {
 		// Anything but OK answers the line: the command ends here.
 		head.cont, head.complete = contRefused, true
 	}
-	if !r.midReply && bytes.HasPrefix(bytes.ToUpper(bytes.TrimLeft(p, " ")), []byte("BYE")) {
+	if !r.midReply && isBye(p) {
 		r.byeSeen = true
 	}
 	r.midReply = true
+	r.noteLines(p)
+}
+
+// noteLines keeps the first bytes of the last ended reply line, whatever the
+// chunk bounds: a BYE ends a reply, so only the last line is taken as one.
+func (r *sieveResumable) noteLines(p []byte) {
+	for len(p) > 0 {
+		i := bytes.IndexByte(p, '\n')
+		if i < 0 {
+			r.line = appendHead(r.line, p)
+			return
+		}
+		r.line = appendHead(r.line, p[:i])
+		r.last, r.line = append(r.last[:0], r.line...), r.line[:0]
+		p = p[i+1:]
+	}
+}
+
+func appendHead(dst, p []byte) []byte {
+	if n := len(byeWord) - len(dst); n > 0 {
+		dst = append(dst, p[:min(n, len(p))]...)
+	}
+	return dst
+}
+
+var byeWord = []byte("BYE")
+
+func isBye(line []byte) bool {
+	return len(line) >= len(byeWord) && bytes.EqualFold(line[:len(byeWord)], byeWord)
 }
 
 // replyDone takes the command a reply answered off the list, and answers the
@@ -436,6 +467,10 @@ func (r *sieveResumable) noteData(p []byte) {
 func (r *sieveResumable) replyDone() error {
 	r.mu.Lock()
 	r.midReply = false
+	if isBye(r.last) {
+		r.byeSeen = true
+	}
+	r.line, r.last = r.line[:0], r.last[:0]
 	if len(r.inflight) > 0 && r.inflight[0].complete {
 		r.inflight = r.inflight[1:]
 	}

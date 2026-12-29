@@ -446,6 +446,80 @@ func TestALogoutInFlightIsNotResumed(t *testing.T) {
 	}
 }
 
+// A NO and a BYE in one reply, as the backend ends a literal over its bound,
+// end the session however the chunks cut the reply: one leg, no RESUME.
+func TestAByeThatEndsAReplyIsSeenAcrossChunks(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		chunks []string
+	}{
+		{name: "one chunk", chunks: []string{"NO \"Too long.\"\r\nBYE \"Bye.\"\r\n"}},
+		{name: "a chunk a line", chunks: []string{"NO \"Too long.\"\r\n", "BYE \"Bye.\"\r\n"}},
+		{name: "cut inside BYE", chunks: []string{"NO \"Too long.\"\r\nB", "YE \"Bye.\"\r\n"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			leg := func(t *testing.T, pre loginproto.Preamble, c net.Conn, rd *bufio.Reader) {
+				sieveGreet(t, c)
+				rd.ReadString('\n') //nolint:errcheck
+				for _, ch := range tc.chunks {
+					data(t, c, ch)
+				}
+				ctl(t, c, loginproto.ControlDone)
+				c.Close() //nolint:errcheck
+			}
+			backend, legs := scriptedBackends(t, leg)
+			a := &resumeAuth{ticket: "t1"}
+			before := testutil.ToFloat64(resumeSkipped.WithLabelValues(string(ProtocolManageSieve), "bye"))
+			c := sieveLogin(t, sieveServer(t, backend, a.start(t), true))
+			io.WriteString(c.conn, "PUTSCRIPT \"big\" {1000+}\r\n"+strings.Repeat("#", 500)) //nolint:errcheck
+			for _, w := range []string{`NO "Too long."`, `BYE "Bye."`} {
+				if r := c.reply(); len(r) != 1 || r[0] != w {
+					t.Errorf("reply %q, want %s", r, w)
+				}
+			}
+			if rest, ok := c.closed(); !ok || rest != "" {
+				t.Errorf("after BYE: %q, closed %v; want a close", rest, ok)
+			}
+			if n := legs.Load(); n != 1 {
+				t.Errorf("%d backend legs, want 1", n)
+			}
+			if n := a.resumes.Load(); n != 0 {
+				t.Errorf("%d RESUME asked, want none", n)
+			}
+			if d := testutil.ToFloat64(resumeSkipped.WithLabelValues(string(ProtocolManageSieve), "bye")) - before; d != 1 {
+				t.Errorf("resume_skipped{bye} rose by %v, want 1", d)
+			}
+		})
+	}
+}
+
+// A script line that starts with BYE is not the reply's end: the session is
+// resumed at the next break.
+func TestAByeInsideAScriptIsNotTheEnd(t *testing.T) {
+	script := "BYE x\r\n"
+	first := func(t *testing.T, pre loginproto.Preamble, c net.Conn, rd *bufio.Reader) {
+		sieveGreet(t, c)
+		readSieveCmd(t, rd)
+		sieveAnswer(t, c, fmt.Sprintf("{%d}\r\n%s\r\nOK\r\n", len(script), script))
+	}
+	got := make(chan string, 1)
+	backend, legs := scriptedBackends(t, first, secondLeg(got, "OK \"b\"\r\n", 1))
+	c := sieveLogin(t, sieveServer(t, backend, (&resumeAuth{ticket: "t1"}).start(t), true))
+	c.send(`GETSCRIPT "a"`)
+	want := fmt.Sprintf("{%d}\r\n%s\r\nOK\r\n", len(script), script)
+	b := make([]byte, len(want))
+	if _, err := io.ReadFull(c.rd, b); err != nil || string(b) != want {
+		t.Fatalf("GETSCRIPT: %q, %v; want %q", b, err, want)
+	}
+	c.send("LISTSCRIPTS")
+	if r := c.reply(); len(r) != 1 || r[0] != `OK "b"` {
+		t.Errorf("reply %q, want the new backend's OK", r)
+	}
+	if n := legs.Load(); n != 2 {
+		t.Errorf("%d backend legs, want 2", n)
+	}
+}
+
 // (1) A reply that comes before the reader is done with its command still
 // finds the command complete: a pause after NOOP's last piece, NOOP answered,
 // a break, and the new backend gets only the client's next command.
