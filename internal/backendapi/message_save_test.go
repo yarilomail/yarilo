@@ -40,20 +40,21 @@ const saveBody = "From: a@example.com\r\nTo: new@example.com\r\nSubject: importe
 // indexedFTS records the index requests a save makes.
 type indexedFTS struct {
 	fakeFTS
-	mu   sync.Mutex
-	told []string
+	// toldMu is its own name: fakeFTS.mu guards what the embedded calls record.
+	toldMu sync.Mutex
+	told   []string
 }
 
 func (f *indexedFTS) Index(_ string, m fts.MailboxRef, uid uint32, _ int) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+	f.toldMu.Lock()
+	defer f.toldMu.Unlock()
 	f.told = append(f.told, fmt.Sprintf("%s %d", m.Name, uid))
 	return nil
 }
 
 func (f *indexedFTS) indexed() []string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+	f.toldMu.Lock()
+	defer f.toldMu.Unlock()
 	return append([]string(nil), f.told...)
 }
 
