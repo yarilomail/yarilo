@@ -65,16 +65,19 @@ type Options struct {
 	MasterPool       *authclient.Pool
 	DisablePlainAuth bool // reject USER/PASS without TLS
 	// POP3-specific behaviour
-	NoFlagUpdates  bool               // pop3_no_flag_updates: skip \Seen on RETR
-	ReuseXUIDL     bool               // pop3_reuse_xuidl: use X-UIDL header (migration)
-	UIDLFormat     string             // pop3_uidl_format: %u=UID %v=UIDValidity %f=filename %g=GUID
-	UIDLDuplicates string             // pop3_uidl_duplicates: allow | rename
-	EnableLast     bool               // pop3_enable_last: LAST command (RFC 1460)
-	DeleteType     string             // pop3_delete_type: expunge | flag
-	DeletedFlag    string             // pop3_deleted_flag: IMAP flag for soft-delete
-	SaveUIDL       bool               // pop3_save_uidl: persist UIDLs to index for stability across rebuilds
-	LockSession    bool               // pop3_lock_session: dotlock file to prevent IMAP+POP3 conflicts
-	ConnLimit      *connlimit.Limiter // per-user@IP connection limit; nil = unlimited
+	NoFlagUpdates  bool   // pop3_no_flag_updates: skip \Seen on RETR
+	ReuseXUIDL     bool   // pop3_reuse_xuidl: use X-UIDL header (migration)
+	UIDLFormat     string // pop3_uidl_format: %u=UID %v=UIDValidity %f=filename %g=GUID
+	UIDLDuplicates string // pop3_uidl_duplicates: allow | rename
+	EnableLast     bool   // pop3_enable_last: LAST command (RFC 1460)
+	DeleteType     string // pop3_delete_type: expunge | flag
+	DeletedFlag    string // pop3_deleted_flag: IMAP flag for soft-delete
+	SaveUIDL       bool   // pop3_save_uidl: persist UIDLs to index for stability across rebuilds
+	LockSession    bool   // pop3_lock_session: dotlock file to prevent IMAP+POP3 conflicts
+	// ResumeStateMaxSize is pop3_resume_state_max_size: the largest listing
+	// snapshot sent to a login pod that resumes sessions.
+	ResumeStateMaxSize int
+	ConnLimit          *connlimit.Limiter // per-user@IP connection limit; nil = unlimited
 	// FailureDelay delays auth-failure replies so wire timing carries no
 	// info about whether the user exists. Zero disables.
 	FailureDelay time.Duration
