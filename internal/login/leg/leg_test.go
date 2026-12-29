@@ -204,3 +204,43 @@ func TestReadPOP3StartTakesTheListing(t *testing.T) {
 		})
 	}
 }
+
+// A POP3 start that is not a whole multiplexed start is an error: nothing
+// at all, a plain stream, a stream that ends before its greeting or inside a
+// frame, and a greeting over the line bound.
+func TestReadPOP3StartRefusesWhatIsNotAStart(t *testing.T) {
+	cut := func(raw []byte, steps ...string) *bufio.Reader {
+		a, b := net.Pipe()
+		t.Cleanup(func() { a.Close(); b.Close() })
+		go func() {
+			defer b.Close()
+			pc := loginproto.NewMuxPreambleConn(b, "u", "/h", "s")
+			for _, s := range steps {
+				if c, ok := strings.CutPrefix(s, "!"); ok {
+					pc.Control(c) //nolint:errcheck
+				} else {
+					fmt.Fprint(pc, s) //nolint:errcheck
+				}
+			}
+			b.Write(raw) //nolint:errcheck
+		}()
+		return bufio.NewReader(a)
+	}
+	for _, tc := range []struct {
+		name, wantErr string
+		rd            *bufio.Reader
+		maxLine       int
+	}{
+		{"nothing", "read start", cut(nil), 4096},
+		{"a plain stream", "multiplexed", cut([]byte("+OK plain\r\n")), 4096},
+		{"ends before the greeting", "read greeting", cut(nil, "!"+resumeOK), 4096},
+		{"ends inside a data frame", "read greeting", cut([]byte{loginproto.FrameData, 0, 9, '+'}, "!"+resumeOK), 4096},
+		{"a greeting over the bound", "over", cut(nil, "!"+resumeOK, "+OK "+strings.Repeat("x", 64)+"\r\n"), 16},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := ReadPOP3Start(tc.rd, tc.maxLine); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err %v, want one naming %q", err, tc.wantErr)
+			}
+		})
+	}
+}
