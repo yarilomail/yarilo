@@ -141,7 +141,7 @@ func (srv *Server) handleConn(ctx context.Context, conn net.Conn) {
 	// A login pod that resumes sessions offered the multiplexed stream: it
 	// learns where each reply ends, and that this backend says so.
 	if pc.Muxed() {
-		sess.mux = pc
+		sess.useMux(pc)
 		if err := pc.Control(fmt.Sprintf("%s %d", loginproto.ControlResumeOK, loginproto.SnapshotVersion)); err != nil {
 			conn.Close()
 			return

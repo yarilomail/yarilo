@@ -247,6 +247,15 @@ func (c *PreambleConn) Control(msg string) error {
 	return c.mux.control(msg)
 }
 
+// WriteControl writes p, then the side-channel messages msgs, with the end of
+// p and msgs in one write on the connection.
+func (c *PreambleConn) WriteControl(p []byte, msgs ...string) error {
+	if c.mux == nil {
+		return errors.New("loginproto: control message on a plain stream")
+	}
+	return c.mux.dataControl(p, msgs...)
+}
+
 // PreambleListener wraps a net.Listener. Each accepted TCP connection is
 // handed to a goroutine that reads the YARILO preamble, verifies the session
 // token with yarilo-auth, and optionally performs a userdb lookup via the

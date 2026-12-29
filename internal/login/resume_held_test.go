@@ -58,12 +58,12 @@ func await(t *testing.T, done chan string, what string) string {
 	}
 }
 
-// A command sent whole to the old leg, not yet marked read whole when the leg
-// broke, is refused once it is: replay does not end the resume before.
+// A command not yet read whole when the leg broke is refused once it is:
+// replay does not end the resume before.
 func TestACommandReadAfterTheBreakIsRefused(t *testing.T) {
 	r, _, client := heldLeg()
 	c := &resumeCmd{tag: "w1", name: "STORE"}
-	r.send(c, []byte("w1 STORE 1 +FLAGS (\\Seen)\r\n"), 1<<10)
+	r.send(c, []byte("w1 STORE 1 +FLAGS (\\Seen)\r\n"), 1<<10, false)
 	r.resuming = true
 	done := replayAt(t, r)
 	r.completed(c)
@@ -81,7 +81,7 @@ func TestACommandHeldDuringTheResumeGoesOn(t *testing.T) {
 	r, leg, client := heldLeg()
 	r.resuming = true
 	c := &resumeCmd{tag: "n2", name: "NOOP"}
-	r.send(c, []byte("n2 NOOP\r\n"), 1<<10)
+	r.send(c, []byte("n2 NOOP\r\n"), 1<<10, true)
 	done := replayAt(t, r)
 	r.completed(c)
 	if reason := await(t, done, "after the command was read"); reason != "" {
@@ -99,7 +99,7 @@ func TestACommandHeldDuringTheResumeGoesOn(t *testing.T) {
 func TestTheWaitForAHeldCommandEndsWithTheSession(t *testing.T) {
 	r, _, _ := heldLeg()
 	r.resuming = true
-	r.send(&resumeCmd{tag: "a1", name: "APPEND"}, []byte("a1 APPEND box {5+}\r\n"), 1<<10)
+	r.send(&resumeCmd{tag: "a1", name: "APPEND"}, []byte("a1 APPEND box {5+}\r\n"), 1<<10, false)
 	done := replayAt(t, r)
 	r.end()
 	if reason := await(t, done, "when the session ended"); reason != clientEnded {
@@ -121,7 +121,7 @@ func TestACommandCompletedBeforeReplayIsNotHeld(t *testing.T) {
 			r.conn = &answerFirst{r: r, answer: func(string) string { return "" }, seen: make(chan struct{}, 1)}
 			tag, _, _ := strings.Cut(tc.line, " ")
 			c := &resumeCmd{tag: tag, name: tc.name}
-			r.send(c, []byte(tc.line), 1<<10)
+			r.send(c, []byte(tc.line), 1<<10, true)
 			r.completed(c)
 			r.mu.Lock()
 			r.conn, r.resuming = leg, true

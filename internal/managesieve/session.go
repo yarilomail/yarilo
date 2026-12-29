@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"net"
@@ -38,24 +39,55 @@ type session struct {
 	// mux is the multiplexed stream to a login pod that resumes sessions;
 	// nil on a plain one.
 	mux controller
+	end *endWriter
 }
 
 // controller sends a side-channel frame on the multiplexed stream, in order
 // with the data written before it (loginproto.PreambleConn).
 type controller interface {
 	Control(msg string) error
+	// WriteControl writes p and msgs with the end of p and msgs in one write.
+	WriteControl(p []byte, msgs ...string) error
+}
+
+// useMux puts the session on the multiplexed stream m.
+func (s *session) useMux(m controller) {
+	s.end = &endWriter{conn: s.conn, mux: m}
+	s.mux, s.w = m, bufio.NewWriter(s.end)
+}
+
+// endWriter is the session's writer on the multiplexed stream: in endReply the
+// last data of a reply goes out with its DONE frame in one write (#3078).
+type endWriter struct {
+	conn          io.Writer
+	mux           controller
+	ending, ended bool
+}
+
+func (e *endWriter) Write(p []byte) (int, error) {
+	if !e.ending {
+		return e.conn.Write(p)
+	}
+	e.ended = true
+	if err := e.mux.WriteControl(p, loginproto.ControlDone); err != nil {
+		return 0, err
+	}
+	return len(p), nil
 }
 
 // endReply sends what the reply wrote and, on the multiplexed stream, the
 // frame that says the reply is whole.
 func (s *session) endReply() error {
-	if err := s.w.Flush(); err != nil {
+	if s.mux == nil {
+		return s.w.Flush()
+	}
+	s.end.ending, s.end.ended = true, false
+	err := s.w.Flush()
+	s.end.ending = false
+	if err != nil || s.end.ended {
 		return err
 	}
-	if s.mux != nil {
-		return s.mux.Control(loginproto.ControlDone)
-	}
-	return nil
+	return s.mux.Control(loginproto.ControlDone)
 }
 
 func (s *session) serve(ctx context.Context) {

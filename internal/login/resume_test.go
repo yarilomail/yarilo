@@ -347,32 +347,55 @@ func TestAStoreInFlightIsRefusedAndTheSessionStays(t *testing.T) {
 
 // A FETCH cut in the middle of a literal is continued: the next backend gets
 // the message, how much of its reply the client has, and the command; the
-// client reads one unbroken reply.
+// client reads one unbroken reply. The reply can come before the reader is
+// done with the command (#3076).
 func TestAFetchCutInALiteralIsContinued(t *testing.T) {
-	auth := &resumeAuth{ticket: "tkt1"}
-	head := "* 2 FETCH (UID 7 BODY[] {10}\r\nhello"
-	var cont *loginproto.FetchCont
-	backend, _ := scriptedBackends(t,
-		selectThenBreak(func(t *testing.T, c net.Conn) {
-			data(t, c, "* 1 FETCH (UID 6 BODY[] {2}\r\nok)\r\n")
-			ctl(t, c, loginproto.ControlFetchMsg+" 7")
-			data(t, c, head)
-		}),
-		func(t *testing.T, pre loginproto.Preamble, c net.Conn, rd *bufio.Reader) {
-			cont = pre.Cont
-			greetResumable(t, c)
-			data(t, c, "world)\r\n")
-			legAnswer(t, c, "f1", "FETCH completed")
-			io.Copy(io.Discard, rd) //nolint:errcheck
+	for _, tc := range []struct {
+		name  string
+		pause bool
+	}{
+		{"reader done first", false},
+		{"reply before the reader is done", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			release := make(chan struct{})
+			var once sync.Once
+			if tc.pause {
+				hook := func(name string) {
+					if name == "FETCH" {
+						once.Do(func() { <-release })
+					}
+				}
+				imapAfterLastPiece.Store(&hook)
+				t.Cleanup(func() { imapAfterLastPiece.Store(nil) })
+			}
+			defer close(release)
+			auth := &resumeAuth{ticket: "tkt1"}
+			head := "* 2 FETCH (UID 7 BODY[] {10}\r\nhello"
+			var cont *loginproto.FetchCont
+			backend, _ := scriptedBackends(t,
+				selectThenBreak(func(t *testing.T, c net.Conn) {
+					data(t, c, "* 1 FETCH (UID 6 BODY[] {2}\r\nok)\r\n")
+					ctl(t, c, loginproto.ControlFetchMsg+" 7")
+					data(t, c, head)
+				}),
+				func(t *testing.T, pre loginproto.Preamble, c net.Conn, rd *bufio.Reader) {
+					cont = pre.Cont
+					greetResumable(t, c)
+					data(t, c, "world)\r\n")
+					legAnswer(t, c, "f1", "FETCH completed")
+					io.Copy(io.Discard, rd) //nolint:errcheck
+				})
+			c := selected(t, resumeServer(t, backend, auth.start(t), 2*time.Second))
+			c.send("f1 FETCH 1:2 (UID BODY.PEEK[])")
+			want := "* 1 FETCH (UID 6 BODY[] {2}\r\nok)\r\n" + head + "world)\r\nf1 OK FETCH completed\r\n"
+			if r := c.readReply("f1"); r != want {
+				t.Fatalf("client read\n%q\nwant\n%q", r, want)
+			}
+			if cont == nil || cont.UID != 7 || cont.Skip != int64(len(head)) || string(cont.Command) != "f1 FETCH 1:2 (UID BODY.PEEK[])\r\n" {
+				t.Fatalf("CONT %+v", cont)
+			}
 		})
-	c := selected(t, resumeServer(t, backend, auth.start(t), 2*time.Second))
-	c.send("f1 FETCH 1:2 (UID BODY.PEEK[])")
-	want := "* 1 FETCH (UID 6 BODY[] {2}\r\nok)\r\n" + head + "world)\r\nf1 OK FETCH completed\r\n"
-	if r := c.readReply("f1"); r != want {
-		t.Fatalf("client read\n%q\nwant\n%q", r, want)
-	}
-	if cont == nil || cont.UID != 7 || cont.Skip != int64(len(head)) || string(cont.Command) != "f1 FETCH 1:2 (UID BODY.PEEK[])\r\n" {
-		t.Fatalf("CONT %+v", cont)
 	}
 }
 
