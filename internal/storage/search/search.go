@@ -204,6 +204,7 @@ func (o Options) wait(user string, mbox fts.MailboxRef, last, maxUID uint32) (bo
 		coldGrace = timeout
 	}
 	coldDeadline := time.Now().Add(coldGrace)
+	began, start, job := time.Now(), last, "none"
 	var serviceErr error
 	for time.Now().Before(deadline) {
 		time.Sleep(o.PollInterval)
@@ -212,6 +213,7 @@ func (o Options) wait(user string, mbox fts.MailboxRef, last, maxUID uint32) (bo
 			serviceErr, reason = serr, "status error"
 			break
 		}
+		job = string(st.Job)
 		cur := st.LastUID
 		last = cur
 		if cur >= maxUID {
@@ -245,7 +247,8 @@ func (o Options) wait(user string, mbox fts.MailboxRef, last, maxUID uint32) (bo
 		reason = "first index not built within the timeout"
 	}
 	slog.Warn("search: fts catch-up giving up", "user", user, "folder", mbox.Name,
-		"reason", reason, "indexed", last, "want", maxUID, "cold", cold)
+		"reason", reason, "indexed", last, "want", maxUID, "cold", cold,
+		"job", job, "waited_ms", time.Since(began).Milliseconds(), "start", start)
 	return false, serviceErr
 }
 
