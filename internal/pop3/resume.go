@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/yarilomail/yarilo/v2/internal/loginproto"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
@@ -43,6 +44,7 @@ type endWriter struct {
 	conn          io.Writer
 	mux           *loginproto.PreambleConn
 	ending, ended bool
+	after         []string
 }
 
 func (e *endWriter) Write(p []byte) (int, error) {
@@ -50,23 +52,24 @@ func (e *endWriter) Write(p []byte) (int, error) {
 		return e.conn.Write(p)
 	}
 	e.ended = true
-	if err := e.mux.WriteControl(p, loginproto.ControlDone); err != nil {
+	if err := e.mux.WriteControl(p, append([]string{loginproto.ControlDone}, e.after...)...); err != nil {
 		return 0, err
 	}
 	return len(p), nil
 }
 
 // endReply sends what the reply wrote and, on the multiplexed stream, the
-// frame that says the reply is whole.
-func (s *session) endReply() {
+// frame that says the reply is whole, with the frames after it in one write.
+func (s *session) endReply(after ...string) {
 	if s.rw == nil {
 		return
 	}
+	s.end.after = after
 	s.end.ending, s.end.ended = true, false
 	err := s.rw.Flush()
 	s.end.ending = false
 	if err == nil && !s.end.ended {
-		err = s.mux.Control(loginproto.ControlDone)
+		err = s.mux.WriteControl(nil, append([]string{loginproto.ControlDone}, after...)...)
 	}
 	if err != nil {
 		slog.Debug("pop3: reply end not sent", "sid", s.sid, "err", err)
@@ -78,6 +81,16 @@ func (s *session) endReply() {
 func (s *session) control(msg string) {
 	if err := s.mux.Control(msg); err != nil {
 		slog.Debug("pop3: frame not sent", "sid", s.sid, "frame", msg, "err", err)
+	}
+}
+
+// endSession tells the login pod that the backend ends the session itself, so
+// it is not resumed.
+func (s *session) endSession(reason string) {
+	if s.mux != nil {
+		// The idle deadline that ended the read also bounds writes.
+		s.conn.SetWriteDeadline(time.Time{}) //nolint:errcheck
+		s.control(loginproto.ControlEnd + " " + reason)
 	}
 }
 

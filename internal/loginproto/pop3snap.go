@@ -14,6 +14,11 @@ import (
 // number. It comes before the reply line of the command (docs-internal#652 §3).
 const ControlMark = "MARK"
 
+// ControlEnd, followed by a space and a reason, says the backend ends the
+// session itself: the login pod does not resume it. POP3 reasons:
+// "bad_commands" (too many bad commands) and "idle" (the idle timeout).
+const ControlEnd = "END"
+
 // POP3Snapshot is the state of a POP3 session in the TRANSACTION state: the
 // listing fixed at the login and the marks its commands set (docs-internal#652
 // §2.1). The backend sends the listing; the login pod adds the marks.

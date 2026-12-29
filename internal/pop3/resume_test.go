@@ -58,6 +58,8 @@ type leg struct {
 	c      net.Conn
 	demux  *loginproto.Demux
 	writes *writesConn
+	// done is closed when the backend session has ended.
+	done chan struct{}
 }
 
 // writesConn keeps each write of the backend, so a test sees what one write
@@ -91,7 +93,7 @@ func (st *muxStore) open(wrap func(net.Conn) *loginproto.PreambleConn) *leg {
 		c.Close() //nolint:errcheck
 		<-done
 	})
-	return &leg{t: st.t, c: c, demux: loginproto.NewDemux(bufio.NewReader(c)), writes: s}
+	return &leg{t: st.t, c: c, demux: loginproto.NewDemux(bufio.NewReader(c)), writes: s, done: done}
 }
 
 func (st *muxStore) snapLeg() *leg {
@@ -348,7 +350,7 @@ func TestAResumeTakesOverItsOwnSessionLock(t *testing.T) {
 				t.Fatalf("greeting %q, want %s", data, tc.want)
 			}
 			b, _ := os.ReadFile(path)
-			if tc.want == "+OK" && !strings.HasSuffix(string(b), " sid-1\n") {
+			if f := strings.Fields(string(b)); tc.want == "+OK" && (len(f) != 3 || f[1] != "sid-1") {
 				t.Fatalf("lock %q, want this session's", b)
 			}
 		})
@@ -403,4 +405,75 @@ func TestAResumedQuitCountsAGoneUIDAsDeleted(t *testing.T) {
 	if fmt.Sprint(st.idx.expunged) != "[2]" {
 		t.Fatalf("expunged %v, want [2]", st.idx.expunged)
 	}
+}
+
+// The old session's end leaves the lock that its resume took over: the
+// resumed session goes on holding it, and only its own end removes it.
+func TestTheOldSessionLeavesTheLockOfItsResume(t *testing.T) {
+	st := newMuxStore(t, 1)
+	st.opts.LockSession = true
+	path := filepath.Join(st.home, "yarilo-pop3-session.lock")
+	old := st.snapLeg()
+	old.reply()
+	resumed := st.resumeLeg(loginproto.NewPOP3Snapshot(1700, []uint32{1}), nil)
+	if data, _ := resumed.reply(); !strings.HasPrefix(data, "+OK") {
+		t.Fatalf("resume greeting %q", data)
+	}
+	taken, _ := os.ReadFile(path)
+	old.c.Close() //nolint:errcheck
+	<-old.done
+	if b, err := os.ReadFile(path); err != nil || string(b) != string(taken) {
+		t.Fatalf("after the old session ended the lock is %q, %v; want %q", b, err, taken)
+	}
+	resumed.send("QUIT")
+	resumed.reply()
+	<-resumed.done
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("after the resumed session ended the lock is there: %v", err)
+	}
+}
+
+// The backend says END before it ends a session itself, so the login pod
+// does not open it again: after the last of too many bad commands, in the
+// same write as that reply's DONE, and at the idle timeout.
+func TestTheBackendSaysItEndsTheSession(t *testing.T) {
+	t.Run("bad commands", func(t *testing.T) {
+		st := newMuxStore(t, 1)
+		l := st.snapLeg()
+		l.reply()
+		for range maxBadCmds - 1 {
+			l.send("XYZZY")
+			l.reply()
+		}
+		l.send("XYZZY")
+		data, _ := l.reply()
+		if !strings.HasSuffix(data, "-ERR too many errors, closing\r\n") {
+			t.Fatalf("last reply %q", data)
+		}
+		typ, _, msg, err := l.demux.Next()
+		if err != nil || typ != loginproto.FrameControl || msg != loginproto.ControlEnd+" bad_commands" {
+			t.Fatalf("after the last reply: %d %q %v, want END bad_commands", typ, msg, err)
+		}
+		<-l.done
+		end := append([]byte{loginproto.FrameControl, 0, byte(len(msg))}, msg...)
+		l.writes.mu.Lock()
+		last := l.writes.writes[len(l.writes.writes)-1]
+		l.writes.mu.Unlock()
+		if !bytes.HasSuffix(last, end) || last[0] != loginproto.FrameData {
+			t.Errorf("the last write % x: want the reply, DONE and END in it", last)
+		}
+	})
+	t.Run("idle", func(t *testing.T) {
+		prev := idleTimeout
+		idleTimeout = 200 * time.Millisecond
+		t.Cleanup(func() { idleTimeout = prev })
+		st := newMuxStore(t, 1)
+		l := st.snapLeg()
+		l.reply()
+		typ, _, msg, err := l.demux.Next()
+		if err != nil || typ != loginproto.FrameControl || msg != loginproto.ControlEnd+" idle" {
+			t.Fatalf("at the idle timeout: %d %q %v, want END idle", typ, msg, err)
+		}
+		<-l.done
+	})
 }

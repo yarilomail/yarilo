@@ -32,10 +32,10 @@ import (
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
-const (
-	idleTimeout = 10 * time.Minute
-	maxBadCmds  = 20
-)
+const maxBadCmds = 20
+
+// idleTimeout is a var so a test can shorten it.
+var idleTimeout = 10 * time.Minute
 
 type pop3State int
 
@@ -72,6 +72,7 @@ type session struct {
 
 	// set after successful login
 	sessionLockFile string // path to dotlock file; "" when not held
+	lockToken       string // this hold of the dotlock: another hold has another
 	limitIP         string // IP used for ConnLimit.Acquire; released in releaseLock
 	cloneHeld       bool   // QuotaClone.Acquire taken at login; released in releaseLock
 	pendingUser     string // temporary storage of USER arg before PASS arrives
@@ -158,13 +159,17 @@ func (s *session) serve() {
 	for s.state != stateDone {
 		line, err := s.readLine()
 		if err != nil {
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				s.endSession("idle")
+			}
 			break
 		}
 		s.setDeadline()
 		s.dispatch(line)
 		if s.badCmds >= maxBadCmds {
 			s.writeErr("too many errors, closing")
-			s.endReply()
+			s.endReply(loginproto.ControlEnd + " bad_commands")
 			break
 		}
 		s.endReply()
@@ -1312,7 +1317,10 @@ func (s *session) releaseLock() {
 		s.keyRelease = nil
 	}
 	if s.sessionLockFile != "" {
-		os.Remove(s.sessionLockFile) //nolint:errcheck
+		// A resume on another backend may have taken the lock over (#652 §4.2).
+		if s.holdsDotlock(s.sessionLockFile) {
+			os.Remove(s.sessionLockFile) //nolint:errcheck
+		}
 		s.sessionLockFile = ""
 	}
 	if s.userInfo != nil {
@@ -1372,20 +1380,32 @@ func (s *session) createDotlock(lockPath string) bool {
 		}
 		return false
 	}
-	fmt.Fprintf(f, "%d %s\n", os.Getpid(), s.sid) //nolint:errcheck
+	s.lockToken = locks.NewID()
+	fmt.Fprintf(f, "%d %s %s\n", os.Getpid(), s.sid, s.lockToken) //nolint:errcheck
 	f.Close()
 	s.sessionLockFile = lockPath
 	return true
 }
 
-// dotlockOwner says the lock at lockPath is this session's.
+// dotlockOwner says the lock at lockPath is this session's, from any backend.
 func (s *session) dotlockOwner(lockPath string) bool {
+	f := dotlockFields(lockPath)
+	return s.sid != "" && len(f) >= 2 && f[1] == s.sid
+}
+
+// holdsDotlock says the lock at lockPath is this hold's: the session's on
+// this backend, not a resume of it elsewhere.
+func (s *session) holdsDotlock(lockPath string) bool {
+	f := dotlockFields(lockPath)
+	return len(f) == 3 && f[2] == s.lockToken
+}
+
+func dotlockFields(lockPath string) []string {
 	b, err := os.ReadFile(lockPath)
-	if err != nil || s.sid == "" {
-		return false
+	if err != nil {
+		return nil
 	}
-	f := strings.Fields(string(b))
-	return len(f) == 2 && f[1] == s.sid
+	return strings.Fields(string(b))
 }
 
 func (s *session) setDeadline() {
