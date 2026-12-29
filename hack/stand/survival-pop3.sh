@@ -167,6 +167,8 @@ until grep -q '"loadtest: starting"' <<< "$(kube logs "job/$JOB" 2>/dev/null || 
 done
 start=$(date +%s)
 echo "-- load started $(date -u +%FT%TZ)"
+survival_follow "job/$JOB" "$OUT/job.log"
+jobfollower=$SURV_FOLLOWER
 pod=""
 for _ in $(seq 1 20); do
   backend=$(director_pin "$DIRECTOR" "$user")
@@ -190,8 +192,8 @@ follower=
 if [ "$SURV_DELETE" = force ]; then
   kube logs "$pod" --all-containers=true --prefix --tail=-1 > "$OUT/backend-deleted.log" 2>&1 || true
 else
-  kubectl -n "$NS" logs -f "$pod" --all-containers=true --prefix --tail=-1 > "$OUT/backend-deleted.log" 2>&1 &
-  follower=$!
+  survival_follow "pod/$pod" "$OUT/backend-deleted.log"
+  follower=$SURV_FOLLOWER
 fi
 kube delete pod "$pod" "${DELETE_ARGS[@]}" > /dev/null 2>&1
 end=$(( start + SURV_DURATION ))
@@ -208,14 +210,12 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
   [ "$(kube get job "$JOB" -o jsonpath='{.status.failed}' 2>/dev/null)" = 1 ] && { result=failed; break; }
   sleep 5
 done
-kube logs "job/$JOB" > "$OUT/job.log" 2>&1 || true
+survival_unfollow "$jobfollower" 30
 kube delete job "$JOB" --ignore-not-found > /dev/null
 kube logs -l app.kubernetes.io/component=pop3-login --since=15m --tail=-1 > "$OUT/pop3-login.log" 2>&1 || true
 kube logs -l app.kubernetes.io/component=director --since=15m --tail=-1 --prefix --max-log-requests=10 > "$OUT/director.log" 2>&1 || true
-if [ -n "$follower" ]; then
-  kill "$follower" 2> /dev/null || true
-  wait "$follower" 2> /dev/null || true
-fi
+[ -z "$follower" ] || survival_unfollow "$follower" 30
+grep -q . "$OUT/job.log" && survival_whole_log "$OUT/job.log" || { echo "FAIL the job log does not start with the driver's start line: the run is not valid"; exit 1; }
 echo "== result: job=$result"
 echo "== rows: operation count errors max_ms (a check row's errors are wrong answers)"
 survival_rows "$OUT/job.log" > "$OUT/rows.txt"

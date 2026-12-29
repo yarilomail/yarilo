@@ -132,6 +132,8 @@ until grep -q '"loadtest: starting"' <<< "$(kube logs job/yarilo-survival-jmap 2
 done
 start=$(date +%s)
 echo "-- load started $(date -u +%FT%TZ)"
+survival_follow job/yarilo-survival-jmap "$OUT/job.log"
+jobfollower=$SURV_FOLLOWER
 # A user is pinned at its first login: read where each one landed.
 pod=""
 for _ in $(seq 1 20); do
@@ -165,9 +167,10 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
   [ "$(kube get job yarilo-survival-jmap -o jsonpath='{.status.failed}' 2>/dev/null)" = 1 ] && { result=failed; break; }
   sleep 5
 done
-kube logs job/yarilo-survival-jmap > "$OUT/job.log" 2>&1 || true
+survival_unfollow "$jobfollower" 30
 kube delete job yarilo-survival-jmap --ignore-not-found > /dev/null
 kube logs -l app.kubernetes.io/component=jmap-login --since=10m --tail=-1 > "$OUT/jmap-login.log" 2>&1 || true
+grep -q . "$OUT/job.log" && survival_whole_log "$OUT/job.log" || { echo "FAIL the job log does not start with the driver's start line: the run is not valid"; exit 1; }
 unreachable=$(grep -c '"jmap-login: backend unreachable"' "$OUT/jmap-login.log" || true)
 echo "== result: job=$result, jmap-login 'backend unreachable' lines: $unreachable"
 echo "== jmap-login 502 replies: time error (the pod was deleted at $deleted)"

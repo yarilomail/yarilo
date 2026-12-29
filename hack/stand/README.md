@@ -466,6 +466,11 @@ lost event fails the run. The stand-runs row takes p99 under 1 s as its bar.
 
 ## Backend restart under JMAP push
 
+Each of the four scenarios below follows the job's log from its first line,
+and the IMAP, ManageSieve and POP3 runs follow the deleted pod's log with one
+stream per container. A job log whose first line is not the driver's
+`loadtest: starting` line makes the run not valid: it exits 1 before the report.
+
 ```
 KUBECONFIG=~/.kube/sbox.yaml SURV_DELETE=force bash hack/stand/survival-jmap.sh ~/windows/<name>
 ```
