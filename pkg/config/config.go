@@ -2349,6 +2349,9 @@ type ManageSieveProtocolConfig struct {
 	// MaxLineLength bounds, in bytes, a command line and every literal but a
 	// script's body, which sieve_max_script_size bounds. 0 = 65536.
 	MaxLineLength int `koanf:"managesieve_max_line_length"`
+	// SessionSurvival switches ManageSieve session survival as a whole; false
+	// works as before it: no resume ticket, a broken backend leg ends the session.
+	SessionSurvival SessionSurvival `koanf:"session_survival"`
 }
 
 // LMTPLoginServiceConfig configures the yarilo-lmtp-login proxy.
@@ -3691,6 +3694,7 @@ func Defaults() *Config {
 	c.Protocol.Submission.Relay.ConnectTimeout = 30
 	c.Protocol.Submission.Relay.CommandTimeout = 300
 	c.Protocol.ManageSieve.MaxLineLength = 65536
+	c.Protocol.ManageSieve.SessionSurvival.Enabled = true
 	c.Sieve.SubmissionTimeout = 30
 	c.Sieve.PipeExecTimeout = 10
 	c.Sieve.FilterExecTimeout = 10
@@ -4818,7 +4822,7 @@ func (cfg *Config) SubmissionHostname() string {
 // rendered at. Raised in the same commit that starts reading a key the chart
 // did not render before, together with the entry in schemaAdditions below and
 // the bump in values.yaml.
-const minConfigSchema = 46
+const minConfigSchema = 47
 
 // schemaAdditions names what each schema version started rendering, so a
 // warning can say which settings are being defaulted rather than only that a
@@ -4830,6 +4834,7 @@ const minConfigSchema = 46
 // gives.
 var schemaAdditions = map[int][]string{
 	1:  {"chart_version", "config_schema_version", "hostname", "lmtp_add_message_id"},
+	47: {"protocol.managesieve.session_survival.enabled"},
 	2:  {"mailboxes", "lda_mailbox_autocreate", "lda_mailbox_autosubscribe"},
 	3:  {"quota_full_tempfail"},
 	4:  {"quota_status_success", "quota_status_toolarge", "quota_status_overquota"},

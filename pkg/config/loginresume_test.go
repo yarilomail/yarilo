@@ -80,12 +80,14 @@ func TestLoginResumeDefaults(t *testing.T) {
 	}
 }
 
-// The window rules hold only while the switch is on: each body the rules
-// refuse loads with protocol.imap.session_survival.enabled false; a rule with
-// no window is still refused.
+// The window rules hold while either switch is on: each body the rules refuse
+// is still refused with one switch off, and loads with the IMAP and the
+// ManageSieve switch off; a rule with no window is refused either way.
 func TestLoginResumeWindowRulesFollowTheSwitch(t *testing.T) {
 	directed := "imap_login_service:\n  director_addr: director:9090\n"
-	off := "protocol:\n  imap:\n    session_survival:\n      enabled: false\n"
+	imapOff := "protocol:\n  imap:\n    session_survival:\n      enabled: false\n"
+	sieveOff := "protocol:\n  managesieve:\n    session_survival:\n      enabled: false\n"
+	off := "protocol:\n  imap:\n    session_survival:\n      enabled: false\n  managesieve:\n    session_survival:\n      enabled: false\n"
 	for _, tc := range []struct {
 		name, body string
 		refusedOff bool
@@ -98,8 +100,10 @@ func TestLoginResumeWindowRulesFollowTheSwitch(t *testing.T) {
 		{"leave wait fills the window", "login:\n  backend_leave_wait: 120\n", false},
 		{"held commands zero", "login:\n  resume_held_commands: 0\n", true},
 	} {
-		if _, err := loadYAML(t, tc.body); err == nil {
-			t.Errorf("%s: loaded with the switch on", tc.name)
+		for _, on := range []string{"", imapOff, sieveOff} {
+			if _, err := loadYAML(t, tc.body+on); err == nil {
+				t.Errorf("%s: loaded with a switch on (%q)", tc.name, on)
+			}
 		}
 		_, err := loadYAML(t, tc.body+off)
 		if got := err != nil; got != tc.refusedOff {
@@ -112,20 +116,23 @@ func TestLoginResumeWindowRulesFollowTheSwitch(t *testing.T) {
 // config, and each protocol's switch is its own.
 func TestSessionSurvivalSwitchesLoad(t *testing.T) {
 	for _, tc := range []struct {
-		body            string
-		wantIMAP, wantJ bool
+		body                   string
+		wantIMAP, wantJ, wantS bool
 	}{
-		{"", true, true},
-		{"protocol:\n  imap:\n    session_survival:\n      enabled: false\n", false, true},
-		{"protocol:\n  jmap:\n    session_survival:\n      enabled: false\n", true, false},
+		{"", true, true, true},
+		{"protocol:\n  imap:\n    session_survival:\n      enabled: false\n", false, true, true},
+		{"protocol:\n  jmap:\n    session_survival:\n      enabled: false\n", true, false, true},
+		{"protocol:\n  managesieve:\n    session_survival:\n      enabled: false\n", true, true, false},
 	} {
 		c, err := loadYAML(t, tc.body)
 		if err != nil {
 			t.Fatalf("%q: %v", tc.body, err)
 		}
-		if c.Protocol.IMAP.SessionSurvival.Enabled != tc.wantIMAP || c.Protocol.JMAP.SessionSurvival.Enabled != tc.wantJ {
-			t.Errorf("%q: imap %v, jmap %v; want %v, %v", tc.body, c.Protocol.IMAP.SessionSurvival.Enabled,
-				c.Protocol.JMAP.SessionSurvival.Enabled, tc.wantIMAP, tc.wantJ)
+		p := c.Protocol
+		if p.IMAP.SessionSurvival.Enabled != tc.wantIMAP || p.JMAP.SessionSurvival.Enabled != tc.wantJ ||
+			p.ManageSieve.SessionSurvival.Enabled != tc.wantS {
+			t.Errorf("%q: imap %v, jmap %v, managesieve %v; want %v, %v, %v", tc.body, p.IMAP.SessionSurvival.Enabled,
+				p.JMAP.SessionSurvival.Enabled, p.ManageSieve.SessionSurvival.Enabled, tc.wantIMAP, tc.wantJ, tc.wantS)
 		}
 	}
 }

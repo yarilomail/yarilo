@@ -12,7 +12,7 @@ hostname: ""
 ## the binary compares it against what it needs and says which settings it will
 ## be defaulting silently. The chart version cannot do this job: it does not
 ## move on develop (#1528).
-config_schema_version: 46
+config_schema_version: 47
 
 ## Size limit of the /tmp emptyDir in every pod; empty: none. Past it kubelet
 ## evicts the pod. storage.mail_temp_dir lives there, with its
@@ -2881,6 +2881,14 @@ protocol:
     # Bytes in one command line or literal, a script's body aside (that is
     # sieve_max_script_size); a larger literal is refused before it is read.
     managesieve_max_line_length: 65536
+    ## ManageSieve session survival as a whole. true: a session whose backend
+    ## goes away goes on on another backend, its command in flight sent again
+    ## where that is safe. false: ManageSieve works as before it (no resume
+    ## ticket, a broken backend leg ends the session). Uses
+    ## login.backend_resume_window, login.backend_leave_wait and
+    ## login.resume_held_commands.
+    session_survival:
+      enabled: true
 
   jmap:
     ## The upload store and EmailSubmission locks: seconds of lease (renewed
