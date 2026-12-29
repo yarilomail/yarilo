@@ -1750,8 +1750,8 @@ type FTSConfig struct {
 	SearchPollIntervalMs int `koanf:"fts_search_poll_interval_ms"`
 	SearchStallTimeoutMs int `koanf:"fts_search_stall_timeout_ms"`
 	// IndexBusyRetries, IndexBusyRetryDelayMs, IndexBusyRetryMaxDelay: a pass
-	// that finds its folder busy is tried again this many times, after the
-	// delay doubled per attempt up to the max delay (seconds).
+	// that finds its folder busy has this many attempts, the first included,
+	// after the delay doubled per attempt up to the max delay (seconds).
 	IndexBusyRetries       int `koanf:"fts_index_busy_retries"`
 	IndexBusyRetryDelayMs  int `koanf:"fts_index_busy_retry_delay_ms"`
 	IndexBusyRetryMaxDelay int `koanf:"fts_index_busy_retry_max_delay"`

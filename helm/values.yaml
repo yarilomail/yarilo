@@ -3558,8 +3558,8 @@ fts:
   ## waiting search stops waiting. A pass still queued, or waiting to retry a
   ## busy folder, does not count. Below fts_search_timeout_secs.
   fts_search_stall_timeout_ms: 2000
-  ## A pass that finds its folder busy (a session is writing it) is tried
-  ## again this many times. The first retry waits
+  ## A pass that finds its folder busy (a session is writing it) has this many
+  ## attempts, the first included, then is dropped. The first retry waits
   ## fts_index_busy_retry_delay_ms, doubled each time, up to
   ## fts_index_busy_retry_max_delay seconds.
   fts_index_busy_retries: 6
