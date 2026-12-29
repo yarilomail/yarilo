@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/yarilomail/yarilo/v2/pkg/config"
 )
@@ -33,5 +34,23 @@ func TestFTSSearchTakesTheReadFallback(t *testing.T) {
 				t.Errorf("ReadFallback = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// fts_search_poll_interval_ms and fts_search_stall_timeout_ms reach
+// Email/query as written (#3064).
+func TestFTSSearchTakesThePollAndTheStall(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "yarilo.yaml")
+	yaml := "fts:\n  fts_search_poll_interval_ms: 40\n  fts_search_stall_timeout_ms: 900\n"
+	if err := os.WriteFile(path, []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := ftsSearch(cfg, nil, nil)
+	if f.PollInterval != 40*time.Millisecond || f.StallTimeout != 900*time.Millisecond {
+		t.Errorf("poll %v, stall %v, want 40ms and 900ms", f.PollInterval, f.StallTimeout)
 	}
 }
