@@ -36,16 +36,16 @@ type Preamble struct {
 	// Password is the login password, under user_key: password only; the
 	// backend derives the user's key from it and drops it.
 	Password []byte
-	// Mux offers the multiplexed backend stream (IMAP; ManageSieve to resume).
+	// Mux offers the multiplexed backend stream (IMAP; POP3 and ManageSieve to resume).
 	Mux bool
 	// Snap asks for session snapshots on the multiplexed stream, so the
-	// session can be resumed on another backend (IMAP only).
+	// session can be resumed on another backend (IMAP and POP3).
 	Snap bool
-	// Resume is an encoded Snapshot: the backend opens the session from it
-	// instead of a new one.
+	// Resume is an encoded Snapshot (POP3Snapshot on POP3): the backend opens
+	// the session from it instead of a new one.
 	Resume []byte
-	// Cont continues a FETCH whose reply broke on the last backend; with
-	// Resume only.
+	// Cont continues a FETCH, or a POP3 RETR or TOP, whose reply broke on the
+	// last backend; with Resume only.
 	Cont *FetchCont
 }
 

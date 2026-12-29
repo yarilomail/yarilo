@@ -60,7 +60,7 @@ const (
 	// FETCH reply of that message when the command fetches sections (which
 	// go out as literals), so a break in that reply can be continued.
 	ControlFetchMsg = "LIT"
-	// ControlDone follows the last line of each reply of a ManageSieve
+	// ControlDone follows the last line of each reply of a POP3 or ManageSieve
 	// backend, its greeting included: there the session can leave the
 	// backend, and the command it answered is done (docs-internal#652 §3).
 	ControlDone = "DONE"
