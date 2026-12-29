@@ -64,6 +64,21 @@ func TestACancelledCallerStillStopsTheWork(t *testing.T) {
 	}
 }
 
+// A caller with no deadline that cancels is seen by the work's next check,
+// not some time later: a stopped job does no more work (#3074).
+func TestACancelReachesTheWorkAtOnce(t *testing.T) {
+	l := lockstest.Server(t)()
+	ctx, cancel := context.WithCancel(locks.WithSite(context.Background(), "test"))
+	defer cancel()
+	err := locks.WithLock(ctx, l, "test:cancel-now", locks.Owner("a@example.com", "s1"), time.Second, 300*time.Millisecond, func(work context.Context) error {
+		cancel()
+		return work.Err()
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("the work's check right after the cancel: %v, want cancelled", err)
+	}
+}
+
 // failingRenewals fails every renewal while fail says so, with err.
 type failingRenewals struct {
 	locks.Locker
