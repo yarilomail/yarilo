@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -19,13 +20,38 @@ func (m markConn) Control(msg string) error {
 	return err
 }
 
+func (m markConn) WriteControl(p []byte, msgs ...string) error {
+	b := append([]byte(nil), p...)
+	for _, msg := range msgs {
+		b = fmt.Appendf(b, "<%s>\r\n", msg)
+	}
+	_, err := m.c.Write(b)
+	return err
+}
+
+// writesConn keeps each write, so a test sees what one write carried.
+type writesConn struct {
+	net.Conn
+	mu     sync.Mutex
+	writes []string
+}
+
+func (w *writesConn) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	w.writes = append(w.writes, string(p))
+	w.mu.Unlock()
+	return w.Conn.Write(p)
+}
+
 // Each reply ends with one DONE frame after its last line, the greeting
 // included; the OK before a synchronizing literal's body is not a reply end
-// (docs-internal#652 §3).
+// (docs-internal#652 §3). The last line and DONE go in one write (#3078).
 func TestEachReplyEndsWithOneDoneFrame(t *testing.T) {
-	client, server := net.Pipe()
-	sess := &session{conn: server, r: bufio.NewReader(server), w: bufio.NewWriter(server), username: "u1@example.com",
-		homeDir: t.TempDir(), store: newTestStore(), maxSize: 65536, maxLine: 65536, mux: markConn{server}}
+	client, pipe := net.Pipe()
+	server := &writesConn{Conn: pipe}
+	sess := &session{conn: server, r: bufio.NewReader(server), username: "u1@example.com",
+		homeDir: t.TempDir(), store: newTestStore(), maxSize: 65536, maxLine: 65536}
+	sess.useMux(markConn{server})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	go sess.serve(ctx)
@@ -76,5 +102,19 @@ func TestEachReplyEndsWithOneDoneFrame(t *testing.T) {
 		if r := untilDone(); !strings.HasPrefix(last(r), tc.want) {
 			t.Errorf("%s: reply %q, want it to end with %s, then DONE", tc.cmd, r, tc.want)
 		}
+	}
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	dones := 0
+	for _, w := range server.writes {
+		if strings.Contains(w, "<DONE>") {
+			dones++
+			if !strings.HasSuffix(w, "\r\n<DONE>\r\n") || w == "<DONE>\r\n" {
+				t.Errorf("a write %q: want the reply's last line and DONE in it", w)
+			}
+		}
+	}
+	if dones != 6 {
+		t.Errorf("%d writes carried DONE, want 6", dones)
 	}
 }

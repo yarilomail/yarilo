@@ -115,12 +115,17 @@ func (m *muxWriter) discard(on bool) {
 func (m *muxWriter) writeFrame(typ byte, p []byte) error {
 	bp, _ := framePool.Get().(*[]byte)
 	defer framePool.Put(bp)
-	b := append((*bp)[:0], typ, 0, 0)
-	binary.BigEndian.PutUint16(b[1:], uint16(len(p))) //nolint:gosec // bounded by MaxFramePayload
-	b = append(b, p...)
+	b := appendFrame((*bp)[:0], typ, p)
 	_, err := m.w.Write(b)
 	*bp = b[:0]
 	return err
+}
+
+func appendFrame(b []byte, typ byte, p []byte) []byte {
+	n := len(b)
+	b = append(b, typ, 0, 0)
+	binary.BigEndian.PutUint16(b[n+1:], uint16(len(p))) //nolint:gosec // bounded by MaxFramePayload
+	return append(b, p...)
 }
 
 // data writes p as data frames of at most MaxFramePayload each.
@@ -145,6 +150,46 @@ func (m *muxWriter) data(p []byte) (int, error) {
 		p = p[len(chunk):]
 	}
 	return n, nil
+}
+
+// dataControl writes p as data frames, then the control frames msgs. The last
+// data frame and msgs go in one write: no break falls between them (#3078).
+func (m *muxWriter) dataControl(p []byte, msgs ...string) error {
+	size := 0
+	for _, msg := range msgs {
+		if len(msg) > MaxFramePayload {
+			return ErrFrameTooLong
+		}
+		size += frameHeader + len(msg)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	switch {
+	case m.discarding:
+		p = nil
+	case m.skipping > 0:
+		d := int(min(int64(len(p)), m.skipping))
+		m.skipping -= int64(d)
+		p = p[d:]
+	}
+	for len(p) > MaxFramePayload {
+		if err := m.writeFrame(FrameData, p[:MaxFramePayload]); err != nil {
+			return err
+		}
+		p = p[MaxFramePayload:]
+	}
+	b := make([]byte, 0, frameHeader+len(p)+size)
+	if len(p) > 0 {
+		b = appendFrame(b, FrameData, p)
+	}
+	for _, msg := range msgs {
+		b = appendFrame(b, FrameControl, []byte(msg))
+	}
+	if len(b) == 0 {
+		return nil
+	}
+	_, err := m.w.Write(b)
+	return err
 }
 
 func (m *muxWriter) control(msg string) error {
