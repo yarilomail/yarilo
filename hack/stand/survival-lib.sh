@@ -33,6 +33,39 @@ login_counters() {
   done | awk '{ s[$1] += $2 } END { for (k in s) print k, s[k] }' | sort
 }
 
+# pod_counters prints the series of one component's metrics that match a
+# pattern, per pod: "pod/series value", summed over the pod's ports.
+pod_counters() {
+  local p port
+  for p in $(kube get pods -l app.kubernetes.io/component="$1" -o name | sed 's#pod/##'); do
+    for port in $(kube get pod "$p" -o jsonpath='{range .spec.containers[*].ports[*]}{.containerPort}{"\n"}{end}' | grep -E '^80[0-9]{2}$' | sort -u); do
+      kubectl --request-timeout=20s get --raw "/api/v1/namespaces/$NS/pods/$p:$port/proxy/metrics" 2>/dev/null |
+        grep -E "$2" | sed "s#^#$p/#" || true
+    done
+  done | awk '{ s[$1] += $2 } END { for (k in s) print k, s[k] }' | sort
+}
+
+# survival_giving_up counts the searches that stopped waiting for the index in
+# backend logs from the load start ($1, UTC), per reason with its first and last
+# time; "none" when there are none.
+survival_giving_up() {
+  local from=$1; shift
+  { cat "$@" 2>/dev/null || true; } | { grep -F '"search: fts catch-up giving up"' || true; } |
+    sed -n 's/.*"time":"\([^"]*\)".*"reason":"\([^"]*\)".*/\1 \2/p' |
+    awk -v from="${from:0:19}" '{
+      t = substr($1, 1, 19); if (t < from) next
+      r = $0; sub(/^[^ ]* /, "", r)
+      if (!(r in n) || t < f[r]) f[r] = t
+      if (t > l[r]) l[r] = t
+      n[r]++; c++
+    } END { for (r in n) print n[r], f[r] "Z", l[r] "Z", r; if (!c) print "none" }' | sort -k4
+}
+
+# survival_search_rows prints the SEARCH row of the rows and its first error.
+survival_search_rows() {
+  awk '$1 == "first" { if (s) print; next } { s = ($1 == "SEARCH") } s' "$1"
+}
+
 # survival_rows prints the job summary's rows: operation, count, errors, max ms,
 # and the first error under its row.
 survival_rows() {

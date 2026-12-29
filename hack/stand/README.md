@@ -535,7 +535,13 @@ sessions logged in again, how many IDLE sessions the server ended, the IDLE
 counts that fell with no EXPUNGE, and the command errors per row. Then
 imap-login's `sessions_resumed_total`, `sessions_dropped_total` per reason, `resume_seconds` count and sum, `leave_wait_closed_total`, `resume_skipped_total` per reason, `sessions_unresumable_total` and `handshakes_backend_removed_total`, for the protocol and its implicit-TLS twin, before and after, its resume log lines (time,
 message, account, reason), when the new pod was Ready, and the directors'
-answers for the account. A release with no `login.backend_resume_window` is
+answers for the account. For full-text search it prints `fts_index_deferred_total`
+and `fts_index_dropped_total` of each backend pod before and after (the deleted
+pod counts again from 0 after its restart, so its values just before the delete
+are on a line of their own), the `search: fts catch-up giving up` lines of the
+deleted pod's log and of the backend pods left from the load start, per reason
+with the time of the first and the last line, and the SEARCH row
+with its first error. A release with no `login.backend_resume_window` is
 measured as it is: the line says the key is absent. The verdict exits 1 when
 the job hung, ended without a summary, or fewer IDLE sessions opened than
 `SURV_IDLE`; errors and drops are the measurement and do not change it.
