@@ -173,8 +173,12 @@ type Options struct {
 	// BackendUserTimeout bounds a backend that is gone or stops reading on
 	// the leg to it (login.backend_user_timeout); 0 leaves the kernel's own.
 	BackendUserTimeout time.Duration
-	// SessionSurvival is protocol.imap.session_survival.enabled: false leaves every
-	// session to end with its backend, whatever BackendResumeWindow says.
+	// SieveMaxScriptSize is sieve.sieve_max_script_size: how much of a
+	// ManageSieve command in flight is kept to send again after a resume.
+	SieveMaxScriptSize int
+	// SessionSurvival is the protocol's protocol.<p>.session_survival.enabled:
+	// false leaves every session to end with its backend, whatever
+	// BackendResumeWindow says.
 	SessionSurvival bool
 	// BackendResumeWindow is how long an IMAP session whose backend leg broke
 	// is kept while it is resumed elsewhere (login.backend_resume_window); 0
@@ -1085,6 +1089,8 @@ func (s *Server) handleConn(conn net.Conn) {
 		log.Debug("login: session is not resumable", "user", est.user, "session", sess.id, "reason", why)
 	}
 	switch {
+	case est.bs.demux != nil && s.resumeOn() && est.ticket != "" && s.opts.Protocol == ProtocolManageSieve:
+		s.proxySieveResumable(authRd, authConn, est.bs, sess, est, log)
 	case est.bs.demux != nil && s.resumeOn() && est.ticket != "":
 		s.proxyResumable(authRd, authConn, est.bs, sess, est, log)
 	case est.bs.demux != nil:
@@ -1276,8 +1282,9 @@ func (s *Server) openBackendSession(hs *handshake, pre *preamble, authResult *au
 	rd := bufio.NewReaderSize(conn, 4096)
 
 	// Without a ticket the session cannot be resumed, so its snapshots would be
-	// work for nothing.
-	snap := s.resumeOn() && authResult.ResumeTicket != ""
+	// work for nothing. ManageSieve resumes without one.
+	resume := s.resumeOn() && authResult.ResumeTicket != ""
+	snap := resume && s.isIMAP()
 	// The backend's PreambleListener reads this line and calls yarilo-auth VERIFY.
 	pre2 := loginproto.Preamble{
 		Addr:      clientIP,
@@ -1287,7 +1294,7 @@ func (s *Server) openBackendSession(hs *handshake, pre *preamble, authResult *au
 		User:  authUser,
 		Token: authResult.Token,
 		Helo:  heloDomain(pre.ehloLine),
-		Mux:   s.compressOffered() || snap,
+		Mux:   s.compressOffered() || resume,
 		Snap:  snap,
 	}
 	// Only the user's own password opens the user's key: a master login
@@ -1308,9 +1315,15 @@ func (s *Server) openBackendSession(hs *handshake, pre *preamble, authResult *au
 	var caps, refusal, noSnap string
 	var canResume bool
 	var gerr error
-	if pre2.Mux {
+	switch {
+	case pre2.Mux && s.opts.Protocol == ProtocolManageSieve:
+		var st *leg.Start
+		if st, gerr = leg.ReadReplyStart(rd, lineio.MaxClient); gerr == nil {
+			demux, canResume = st.Demux, st.CanResume
+		}
+	case pre2.Mux:
 		demux, caps, canResume, noSnap, gerr = readMuxGreeting(rd)
-	} else {
+	default:
 		caps, refusal, gerr = readBackendGreeting(rd, s.opts.Protocol)
 	}
 	s.observePhase(phaseBackendPreamble, greetingStart)
