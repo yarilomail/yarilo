@@ -4,8 +4,10 @@
 # IDLE on the same INBOX, the backend pod that serves them is deleted
 # SURV_RESTART_AT seconds in, and the run reports the rows, how many sessions
 # logged in again, imap-login's resume counters before and after, and its
-# resume log lines. Next to the imap-login log it keeps the directors' log and
-# the log of the deleted backend pod. It exits 1 when the job hung or left no summary, or not
+# resume log lines, yarilo-fts's deferred and dropped passes per backend pod,
+# the searches that stopped waiting for the index, and the SEARCH row. Next to
+# the imap-login log it keeps the directors' log and the backend logs, the
+# deleted pod's included. It exits 1 when the job hung or left no summary, or not
 # every IDLE client opened.
 #
 # Usage:
@@ -75,6 +77,8 @@ survival_imap_verdict() {
 }
 
 counters() { login_counters imap-login "$(survival_resume_series imap)"; }
+FTS_SERIES='^fts_index_(deferred|dropped)_total'
+fts_counters() { pod_counters backend "$FTS_SERIES"; }
 
 mkdir -p "$OUT"
 exec > >(tee "$OUT/survival.log") 2>&1
@@ -104,6 +108,7 @@ done
 
 kube delete job yarilo-survival-imap --ignore-not-found --wait=true > /dev/null
 counters > "$OUT/counters-before.txt"
+fts_counters > "$OUT/fts-before.txt"
 kube apply -f "$OUT/job.yaml" > /dev/null
 waited=0
 until grep -q '"loadtest: starting"' <<< "$(kube logs job/yarilo-survival-imap 2>/dev/null || true)"; do
@@ -140,6 +145,7 @@ else
   survival_follow "pod/$pod" "$OUT/backend-deleted.log"
   follower=$SURV_FOLLOWER
 fi
+pod_counters backend "$FTS_SERIES" | grep "^$pod/" > "$OUT/fts-at-delete.txt" || true
 kube delete pod "$pod" "${DELETE_ARGS[@]}" > /dev/null 2>&1
 end=$(( start + SURV_DURATION ))
 while [ "$(date +%s)" -lt "$end" ]; do
@@ -158,6 +164,7 @@ done
 survival_unfollow "$jobfollower" 30
 kube delete job yarilo-survival-imap --ignore-not-found > /dev/null
 kube logs -l app.kubernetes.io/component=imap-login --since=15m --tail=-1 > "$OUT/imap-login.log" 2>&1 || true
+kube logs -l app.kubernetes.io/component=backend --since=15m --tail=-1 --all-containers=true --prefix --max-log-requests=40 > "$OUT/backend.log" 2>&1 || true
 kube logs -l app.kubernetes.io/component=director --since=15m --tail=-1 --prefix --max-log-requests=10 > "$OUT/director.log" 2>&1 || true
 [ -z "$follower" ] || survival_unfollow "$follower" 30
 grep -q . "$OUT/job.log" && survival_whole_log "$OUT/job.log" || { echo "FAIL the job log does not start with the driver's start line: the run is not valid"; exit 1; }
@@ -170,6 +177,15 @@ survival_imap_report "$OUT/rows.txt" "$SURV_CLIENTS" "$SURV_IDLE"
 counters > "$OUT/counters-after.txt"
 echo "== imap-login counters: series before after"
 survival_counters "$OUT/counters-before.txt" "$OUT/counters-after.txt"
+fts_counters > "$OUT/fts-after.txt"
+echo "== fts counters: pod/series before after ($pod counts again from 0 after its restart)"
+survival_counters "$OUT/fts-before.txt" "$OUT/fts-after.txt"
+echo "== fts counters of $pod just before its deletion: pod/series before at_delete"
+survival_counters "$OUT/fts-before.txt" "$OUT/fts-at-delete.txt" | grep "^$pod/" || echo none
+echo "== searches that stopped waiting for the index: count reason (the deleted pod and the pods left)"
+survival_giving_up "$OUT/backend-deleted.log" "$OUT/backend.log"
+echo "== SEARCH row: operation count errors max_ms"
+survival_search_rows "$OUT/rows.txt"
 echo "== imap-login resume lines: time message user (the pod was deleted at $deleted)"
 survival_resumes "$OUT/imap-login.log"
 echo "== $pod again: created $(kube get pod "$pod" -o jsonpath='{.metadata.creationTimestamp}' 2>/dev/null), Ready since $(kube get pod "$pod" -o jsonpath='{.status.conditions[?(@.type=="Ready")].lastTransitionTime}' 2>/dev/null)"
