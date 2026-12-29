@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"fmt"
 	"log/slog"
 	"net"
 	"time"
@@ -137,6 +138,15 @@ func (srv *Server) handleConn(ctx context.Context, conn net.Conn) {
 	slog.Info("managesieve: session started", "user", username, "session", sid)
 
 	sess := srv.newSession(conn, username, userInfo.Home, sid)
+	// A login pod that resumes sessions offered the multiplexed stream: it
+	// learns where each reply ends, and that this backend says so.
+	if pc.Muxed() {
+		sess.mux = pc
+		if err := pc.Control(fmt.Sprintf("%s %d", loginproto.ControlResumeOK, loginproto.SnapshotVersion)); err != nil {
+			conn.Close()
+			return
+		}
+	}
 	sess.serve(ctx)
 	slog.Info("managesieve: session ended", "sid", sess.sid, "user", username)
 }

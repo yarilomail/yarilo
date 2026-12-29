@@ -291,6 +291,8 @@ data:
         {{- end }}
         max_invalid_commands: {{ (.Values.protocol.managesieve | default dict).max_invalid_commands }}
         managesieve_max_line_length: {{ (.Values.protocol.managesieve | default dict).managesieve_max_line_length | int64 }}
+        session_survival:
+          enabled: {{ .Values.protocol.managesieve.session_survival.enabled }}
         {{- /* The duplicate limit: rendered only when the operator set it, so a
                values file carrying it keeps working (the server folds it onto
                sieve_max_script_size with a deprecation line). No default here --

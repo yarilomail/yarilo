@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -24,6 +25,7 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/director"
 	imapserver "github.com/yarilomail/yarilo/v2/internal/imap"
 	"github.com/yarilomail/yarilo/v2/internal/loginproto"
+	"github.com/yarilomail/yarilo/v2/internal/managesieve"
 	"github.com/yarilomail/yarilo/v2/internal/storage/index/file"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/maildir"
 	"github.com/yarilomail/yarilo/v2/pkg/authtoken"
@@ -144,6 +146,12 @@ func newE2EStack(t *testing.T) *e2eStack {
 // the login pod's resume window stays 10 s.
 func newE2EStackWith(t *testing.T, survival, tickets bool, mods ...func(*Options)) *e2eStack {
 	t.Helper()
+	return newE2EStackFor(t, ProtocolIMAP, survival, tickets, mods...)
+}
+
+// newE2EStackFor is newE2EStackWith whose pods and login pod speak p.
+func newE2EStackFor(t *testing.T, p Protocol, survival, tickets bool, mods ...func(*Options)) *e2eStack {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	listen := func(addr string) net.Listener {
@@ -158,7 +166,7 @@ func newE2EStackWith(t *testing.T, survival, tickets bool, mods ...func(*Options
 	authLn := listen("127.0.0.1:0")
 	authOpts := []authprotocol.ServerOption{authprotocol.WithTokenStore(authtoken.New(time.Hour))}
 	if tickets {
-		authOpts = append(authOpts, authprotocol.WithResume([]byte("e2e-key"), allLive{}))
+		authOpts = append(authOpts, authprotocol.WithResume([]byte("e2e-key"), allLive{}, "imap", "managesieve"))
 	}
 	auth := authprotocol.NewServer([]authprotocol.Passdb{e2ePassdb{}}, authOpts...)
 	go auth.Serve(ctx, authLn) //nolint:errcheck
@@ -194,16 +202,28 @@ func newE2EStackWith(t *testing.T, survival, tickets bool, mods ...func(*Options
 		st.frozen[ip] = new(atomic.Bool)
 		podAt[ip] = pod.Addr().String()
 		st.pods[ip] = pod
-		srv := imapserver.New(imapserver.Options{
-			Mailbox:             maildir.New(),
-			Index:               file.New(),
-			Resolver:            &mailbox.Resolver{Root: root, HomeTemplate: "%d/%n"},
-			ResumeStateMaxSize:  64 << 10,
-			AuthAddr:            authAddr,
-			AuthClient:          yauth.OptionsFrom(config.Defaults().AuthClient),
-			PreambleReadTimeout: 5 * time.Second,
-		})
-		go srv.Serve(pod) //nolint:errcheck
+		if p == ProtocolManageSieve {
+			srv := managesieve.New(managesieve.Options{
+				Config:              config.Defaults().Protocol.ManageSieve,
+				Resolver:            &mailbox.Resolver{Root: root, HomeTemplate: "%d/%n"},
+				MaxScriptSize:       64 << 10,
+				AuthAddr:            authAddr,
+				AuthClient:          yauth.OptionsFrom(config.Defaults().AuthClient),
+				PreambleReadTimeout: 5 * time.Second,
+			})
+			go srv.ServeManageSieve(ctx, pod) //nolint:errcheck
+		} else {
+			srv := imapserver.New(imapserver.Options{
+				Mailbox:             maildir.New(),
+				Index:               file.New(),
+				Resolver:            &mailbox.Resolver{Root: root, HomeTemplate: "%d/%n"},
+				ResumeStateMaxSize:  64 << 10,
+				AuthAddr:            authAddr,
+				AuthClient:          yauth.OptionsFrom(config.Defaults().AuthClient),
+				PreambleReadTimeout: 5 * time.Second,
+			})
+			go srv.Serve(pod) //nolint:errcheck
+		}
 		dir.AddBackend(ip, pod.Addr().(*net.TCPAddr).Port, "", 100)
 	}
 	dirLn := listen("127.0.0.1:0")
@@ -211,7 +231,8 @@ func newE2EStackWith(t *testing.T, survival, tickets bool, mods ...func(*Options
 	st.director = dirLn.Addr().String()
 
 	opts := Options{
-		Protocol:            ProtocolIMAP,
+		Protocol:            p,
+		SieveMaxScriptSize:  64 << 10,
 		AuthAddr:            authAddr,
 		AuthClient:          yauth.OptionsFrom(config.Defaults().AuthClient),
 		DirectorAddr:        st.director,
@@ -924,6 +945,42 @@ func TestARemovalWithTheViewOpenWaitsForTheViewToClose(t *testing.T) {
 	}
 	if got := closed() - closedBefore; got != 0 {
 		t.Errorf("legs closed at the end of the leave wait %v, want 0: the view closed in time", got)
+	}
+	if now := st.backendOf(); now == old {
+		t.Fatalf("the director still routes to the removed backend %s", old)
+	}
+}
+
+// A ManageSieve session outlives the removal of its backend: a script stored
+// before it is listed by the next backend after it (docs-internal#652 §8).
+func TestAManageSieveSessionOutlivesTheRemovalOfItsBackend(t *testing.T) {
+	st := newE2EStackFor(t, ProtocolManageSieve, true, true)
+	before := testutil.ToFloat64(sessionsResumed.WithLabelValues(string(ProtocolManageSieve)))
+	srv, cli := pipePair(t)
+	go st.login.handleConn(srv)
+	cli.SetDeadline(time.Now().Add(20 * time.Second)) //nolint:errcheck
+	c := &sieveClient{t: t, conn: cli, rd: bufio.NewReader(cli)}
+	c.reply()
+	plain := base64.StdEncoding.EncodeToString([]byte("\x00alice@test.com\x00pw"))
+	c.send(`AUTHENTICATE "PLAIN" "` + plain + `"`)
+	if r := c.reply(); !strings.HasPrefix(r[len(r)-1], "OK") {
+		t.Fatalf("login: %q", r)
+	}
+	script := "keep;\r\n"
+	c.send(fmt.Sprintf("PUTSCRIPT \"moved\" {%d+}\r\n%s", len(script), script))
+	if r := c.reply(); !strings.HasPrefix(r[len(r)-1], "OK") {
+		t.Fatalf("PUTSCRIPT: %q", r)
+	}
+	old := st.backendOf()
+	st.remove(old)
+	st.pods[old].end()
+	c.send("LISTSCRIPTS")
+	r := c.reply()
+	if !strings.HasPrefix(r[len(r)-1], "OK") || !strings.Contains(strings.Join(r, "\n"), `"moved"`) {
+		t.Fatalf("LISTSCRIPTS across the move: %q", r)
+	}
+	if got := testutil.ToFloat64(sessionsResumed.WithLabelValues(string(ProtocolManageSieve))) - before; got != 1 {
+		t.Fatalf("sessions resumed %v, want 1", got)
 	}
 	if now := st.backendOf(); now == old {
 		t.Fatalf("the director still routes to the removed backend %s", old)

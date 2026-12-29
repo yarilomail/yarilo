@@ -100,3 +100,67 @@ func TestReadStartTakesTheResumeControls(t *testing.T) {
 		t.Fatal("a TAGGED before the greeting was taken")
 	}
 }
+
+// frames writes what a ManageSieve backend writes on the multiplexed stream:
+// each step a data frame, or a control frame when it starts with "!".
+func frames(t *testing.T, steps ...string) *bufio.Reader {
+	t.Helper()
+	a, b := net.Pipe()
+	t.Cleanup(func() { a.Close(); b.Close() })
+	go func() {
+		pc := loginproto.NewMuxPreambleConn(b, "u", "/h", "s")
+		for _, s := range steps {
+			var err error
+			if c, ok := strings.CutPrefix(s, "!"); ok {
+				err = pc.Control(c)
+			} else {
+				_, err = fmt.Fprint(pc, s)
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return bufio.NewReader(a)
+}
+
+// A ManageSieve greeting ends at DONE after RESUME-OK; from a far end that
+// sends no RESUME-OK it ends at its OK line, which may span frames, and the
+// leg does not resume; a greeting that does not end OK is a refusal; any
+// other control frame there is an error (docs-internal#652 §3).
+func TestReadReplyStartReadsTheGreetingToItsEnd(t *testing.T) {
+	caps := "\"IMPLEMENTATION\" \"yarilo\"\r\n"
+	for _, tc := range []struct {
+		name       string
+		steps      []string
+		wantResume bool
+		wantGreet  string
+		wantErr    string
+	}{
+		{"resumable", []string{"!" + resumeOK, caps, "OK \"ready\"\r\n", "!DONE"}, true, caps + "OK \"ready\"\r\n", ""},
+		{"no RESUME-OK, the OK line in two frames", []string{caps + "O", "K \"ready\"\r\n"}, false, caps + "OK \"ready\"\r\n", ""},
+		{"no RESUME-OK, the OK in the first frame", []string{caps + "OK\r\n"}, false, caps + "OK\r\n", ""},
+		{"refused", []string{"!" + resumeOK, "NO \"unavailable\"\r\n", "!DONE"}, false, "", "resume refused"},
+		{"another control", []string{"!" + resumeOK, "!TAGGED a1"}, false, "", "control"},
+		{"DONE without RESUME-OK", []string{caps, "!DONE"}, false, "", "control"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := ReadReplyStart(frames(t, tc.steps...), 4096)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err %v, want one naming %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || st.CanResume != tc.wantResume || st.Greeting != tc.wantGreet {
+				t.Fatalf("got %+v, %v; want resume %v, greeting %q", st, err, tc.wantResume, tc.wantGreet)
+			}
+		})
+	}
+	a, b := net.Pipe()
+	t.Cleanup(func() { a.Close(); b.Close() })
+	go fmt.Fprint(b, "OK plain\r\n") //nolint:errcheck
+	if _, err := ReadReplyStart(bufio.NewReader(a), 4096); err == nil {
+		t.Error("a plain stream was taken")
+	}
+}

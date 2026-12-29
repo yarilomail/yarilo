@@ -1587,7 +1587,7 @@ func (s *Server) authenticatePassword(conn net.Conn, id, service, remoteIP, loca
 	reply := withOriginalUser(buildAuthOK(id, res), res, givenUser, givenTarget)
 	if s.tokenStore != nil && sessionID != "" {
 		if tok, terr := s.tokenStore.Issue(res.Username, sessionID, service); terr == nil {
-			reply += "\ttoken=" + tok + s.resumeField(conn, res.Username, sessionID)
+			reply += "\ttoken=" + tok + s.resumeField(conn, res.Username, sessionID, service)
 		} else {
 			slog.Warn("auth: token issue failed", "err", terr)
 		}

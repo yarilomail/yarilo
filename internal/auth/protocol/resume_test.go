@@ -79,7 +79,7 @@ func TestResumeOpensTheSessionAgainOnlyWhileItHolds(t *testing.T) {
 	pdb := &resumePassdb{fields: map[string]string{}}
 	live := &liveSet{live: map[string]bool{"alice/s1": true}}
 	ts := &memTokens{toks: map[string][3]string{}}
-	s := serveVars(t, NewServer([]Passdb{pdb}, WithTokenStore(ts), WithResume([]byte("k"), live)))
+	s := serveVars(t, NewServer([]Passdb{pdb}, WithTokenStore(ts), WithResume([]byte("k"), live, "imap")))
 
 	f := s.plainFields("alice", "pw", "service=imap\tsession=s1")
 	ticket := fieldOf(f, "resume")
@@ -136,10 +136,48 @@ func TestResumeOpensTheSessionAgainOnlyWhileItHolds(t *testing.T) {
 	}
 }
 
+// A ticket goes only with a session of a service whose survival is on, and
+// RESUME opens only such a session: a ticket of one service does not open a
+// session of another.
+func TestResumeTicketsFollowTheServices(t *testing.T) {
+	live := &liveSet{live: map[string]bool{"alice/s1": true, "alice/s2": true}}
+	ts := &memTokens{toks: map[string][3]string{}}
+	s := serveVars(t, NewServer([]Passdb{&resumePassdb{fields: map[string]string{}}}, WithTokenStore(ts),
+		WithResume([]byte("k"), live, "managesieve")))
+
+	if f := s.plainFields("alice", "pw", "service=imap\tsession=s1"); f[0] != "OK" || fieldOf(f, "resume") != "" {
+		t.Fatalf("imap AUTH answered %q, want OK without resume", f)
+	}
+	f := s.plainFields("alice", "pw", "service=managesieve\tsession=s2")
+	ticket := fieldOf(f, "resume")
+	if f[0] != "OK" || ticket == "" {
+		t.Fatalf("managesieve AUTH answered %q, want OK with resume", f)
+	}
+	if f := s.send("RESUME\t%d\tuser=alice\tsession=s2\tticket=" + ticket + "\tservice=imap"); f[0] != "FAIL" || fieldOf(f, "reason") != "service" {
+		t.Errorf("RESUME of an imap session answered %q, want FAIL reason=service", f)
+	}
+	ok := s.send("RESUME\t%d\tuser=alice\tsession=s2\tticket=" + ticket + "\tservice=managesieve")
+	if u, sid, svc, held := ts.Validate(fieldOf(ok, "token")); ok[0] != "OK" || !held || u != "alice" || sid != "s2" || svc != "managesieve" {
+		t.Errorf("RESUME of the managesieve session answered %q, token %v for %q %q %q", ok, held, u, sid, svc)
+	}
+}
+
+// No service named: no ticket, and RESUME refused.
+func TestResumeWithNoServiceIssuesNoTicket(t *testing.T) {
+	ts := &memTokens{toks: map[string][3]string{}}
+	s := serveVars(t, NewServer([]Passdb{&resumePassdb{}}, WithTokenStore(ts), WithResume([]byte("k"), &liveSet{})))
+	if f := s.plainFields("alice", "pw", "service=imap\tsession=s1"); f[0] != "OK" || fieldOf(f, "resume") != "" {
+		t.Fatalf("AUTH answered %q, want OK without resume", f)
+	}
+	if f := s.send("RESUME\t%d\tuser=alice\tsession=s1\tticket=x\tservice=imap"); f[0] != "FAIL" {
+		t.Fatalf("RESUME answered %q, want FAIL", f)
+	}
+}
+
 // Without a key the service issues no ticket and refuses RESUME.
 func TestResumeOffIssuesNoTicket(t *testing.T) {
 	ts := &memTokens{toks: map[string][3]string{}}
-	s := serveVars(t, NewServer([]Passdb{&resumePassdb{}}, WithTokenStore(ts), WithResume(nil, &liveSet{})))
+	s := serveVars(t, NewServer([]Passdb{&resumePassdb{}}, WithTokenStore(ts), WithResume(nil, &liveSet{}, "imap")))
 	f := s.plainFields("alice", "pw", "service=imap\tsession=s1")
 	if f[0] != "OK" || fieldOf(f, "resume") != "" {
 		t.Fatalf("AUTH answered %q, want OK without resume", f)
@@ -238,7 +276,7 @@ func selfCert(t *testing.T, cn string) tls.Certificate {
 func TestATicketHoldsOnlyForItsRole(t *testing.T) {
 	ts := &memTokens{toks: map[string][3]string{}}
 	srv := NewServer([]Passdb{&resumePassdb{fields: map[string]string{}}}, WithTokenStore(ts),
-		WithResume([]byte("k"), &liveSet{live: map[string]bool{"alice/s1": true}}))
+		WithResume([]byte("k"), &liveSet{live: map[string]bool{"alice/s1": true}}, "imap"))
 	raw, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

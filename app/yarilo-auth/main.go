@@ -220,13 +220,14 @@ func main() {
 			defer wardenPool.Close()
 		}
 		if wardenPool != nil {
-			srvOpts = append(srvOpts, protocol.WithResume([]byte(key), wardenPool))
-			slog.Info("yarilo-auth resume tickets enabled", "warden", cfg.WardenService.ClientAddr())
+			svcs := resumeServices(cfg)
+			srvOpts = append(srvOpts, protocol.WithResume([]byte(key), wardenPool, svcs...))
+			slog.Info("yarilo-auth resume tickets enabled", "warden", cfg.WardenService.ClientAddr(), "services", svcs)
 		} else {
 			slog.Warn("yarilo-auth issues no resume tickets: warden_service.listen is empty, so no session can be checked as live")
 		}
 	} else if why == ticketKeyEmpty && cfg.Login.BackendResumeWindow > 0 {
-		slog.Warn("yarilo-auth issues no resume tickets: auth_service.resume_ticket_key is empty, so no IMAP session is resumed although login.backend_resume_window is set",
+		slog.Warn("yarilo-auth issues no resume tickets: auth_service.resume_ticket_key is empty, so no IMAP or ManageSieve session is resumed although login.backend_resume_window is set",
 			"backend_resume_window", cfg.Login.BackendResumeWindow)
 	} else {
 		slog.Info("yarilo-auth issues no resume tickets: " + why)
@@ -464,14 +465,27 @@ func policyConfig(cfg *config.Config) policy.Config {
 
 const (
 	ticketKeyEmpty    = "auth_service.resume_ticket_key is empty"
-	ticketSurvivalOff = "protocol.imap.session_survival.enabled is false"
+	ticketSurvivalOff = "protocol.imap.session_survival.enabled and protocol.managesieve.session_survival.enabled are false"
 )
+
+// resumeServices are the login services whose sessions get a resume ticket:
+// those whose session survival is on.
+func resumeServices(cfg *config.Config) []string {
+	var svcs []string
+	if cfg.Protocol.IMAP.SessionSurvival.Enabled {
+		svcs = append(svcs, "imap")
+	}
+	if cfg.Protocol.ManageSieve.SessionSurvival.Enabled {
+		svcs = append(svcs, "managesieve")
+	}
+	return svcs
+}
 
 // resumeTicketKey is the key resume tickets are signed with, or "" and why
 // none are issued.
 func resumeTicketKey(cfg *config.Config) (key, why string) {
 	switch key = cfg.AuthService.ResumeTicketKey; {
-	case !cfg.Protocol.IMAP.SessionSurvival.Enabled:
+	case len(resumeServices(cfg)) == 0:
 		return "", ticketSurvivalOff
 	case key == "" || strings.Contains(key, "${"):
 		return "", ticketKeyEmpty

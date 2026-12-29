@@ -91,3 +91,79 @@ func Resume(conn net.Conn, rd *bufio.Reader, p loginproto.Preamble, maxLine int)
 	}
 	return nil, fmt.Errorf("leg: unexpected greeting %q", strings.TrimRight(st.Greeting, "\r\n"))
 }
+
+// ReadReplyStart reads the start of a stream whose far end ends each reply
+// with a DONE frame (ManageSieve): RESUME-OK, then the greeting up to that
+// frame. A far end that sends no RESUME-OK frames its data and nothing else:
+// its greeting is read to the OK line, and the leg never resumes.
+func ReadReplyStart(rd *bufio.Reader, maxLine int) (*Start, error) {
+	b, err := rd.Peek(1)
+	if err != nil {
+		return nil, fmt.Errorf("leg: read start: %w", err)
+	}
+	if !loginproto.IsMuxed(b[0]) {
+		return nil, errors.New("leg: the far end did not take the multiplexed stream")
+	}
+	st := &Start{Demux: loginproto.NewDemux(rd)}
+	var greeting strings.Builder
+	p := make([]byte, loginproto.MaxFramePayload)
+	for done := false; !done; {
+		if !st.CanResume && greeting.Len() > 0 {
+			// No DONE comes: the greeting ends with its OK line.
+			line, err := st.Demux.ReadLine(maxLine)
+			if err != nil {
+				return nil, fmt.Errorf("leg: read greeting: %w", err)
+			}
+			greeting.WriteString(line)
+			done = replyEnd(lastLine(greeting.String()))
+			continue
+		}
+		typ, _, msg, err := st.Demux.Next()
+		if err != nil {
+			return nil, fmt.Errorf("leg: read greeting: %w", err)
+		}
+		if typ == loginproto.FrameControl {
+			name, arg, _ := strings.Cut(msg, " ")
+			switch {
+			case name == loginproto.ControlResumeOK && greeting.Len() == 0:
+				st.CanResume = arg == fmt.Sprint(loginproto.SnapshotVersion)
+			case name == loginproto.ControlDone && st.CanResume:
+				done = true
+			default:
+				return nil, fmt.Errorf("leg: control %q in the greeting", msg)
+			}
+			continue
+		}
+		data, err := st.Demux.Data(p)
+		if err != nil {
+			return nil, fmt.Errorf("leg: read greeting: %w", err)
+		}
+		if greeting.Len()+len(data) > maxLine {
+			return nil, fmt.Errorf("leg: greeting over %d bytes", maxLine)
+		}
+		greeting.Write(data)
+		if !st.CanResume {
+			done = replyEnd(lastLine(greeting.String()))
+		}
+	}
+	st.Greeting = greeting.String()
+	if last := strings.TrimSpace(lastLine(st.Greeting)); !strings.HasPrefix(last, "OK") {
+		return nil, &ErrRefused{Text: last}
+	}
+	return st, nil
+}
+
+// lastLine is the last whole line of s, or "" when s does not end one.
+func lastLine(s string) string {
+	if !strings.HasSuffix(s, "\n") {
+		return ""
+	}
+	t := strings.TrimRight(s, "\r\n")
+	return t[strings.LastIndexByte(t, '\n')+1:]
+}
+
+// replyEnd says a ManageSieve line ends a reply: OK, NO or BYE.
+func replyEnd(line string) bool {
+	l := strings.ToUpper(strings.TrimSpace(line))
+	return strings.HasPrefix(l, "OK") || strings.HasPrefix(l, "NO") || strings.HasPrefix(l, "BYE")
+}

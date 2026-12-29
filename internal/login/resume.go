@@ -42,10 +42,15 @@ const (
 // kicked: not a drop, so not counted.
 const clientEnded = "client_ended"
 
-// resumeOn says this pod asks IMAP backends for snapshots.
+// resumeOn says this pod resumes its sessions: IMAP from snapshots, and
+// ManageSieve, which needs none (docs-internal#652).
 func (s *Server) resumeOn() bool {
-	return (s.opts.Protocol == ProtocolIMAP || s.opts.Protocol == ProtocolIMAPS) &&
+	return (s.isIMAP() || s.opts.Protocol == ProtocolManageSieve) &&
 		s.opts.SessionSurvival && s.opts.BackendResumeWindow > 0 && !s.opts.PasswordToBackend
+}
+
+func (s *Server) isIMAP() bool {
+	return s.opts.Protocol == ProtocolIMAP || s.opts.Protocol == ProtocolIMAPS
 }
 
 // replayable are the commands sent again after a resume; any other in flight
@@ -240,7 +245,7 @@ func (r *resumable) end() {
 func (r *resumable) up(rd *bufio.Reader) error {
 	bound := lineio.MaxClient
 	for {
-		line, err := readRawLine(rd, bound)
+		line, err := readRawLine(rd)
 		if err != nil {
 			return err
 		}
@@ -273,7 +278,7 @@ func (r *resumable) up(rd *bufio.Reader) error {
 			if err := r.sendLiteral(c, rd, n, bound); err != nil {
 				return err
 			}
-			if line, err = readRawLine(rd, bound); err != nil {
+			if line, err = readRawLine(rd); err != nil {
 				return err
 			}
 		}
@@ -946,17 +951,22 @@ func (r *resumable) swap(st *leg.Start, addr string, cont *loginproto.FetchCont)
 		r.lex = newReplyLexer()
 		r.respUID, r.respBytes, r.litUID = 0, 0, 0
 	}
+	r.s.sessionMoved(r.sess, conn, addr)
+}
+
+// sessionMoved records a session's new backend: in this pod, with the
+// director and with warden (§4.6).
+func (s *Server) sessionMoved(sess *liveSession, conn net.Conn, addr string) {
 	ip, _, _ := net.SplitHostPort(addr)
-	s := r.s
 	s.announceMu.Lock()
 	s.sessMu.Lock()
-	r.sess.backendConn, r.sess.backendIP = conn, ip
+	sess.backendConn, sess.backendIP = conn, ip
 	s.sessMu.Unlock()
-	s.announceSessionLocked(r.sess)
+	s.announceSessionLocked(sess)
 	s.announceMu.Unlock()
 	if s.opts.WardenAddr != "" {
-		if err := s.wardenClient().Backend(r.sessID, ip); err != nil {
-			r.log.Debug("login: warden backend push after resume", "err", err)
+		if err := s.wardenClient().Backend(sess.id, ip); err != nil {
+			slog.Debug("login: warden backend push after resume", "session", sess.id, "err", err)
 		}
 	}
 }
@@ -1117,8 +1127,10 @@ func syncLiterals(b []byte) int {
 	return n
 }
 
-// readRawLine reads one line as sent, LF included, within bound.
-func readRawLine(rd *bufio.Reader, bound int) ([]byte, error) {
+// readRawLine reads one line as sent, LF included, within the client line
+// bound.
+func readRawLine(rd *bufio.Reader) ([]byte, error) {
+	bound := lineio.MaxClient
 	var line []byte
 	for {
 		part, err := rd.ReadSlice('\n')

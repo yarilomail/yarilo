@@ -36,7 +36,7 @@ type Preamble struct {
 	// Password is the login password, under user_key: password only; the
 	// backend derives the user's key from it and drops it.
 	Password []byte
-	// Mux offers the multiplexed backend stream (IMAP only).
+	// Mux offers the multiplexed backend stream (IMAP; ManageSieve to resume).
 	Mux bool
 	// Snap asks for session snapshots on the multiplexed stream, so the
 	// session can be resumed on another backend (IMAP only).

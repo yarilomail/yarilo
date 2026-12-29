@@ -12,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/yarilomail/yarilo/v2/internal/loginproto"
 	"github.com/yarilomail/yarilo/v2/internal/sieve"
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
 )
@@ -34,6 +35,27 @@ type session struct {
 	// (loginproto.PreambleConn.SessionID) - included on every command
 	// dispatch and error line so a session's activity greps as one thread.
 	sid string
+	// mux is the multiplexed stream to a login pod that resumes sessions;
+	// nil on a plain one.
+	mux controller
+}
+
+// controller sends a side-channel frame on the multiplexed stream, in order
+// with the data written before it (loginproto.PreambleConn).
+type controller interface {
+	Control(msg string) error
+}
+
+// endReply sends what the reply wrote and, on the multiplexed stream, the
+// frame that says the reply is whole.
+func (s *session) endReply() error {
+	if err := s.w.Flush(); err != nil {
+		return err
+	}
+	if s.mux != nil {
+		return s.mux.Control(loginproto.ControlDone)
+	}
+	return nil
 }
 
 func (s *session) serve(ctx context.Context) {
@@ -47,14 +69,14 @@ func (s *session) serve(ctx context.Context) {
 	if err := writeOK(s.w, "ManageSieve ready."); err != nil {
 		return
 	}
-	if err := s.w.Flush(); err != nil {
+	if err := s.endReply(); err != nil {
 		return
 	}
 
 	for {
 		if ctx.Err() != nil {
 			_ = writeBYE(s.w, "Server shutting down.")
-			_ = s.w.Flush()
+			_ = s.endReply()
 			return
 		}
 
@@ -94,7 +116,7 @@ func (s *session) serve(ctx context.Context) {
 		case "LOGOUT":
 			skipLine(s.r)
 			_ = writeBYE(s.w, "Logging out.")
-			_ = s.w.Flush()
+			_ = s.endReply()
 			return
 		default:
 			skipLine(s.r)
@@ -103,7 +125,7 @@ func (s *session) serve(ctx context.Context) {
 		if s.closing {
 			_ = writeBYE(s.w, "Literal size too large.")
 		}
-		if err := s.w.Flush(); err != nil || s.closing {
+		if err := s.endReply(); err != nil || s.closing {
 			return
 		}
 	}
