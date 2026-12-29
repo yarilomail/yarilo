@@ -19,7 +19,7 @@ spec:
       restartPolicy: Never
       containers:
       - name: loadtest
-        image: ghcr.io/yarilomail/yarilo-loadtest:0.14.0
+        image: ghcr.io/yarilomail/yarilo-loadtest:0.16.0
         env:
         - name: SANDBOX_PASSWORD
           valueFrom:

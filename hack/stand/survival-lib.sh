@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Shared by the backend-restart scenarios survival-jmap.sh and
-# survival-imap.sh; sourced, after NS is set.
+# Shared by the backend-restart scenarios survival-jmap.sh, survival-imap.sh,
+# survival-pop3.sh and survival-managesieve.sh; sourced, after NS is set.
 
 kube() { kubectl -n "$NS" --request-timeout=60s "$@"; }
 
@@ -51,4 +51,65 @@ survival_counters() {
   awk 'FILENAME == ARGV[1] { b[$1] = $2; next }
        { print $1, ($1 in b ? b[$1] : 0), $2; seen[$1] = 1; n++ }
        END { for (k in b) if (!(k in seen)) { print k, b[k], "gone"; n++ }; if (!n) print "none" }' "$1" "$2"
+}
+
+# survival_resume_window prints login.backend_resume_window from a rendered
+# yarilo.yaml on stdin; nothing when the release has no such key.
+survival_resume_window() {
+  sed -n 's/^ *backend_resume_window: *\([0-9][0-9]*\).*/\1/p' | head -1
+}
+
+# survival_resumes prints a login component's resume lines: time, message,
+# user, and the reason of a session not resumed or a refusal.
+survival_resumes() {
+  local l f v out
+  { grep -E '"login: (session resumed|session not resumed|resume refused)"' "$1" || true; } | while IFS= read -r l; do
+    out=""
+    for f in time msg user reason; do
+      v=$(sed -n 's/.*"'"$f"'":"\([^"]*\)".*/\1/p' <<< "$l")
+      [ -n "$v" ] && out="${out:+$out }${v#login: }"
+    done
+    printf '%s\n' "$out"
+  done
+}
+
+# survival_follow follows a job's or a pod's log into a file from its first
+# line, a pod's with one stream per container; SURV_FOLLOWER is its pid.
+survival_follow() {
+  local n=1 args=()
+  case "$1" in
+    pod/*)
+      n=$(kube get "$1" -o jsonpath='{range .spec.initContainers[*]}x{end}{range .spec.containers[*]}x{end}' | wc -c | tr -d ' ')
+      [ "${n:-0}" -gt 0 ] || n=1
+      args=(--all-containers=true --prefix) ;;
+  esac
+  kubectl -n "$NS" logs -f "$1" ${args[@]+"${args[@]}"} --tail=-1 --max-log-requests="$n" > "$2" 2>&1 &
+  SURV_FOLLOWER=$!
+}
+
+# survival_unfollow gives a follower $2 seconds to end with its stream, then stops it.
+survival_unfollow() {
+  local i
+  for ((i = 0; i < $2; i++)); do
+    kill -0 "$1" 2> /dev/null || break
+    sleep 1
+  done
+  kill "$1" 2> /dev/null || true
+  wait "$1" 2> /dev/null || true
+}
+
+# survival_whole_log says a job log starts with the driver's start line.
+survival_whole_log() {
+  head -1 "$1" | grep -q '"loadtest: starting"'
+}
+
+# survival_wrong sums the errors of the check rows: the wrong answers.
+survival_wrong() {
+  awk '$1 != "first" { op = $0; sub(/ +[0-9.]+ +[0-9.]+ +[0-9.]+$/, "", op); if (op ~ / check$/) n += $(NF - 1) } END { print n + 0 }' "$1"
+}
+
+# survival_resume_series is the pattern of a protocol's login resume series,
+# its implicit-TLS twin (imaps, pop3s) included, for login_counters.
+survival_resume_series() {
+  printf '^yarilo_login_(sessions_resumed_total|sessions_dropped_total|resume_seconds_(count|sum)|leave_wait_closed_total|resume_skipped_total|sessions_unresumable_total|handshakes_backend_removed_total)\\{[^}]*protocol="%ss?"' "$1"
 }

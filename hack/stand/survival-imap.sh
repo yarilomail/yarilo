@@ -46,12 +46,6 @@ SURV_JOB_GRACE="${SURV_JOB_GRACE:-240}"
 # the client.
 SURV_CLIENT_TIMEOUT="${SURV_CLIENT_TIMEOUT:-150}"
 
-# survival_resume_window prints login.backend_resume_window from a rendered
-# yarilo.yaml on stdin; nothing when the release has no such key.
-survival_resume_window() {
-  sed -n 's/^ *backend_resume_window: *\([0-9][0-9]*\).*/\1/p' | head -1
-}
-
 # survival_imap_report prints, from the rows, the sessions that logged in again
 # and the errors; it judges none of them.
 survival_imap_report() {
@@ -80,21 +74,7 @@ survival_imap_verdict() {
   [ "${opened:-0}" -ge "$idle" ] || printf '%s IDLE opens for %s IDLE clients' "${opened:-0}" "$idle"
 }
 
-# survival_resumes prints imap-login's resume lines: time, message, user, and
-# the reason of a session not resumed or a refusal.
-survival_resumes() {
-  local l f v out
-  { grep -E '"login: (session resumed|session not resumed|resume refused)"' "$1" || true; } | while IFS= read -r l; do
-    out=""
-    for f in time msg user reason; do
-      v=$(sed -n 's/.*"'"$f"'":"\([^"]*\)".*/\1/p' <<< "$l")
-      [ -n "$v" ] && out="${out:+$out }${v#login: }"
-    done
-    printf '%s\n' "$out"
-  done
-}
-
-counters() { login_counters imap-login '^yarilo_login_(sessions_resumed_total|sessions_dropped_total|resume_seconds_(count|sum))\{[^}]*protocol="imap"'; }
+counters() { login_counters imap-login "$(survival_resume_series imap)"; }
 
 mkdir -p "$OUT"
 exec > >(tee "$OUT/survival.log") 2>&1
@@ -132,6 +112,8 @@ until grep -q '"loadtest: starting"' <<< "$(kube logs job/yarilo-survival-imap 2
 done
 start=$(date +%s)
 echo "-- load started $(date -u +%FT%TZ)"
+survival_follow job/yarilo-survival-imap "$OUT/job.log"
+jobfollower=$SURV_FOLLOWER
 pod=""
 for _ in $(seq 1 20); do
   backend=$(director_pin "$DIRECTOR" "$user")
@@ -155,8 +137,8 @@ follower=
 if [ "$SURV_DELETE" = force ]; then
   kube logs "$pod" --all-containers=true --prefix --tail=-1 > "$OUT/backend-deleted.log" 2>&1 || true
 else
-  kubectl -n "$NS" logs -f "$pod" --all-containers=true --prefix --tail=-1 > "$OUT/backend-deleted.log" 2>&1 &
-  follower=$!
+  survival_follow "pod/$pod" "$OUT/backend-deleted.log"
+  follower=$SURV_FOLLOWER
 fi
 kube delete pod "$pod" "${DELETE_ARGS[@]}" > /dev/null 2>&1
 end=$(( start + SURV_DURATION ))
@@ -173,14 +155,12 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
   [ "$(kube get job yarilo-survival-imap -o jsonpath='{.status.failed}' 2>/dev/null)" = 1 ] && { result=failed; break; }
   sleep 5
 done
-kube logs job/yarilo-survival-imap > "$OUT/job.log" 2>&1 || true
+survival_unfollow "$jobfollower" 30
 kube delete job yarilo-survival-imap --ignore-not-found > /dev/null
 kube logs -l app.kubernetes.io/component=imap-login --since=15m --tail=-1 > "$OUT/imap-login.log" 2>&1 || true
 kube logs -l app.kubernetes.io/component=director --since=15m --tail=-1 --prefix --max-log-requests=10 > "$OUT/director.log" 2>&1 || true
-if [ -n "$follower" ]; then
-  kill "$follower" 2> /dev/null || true
-  wait "$follower" 2> /dev/null || true
-fi
+[ -z "$follower" ] || survival_unfollow "$follower" 30
+grep -q . "$OUT/job.log" && survival_whole_log "$OUT/job.log" || { echo "FAIL the job log does not start with the driver's start line: the run is not valid"; exit 1; }
 echo "== result: job=$result"
 echo "== rows: operation count errors max_ms (IDLE stream = ended by the server, IDLE count errors = fell with no EXPUNGE)"
 survival_rows "$OUT/job.log" > "$OUT/rows.txt"

@@ -1,0 +1,49 @@
+# ManageSieve session load against the sandbox.
+#
+# Persistent clients: a ManageSieve client stays connected while its user edits
+# filters. Each client keeps its own scripts and checks what the server returns
+# (rows GETSCRIPT check and LISTSCRIPTS check).
+#
+#   kubectl apply -f hack/loadtest/managesieve-job.yaml
+#   kubectl -n yarilo-sb logs -f job/yarilo-loadtest-managesieve
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: yarilo-loadtest-managesieve
+  namespace: yarilo-sb
+spec:
+  ttlSecondsAfterFinished: 600
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: loadtest
+        image: ghcr.io/yarilomail/yarilo-loadtest:0.16.0
+        env:
+        - name: SANDBOX_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: sandbox-test-account
+              key: password
+        args:
+        - -protocol=managesieve
+        - -addr=yarilo-managesieve-login.yarilo-sb.svc.cluster.local:4190
+        # The login pod offers STARTTLS on 4190, as a mail client uses it; the
+        # sandbox certificate is not verified.
+        - -starttls
+        - -insecure
+        - -users=u126@d00003.test:5
+        - -password-env=SANDBOX_PASSWORD
+        - -concurrency=8
+        - -duration=3m
+        - -scripts=2
+        - -script-size=512
+        - -interval=10s
+        resources:
+          requests:
+            cpu: 100m
+            memory: 64Mi
+          limits:
+            cpu: "1"
+            memory: 256Mi

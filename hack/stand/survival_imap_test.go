@@ -28,8 +28,8 @@ const imapSummary = `{"time":"2026-12-27T10:00:00Z","level":"INFO","msg":"loadte
 
 func imapFuncs(t *testing.T) string {
 	t.Helper()
-	return scriptFuncs(t, "survival-lib.sh", "survival_rows") + "\n" +
-		scriptFuncs(t, "survival-imap.sh", "survival_resume_window", "survival_imap_report", "survival_imap_verdict", "survival_resumes")
+	return scriptFuncs(t, "survival-lib.sh", "survival_rows", "survival_resume_window", "survival_resumes") + "\n" +
+		scriptFuncs(t, "survival-imap.sh", "survival_imap_report", "survival_imap_verdict")
 }
 
 // The summary of the real loadtest is one key per line; this one is compact.

@@ -256,7 +256,7 @@ func TestTheSurvivalRunKeepsTheLogsOfItsCause(t *testing.T) {
 	for _, want := range []string{
 		`component=director --since=15m --tail=-1 --prefix`,
 		`kube logs "$pod" --all-containers=true --prefix --tail=-1 > "$OUT/backend-deleted.log"`,
-		`kubectl -n "$NS" logs -f "$pod" --all-containers=true --prefix --tail=-1 > "$OUT/backend-deleted.log"`,
+		`survival_follow "pod/$pod" "$OUT/backend-deleted.log"`,
 	} {
 		if !strings.Contains(src, want) {
 			t.Errorf("survival-imap.sh has no %q", want)

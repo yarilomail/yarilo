@@ -466,6 +466,11 @@ lost event fails the run. The stand-runs row takes p99 under 1 s as its bar.
 
 ## Backend restart under JMAP push
 
+Each of the four scenarios below follows the job's log from its first line,
+and the IMAP, ManageSieve and POP3 runs follow the deleted pod's log with one
+stream per container. A job log whose first line is not the driver's
+`loadtest: starting` line makes the run not valid: it exits 1 before the report.
+
 ```
 KUBECONFIG=~/.kube/sbox.yaml SURV_DELETE=force bash hack/stand/survival-jmap.sh ~/windows/<name>
 ```
@@ -528,13 +533,89 @@ or later (`-idle`).
 It prints the job's rows (count, errors, max ms), then how many mix and IDLE
 sessions logged in again, how many IDLE sessions the server ended, the IDLE
 counts that fell with no EXPUNGE, and the command errors per row. Then
-imap-login's `sessions_resumed_total`, `sessions_dropped_total` per reason and
-`resume_seconds` count and sum before and after, its resume log lines (time,
+imap-login's `sessions_resumed_total`, `sessions_dropped_total` per reason, `resume_seconds` count and sum, `leave_wait_closed_total`, `resume_skipped_total` per reason, `sessions_unresumable_total` and `handshakes_backend_removed_total`, for the protocol and its implicit-TLS twin, before and after, its resume log lines (time,
 message, account, reason), when the new pod was Ready, and the directors'
 answers for the account. A release with no `login.backend_resume_window` is
 measured as it is: the line says the key is absent. The verdict exits 1 when
 the job hung, ended without a summary, or fewer IDLE sessions opened than
 `SURV_IDLE`; errors and drops are the measurement and do not change it.
+
+## Backend restart under ManageSieve load
+
+```
+KUBECONFIG=~/.kube/sbox.yaml SURV_DELETE=force bash hack/stand/survival-managesieve.sh ~/windows/<name>
+```
+
+The ManageSieve job of `hack/loadtest/managesieve-job.yaml` runs on one
+store's accounts, with STARTTLS on port 4190. Each client keeps its own
+scripts and checks what the server returns. The backend pod the director pins
+the first account to is deleted `SURV_RESTART_AT` seconds in. It runs on the
+image that is deployed. One run on one image; bash 5, so the runner. The
+driver needs yarilo-loadtest 0.15.0 or later.
+
+| knob | default | what it changes |
+|:---|:---|:---|
+| `SURV_DELETE` | `graceful` | `graceful`: the pod gets SIGTERM and its grace; `force`: deleted with no grace |
+| `SURV_RESTART_AT` | 30 | seconds into the run the pod is deleted |
+| `SURV_RANGE` | `d00003.test:126:130` | the store and accounts, apart from every other stand script's accounts |
+| `SURV_CLIENTS` | 8 | sessions |
+| `SURV_MIX` | empty | the driver's `-profile`; empty is its default mix |
+| `SURV_SCRIPTS` | 2 | scripts each client keeps |
+| `SURV_DURATION` | 180 | seconds of load |
+| `SURV_CLIENT_TIMEOUT` | 150 | the load clients' own timeout, seconds; the run refuses a value not above `login.backend_resume_window` read from ConfigMap `yarilo` |
+
+It prints the job's rows (count, errors, max ms), then how many sessions
+logged in again, the command errors per row, the wrong answers (errors in the
+rows `GETSCRIPT check`, `LISTSCRIPTS check` and `TRYLATER check`), and how many
+`NO (TRYLATER)` replies the client found done and not done. Then
+managesieve-login's `sessions_resumed_total`, `sessions_dropped_total` per reason, `resume_seconds` count and sum, `leave_wait_closed_total`, `resume_skipped_total` per reason, `sessions_unresumable_total` and `handshakes_backend_removed_total`, for the protocol and its implicit-TLS twin, before and after, its resume log
+lines, when the new pod was Ready, and the directors' answers for the account.
+The verdict exits 1 when the job hung, ended without a summary, fewer logins
+succeeded than `SURV_CLIENTS`, or any answer was wrong; command errors and drops
+are the measurement and do not change it.
+
+## Backend restart under held POP3 sessions
+
+```
+KUBECONFIG=~/.kube/sbox.yaml SURV_DELETE=force bash hack/stand/survival-pop3.sh ~/windows/<name>
+```
+
+The accounts of `SURV_RANGE` are emptied and filled with `SURV_FILL` messages
+each, so every message starts unread. The POP3 job of
+`hack/loadtest/pop3-job.yaml` then holds one session per account
+(`-hold`). Each session reads every message twice and compares the two reads,
+checks its numbering and STAT, and marks every second message with DELE; after
+QUIT, or after a lost session, a new session checks which messages are left.
+The backend pod the director pins the first account to is deleted
+`SURV_RESTART_AT` seconds in. It runs on the image that is deployed. One run on
+one image; bash 5, so the runner. The held sessions need yarilo-loadtest
+0.16.0 or later.
+
+| knob | default | what it changes |
+|:---|:---|:---|
+| `SURV_DELETE` | `graceful` | `graceful`: the pod gets SIGTERM and its grace; `force`: deleted with no grace |
+| `SURV_RESTART_AT` | 30 | seconds into the run the pod is deleted |
+| `SURV_RANGE` | `d00002.test:76:80` | the store and accounts, apart from every other stand script's accounts; emptied at the start |
+| `SURV_FILL` | 40 | messages each account is filled with |
+| `SURV_CLIENTS` | 5 | held sessions at a time; not above the accounts, as a held session locks its maildrop |
+| `SURV_HOLD` | 60 | seconds one held session lasts |
+| `SURV_PACE` | `1s` | the pause between the commands of a held session |
+| `SURV_RETR` | 10 | messages one held session retrieves |
+| `SURV_DURATION` | 180 | seconds of load |
+| `SURV_CLIENT_TIMEOUT` | 150 | the load clients' own timeout, seconds; the run refuses a value not above `login.backend_resume_window` read from ConfigMap `yarilo` |
+
+It prints the job's rows (count, errors, max ms), then the sessions lost, the
+command errors per row, and the wrong answers (errors in the rows
+`RETR check`, `UIDL check`, `STAT check`, `QUIT check` and `drop check`).
+Then per account the messages and read marks IMAP finds (`EXAMINE`,
+`SEARCH SEEN`) against what the job's `pop3: held session ended` lines give: a
+QUIT removes what its session deleted, a session with no QUIT removes nothing,
+and what any session retrieved and no QUIT removed stays read. Then
+pop3-login's `sessions_resumed_total`, `sessions_dropped_total` per reason, `resume_seconds` count and sum, `leave_wait_closed_total`, `resume_skipped_total` per reason, `sessions_unresumable_total` and `handshakes_backend_removed_total`, for the protocol and its implicit-TLS twin, before and after, its resume log lines, when the
+new pod was Ready, and the directors' answers for the account. The verdict
+exits 1 when the job hung, ended without a summary, fewer logins succeeded than
+`SURV_CLIENTS`, any answer was wrong, an account does not match, or no account
+was checked; command errors and drops are the measurement and do not change it.
 
 ## A silent peer and the kernel
 
