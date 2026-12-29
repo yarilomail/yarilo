@@ -158,7 +158,7 @@ func newE2EStackWith(t *testing.T, survival, tickets bool, mods ...func(*Options
 	authLn := listen("127.0.0.1:0")
 	authOpts := []authprotocol.ServerOption{authprotocol.WithTokenStore(authtoken.New(time.Hour))}
 	if tickets {
-		authOpts = append(authOpts, authprotocol.WithResume([]byte("e2e-key"), allLive{}))
+		authOpts = append(authOpts, authprotocol.WithResume([]byte("e2e-key"), allLive{}, "imap"))
 	}
 	auth := authprotocol.NewServer([]authprotocol.Passdb{e2ePassdb{}}, authOpts...)
 	go auth.Serve(ctx, authLn) //nolint:errcheck

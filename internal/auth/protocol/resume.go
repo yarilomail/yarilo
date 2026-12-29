@@ -26,16 +26,25 @@ type LiveSessions interface {
 type resumeConf struct {
 	key      []byte
 	sessions LiveSessions
+	// services are the login services whose session survival is on: only
+	// their sessions get a ticket and are resumed.
+	services map[string]bool
 }
 
 // WithResume makes the service issue a resume ticket with each session token
-// and answer RESUME (docs-internal#635 §4.4): a login pod whose backend went
-// away opens the session again without the client's password.
-func WithResume(key []byte, sessions LiveSessions) ServerOption {
+// of the named services and answer RESUME for them (docs-internal#635 §4.4):
+// a login pod whose backend went away opens the session again without the
+// client's password.
+func WithResume(key []byte, sessions LiveSessions, services ...string) ServerOption {
 	return func(s *Server) {
-		if len(key) > 0 && sessions != nil {
-			s.resume = &resumeConf{key: key, sessions: sessions}
+		if len(key) == 0 || sessions == nil || len(services) == 0 {
+			return
 		}
+		on := make(map[string]bool, len(services))
+		for _, svc := range services {
+			on[svc] = true
+		}
+		s.resume = &resumeConf{key: key, sessions: sessions, services: on}
 	}
 }
 
@@ -53,9 +62,9 @@ func (r *resumeConf) ticket(user, sessionID, peer string) string {
 }
 
 // resumeField is the ticket field of an AUTH OK line; empty when the service
-// issues none.
-func (s *Server) resumeField(conn net.Conn, user, sessionID string) string {
-	if s.resume == nil || sessionID == "" {
+// issues none, or none for this login service.
+func (s *Server) resumeField(conn net.Conn, user, sessionID, service string) string {
+	if s.resume == nil || sessionID == "" || !s.resume.services[service] {
 		return ""
 	}
 	return "\tresume=" + s.resume.ticket(user, sessionID, peerIdentity(conn))
@@ -133,6 +142,10 @@ func (s *Server) handleResume(conn net.Conn, fields []string) string {
 	}
 	if user == "" || sid == "" || ticket == "" || v.Service == "" {
 		return fail("bad_request", "RESUME requires user, session, ticket and service")
+	}
+	if !s.resume.services[v.Service] {
+		slog.Info("auth: resume refused, the service resumes no sessions", "user", user, "sid", sid, "service", v.Service)
+		return fail("service", "service")
 	}
 	want := s.resume.ticket(user, sid, peerIdentity(conn))
 	if !hmac.Equal([]byte(ticket), []byte(want)) {
