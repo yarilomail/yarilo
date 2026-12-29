@@ -42,11 +42,15 @@ const (
 // kicked: not a drop, so not counted.
 const clientEnded = "client_ended"
 
-// resumeOn says this pod resumes its sessions: IMAP from snapshots, and
-// ManageSieve, which needs none (docs-internal#652).
+// resumeOn says this pod resumes its sessions: IMAP and POP3 from snapshots,
+// and ManageSieve, which needs none (docs-internal#652).
 func (s *Server) resumeOn() bool {
-	return (s.isIMAP() || s.opts.Protocol == ProtocolManageSieve) &&
+	return (s.isIMAP() || s.isPOP3() || s.opts.Protocol == ProtocolManageSieve) &&
 		s.opts.SessionSurvival && s.opts.BackendResumeWindow > 0 && !s.opts.PasswordToBackend
+}
+
+func (s *Server) isPOP3() bool {
+	return s.opts.Protocol == ProtocolPOP3 || s.opts.Protocol == ProtocolPOP3S
 }
 
 func (s *Server) isIMAP() bool {

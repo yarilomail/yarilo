@@ -21,17 +21,18 @@ const resumeStateMaxSize = (lineio.MaxInternal - preambleOtherFields) / 4 * 3
 
 // checkLoginResume refuses resume settings that leave a resume no attempt, or
 // a state that cannot reach the backend; each rule names both keys. The window
-// rules hold while the session survival of IMAP or ManageSieve is on.
+// rules hold while the session survival of IMAP, POP3 or ManageSieve is on.
 func checkLoginResume(c *Config) error {
 	l := c.Login
 	w, ut := l.BackendResumeWindow, l.BackendUserTimeout
-	if !c.Protocol.IMAP.SessionSurvival.Enabled && !c.Protocol.ManageSieve.SessionSurvival.Enabled {
+	if !c.Protocol.IMAP.SessionSurvival.Enabled && !c.Protocol.POP3.SessionSurvival.Enabled &&
+		!c.Protocol.ManageSieve.SessionSurvival.Enabled {
 		w = 0
 	}
 	touch := c.BackendRegister.ReadinessTouchInterval
 	i := c.IMAPLoginService
 	directed := i.BackendAddr == "" && i.DirectorAddr != ""
-	size := c.Protocol.IMAP.ResumeStateMaxSize
+	size, popSize := c.Protocol.IMAP.ResumeStateMaxSize, c.Protocol.POP3.ResumeStateMaxSize
 	switch {
 	case w > 0 && l.BackendLeaveWait >= w:
 		return fmt.Errorf("config: login.backend_leave_wait %d must stay below login.backend_resume_window %d, or a session that leaves a removed backend has no resume left",
@@ -45,6 +46,9 @@ func checkLoginResume(c *Config) error {
 	case size < resumeStateMinSize || size > resumeStateMaxSize:
 		return fmt.Errorf("config: protocol.imap.imap_resume_state_max_size %d must be from %d to %d, or a session state does not fit or the preamble that carries it is over its line",
 			size, resumeStateMinSize, resumeStateMaxSize)
+	case popSize < resumeStateMinSize || popSize > resumeStateMaxSize:
+		return fmt.Errorf("config: protocol.pop3.pop3_resume_state_max_size %d must be from %d to %d, or a listing does not fit or the preamble that carries it is over its line",
+			popSize, resumeStateMinSize, resumeStateMaxSize)
 	}
 	return nil
 }

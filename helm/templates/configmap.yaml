@@ -217,6 +217,9 @@ data:
         pop3_enable_last: {{ .Values.protocol.pop3.pop3_enable_last }}
         pop3_delete_type: {{ .Values.protocol.pop3.pop3_delete_type | quote }}
         pop3_deleted_flag: {{ .Values.protocol.pop3.pop3_deleted_flag | quote }}
+        session_survival:
+          enabled: {{ .Values.protocol.pop3.session_survival.enabled }}
+        pop3_resume_state_max_size: {{ .Values.protocol.pop3.pop3_resume_state_max_size | int64 }}
       lmtp:
         {{- with include "yarilo.userIPLimit" .Values.protocol.lmtp }}
         {{ . }}

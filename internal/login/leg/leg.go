@@ -7,6 +7,7 @@ package leg
 
 import (
 	"bufio"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -27,6 +28,8 @@ type Start struct {
 	// NoSnap is a NOSNAP reason sent before the greeting: the session can not
 	// be resumed from its start (user_key: password).
 	NoSnap string
+	// Snap is the POP3 listing a backend sends before its greeting.
+	Snap []byte
 }
 
 // ReadStart reads a multiplexed stream's first frames: RESUME-OK and NOSNAP,
@@ -166,4 +169,64 @@ func lastLine(s string) string {
 func replyEnd(line string) bool {
 	l := strings.ToUpper(strings.TrimSpace(line))
 	return strings.HasPrefix(l, "OK") || strings.HasPrefix(l, "NO") || strings.HasPrefix(l, "BYE")
+}
+
+// ReadPOP3Start reads the start of a POP3 backend's multiplexed stream:
+// RESUME-OK, the listing (SNAP) or NOSNAP, then the greeting line up to DONE.
+// A far end that sends no RESUME-OK frames its greeting line and nothing else.
+// The greeting is +OK or the backend's -ERR; the caller decides what a -ERR is.
+func ReadPOP3Start(rd *bufio.Reader, maxLine int) (*Start, error) {
+	b, err := rd.Peek(1)
+	if err != nil {
+		return nil, fmt.Errorf("leg: read start: %w", err)
+	}
+	if !loginproto.IsMuxed(b[0]) {
+		return nil, errors.New("leg: the far end did not take the multiplexed stream")
+	}
+	st := &Start{Demux: loginproto.NewDemux(rd)}
+	var greeting, snap strings.Builder
+	p := make([]byte, loginproto.MaxFramePayload)
+	for {
+		if !st.CanResume && strings.HasSuffix(greeting.String(), "\n") {
+			break
+		}
+		typ, _, msg, err := st.Demux.Next()
+		if err != nil {
+			return nil, fmt.Errorf("leg: read greeting: %w", err)
+		}
+		if typ == loginproto.FrameData {
+			data, err := st.Demux.Data(p)
+			if err != nil {
+				return nil, fmt.Errorf("leg: read greeting: %w", err)
+			}
+			if greeting.Len()+len(data) > maxLine {
+				return nil, fmt.Errorf("leg: greeting over %d bytes", maxLine)
+			}
+			greeting.Write(data)
+			continue
+		}
+		name, arg, _ := strings.Cut(msg, " ")
+		switch {
+		case greeting.Len() > 0 && name != loginproto.ControlDone:
+			return nil, fmt.Errorf("leg: control %q in the greeting", msg)
+		case name == loginproto.ControlResumeOK:
+			st.CanResume = arg == fmt.Sprint(loginproto.SnapshotVersion)
+		case name == loginproto.ControlSnapPart && st.CanResume:
+			snap.WriteString(arg)
+		case name == loginproto.ControlSnap && st.CanResume:
+			snap.WriteString(arg)
+			if st.Snap, err = base64.StdEncoding.DecodeString(snap.String()); err != nil {
+				return nil, fmt.Errorf("leg: listing does not decode: %w", err)
+			}
+		case name == loginproto.ControlNoSnap:
+			st.NoSnap = arg
+		case name == loginproto.ControlDone && st.CanResume && greeting.Len() > 0:
+			st.Greeting = greeting.String()
+			return st, nil
+		default:
+			return nil, fmt.Errorf("leg: control %q before the greeting", msg)
+		}
+	}
+	st.Greeting = greeting.String()
+	return st, nil
 }

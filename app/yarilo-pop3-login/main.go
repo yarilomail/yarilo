@@ -162,6 +162,11 @@ func main() {
 			ProxyTimeout:          time.Duration(cfg.Login.LoginProxyTimeout) * time.Second,
 			BackendUserTimeout:    time.Duration(cfg.Login.BackendUserTimeout) * time.Second,
 			LookupHoldBackoff:     time.Duration(cfg.Login.LookupHoldBackoffMs) * time.Millisecond,
+			SessionSurvival:       cfg.Protocol.POP3.SessionSurvival.Enabled,
+			BackendResumeWindow:   time.Duration(cfg.Login.BackendResumeWindow) * time.Second,
+			BackendLeaveWait:      time.Duration(cfg.Login.BackendLeaveWait) * time.Second,
+			ResumeHeldCommands:    cfg.Login.ResumeHeldCommands,
+			ResumePace:            time.Duration(cfg.BackendRegister.ReadinessTouchInterval) * time.Second,
 			HAProxy:               svcs.POP3SLogin.HAProxy,
 			HAProxyTimeout:        haproxyTimeout,
 			HAProxyNets:           haproxyNets,
@@ -228,6 +233,11 @@ func main() {
 			TransientReloginCap:   cfg.Login.TransientReloginCap,
 			ProxyTimeout:          time.Duration(cfg.Login.LoginProxyTimeout) * time.Second,
 			BackendUserTimeout:    time.Duration(cfg.Login.BackendUserTimeout) * time.Second,
+			SessionSurvival:       cfg.Protocol.POP3.SessionSurvival.Enabled,
+			BackendResumeWindow:   time.Duration(cfg.Login.BackendResumeWindow) * time.Second,
+			BackendLeaveWait:      time.Duration(cfg.Login.BackendLeaveWait) * time.Second,
+			ResumeHeldCommands:    cfg.Login.ResumeHeldCommands,
+			ResumePace:            time.Duration(cfg.BackendRegister.ReadinessTouchInterval) * time.Second,
 		})
 		loginServers = append(loginServers, srv)
 		go func(srv *login.Server, ln net.Listener) {

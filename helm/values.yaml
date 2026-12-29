@@ -12,7 +12,7 @@ hostname: ""
 ## the binary compares it against what it needs and says which settings it will
 ## be defaulting silently. The chart version cannot do this job: it does not
 ## move on develop (#1528).
-config_schema_version: 47
+config_schema_version: 48
 
 ## Size limit of the /tmp emptyDir in every pod; empty: none. Past it kubelet
 ## evicts the pod. storage.mail_temp_dir lives there, with its
@@ -2775,6 +2775,17 @@ protocol:
     pop3_deleted_flag: ""
     pop3_save_uidl: false     # persist computed UIDLs to index for stability across index rebuilds
     pop3_lock_session: false  # dotlock file in user home to prevent simultaneous IMAP+POP3 access
+    ## POP3 session survival as a whole. true: a session whose backend goes
+    ## away goes on on another backend with its listing and its marks. false:
+    ## POP3 works as before it (no resume ticket, a broken backend leg ends the
+    ## session). Uses login.backend_resume_window, login.backend_leave_wait and
+    ## login.resume_held_commands.
+    session_survival:
+      enabled: true
+    ## Bytes of the listing snapshot a backend sends the login pod so the
+    ## session can be resumed on another backend. A larger listing makes the
+    ## session not resumable. From 1024 to 783360.
+    pop3_resume_state_max_size: 65536
 
   lmtp:
     ## mail_max_userip_connections - this protocol's own connection limit per

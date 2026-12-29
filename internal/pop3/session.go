@@ -32,10 +32,10 @@ import (
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
-const (
-	idleTimeout = 10 * time.Minute
-	maxBadCmds  = 20
-)
+const maxBadCmds = 20
+
+// idleTimeout is a var so a test can shorten it.
+var idleTimeout = 10 * time.Minute
 
 type pop3State int
 
@@ -72,6 +72,7 @@ type session struct {
 
 	// set after successful login
 	sessionLockFile string // path to dotlock file; "" when not held
+	lockToken       string // this hold of the dotlock: another hold has another
 	limitIP         string // IP used for ConnLimit.Acquire; released in releaseLock
 	cloneHeld       bool   // QuotaClone.Acquire taken at login; released in releaseLock
 	pendingUser     string // temporary storage of USER arg before PASS arrives
@@ -86,6 +87,17 @@ type session struct {
 	markedCorrupt   bool // INBOX already flagged FSCKD this session; gate repeat marks
 
 	badCmds int
+
+	// The multiplexed stream to a login pod that resumes sessions: nil on a
+	// plain one. rw buffers a reply until endReply.
+	mux *loginproto.PreambleConn
+	rw  *bufio.Writer
+	end *endWriter
+	// snapOn says the login pod keeps the listing and the marks; resume is
+	// the snapshot this session opens from, cont the reply it goes on with.
+	snapOn, resumed bool
+	resume          []byte
+	cont            *loginproto.FetchCont
 }
 
 func (s *Server) newSession(conn net.Conn) *session {
@@ -115,6 +127,11 @@ func (s *Server) newSession(conn net.Conn) *session {
 		sess.sid = pc.SessionID
 		sess.loginPassword = pc.TakePassword()
 		sess.state = statePreAuth
+		if pc.Muxed() {
+			sess.useMux(pc)
+			sess.snapOn, sess.resume, sess.cont = pc.Snap, pc.Resume, pc.Cont
+			sess.resumed = len(pc.Resume) > 0
+		}
 	}
 	return sess
 }
@@ -128,22 +145,34 @@ func (s *session) serve() {
 		// Before the greeting, as the IMAP path does: the proxy answers the
 		// client with this first line, so it must be the session's state (#1776).
 		if !s.completePreAuth() {
+			s.endReply()
 			return
 		}
+		s.announce()
 	}
 	s.ok("yarilo POP3 server ready")
+	s.endReply()
+	if s.cont != nil {
+		s.continueReply()
+	}
 
 	for s.state != stateDone {
 		line, err := s.readLine()
 		if err != nil {
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				s.endSession("idle")
+			}
 			break
 		}
 		s.setDeadline()
 		s.dispatch(line)
 		if s.badCmds >= maxBadCmds {
 			s.writeErr("too many errors, closing")
+			s.endReply(loginproto.ControlEnd + " bad_commands")
 			break
 		}
+		s.endReply()
 	}
 	if s.state == stateTrans {
 		s.applyReadMarks()
@@ -677,6 +706,11 @@ func (s *session) setupSession(res *protocol.AuthResponse) bool {
 		// The whole login is rolled back, the session lock included: a retry on
 		// this connection would otherwise meet a lock its own attempt left.
 		s.releaseLock()
+		if errors.Is(err, errResumeRefused) {
+			slog.Info("pop3: resume refused", "sid", s.sid, "user", userInfo.Username, "err", err)
+			s.writeErr("[SYS/TEMP] session cannot be resumed here")
+			return false
+		}
 		s.writeErr("internal error")
 		return false
 	}
@@ -752,9 +786,15 @@ func (s *session) loadMailbox() error {
 		}
 	}
 	s.folder = folder
-	s.msgs = msgs
-	s.deleted = make([]bool, len(msgs))
-	s.seenMsgs = make([]bool, len(msgs))
+	if s.resumed {
+		if err := s.restore(folder, msgs); err != nil {
+			return err
+		}
+	} else {
+		s.msgs = msgs
+		s.deleted = make([]bool, len(msgs))
+		s.seenMsgs = make([]bool, len(msgs))
+	}
 	s.computeUIDLs(savedUIDLs)
 	return nil
 }
@@ -889,7 +929,7 @@ func (s *session) cmdList(arg string) {
 	s.ok(fmt.Sprintf("%d messages (%d octets)", count, total))
 	for i, m := range s.msgs {
 		if !s.deleted[i] {
-			fmt.Fprintf(s.conn, "%d %d\r\n", i+1, m.RFC822Size())
+			fmt.Fprintf(s.out(), "%d %d\r\n", i+1, m.RFC822Size())
 		}
 	}
 	s.writeDot()
@@ -930,12 +970,16 @@ func (s *session) cmdRetr(arg string) {
 		s.writeErr("read error")
 		return
 	}
+	if !s.seenMsgs[idx] {
+		s.mark(fmt.Sprintf("seen %d", idx+1))
+	}
 	s.seenMsgs[idx] = true
 	if idx+1 > s.lastMsg {
+		s.mark(fmt.Sprintf("last %d", idx+1))
 		s.lastMsg = idx + 1
 	}
 	s.ok(fmt.Sprintf("%d octets", len(data)))
-	writeMultiLine(s.conn, data)
+	writeMultiLine(s.out(), data)
 }
 
 func (s *session) cmdDele(arg string) {
@@ -943,12 +987,17 @@ func (s *session) cmdDele(arg string) {
 	if !ok {
 		return
 	}
+	s.mark(fmt.Sprintf("del %d", idx+1))
 	s.deleted[idx] = true
 	s.ok(fmt.Sprintf("message %d deleted", idx+1))
 }
 
 func (s *session) cmdRset() {
 	tRset := time.Now()
+	s.mark("rset")
+	if s.srv.opts.EnableLast {
+		s.mark("last 0")
+	}
 	// The session's own reads are forgotten either way; the mailbox-wide clear
 	// belongs to LAST, which has to report zero after a reset.
 	for i := range s.seenMsgs {
@@ -1002,7 +1051,7 @@ func (s *session) cmdTop(arg string) {
 		return
 	}
 	s.ok("")
-	writeTopLines(s.conn, data, n)
+	writeTopLines(s.out(), data, n)
 }
 
 func (s *session) cmdUidl(arg string) {
@@ -1017,7 +1066,7 @@ func (s *session) cmdUidl(arg string) {
 	s.ok("")
 	for i := range s.msgs {
 		if !s.deleted[i] {
-			fmt.Fprintf(s.conn, "%d %s\r\n", i+1, s.uidls[i])
+			fmt.Fprintf(s.out(), "%d %s\r\n", i+1, s.uidls[i])
 		}
 	}
 	s.writeDot()
@@ -1224,16 +1273,16 @@ func (s *session) mailopsConfig() mailops.Config {
 
 func (s *session) sendCapa() {
 	s.ok("capability list follows")
-	fmt.Fprintf(s.conn, "TOP\r\nUIDL\r\nRESP-CODES\r\nPIPELINING\r\nAUTH-RESP-CODE\r\n")
+	fmt.Fprintf(s.out(), "TOP\r\nUIDL\r\nRESP-CODES\r\nPIPELINING\r\nAUTH-RESP-CODE\r\n")
 	// USER/PASS is a PLAIN login; auth.mechanisms decides both (#2830).
 	if s.offers("PLAIN") {
-		fmt.Fprintf(s.conn, "USER\r\nSASL PLAIN\r\n")
+		fmt.Fprintf(s.out(), "USER\r\nSASL PLAIN\r\n")
 	}
 	if s.srv.opts.EnableLast {
-		fmt.Fprintf(s.conn, "LAST\r\n")
+		fmt.Fprintf(s.out(), "LAST\r\n")
 	}
 	if s.srv.opts.TLSConfig != nil && !s.onTLS {
-		fmt.Fprintf(s.conn, "STLS\r\n")
+		fmt.Fprintf(s.out(), "STLS\r\n")
 	}
 	s.writeDot()
 }
@@ -1268,7 +1317,10 @@ func (s *session) releaseLock() {
 		s.keyRelease = nil
 	}
 	if s.sessionLockFile != "" {
-		os.Remove(s.sessionLockFile) //nolint:errcheck
+		// A resume on another backend may have taken the lock over (#652 §4.2).
+		if s.holdsDotlock(s.sessionLockFile) {
+			os.Remove(s.sessionLockFile) //nolint:errcheck
+		}
 		s.sessionLockFile = ""
 	}
 	if s.userInfo != nil {
@@ -1293,41 +1345,67 @@ func (s *session) releaseConnLimit(username string) {
 	s.limitIP = ""
 }
 
-// acquireDotlock creates $HOME/yarilo-pop3-session.lock. A lock older than
-// idleTimeout is stale and gets stolen.
+// acquireDotlock creates $HOME/yarilo-pop3-session.lock with the pid and the
+// session id. A lock older than idleTimeout is stale and gets stolen; a resume
+// takes over the lock its own session left on the last backend (#652 §4.2).
 func (s *session) acquireDotlock(home string) bool {
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		slog.Warn("pop3: dotlock mkdir", "home", home, "err", err)
 		return false
 	}
 	lockPath := filepath.Join(home, "yarilo-pop3-session.lock")
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err == nil {
-		fmt.Fprintf(f, "%d\n", os.Getpid()) //nolint:errcheck
-		f.Close()
-		s.sessionLockFile = lockPath
+	if s.createDotlock(lockPath) {
 		return true
 	}
-	if !errors.Is(err, os.ErrExist) {
-		slog.Warn("pop3: dotlock create", "home", home, "err", err)
-		return false
-	}
 	info, err := os.Stat(lockPath)
-	if err != nil || time.Since(info.ModTime()) < idleTimeout {
+	switch {
+	case err != nil:
+		return false
+	case s.resumed && s.dotlockOwner(lockPath):
+		slog.Info("pop3: session lock taken over by its resume", "sid", s.sid, "path", lockPath)
+	case time.Since(info.ModTime()) < idleTimeout:
 		return false
 	}
-	// stale lock: remove and re-create
 	if err := os.Remove(lockPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false
 	}
-	f, err = os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	return s.createDotlock(lockPath)
+}
+
+func (s *session) createDotlock(lockPath string) bool {
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
+		if !errors.Is(err, os.ErrExist) {
+			slog.Warn("pop3: dotlock create", "path", lockPath, "err", err)
+		}
 		return false
 	}
-	fmt.Fprintf(f, "%d\n", os.Getpid()) //nolint:errcheck
+	s.lockToken = locks.NewID()
+	fmt.Fprintf(f, "%d %s %s\n", os.Getpid(), s.sid, s.lockToken) //nolint:errcheck
 	f.Close()
 	s.sessionLockFile = lockPath
 	return true
+}
+
+// dotlockOwner says the lock at lockPath is this session's, from any backend.
+func (s *session) dotlockOwner(lockPath string) bool {
+	f := dotlockFields(lockPath)
+	return s.sid != "" && len(f) >= 2 && f[1] == s.sid
+}
+
+// holdsDotlock says the lock at lockPath is this hold's: the session's on
+// this backend, not a resume of it elsewhere.
+func (s *session) holdsDotlock(lockPath string) bool {
+	f := dotlockFields(lockPath)
+	return len(f) == 3 && f[2] == s.lockToken
+}
+
+func dotlockFields(lockPath string) []string {
+	b, err := os.ReadFile(lockPath)
+	if err != nil {
+		return nil
+	}
+	return strings.Fields(string(b))
 }
 
 func (s *session) setDeadline() {
@@ -1335,15 +1413,15 @@ func (s *session) setDeadline() {
 }
 
 func (s *session) ok(msg string) {
-	fmt.Fprintf(s.conn, "+OK %s\r\n", msg)
+	fmt.Fprintf(s.out(), "+OK %s\r\n", msg)
 }
 
 func (s *session) writeErr(msg string) {
-	fmt.Fprintf(s.conn, "-ERR %s\r\n", msg)
+	fmt.Fprintf(s.out(), "-ERR %s\r\n", msg)
 }
 
 func (s *session) writeDot() {
-	s.conn.Write([]byte(".\r\n")) //nolint:errcheck
+	s.out().Write([]byte(".\r\n")) //nolint:errcheck
 }
 
 func (s *session) badCmd() {

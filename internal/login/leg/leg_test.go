@@ -2,6 +2,7 @@ package leg
 
 import (
 	"bufio"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net"
@@ -162,5 +163,84 @@ func TestReadReplyStartReadsTheGreetingToItsEnd(t *testing.T) {
 	go fmt.Fprint(b, "OK plain\r\n") //nolint:errcheck
 	if _, err := ReadReplyStart(bufio.NewReader(a), 4096); err == nil {
 		t.Error("a plain stream was taken")
+	}
+}
+
+// A POP3 start: RESUME-OK and the listing, possibly in parts, or NOSNAP, then
+// the greeting to DONE. A far end with no RESUME-OK frames its greeting line
+// alone. A -ERR greeting is returned for the caller to read; a frame inside
+// the greeting, or an unknown one before it, is an error.
+func TestReadPOP3StartTakesTheListing(t *testing.T) {
+	listing := base64.StdEncoding.EncodeToString([]byte("listing bytes"))
+	for _, tc := range []struct {
+		name       string
+		steps      []string
+		wantResume bool
+		wantSnap   string
+		wantNoSnap string
+		wantGreet  string
+		wantErr    string
+	}{
+		{"listing", []string{"!" + resumeOK, "!SNAP " + listing, "+OK ready\r\n", "!DONE"}, true, "listing bytes", "", "+OK ready\r\n", ""},
+		{"listing in parts", []string{"!" + resumeOK, "!SNAP+ " + listing[:4], "!SNAP " + listing[4:], "+OK ready\r\n", "!DONE"}, true, "listing bytes", "", "+OK ready\r\n", ""},
+		{"too large", []string{"!" + resumeOK, "!NOSNAP too_large", "+OK ready\r\n", "!DONE"}, true, "", "too_large", "+OK ready\r\n", ""},
+		{"no RESUME-OK", []string{"+OK re", "ady\r\n"}, false, "", "", "+OK ready\r\n", ""},
+		{"refused", []string{"!" + resumeOK, "-ERR [IN-USE] busy\r\n", "!DONE"}, true, "", "", "-ERR [IN-USE] busy\r\n", ""},
+		{"a frame in the greeting", []string{"!" + resumeOK, "+OK", "!MARK del 1"}, false, "", "", "", "control"},
+		{"an unknown frame", []string{"!" + resumeOK, "!TAGGED a1"}, false, "", "", "", "control"},
+		{"a listing that does not decode", []string{"!" + resumeOK, "!SNAP %%%"}, false, "", "", "", "decode"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := ReadPOP3Start(frames(t, tc.steps...), 4096)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err %v, want one naming %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || st.CanResume != tc.wantResume || string(st.Snap) != tc.wantSnap || st.NoSnap != tc.wantNoSnap || st.Greeting != tc.wantGreet {
+				t.Fatalf("got %+v, %v", st, err)
+			}
+		})
+	}
+}
+
+// A POP3 start that is not a whole multiplexed start is an error: nothing
+// at all, a plain stream, a stream that ends before its greeting or inside a
+// frame, and a greeting over the line bound.
+func TestReadPOP3StartRefusesWhatIsNotAStart(t *testing.T) {
+	cut := func(raw []byte, steps ...string) *bufio.Reader {
+		a, b := net.Pipe()
+		t.Cleanup(func() { a.Close(); b.Close() })
+		go func() {
+			defer b.Close()
+			pc := loginproto.NewMuxPreambleConn(b, "u", "/h", "s")
+			for _, s := range steps {
+				if c, ok := strings.CutPrefix(s, "!"); ok {
+					pc.Control(c) //nolint:errcheck
+				} else {
+					fmt.Fprint(pc, s) //nolint:errcheck
+				}
+			}
+			b.Write(raw) //nolint:errcheck
+		}()
+		return bufio.NewReader(a)
+	}
+	for _, tc := range []struct {
+		name, wantErr string
+		rd            *bufio.Reader
+		maxLine       int
+	}{
+		{"nothing", "read start", cut(nil), 4096},
+		{"a plain stream", "multiplexed", cut([]byte("+OK plain\r\n")), 4096},
+		{"ends before the greeting", "read greeting", cut(nil, "!"+resumeOK), 4096},
+		{"ends inside a data frame", "read greeting", cut([]byte{loginproto.FrameData, 0, 9, '+'}, "!"+resumeOK), 4096},
+		{"a greeting over the bound", "over", cut(nil, "!"+resumeOK, "+OK "+strings.Repeat("x", 64)+"\r\n"), 16},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := ReadPOP3Start(tc.rd, tc.maxLine); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err %v, want one naming %q", err, tc.wantErr)
+			}
+		})
 	}
 }

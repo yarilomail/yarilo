@@ -7,27 +7,30 @@ import (
 	"github.com/yarilomail/yarilo/v2/pkg/config"
 )
 
-// A key signs tickets while the IMAP or the ManageSieve switch is true, for the
-// services whose switch is true; an empty or unexpanded key signs none.
+// A key signs tickets while the IMAP, POP3 or ManageSieve switch is true, for
+// the services whose switch is true; an empty or unexpanded key signs none.
 func TestResumeTicketKeyFollowsTheSwitch(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
-		imap, sieve  bool
+		imap, pop3   bool
+		sieve        bool
 		key          string
 		wantKey      string
 		wantWhy      string
 		wantServices string
 	}{
-		{"both on with a key", true, true, "k1", "k1", "", "imap managesieve"},
-		{"imap only", true, false, "k1", "k1", "", "imap"},
-		{"managesieve only", false, true, "k1", "k1", "", "managesieve"},
-		{"both off with a key", false, false, "k1", "", ticketSurvivalOff, ""},
-		{"on with no key", true, true, "", "", ticketKeyEmpty, "imap managesieve"},
-		{"on with an unexpanded key", true, true, "${RESUME_TICKET_KEY}", "", ticketKeyEmpty, "imap managesieve"},
-		{"off with no key", false, false, "", "", ticketSurvivalOff, ""},
+		{"all on with a key", true, true, true, "k1", "k1", "", "imap pop3 managesieve"},
+		{"imap only", true, false, false, "k1", "k1", "", "imap"},
+		{"pop3 only", false, true, false, "k1", "k1", "", "pop3"},
+		{"managesieve only", false, false, true, "k1", "k1", "", "managesieve"},
+		{"all off with a key", false, false, false, "k1", "", ticketSurvivalOff, ""},
+		{"on with no key", true, true, true, "", "", ticketKeyEmpty, "imap pop3 managesieve"},
+		{"on with an unexpanded key", true, true, true, "${RESUME_TICKET_KEY}", "", ticketKeyEmpty, "imap pop3 managesieve"},
+		{"off with no key", false, false, false, "", "", ticketSurvivalOff, ""},
 	} {
 		c := config.Defaults()
 		c.Protocol.IMAP.SessionSurvival.Enabled = tc.imap
+		c.Protocol.POP3.SessionSurvival.Enabled = tc.pop3
 		c.Protocol.ManageSieve.SessionSurvival.Enabled = tc.sieve
 		c.AuthService.ResumeTicketKey = tc.key
 		key, why := resumeTicketKey(c)

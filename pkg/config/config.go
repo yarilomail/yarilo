@@ -1008,6 +1008,12 @@ type POP3ProtocolConfig struct {
 	DeletedFlag              string `koanf:"pop3_deleted_flag"`
 	SaveUIDL                 bool   `koanf:"pop3_save_uidl"`    // persist computed UIDLs to index
 	LockSession              bool   `koanf:"pop3_lock_session"` // dotlock file to prevent IMAP+POP3 conflicts
+	// SessionSurvival switches POP3 session survival as a whole; false works
+	// as before it: no resume ticket, a broken backend leg ends the session.
+	SessionSurvival SessionSurvival `koanf:"session_survival"`
+	// ResumeStateMaxSize bounds, in bytes, the listing snapshot a backend
+	// sends a login pod; a larger listing makes the session not resumable.
+	ResumeStateMaxSize int `koanf:"pop3_resume_state_max_size"`
 }
 
 // SubmissionProtocolConfig is protocol.submission.
@@ -3695,6 +3701,8 @@ func Defaults() *Config {
 	c.Protocol.Submission.Relay.CommandTimeout = 300
 	c.Protocol.ManageSieve.MaxLineLength = 65536
 	c.Protocol.ManageSieve.SessionSurvival.Enabled = true
+	c.Protocol.POP3.SessionSurvival.Enabled = true
+	c.Protocol.POP3.ResumeStateMaxSize = 64 << 10
 	c.Sieve.SubmissionTimeout = 30
 	c.Sieve.PipeExecTimeout = 10
 	c.Sieve.FilterExecTimeout = 10
@@ -4822,7 +4830,7 @@ func (cfg *Config) SubmissionHostname() string {
 // rendered at. Raised in the same commit that starts reading a key the chart
 // did not render before, together with the entry in schemaAdditions below and
 // the bump in values.yaml.
-const minConfigSchema = 47
+const minConfigSchema = 48
 
 // schemaAdditions names what each schema version started rendering, so a
 // warning can say which settings are being defaulted rather than only that a
@@ -4835,6 +4843,7 @@ const minConfigSchema = 47
 var schemaAdditions = map[int][]string{
 	1:  {"chart_version", "config_schema_version", "hostname", "lmtp_add_message_id"},
 	47: {"protocol.managesieve.session_survival.enabled"},
+	48: {"protocol.pop3.session_survival.enabled", "protocol.pop3.pop3_resume_state_max_size"},
 	2:  {"mailboxes", "lda_mailbox_autocreate", "lda_mailbox_autosubscribe"},
 	3:  {"quota_full_tempfail"},
 	4:  {"quota_status_success", "quota_status_toolarge", "quota_status_overquota"},

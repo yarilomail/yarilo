@@ -227,7 +227,7 @@ func main() {
 			slog.Warn("yarilo-auth issues no resume tickets: warden_service.listen is empty, so no session can be checked as live")
 		}
 	} else if why == ticketKeyEmpty && cfg.Login.BackendResumeWindow > 0 {
-		slog.Warn("yarilo-auth issues no resume tickets: auth_service.resume_ticket_key is empty, so no IMAP or ManageSieve session is resumed although login.backend_resume_window is set",
+		slog.Warn("yarilo-auth issues no resume tickets: auth_service.resume_ticket_key is empty, so no IMAP, POP3 or ManageSieve session is resumed although login.backend_resume_window is set",
 			"backend_resume_window", cfg.Login.BackendResumeWindow)
 	} else {
 		slog.Info("yarilo-auth issues no resume tickets: " + why)
@@ -465,7 +465,7 @@ func policyConfig(cfg *config.Config) policy.Config {
 
 const (
 	ticketKeyEmpty    = "auth_service.resume_ticket_key is empty"
-	ticketSurvivalOff = "protocol.imap.session_survival.enabled and protocol.managesieve.session_survival.enabled are false"
+	ticketSurvivalOff = "protocol.imap.session_survival.enabled, protocol.pop3.session_survival.enabled and protocol.managesieve.session_survival.enabled are false"
 )
 
 // resumeServices are the login services whose sessions get a resume ticket:
@@ -474,6 +474,9 @@ func resumeServices(cfg *config.Config) []string {
 	var svcs []string
 	if cfg.Protocol.IMAP.SessionSurvival.Enabled {
 		svcs = append(svcs, "imap")
+	}
+	if cfg.Protocol.POP3.SessionSurvival.Enabled {
+		svcs = append(svcs, "pop3")
 	}
 	if cfg.Protocol.ManageSieve.SessionSurvival.Enabled {
 		svcs = append(svcs, "managesieve")

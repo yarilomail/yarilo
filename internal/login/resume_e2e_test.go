@@ -26,6 +26,7 @@ import (
 	imapserver "github.com/yarilomail/yarilo/v2/internal/imap"
 	"github.com/yarilomail/yarilo/v2/internal/loginproto"
 	"github.com/yarilomail/yarilo/v2/internal/managesieve"
+	pop3server "github.com/yarilomail/yarilo/v2/internal/pop3"
 	"github.com/yarilomail/yarilo/v2/internal/storage/index/file"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/maildir"
 	"github.com/yarilomail/yarilo/v2/pkg/authtoken"
@@ -87,6 +88,7 @@ func (l *podListener) end() {
 
 type e2eStack struct {
 	t        *testing.T
+	root     string
 	login    *Server
 	director string
 	pods     map[string]*podListener // by backend IP
@@ -166,7 +168,7 @@ func newE2EStackFor(t *testing.T, p Protocol, survival, tickets bool, mods ...fu
 	authLn := listen("127.0.0.1:0")
 	authOpts := []authprotocol.ServerOption{authprotocol.WithTokenStore(authtoken.New(time.Hour))}
 	if tickets {
-		authOpts = append(authOpts, authprotocol.WithResume([]byte("e2e-key"), allLive{}, "imap", "managesieve"))
+		authOpts = append(authOpts, authprotocol.WithResume([]byte("e2e-key"), allLive{}, "imap", "pop3", "managesieve"))
 	}
 	auth := authprotocol.NewServer([]authprotocol.Passdb{e2ePassdb{}}, authOpts...)
 	go auth.Serve(ctx, authLn) //nolint:errcheck
@@ -176,7 +178,7 @@ func newE2EStackFor(t *testing.T, p Protocol, survival, tickets bool, mods ...fu
 	dir := director.NewWithOptions(director.Options{Times: director.ConfigTimes(config.Defaults()), Limits: director.ConfigLimits(config.Defaults()),
 		PingInterval: 24 * time.Hour, PingTimeout: 10 * time.Second, UserExpire: 15 * time.Minute, DomainExpire: 15 * time.Minute,
 		DomainRebalanceInterval: time.Minute, UserKillTimeout: 15 * time.Second})
-	st := &e2eStack{t: t, pods: map[string]*podListener{}, frozen: map[string]*atomic.Bool{}}
+	st := &e2eStack{t: t, root: root, pods: map[string]*podListener{}, frozen: map[string]*atomic.Bool{}}
 	// The director keys a backend by its IP, and a host has one loopback
 	// address: the pods take names in the ring, and the login's dial goes
 	// from the name to the pod's port.
@@ -212,6 +214,17 @@ func newE2EStackFor(t *testing.T, p Protocol, survival, tickets bool, mods ...fu
 				PreambleReadTimeout: 5 * time.Second,
 			})
 			go srv.ServeManageSieve(ctx, pod) //nolint:errcheck
+		} else if p == ProtocolPOP3 {
+			srv := pop3server.New(pop3server.Options{
+				Mailbox:             maildir.New(),
+				Index:               file.New(),
+				Resolver:            &mailbox.Resolver{Root: root, HomeTemplate: "%d/%n"},
+				ResumeStateMaxSize:  64 << 10,
+				AuthAddr:            authAddr,
+				AuthClient:          yauth.OptionsFrom(config.Defaults().AuthClient),
+				PreambleReadTimeout: 5 * time.Second,
+			})
+			go srv.Serve(pod) //nolint:errcheck
 		} else {
 			srv := imapserver.New(imapserver.Options{
 				Mailbox:             maildir.New(),
