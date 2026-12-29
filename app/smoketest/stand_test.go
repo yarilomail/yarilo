@@ -293,6 +293,9 @@ func (s *localStand) withPOP3(t *testing.T) {
 		Resolver:  s.resolver,
 		AuthRelay: authtest.RelayToChain(t, standPassdb{}),
 		Locker:    s.locker,
+		// The chart's defaults; a zero wait would time out every read.
+		IdleTimeout:    time.Duration(config.Defaults().Protocol.POP3.IdleTimeout) * time.Second,
+		MaxBadCommands: config.Defaults().Protocol.POP3.MaxBadCommands,
 	})
 	ln, port := s.listen(t)
 	go func() { _ = srv.Serve(ln) }()

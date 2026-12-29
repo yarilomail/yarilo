@@ -32,11 +32,6 @@ import (
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
-const maxBadCmds = 20
-
-// idleTimeout is a var so a test can shorten it.
-var idleTimeout = 10 * time.Minute
-
 type pop3State int
 
 const (
@@ -167,7 +162,7 @@ func (s *session) serve() {
 		}
 		s.setDeadline()
 		s.dispatch(line)
-		if s.badCmds >= maxBadCmds {
+		if s.badCmds >= s.srv.opts.MaxBadCommands {
 			s.writeErr("too many errors, closing")
 			s.endReply(loginproto.ControlEnd + " bad_commands")
 			break
@@ -1346,7 +1341,7 @@ func (s *session) releaseConnLimit(username string) {
 }
 
 // acquireDotlock creates $HOME/yarilo-pop3-session.lock with the pid and the
-// session id. A lock older than idleTimeout is stale and gets stolen; a resume
+// session id. A lock older than pop3_idle_timeout is stale and gets stolen; a resume
 // takes over the lock its own session left on the last backend (#652 §4.2).
 func (s *session) acquireDotlock(home string) bool {
 	if err := os.MkdirAll(home, 0o700); err != nil {
@@ -1363,7 +1358,7 @@ func (s *session) acquireDotlock(home string) bool {
 		return false
 	case s.resumed && s.dotlockOwner(lockPath):
 		slog.Info("pop3: session lock taken over by its resume", "sid", s.sid, "path", lockPath)
-	case time.Since(info.ModTime()) < idleTimeout:
+	case time.Since(info.ModTime()) < s.srv.opts.IdleTimeout:
 		return false
 	}
 	if err := os.Remove(lockPath); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -1409,7 +1404,7 @@ func dotlockFields(lockPath string) []string {
 }
 
 func (s *session) setDeadline() {
-	s.conn.SetDeadline(time.Now().Add(idleTimeout)) //nolint:errcheck
+	s.conn.SetDeadline(time.Now().Add(s.srv.opts.IdleTimeout)) //nolint:errcheck
 }
 
 func (s *session) ok(msg string) {

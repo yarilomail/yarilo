@@ -441,7 +441,7 @@ func TestTheBackendSaysItEndsTheSession(t *testing.T) {
 		st := newMuxStore(t, 1)
 		l := st.snapLeg()
 		l.reply()
-		for range maxBadCmds - 1 {
+		for range testMaxBadCommands - 1 {
 			l.send("XYZZY")
 			l.reply()
 		}
@@ -464,10 +464,8 @@ func TestTheBackendSaysItEndsTheSession(t *testing.T) {
 		}
 	})
 	t.Run("idle", func(t *testing.T) {
-		prev := idleTimeout
-		idleTimeout = 200 * time.Millisecond
-		t.Cleanup(func() { idleTimeout = prev })
 		st := newMuxStore(t, 1)
+		st.opts.IdleTimeout = 200 * time.Millisecond
 		l := st.snapLeg()
 		l.reply()
 		typ, _, msg, err := l.demux.Next()

@@ -120,6 +120,8 @@ func offKeys(cfg *Config) []intKey {
 func requiredKeys(cfg *Config) []intKey {
 	d := &cfg.DirectorService
 	return []intKey{
+		{"protocol.pop3.pop3_idle_timeout", &cfg.Protocol.POP3.IdleTimeout},
+		{"protocol.pop3.pop3_max_bad_commands", &cfg.Protocol.POP3.MaxBadCommands},
 		{"storage.mail_lock_ttl", &cfg.Storage.MailLockTTL},
 		{"storage.mail_lock_wait", &cfg.Storage.MailLockWait},
 		{"storage.maildir_uidlist_lock_wait", &cfg.Storage.MaildirUIDListLockWait},
@@ -297,6 +299,9 @@ func requiredKeys(cfg *Config) []intKey {
 	}
 }
 
+// pop3MinIdleTimeout is RFC 1939 §3's floor for the autologout timer, seconds.
+const pop3MinIdleTimeout = 600
+
 // checkNumbers refuses a negative value everywhere, and 0 where nothing can be
 // turned off.
 func checkNumbers(cfg *Config) error {
@@ -309,6 +314,9 @@ func checkNumbers(cfg *Config) error {
 		if *k.v <= 0 {
 			return fmt.Errorf("config: %s: %d; it must be positive (leave it out for the default)", k.path, *k.v)
 		}
+	}
+	if t := cfg.Protocol.POP3.IdleTimeout; t < pop3MinIdleTimeout {
+		return fmt.Errorf("config: protocol.pop3.pop3_idle_timeout %d must be at least %d: RFC 1939 §3 sets the autologout timer to at least 10 minutes", t, pop3MinIdleTimeout)
 	}
 	if err := checkLockTimes(cfg); err != nil {
 		return err

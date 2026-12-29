@@ -219,8 +219,16 @@ func newTestOpts(t *testing.T, auth *mockAuth, mbox mailbox.MailboxBackend, idx 
 		Index:            idx,
 		Resolver:         &mailbox.Resolver{},
 		DisablePlainAuth: false,
+		IdleTimeout:      testIdleTimeout,
+		MaxBadCommands:   testMaxBadCommands,
 	}
 }
+
+// The defaults of pop3_idle_timeout and pop3_max_bad_commands.
+const (
+	testIdleTimeout    = 10 * time.Minute
+	testMaxBadCommands = 20
+)
 
 // newPOP3Session starts a session and returns the client pipe end.
 // The greeting "+OK ..." is already consumed.
@@ -800,6 +808,7 @@ func TestSession_LockSession_RejectsConcurrent(t *testing.T) {
 		Index:       &mockIndex{},
 		Resolver:    &mailbox.Resolver{Root: home},
 		LockSession: true,
+		IdleTimeout: testIdleTimeout, MaxBadCommands: testMaxBadCommands,
 	}
 
 	// First session: acquires the dotlock.
