@@ -109,16 +109,26 @@ survival_pop3_marks() {
     END { printf "read marks and messages: %d of %d accounts match\n", good, n }' "$1" "$2"
 }
 
-# survival_pop3_verdict prints why the run failed, nothing when it passed.
+# survival_pop3_verdict prints why the run failed, nothing when it passed: any
+# wrong answer fails it, and so does an account of $4, the marks, that does
+# not match or no account checked.
 survival_pop3_verdict() {
-  local result="$1" clients="$2" rows="$3" logins
+  local result="$1" clients="$2" rows="$3" marks="$4" logins wrong match why=""
   [ "$result" = hung ] && { printf 'job hung'; return; }
   [ -s "$rows" ] || { printf 'job %s without a summary' "$result"; return; }
   logins=$(awk '$1 == "PASS" { print $2 - $3 }' "$rows")
-  [ "${logins:-0}" -ge "$clients" ] || printf '%s logins for %s clients' "${logins:-0}" "$clients"
+  [ "${logins:-0}" -ge "$clients" ] || why="${logins:-0} logins for $clients clients"
+  wrong=$(survival_wrong "$rows")
+  [ "$wrong" -eq 0 ] || why="${why:+$why; }wrong answers: $wrong"
+  match=$(sed -n 's/^read marks and messages: \([0-9]*\) of \([0-9]*\) accounts match$/\1 \2/p' "$marks")
+  case "$match" in
+    "" | "0 0" | *" 0") why="${why:+$why; }no account checked" ;;
+    *) [ "${match% *}" = "${match#* }" ] || why="${why:+$why; }accounts that do not match: $(( ${match#* } - ${match% *} )) of ${match#* }" ;;
+  esac
+  printf '%s' "$why"
 }
 
-counters() { login_counters pop3-login '^yarilo_login_(sessions_resumed_total|sessions_dropped_total|resume_seconds_(count|sum))\{[^}]*protocol="pop3"'; }
+counters() { login_counters pop3-login "$(survival_resume_series pop3)"; }
 
 mkdir -p "$OUT"
 exec > >(tee "$OUT/survival.log") 2>&1
@@ -233,7 +243,7 @@ done
 unset PASSWORD
 survival_pop3_expect "$OUT/job.log" > "$OUT/expect.txt"
 echo "== messages and read marks per account (IMAP against the sessions' log)"
-survival_pop3_marks "$OUT/expect.txt" "$OUT/found.txt" "$SURV_FILL"
+survival_pop3_marks "$OUT/expect.txt" "$OUT/found.txt" "$SURV_FILL" | tee "$OUT/marks.txt"
 counters > "$OUT/counters-after.txt"
 echo "== pop3-login counters: series before after"
 survival_counters "$OUT/counters-before.txt" "$OUT/counters-after.txt"
@@ -242,6 +252,6 @@ survival_resumes "$OUT/pop3-login.log"
 echo "== $pod again: created $(kube get pod "$pod" -o jsonpath='{.metadata.creationTimestamp}' 2>/dev/null), Ready since $(kube get pod "$pod" -o jsonpath='{.status.conditions[?(@.type=="Ready")].lastTransitionTime}' 2>/dev/null)"
 echo "== directors' answers for $user (first change, last change)"
 awk '{ k = $0; sub(/^[0-9]+s /, "", k); if (k != prev) { print; prev = k } }' "$OUT/pins.txt" 2>/dev/null || true
-fail=$(survival_pop3_verdict "$result" "$SURV_CLIENTS" "$OUT/rows.txt")
+fail=$(survival_pop3_verdict "$result" "$SURV_CLIENTS" "$OUT/rows.txt" "$OUT/marks.txt")
 echo "== verdict: ${fail:-ok}"
 [ -z "$fail" ] || exit 1

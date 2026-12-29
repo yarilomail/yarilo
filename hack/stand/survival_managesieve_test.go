@@ -16,7 +16,7 @@ const sieveSummary = `{"time":"2026-12-29T10:00:00Z","level":"INFO","msg":"loadt
   "commands": {
     "AUTHENTICATE": {"count": LOGINS, "errors": LOGINERR, "cancelled": 0, "maxMs": 20.3},
     "GETSCRIPT": {"count": 900, "errors": 0, "cancelled": 0, "maxMs": 3100.5},
-    "GETSCRIPT check": {"count": 900, "errors": 2, "cancelled": 0, "firstError": "managesieve: GETSCRIPT loadtest-0-1 answered other content than this client stored (300 bytes): wrong answer", "maxMs": 0},
+    "GETSCRIPT check": {"count": 900, "errors": WRONG, "cancelled": 0, "firstError": "managesieve: GETSCRIPT loadtest-0-1 answered other content than this client stored (300 bytes): wrong answer", "maxMs": 0},
     "LISTSCRIPTS check": {"count": 400, "errors": 0, "cancelled": 0, "maxMs": 0},
     "PUTSCRIPT": {"count": 500, "errors": 3, "cancelled": 0, "firstError": "managesieve: PUTSCRIPT: refused: NO (TRYLATER) \"later\"", "maxMs": 140.2},
     "SETACTIVE": {"count": 200, "errors": 1, "cancelled": 0, "maxMs": 12.1},
@@ -29,27 +29,30 @@ const sieveSummary = `{"time":"2026-12-29T10:00:00Z","level":"INFO","msg":"loadt
 
 func sieveFuncs(t *testing.T) string {
 	t.Helper()
-	return scriptFuncs(t, "survival-lib.sh", "survival_rows") + "\n" +
+	return scriptFuncs(t, "survival-lib.sh", "survival_rows", "survival_wrong") + "\n" +
 		scriptFuncs(t, "survival-managesieve.sh", "survival_sieve_report", "survival_sieve_verdict")
 }
 
-// The verdict fails a run that hung, left no summary or did not log every
-// client in; the report counts the logins again, the errors of the commands
-// apart from the wrong answers, and the TRYLATER outcomes.
+// The verdict fails a run that hung, left no summary, did not log every client
+// in or got any wrong answer; the report counts the logins again, the errors
+// of the commands apart from the wrong answers, and the TRYLATER outcomes.
 func TestSurvivalManageSieveReportAndVerdict(t *testing.T) {
 	dir := t.TempDir()
 	for _, tc := range []struct {
-		name, logins, loginErr, result, want string
-		summary                              bool
+		name, logins, loginErr, wrong, result, want string
+		summary                                     bool
 	}{
-		{"passes", "11", "0", "succeeded", "", true},
-		{"a client never logged in", "8", "1", "succeeded", "7 logins for 8 clients", true},
-		{"failed on errors only", "11", "0", "failed", "", true},
-		{"no summary", "11", "0", "failed", "job failed without a summary", false},
-		{"hung", "11", "0", "hung", "job hung", false},
+		{"passes", "11", "0", "0", "succeeded", "", true},
+		{"a client never logged in", "8", "1", "0", "succeeded", "7 logins for 8 clients", true},
+		{"failed on errors only", "11", "0", "0", "failed", "", true},
+		{"one wrong answer", "11", "0", "1", "failed", "wrong answers: 1", true},
+		{"two wrong answers", "11", "0", "2", "failed", "wrong answers: 2", true},
+		{"a client never logged in and a wrong answer", "8", "1", "1", "failed", "7 logins for 8 clients; wrong answers: 1", true},
+		{"no summary", "11", "0", "0", "failed", "job failed without a summary", false},
+		{"hung", "11", "0", "0", "hung", "job hung", false},
 	} {
 		log := filepath.Join(dir, tc.name+".log")
-		body := strings.NewReplacer("LOGINS", tc.logins, "LOGINERR", tc.loginErr).Replace(sieveSummary)
+		body := strings.NewReplacer("LOGINS", tc.logins, "LOGINERR", tc.loginErr, "WRONG", tc.wrong).Replace(sieveSummary)
 		body = body[:strings.Index(body, "\n")+1] + expand(body[strings.Index(body, "\n")+1:])
 		if !tc.summary {
 			body = body[:strings.Index(body, "\n")+1]
@@ -63,7 +66,7 @@ printf '[%s]' "$(survival_sieve_verdict `+tc.result+` 8 '`+log+`.rows')"`)
 			t.Errorf("%s: verdict %s, want [%s]", tc.name, got, tc.want)
 		}
 	}
-	got := runFuncs(t, sieveFuncs(t), `survival_sieve_report '`+filepath.Join(dir, "passes.log.rows")+`' 8`)
+	got := runFuncs(t, sieveFuncs(t), `survival_sieve_report '`+filepath.Join(dir, "two wrong answers.log.rows")+`' 8`)
 	want := "sessions logged in again: 3\n" +
 		"command errors: 4 (PUTSCRIPT 3, SETACTIVE 1)\n" +
 		"wrong answers: 2 (GETSCRIPT check 2)\n" +

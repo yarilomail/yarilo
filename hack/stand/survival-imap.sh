@@ -74,7 +74,7 @@ survival_imap_verdict() {
   [ "${opened:-0}" -ge "$idle" ] || printf '%s IDLE opens for %s IDLE clients' "${opened:-0}" "$idle"
 }
 
-counters() { login_counters imap-login '^yarilo_login_(sessions_resumed_total|sessions_dropped_total|resume_seconds_(count|sum))\{[^}]*protocol="imap"'; }
+counters() { login_counters imap-login "$(survival_resume_series imap)"; }
 
 mkdir -p "$OUT"
 exec > >(tee "$OUT/survival.log") 2>&1

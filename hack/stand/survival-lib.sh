@@ -102,3 +102,14 @@ survival_unfollow() {
 survival_whole_log() {
   head -1 "$1" | grep -q '"loadtest: starting"'
 }
+
+# survival_wrong sums the errors of the check rows: the wrong answers.
+survival_wrong() {
+  awk '$1 != "first" { op = $0; sub(/ +[0-9.]+ +[0-9.]+ +[0-9.]+$/, "", op); if (op ~ / check$/) n += $(NF - 1) } END { print n + 0 }' "$1"
+}
+
+# survival_resume_series is the pattern of a protocol's login resume series,
+# its implicit-TLS twin (imaps, pop3s) included, for login_counters.
+survival_resume_series() {
+  printf '^yarilo_login_(sessions_resumed_total|sessions_dropped_total|resume_seconds_(count|sum)|leave_wait_closed_total|resume_skipped_total|sessions_unresumable_total|handshakes_backend_removed_total)\\{[^}]*protocol="%ss?"' "$1"
+}

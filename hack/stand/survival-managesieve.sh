@@ -64,16 +64,20 @@ survival_sieve_report() {
     }' "$1"
 }
 
-# survival_sieve_verdict prints why the run failed, nothing when it passed.
+# survival_sieve_verdict prints why the run failed, nothing when it passed:
+# any wrong answer fails it.
 survival_sieve_verdict() {
-  local result="$1" clients="$2" rows="$3" logins
+  local result="$1" clients="$2" rows="$3" logins wrong why=""
   [ "$result" = hung ] && { printf 'job hung'; return; }
   [ -s "$rows" ] || { printf 'job %s without a summary' "$result"; return; }
   logins=$(awk '$1 == "AUTHENTICATE" { print $2 - $3 }' "$rows")
-  [ "${logins:-0}" -ge "$clients" ] || printf '%s logins for %s clients' "${logins:-0}" "$clients"
+  [ "${logins:-0}" -ge "$clients" ] || why="${logins:-0} logins for $clients clients"
+  wrong=$(survival_wrong "$rows")
+  [ "$wrong" -eq 0 ] || why="${why:+$why; }wrong answers: $wrong"
+  printf '%s' "$why"
 }
 
-counters() { login_counters managesieve-login '^yarilo_login_(sessions_resumed_total|sessions_dropped_total|resume_seconds_(count|sum))\{[^}]*protocol="managesieve"'; }
+counters() { login_counters managesieve-login "$(survival_resume_series managesieve)"; }
 
 mkdir -p "$OUT"
 exec > >(tee "$OUT/survival.log") 2>&1

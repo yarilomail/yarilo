@@ -95,3 +95,43 @@ func TestSurvivalWholeLog(t *testing.T) {
 		})
 	}
 }
+
+// The resume series a scenario reads before and after the run: all eight
+// names, for the protocol and its implicit-TLS twin, and no other protocol's.
+func TestSurvivalResumeSeries(t *testing.T) {
+	funcs := scriptFuncs(t, "survival-lib.sh", "survival_resume_series")
+	names := []string{"sessions_resumed_total", "sessions_dropped_total", "resume_seconds_count", "resume_seconds_sum",
+		"leave_wait_closed_total", "resume_skipped_total", "sessions_unresumable_total", "handshakes_backend_removed_total"}
+	for _, tc := range []struct {
+		proto, series string
+		match         bool
+	}{
+		{"managesieve", `{protocol="managesieve"} 7`, true},
+		{"imap", `{protocol="imaps",reason="bye"} 44`, true},
+		{"pop3", `{protocol="pop3s",reason="logout"} 12`, true},
+		{"imap", `{protocol="pop3"} 1`, false},
+		{"pop3", `{protocol="imap"} 1`, false},
+	} {
+		for _, n := range names {
+			line := "yarilo_login_" + n + tc.series
+			got := runFuncs(t, funcs, `printf '%s\n' '`+line+`' | grep -cE "$(survival_resume_series `+tc.proto+`)" || true`)
+			if want := map[bool]string{true: "1", false: "0"}[tc.match]; strings.TrimSpace(got) != want {
+				t.Errorf("%s against %s: %s, want %s", tc.proto, line, strings.TrimSpace(got), want)
+			}
+		}
+	}
+	for _, line := range []string{`yarilo_login_sessions_resumed_totalx{protocol="imap"} 1`, `yarilo_jmap_login_push_reconnects_total{kind="websocket"} 4`} {
+		if got := runFuncs(t, funcs, `printf '%s\n' '`+line+`' | grep -cE "$(survival_resume_series imap)" || true`); strings.TrimSpace(got) != "0" {
+			t.Errorf("%s matched", line)
+		}
+	}
+	for file, proto := range map[string]string{"survival-imap.sh": "imap", "survival-pop3.sh": "pop3", "survival-managesieve.sh": "managesieve"} {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := `counters() { login_counters ` + proto + `-login "$(survival_resume_series ` + proto + `)"; }`; !strings.Contains(string(raw), want) {
+			t.Errorf("%s lacks %q", file, want)
+		}
+	}
+}

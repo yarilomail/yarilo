@@ -533,8 +533,7 @@ or later (`-idle`).
 It prints the job's rows (count, errors, max ms), then how many mix and IDLE
 sessions logged in again, how many IDLE sessions the server ended, the IDLE
 counts that fell with no EXPUNGE, and the command errors per row. Then
-imap-login's `sessions_resumed_total`, `sessions_dropped_total` per reason and
-`resume_seconds` count and sum before and after, its resume log lines (time,
+imap-login's `sessions_resumed_total`, `sessions_dropped_total` per reason, `resume_seconds` count and sum, `leave_wait_closed_total`, `resume_skipped_total` per reason, `sessions_unresumable_total` and `handshakes_backend_removed_total`, for the protocol and its implicit-TLS twin, before and after, its resume log lines (time,
 message, account, reason), when the new pod was Ready, and the directors'
 answers for the account. A release with no `login.backend_resume_window` is
 measured as it is: the line says the key is absent. The verdict exits 1 when
@@ -569,12 +568,11 @@ It prints the job's rows (count, errors, max ms), then how many sessions
 logged in again, the command errors per row, the wrong answers (errors in the
 rows `GETSCRIPT check`, `LISTSCRIPTS check` and `TRYLATER check`), and how many
 `NO (TRYLATER)` replies the client found done and not done. Then
-managesieve-login's `sessions_resumed_total`, `sessions_dropped_total` per
-reason and `resume_seconds` count and sum before and after, its resume log
+managesieve-login's `sessions_resumed_total`, `sessions_dropped_total` per reason, `resume_seconds` count and sum, `leave_wait_closed_total`, `resume_skipped_total` per reason, `sessions_unresumable_total` and `handshakes_backend_removed_total`, for the protocol and its implicit-TLS twin, before and after, its resume log
 lines, when the new pod was Ready, and the directors' answers for the account.
-The verdict exits 1 when the job hung, ended without a summary, or fewer
-logins succeeded than `SURV_CLIENTS`; errors, wrong answers and drops are the
-measurement and do not change it.
+The verdict exits 1 when the job hung, ended without a summary, fewer logins
+succeeded than `SURV_CLIENTS`, or any answer was wrong; command errors and drops
+are the measurement and do not change it.
 
 ## Backend restart under held POP3 sessions
 
@@ -613,12 +611,11 @@ Then per account the messages and read marks IMAP finds (`EXAMINE`,
 `SEARCH SEEN`) against what the job's `pop3: held session ended` lines give: a
 QUIT removes what its session deleted, a session with no QUIT removes nothing,
 and what any session retrieved and no QUIT removed stays read. Then
-pop3-login's `sessions_resumed_total`, `sessions_dropped_total` per reason and
-`resume_seconds` count and sum before and after, its resume log lines, when the
+pop3-login's `sessions_resumed_total`, `sessions_dropped_total` per reason, `resume_seconds` count and sum, `leave_wait_closed_total`, `resume_skipped_total` per reason, `sessions_unresumable_total` and `handshakes_backend_removed_total`, for the protocol and its implicit-TLS twin, before and after, its resume log lines, when the
 new pod was Ready, and the directors' answers for the account. The verdict
-exits 1 when the job hung, ended without a summary, or fewer logins succeeded
-than `SURV_CLIENTS`; errors, wrong answers, mismatched accounts and drops are
-the measurement and do not change it.
+exits 1 when the job hung, ended without a summary, fewer logins succeeded than
+`SURV_CLIENTS`, any answer was wrong, an account does not match, or no account
+was checked; command errors and drops are the measurement and do not change it.
 
 ## A silent peer and the kernel
 

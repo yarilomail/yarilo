@@ -16,10 +16,10 @@ const pop3Summary = `{"time":"2026-12-29T10:00:00Z","level":"INFO","msg":"loadte
   "commands": {
     "PASS": {"count": LOGINS, "errors": LOGINERR, "cancelled": 0, "maxMs": 20.3},
     "RETR": {"count": 60, "errors": 1, "cancelled": 0, "firstError": "pop3: read: EOF", "maxMs": 3100.5},
-    "RETR check": {"count": 30, "errors": 1, "cancelled": 0, "firstError": "pop3: the second RETR 3 (3.1) answered other bytes than the first: wrong answer", "maxMs": 0},
+    "RETR check": {"count": 30, "errors": RWRONG, "cancelled": 0, "firstError": "pop3: the second RETR 3 (3.1) answered other bytes than the first: wrong answer", "maxMs": 0},
     "STAT check": {"count": 30, "errors": 0, "cancelled": 0, "maxMs": 0},
     "QUIT": {"count": 5, "errors": 0, "cancelled": 0, "maxMs": 40.1},
-    "QUIT check": {"count": 5, "errors": 2, "cancelled": 0, "maxMs": 80.2},
+    "QUIT check": {"count": 5, "errors": QWRONG, "cancelled": 0, "maxMs": 80.2},
     "DELE": {"count": 15, "errors": 0, "cancelled": 0, "maxMs": 12.1}
   },
   "errors": 4
@@ -28,28 +28,36 @@ const pop3Summary = `{"time":"2026-12-29T10:00:00Z","level":"INFO","msg":"loadte
 
 func pop3Funcs(t *testing.T) string {
 	t.Helper()
-	return scriptFuncs(t, "survival-lib.sh", "survival_rows") + "\n" +
+	return scriptFuncs(t, "survival-lib.sh", "survival_rows", "survival_wrong") + "\n" +
 		scriptFuncs(t, "survival-pop3.sh", "survival_pop3_report", "survival_pop3_expect", "survival_pop3_found", "survival_pop3_marks", "survival_pop3_verdict")
 }
 
-// The verdict fails a run that hung, left no summary or did not log every
-// client in; the report counts the lost sessions from the log, the command
-// errors and, apart, the wrong answers.
+// The verdict fails a run that hung, left no summary, did not log every client
+// in, got any wrong answer, or has an account whose messages or read marks do
+// not match, or none checked; the report counts the lost sessions from the
+// log, the command errors and, apart, the wrong answers.
 func TestSurvivalPOP3ReportAndVerdict(t *testing.T) {
 	dir := t.TempDir()
 	lost := `{"time":"2026-12-29T10:00:31Z","level":"INFO","msg":"pop3: session lost, the client logs in again","client":1,"command":"RETR"}` + "\n"
+	match := "u1@d.test messages 30 (want 30) read 10 (want 10)\nread marks and messages: 5 of 5 accounts match\n"
 	for _, tc := range []struct {
-		name, logins, loginErr, result, want string
-		summary                              bool
+		name, logins, loginErr, retrWrong, quitWrong, marks, result, want string
+		summary                                                           bool
 	}{
-		{"passes", "11", "0", "succeeded", "", true},
-		{"a client never logged in", "5", "1", "succeeded", "4 logins for 5 clients", true},
-		{"failed on errors only", "11", "0", "failed", "", true},
-		{"no summary", "11", "0", "failed", "job failed without a summary", false},
-		{"hung", "11", "0", "hung", "job hung", false},
+		{"passes", "11", "0", "0", "0", match, "succeeded", "", true},
+		{"a client never logged in", "5", "1", "0", "0", match, "succeeded", "4 logins for 5 clients", true},
+		{"failed on errors only", "11", "0", "0", "0", match, "failed", "", true},
+		{"a wrong RETR", "11", "0", "1", "0", match, "failed", "wrong answers: 1", true},
+		{"wrong answers", "11", "0", "1", "2", match, "failed", "wrong answers: 3", true},
+		{"an account that does not match", "11", "0", "0", "0", "u1@d.test messages 29 (want 30) read 10 (want 10) MISMATCH\nread marks and messages: 4 of 5 accounts match\n", "succeeded", "accounts that do not match: 1 of 5", true},
+		{"no account checked", "11", "0", "0", "0", "read marks and messages: 0 of 0 accounts match\n", "succeeded", "no account checked", true},
+		{"no marks", "11", "0", "0", "0", "", "succeeded", "no account checked", true},
+		{"a wrong answer and an account that does not match", "11", "0", "1", "0", "read marks and messages: 3 of 5 accounts match\n", "failed", "wrong answers: 1; accounts that do not match: 2 of 5", true},
+		{"no summary", "11", "0", "0", "0", match, "failed", "job failed without a summary", false},
+		{"hung", "11", "0", "0", "0", match, "hung", "job hung", false},
 	} {
 		log := filepath.Join(dir, tc.name+".log")
-		body := strings.NewReplacer("LOGINS", tc.logins, "LOGINERR", tc.loginErr).Replace(pop3Summary)
+		body := strings.NewReplacer("LOGINS", tc.logins, "LOGINERR", tc.loginErr, "RWRONG", tc.retrWrong, "QWRONG", tc.quitWrong).Replace(pop3Summary)
 		body = lost + body[:strings.Index(body, "\n")+1] + expand(body[strings.Index(body, "\n")+1:])
 		if !tc.summary {
 			body = lost + body[len(lost):len(lost)+strings.Index(body[len(lost):], "\n")+1]
@@ -57,13 +65,16 @@ func TestSurvivalPOP3ReportAndVerdict(t *testing.T) {
 		if err := os.WriteFile(log, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		if err := os.WriteFile(log+".marks", []byte(tc.marks), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		got := runFuncs(t, pop3Funcs(t), `survival_rows '`+log+`' > '`+log+`.rows'
-printf '[%s]' "$(survival_pop3_verdict `+tc.result+` 5 '`+log+`.rows')"`)
+printf '[%s]' "$(survival_pop3_verdict `+tc.result+` 5 '`+log+`.rows' '`+log+`.marks')"`)
 		if got != "["+tc.want+"]" {
 			t.Errorf("%s: verdict %s, want [%s]", tc.name, got, tc.want)
 		}
 	}
-	log := filepath.Join(dir, "passes.log")
+	log := filepath.Join(dir, "wrong answers.log")
 	got := runFuncs(t, pop3Funcs(t), `survival_pop3_report '`+log+`.rows' '`+log+`'`)
 	want := "sessions lost: 1\n" +
 		"command errors: 1 (RETR 1)\n" +
