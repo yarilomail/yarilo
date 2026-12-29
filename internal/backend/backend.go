@@ -415,6 +415,8 @@ func New(cfg *config.Config) (*Server, error) {
 			SaveUIDL:            p.SaveUIDL,
 			LockSession:         p.LockSession,
 			ResumeStateMaxSize:  p.ResumeStateMaxSize,
+			IdleTimeout:         time.Duration(p.IdleTimeout) * time.Second,
+			MaxBadCommands:      p.MaxBadCommands,
 			ConnLimit:           pop3ConnLimiter,
 			Locker:              locker,
 			FailureDelay:        time.Duration(cfg.Auth.FailureDelaySeconds) * time.Second,

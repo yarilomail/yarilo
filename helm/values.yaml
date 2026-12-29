@@ -12,7 +12,7 @@ hostname: ""
 ## the binary compares it against what it needs and says which settings it will
 ## be defaulting silently. The chart version cannot do this job: it does not
 ## move on develop (#1528).
-config_schema_version: 49
+config_schema_version: 50
 
 ## Size limit of the /tmp emptyDir in every pod; empty: none. Past it kubelet
 ## evicts the pod. storage.mail_temp_dir lives there, with its
@@ -2786,6 +2786,11 @@ protocol:
     ## session can be resumed on another backend. A larger listing makes the
     ## session not resumable. From 1024 to 783360.
     pop3_resume_state_max_size: 65536
+    ## Seconds a session waits for the client's next command before it ends;
+    ## a session lock this old is stale. At least 600 (RFC 1939 §3).
+    pop3_idle_timeout: 600
+    ## Bad commands after which the session ends. Above 0.
+    pop3_max_bad_commands: 20
 
   lmtp:
     ## mail_max_userip_connections - this protocol's own connection limit per

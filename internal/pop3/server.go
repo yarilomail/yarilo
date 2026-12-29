@@ -77,7 +77,12 @@ type Options struct {
 	// ResumeStateMaxSize is pop3_resume_state_max_size: the largest listing
 	// snapshot sent to a login pod that resumes sessions.
 	ResumeStateMaxSize int
-	ConnLimit          *connlimit.Limiter // per-user@IP connection limit; nil = unlimited
+	// IdleTimeout is pop3_idle_timeout: the wait for a command, and the age
+	// of a stale session lock.
+	IdleTimeout time.Duration
+	// MaxBadCommands is pop3_max_bad_commands: bad commands that end a session.
+	MaxBadCommands int
+	ConnLimit      *connlimit.Limiter // per-user@IP connection limit; nil = unlimited
 	// FailureDelay delays auth-failure replies so wire timing carries no
 	// info about whether the user exists. Zero disables.
 	FailureDelay time.Duration

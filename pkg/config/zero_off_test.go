@@ -73,6 +73,8 @@ func TestZeroTurnsTheSettingOff(t *testing.T) {
 // negative value is refused by name.
 func TestARequiredKeyHasNoOff(t *testing.T) {
 	probe := map[string]int{"auth.cache.backend_lookup_timeout": 4,
+		// RFC 1939 §3: not below 600.
+		"protocol.pop3.pop3_idle_timeout":                  601,
 		"auth_client.auth_client_reconnect_backoff_max_ms": 7000, "auth_client.auth_client_startup_backoff_max_ms": 7000,
 		// Waits that must exceed storage.mail_lock_ttl's default 30.
 		"storage.mail_lock_wait": 31, "backend_api.index_rebuild_lock_wait": 31,

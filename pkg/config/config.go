@@ -1017,6 +1017,11 @@ type POP3ProtocolConfig struct {
 	// ResumeStateMaxSize bounds, in bytes, the listing snapshot a backend
 	// sends a login pod; a larger listing makes the session not resumable.
 	ResumeStateMaxSize int `koanf:"pop3_resume_state_max_size"`
+	// IdleTimeout: seconds a session waits for a command, and the age of a
+	// stale session lock. At least 600 (RFC 1939 §3).
+	IdleTimeout int `koanf:"pop3_idle_timeout"`
+	// MaxBadCommands: bad commands after which the session ends.
+	MaxBadCommands int `koanf:"pop3_max_bad_commands"`
 }
 
 // SubmissionProtocolConfig is protocol.submission.
@@ -3706,6 +3711,8 @@ func Defaults() *Config {
 	c.Protocol.ManageSieve.SessionSurvival.Enabled = true
 	c.Protocol.POP3.SessionSurvival.Enabled = true
 	c.Protocol.POP3.ResumeStateMaxSize = 64 << 10
+	c.Protocol.POP3.IdleTimeout = 600
+	c.Protocol.POP3.MaxBadCommands = 20
 	c.Sieve.SubmissionTimeout = 30
 	c.Sieve.PipeExecTimeout = 10
 	c.Sieve.FilterExecTimeout = 10
@@ -4833,7 +4840,7 @@ func (cfg *Config) SubmissionHostname() string {
 // rendered at. Raised in the same commit that starts reading a key the chart
 // did not render before, together with the entry in schemaAdditions below and
 // the bump in values.yaml.
-const minConfigSchema = 49
+const minConfigSchema = 50
 
 // schemaAdditions names what each schema version started rendering, so a
 // warning can say which settings are being defaulted rather than only that a
@@ -4848,6 +4855,7 @@ var schemaAdditions = map[int][]string{
 	47: {"protocol.managesieve.session_survival.enabled"},
 	48: {"protocol.pop3.session_survival.enabled", "protocol.pop3.pop3_resume_state_max_size"},
 	49: {"sieve.sieve_scripts_lock_wait"},
+	50: {"protocol.pop3.pop3_idle_timeout", "protocol.pop3.pop3_max_bad_commands"},
 	2:  {"mailboxes", "lda_mailbox_autocreate", "lda_mailbox_autosubscribe"},
 	3:  {"quota_full_tempfail"},
 	4:  {"quota_status_success", "quota_status_toolarge", "quota_status_overquota"},

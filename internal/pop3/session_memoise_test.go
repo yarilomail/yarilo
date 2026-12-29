@@ -57,10 +57,11 @@ func TestPOP3_SessionsShareTheMemoisedBackend(t *testing.T) {
 	var builds, opens atomic.Int64
 
 	srv := New(Options{
-		AuthRelay: authtest.RelayTo(t, &mailLocAuth{home: dir}),
-		Mailbox:   maildir.New(), // global default; the per-user driver differs
-		Index:     fileindex.New(),
-		Resolver:  &mailbox.Resolver{Root: dir, HomeTemplate: "%n"},
+		AuthRelay:   authtest.RelayTo(t, &mailLocAuth{home: dir}),
+		Mailbox:     maildir.New(), // global default; the per-user driver differs
+		Index:       fileindex.New(),
+		Resolver:    &mailbox.Resolver{Root: dir, HomeTemplate: "%n"},
+		IdleTimeout: testIdleTimeout, MaxBadCommands: testMaxBadCommands,
 		MailboxByDriver: func(string) mailbox.MailboxBackend {
 			builds.Add(1)
 			return instrumentedBackend{inner: mdbox.New(), opens: &opens}
