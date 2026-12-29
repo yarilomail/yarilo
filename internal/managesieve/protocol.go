@@ -266,7 +266,13 @@ func readLastArg(r *bufio.Reader, contFn func() error, lim literalLimit) ([]byte
 		skipLine(r)
 		return data, nil
 	case '{':
-		return readLiteral(r, contFn, lim)
+		data, err := readLiteral(r, contFn, lim)
+		if err != nil {
+			return nil, err
+		}
+		// The command ends at its line end: no reply before it (#3082).
+		skipLine(r)
+		return data, nil
 	default:
 		_ = r.UnreadByte()
 		return nil, fmt.Errorf("managesieve: expected string (quoted or literal), got %q", rune(b))

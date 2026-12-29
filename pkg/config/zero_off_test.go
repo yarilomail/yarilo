@@ -30,7 +30,9 @@ func TestZeroTurnsTheSettingOff(t *testing.T) {
 		// Must exceed backend_dial_timeout 5 plus backend_user_timeout 20.
 		"jmap_login_service.backend_retry_window": 26,
 		// Must exceed readiness_touch_interval 5 plus login.backend_user_timeout 20.
-		"login.backend_resume_window": 26}
+		"login.backend_resume_window": 26,
+		// Must stay below sieve_scripts_lock_ttl's default 5.
+		"sieve.sieve_scripts_lock_wait": 4}
 	keys := offKeys(&Config{})
 	if len(keys) < 65 {
 		t.Fatalf("only %d keys: the table lost rows", len(keys))

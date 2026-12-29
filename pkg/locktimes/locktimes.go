@@ -23,8 +23,9 @@ type Times struct {
 	// ThreadTTL, ThreadWait, ThreadTimeout, ThreadMergeWait: the account's
 	// thread lock and its merge lock.
 	ThreadTTL, ThreadWait, ThreadTimeout, ThreadMergeWait time.Duration
-	// SieveScriptsTTL: the Sieve scripts lock.
-	SieveScriptsTTL time.Duration
+	// SieveScriptsTTL and SieveScriptsWait: the Sieve scripts lock, and the
+	// index, vacation, duplicate and send-rate locks that share it.
+	SieveScriptsTTL, SieveScriptsWait time.Duration
 	// JMAPTTL and JMAPWait: the JMAP upload store and EmailSubmission locks.
 	JMAPTTL, JMAPWait time.Duration
 	// IndexRebuildTTL and IndexRebuildWait: the admin index rebuild's and cache
@@ -68,8 +69,8 @@ func Defaults() Times {
 		IndexGUIDRebuildWait: 60 * time.Second,
 		ThreadTTL:            15 * time.Second, ThreadWait: 2 * time.Second,
 		ThreadTimeout: 10 * time.Second, ThreadMergeWait: 100 * time.Millisecond,
-		SieveScriptsTTL: 5 * time.Second,
-		JMAPTTL:         15 * time.Second, JMAPWait: 10 * time.Second,
+		SieveScriptsTTL: 5 * time.Second, SieveScriptsWait: 3 * time.Second,
+		JMAPTTL: 15 * time.Second, JMAPWait: 10 * time.Second,
 		IndexRebuildTTL: 90 * time.Second, IndexRebuildWait: 60 * time.Second,
 		FTSIndexTTL: 300 * time.Second, FTSIndexWait: 30 * time.Second,
 		CryptJobTTL: 60 * time.Second, CryptJobWait: 80 * time.Second,

@@ -344,6 +344,7 @@ data:
       {{- end }}
       sieve_max_script_size: {{ $sieve.sieve_max_script_size | int64 }}
       sieve_scripts_lock_ttl: {{ $sieve.sieve_scripts_lock_ttl | int64 }}
+      sieve_scripts_lock_wait: {{ $sieve.sieve_scripts_lock_wait | int64 }}
       sieve_max_redirects: {{ $sieve.sieve_max_redirects }}
       sieve_send_rate_limit: {{ $sieve.sieve_send_rate_limit | default 0 }}
       sieve_redirect_duplicate_period: {{ $sieve.sieve_redirect_duplicate_period }}

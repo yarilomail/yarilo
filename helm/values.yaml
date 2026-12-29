@@ -12,7 +12,7 @@ hostname: ""
 ## the binary compares it against what it needs and says which settings it will
 ## be defaulting silently. The chart version cannot do this job: it does not
 ## move on develop (#1528).
-config_schema_version: 48
+config_schema_version: 49
 
 ## Size limit of the /tmp emptyDir in every pod; empty: none. Past it kubelet
 ## evicts the pod. storage.mail_temp_dir lives there, with its
@@ -2985,6 +2985,9 @@ sieve:
   sieve_enabled: false
   ## Seconds of lease of a user's Sieve scripts lock, renewed every third.
   sieve_scripts_lock_ttl: 5
+  ## Seconds a Sieve lock request waits while another session holds the lock;
+  ## 0 does not wait. Must stay below sieve_scripts_lock_ttl.
+  sieve_scripts_lock_wait: 3
   ## sieve_scripts_driver selects the script storage backend: "fs" (default, files
   ## in user home) or "redis" (dict backend, requires sieve_scripts_dict to
   ## reference an entry in dicts:). Use "redis" for multi-pod without shared NFS.

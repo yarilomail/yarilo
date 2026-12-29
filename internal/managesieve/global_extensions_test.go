@@ -30,8 +30,8 @@ func TestSessionLeavesGlobalExtensionsOut(t *testing.T) {
 			}
 			return ""
 		}},
-		{fmt.Sprintf("PUTSCRIPT \"s\" {%d+}\r\n%s", len(script), script), false, nil},
-		{fmt.Sprintf("CHECKSCRIPT {%d+}\r\n%s", len(script), script), false, nil},
+		{fmt.Sprintf("PUTSCRIPT \"s\" {%d+}\r\n%s\r\n", len(script), script), false, nil},
+		{fmt.Sprintf("CHECKSCRIPT {%d+}\r\n%s\r\n", len(script), script), false, nil},
 	} {
 		client, server := net.Pipe()
 		sess := &session{conn: server, r: bufio.NewReader(server), w: bufio.NewWriter(server),

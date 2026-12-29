@@ -20,6 +20,7 @@ type intKey struct {
 func offKeys(cfg *Config) []intKey {
 	d := &cfg.DirectorService
 	return []intKey{
+		{"sieve.sieve_scripts_lock_wait", &cfg.Sieve.ScriptsLockWait},
 		{"threading.threading_cache_idle", &cfg.Threading.ThreadingCacheIdle},
 		{"storage.storage_lock_stale_timeout", &cfg.Storage.LockStaleTimeout},
 		{"storage.mail_cache_purge_delete_percentage", &cfg.Storage.MailCachePurgeDeletePercentage},

@@ -314,6 +314,17 @@ func (c *recordConn) Write(p []byte) (int, error) {
 func (c *recordConn) Close() error                    { return nil }
 func (c *recordConn) SetReadDeadline(time.Time) error { return nil }
 
+// runUp runs r.up and ends the test only after it returns: a reader left over
+// reads the next test's sieveAfterLastPiece.
+func runUp(t *testing.T, r *sieveResumable, rd *bufio.Reader) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.up(rd) //nolint:errcheck
+	}()
+	t.Cleanup(func() { <-done })
+}
+
 // upWaits says the client reader waits in completed for the resume to end.
 func upWaits() bool {
 	buf := make([]byte, 1<<20)
@@ -335,7 +346,7 @@ func TestAHeldLiteralStopsTheReadingUntilTheResume(t *testing.T) {
 	r.cond = sync.NewCond(&r.mu)
 	r.resuming = true
 	pr, pw := io.Pipe()
-	go r.up(bufio.NewReader(pr)) //nolint:errcheck
+	runUp(t, r, bufio.NewReader(pr))
 	defer pw.Close()
 	io.WriteString(pw, "PUTSCRIPT \"a\" {6+}\r\nkeep;\n\r\n") //nolint:errcheck
 	deadline := time.Now().Add(5 * time.Second)
@@ -625,7 +636,7 @@ func TestAnUntrackedLegKeepsNoCommand(t *testing.T) {
 	r := &sieveResumable{s: &Server{opts: Options{ResumeHeldCommands: 4, SieveMaxScriptSize: 64}}, client: cli, conn: leg}
 	r.cond = sync.NewCond(&r.mu)
 	sent := "NOOP\r\nPUTSCRIPT \"a\" {7}\r\nkeep;\r\n\r\nLISTSCRIPTS\r\n"
-	go r.up(bufio.NewReader(strings.NewReader(sent))) //nolint:errcheck
+	runUp(t, r, bufio.NewReader(strings.NewReader(sent)))
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		leg.mu.Lock()

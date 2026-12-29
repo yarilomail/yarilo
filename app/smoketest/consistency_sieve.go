@@ -48,7 +48,7 @@ func putAndActivateSieve(name, body string) error {
 	if err := msieveAuth(conn, *flagManageSieveUser, *flagManageSievePass); err != nil {
 		return err
 	}
-	fmt.Fprintf(conn, "PUTSCRIPT %q {%d+}\r\n%s", name, len(body), body)
+	fmt.Fprintf(conn, "PUTSCRIPT %q {%d+}\r\n%s\r\n", name, len(body), body)
 	line, err := readLine(conn)
 	if err != nil {
 		return fmt.Errorf("PUTSCRIPT response: %w", err)

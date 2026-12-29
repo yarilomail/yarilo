@@ -189,6 +189,16 @@ func (s *session) argError(err error, msg string) {
 	_ = writeNO(s.w, "", msg)
 }
 
+// storeRefusal answers a failed script write: a lock that another session
+// still holds when the wait ends is NO (TRYLATER), not a server error (#3081).
+func (s *session) storeRefusal(err error, msg string) {
+	if errors.Is(err, locks.ErrBusy) || errors.Is(err, locks.ErrUnavailable) {
+		_ = writeNO(s.w, "TRYLATER", "Another session is changing the scripts, try again.")
+		return
+	}
+	_ = writeNO(s.w, "", msg)
+}
+
 func (s *session) handleCapability() {
 	if err := writeCapabilities(s.w, sieve.EffectiveExtensions(s.allowedExtensions), s.maxRedirects); err != nil {
 		return
@@ -243,7 +253,7 @@ func (s *session) handlePutScript(ctx context.Context) {
 
 	if err := s.store.SaveScript(ctx, s.username, s.homeDir, nameStr, src); err != nil {
 		slog.Error("managesieve: put script", "sid", s.sid, "user", s.username, "script", nameStr, "err", err)
-		_ = writeNO(s.w, "", "Server error storing script.")
+		s.storeRefusal(err, "Server error storing script.")
 		return
 	}
 	slog.Info("managesieve: script stored", "sid", s.sid, "user", s.username, "script", nameStr, "bytes", len(src))
@@ -290,7 +300,7 @@ func (s *session) handleSetActive(ctx context.Context) {
 	if nameStr == "" {
 		if err := s.store.Deactivate(ctx, s.username, s.homeDir); err != nil {
 			slog.Error("managesieve: deactivate", "sid", s.sid, "user", s.username, "err", err)
-			_ = writeNO(s.w, "", "Server error deactivating script.")
+			s.storeRefusal(err, "Server error deactivating script.")
 			return
 		}
 		slog.Info("managesieve: script deactivated", "sid", s.sid, "user", s.username)
@@ -320,7 +330,7 @@ func (s *session) handleSetActive(ctx context.Context) {
 
 	if err := s.store.SetActive(ctx, s.username, s.homeDir, nameStr); err != nil {
 		slog.Error("managesieve: set active", "sid", s.sid, "user", s.username, "script", nameStr, "err", err)
-		_ = writeNO(s.w, "", "Server error activating script.")
+		s.storeRefusal(err, "Server error activating script.")
 		return
 	}
 	slog.Info("managesieve: script activated", "sid", s.sid, "user", s.username, "script", nameStr)
@@ -368,7 +378,7 @@ func (s *session) handleDeleteScript(ctx context.Context) {
 
 	if err := s.store.DeleteScript(ctx, s.username, s.homeDir, nameStr); err != nil {
 		slog.Error("managesieve: delete script", "sid", s.sid, "user", s.username, "script", nameStr, "err", err)
-		_ = writeNO(s.w, "", "Server error deleting script.")
+		s.storeRefusal(err, "Server error deleting script.")
 		return
 	}
 	slog.Info("managesieve: script deleted", "sid", s.sid, "user", s.username, "script", nameStr)
@@ -536,7 +546,7 @@ func (s *session) handleRenameScript(ctx context.Context) {
 		return
 	} else if err != nil {
 		slog.Error("managesieve: rename script", "sid", s.sid, "user", s.username, "old", oldStr, "new", newStr, "err", err)
-		_ = writeNO(s.w, "", "Server error renaming script.")
+		s.storeRefusal(err, "Server error renaming script.")
 		return
 	}
 

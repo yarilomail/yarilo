@@ -132,7 +132,7 @@ func msieveSetActive(script string) error {
 	if err := msieveAuth(conn, *flagManageSieveUser, *flagManageSievePass); err != nil {
 		return err
 	}
-	fmt.Fprintf(conn, "PUTSCRIPT %q {%d+}\r\n%s", sieveScriptNameConst, len(script), script) //nolint:errcheck
+	fmt.Fprintf(conn, "PUTSCRIPT %q {%d+}\r\n%s\r\n", sieveScriptNameConst, len(script), script) //nolint:errcheck
 	line, err := readLine(conn)
 	if err != nil {
 		return err

@@ -60,6 +60,7 @@ protocol:
     jmap_lock_wait: 14
 sieve:
   sieve_scripts_lock_ttl: 6
+  sieve_scripts_lock_wait: 4
 fts:
   fts_index_lock_ttl: 301
   fts_index_lock_wait: 34
@@ -76,7 +77,7 @@ fts:
 		ThreadLateWait: 1001 * ms, ThreadLateMax: 65,
 		UserTTL: 37 * s, UserWait: 39 * s,
 		IndexRebuildTTL: 92 * s, IndexRebuildWait: 62 * s, CryptJobTTL: 63 * s, CryptJobWait: 81 * s,
-		DictFileWait: 33 * s, JMAPTTL: 17 * s, JMAPWait: 14 * s, SieveScriptsTTL: 6 * s,
+		DictFileWait: 33 * s, JMAPTTL: 17 * s, JMAPWait: 14 * s, SieveScriptsTTL: 6 * s, SieveScriptsWait: 4 * s,
 		FTSIndexTTL: 301 * s, FTSIndexWait: 34 * s,
 		WaitDeadlineMargin: 6 * s,
 	}

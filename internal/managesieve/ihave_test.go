@@ -34,7 +34,7 @@ func TestUploadIhaveHoldsToSieveExtensions(t *testing.T) {
 		go sess.serve(ctx)
 		tc := &testClient{t: t, conn: client, r: bufio.NewReader(client)}
 		tc.readUntilResult()
-		tc.send(fmt.Sprintf("%s {%d+}\r\n%s", c.cmd, len(c.script), c.script))
+		tc.send(fmt.Sprintf("%s {%d+}\r\n%s\r\n", c.cmd, len(c.script), c.script))
 		if lines, ok := tc.readUntilResult(); ok != c.wantOK {
 			t.Errorf("%s %q: ok=%v %v, want ok=%v", c.cmd, c.script, ok, lines, c.wantOK)
 		}
