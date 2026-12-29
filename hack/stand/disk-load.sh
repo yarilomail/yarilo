@@ -62,7 +62,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 DL_ARM="${DL_ARM:-idle}"
 DL_NODE="${DL_NODE:-sb-k8s-01}"
-DL_IMAGE="${DL_IMAGE:-ghcr.io/yarilomail/yarilo-loadtest:0.14.0}"
+DL_IMAGE="${DL_IMAGE:-ghcr.io/yarilomail/yarilo-loadtest:0.15.0}"
 DL_PROCESS_METRICS="${DL_PROCESS_METRICS:-required}"
 # Background load: other users than the arms, on maildir and sdbox.
 DL_BG_USERS="${DL_BG_USERS:-u51@d00002.test:50,u101@d00003.test:50}"

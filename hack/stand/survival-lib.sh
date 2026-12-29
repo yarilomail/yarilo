@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Shared by the backend-restart scenarios survival-jmap.sh and
-# survival-imap.sh; sourced, after NS is set.
+# Shared by the backend-restart scenarios survival-jmap.sh, survival-imap.sh
+# and survival-managesieve.sh; sourced, after NS is set.
 
 kube() { kubectl -n "$NS" --request-timeout=60s "$@"; }
 
@@ -51,4 +51,24 @@ survival_counters() {
   awk 'FILENAME == ARGV[1] { b[$1] = $2; next }
        { print $1, ($1 in b ? b[$1] : 0), $2; seen[$1] = 1; n++ }
        END { for (k in b) if (!(k in seen)) { print k, b[k], "gone"; n++ }; if (!n) print "none" }' "$1" "$2"
+}
+
+# survival_resume_window prints login.backend_resume_window from a rendered
+# yarilo.yaml on stdin; nothing when the release has no such key.
+survival_resume_window() {
+  sed -n 's/^ *backend_resume_window: *\([0-9][0-9]*\).*/\1/p' | head -1
+}
+
+# survival_resumes prints a login component's resume lines: time, message,
+# user, and the reason of a session not resumed or a refusal.
+survival_resumes() {
+  local l f v out
+  { grep -E '"login: (session resumed|session not resumed|resume refused)"' "$1" || true; } | while IFS= read -r l; do
+    out=""
+    for f in time msg user reason; do
+      v=$(sed -n 's/.*"'"$f"'":"\([^"]*\)".*/\1/p' <<< "$l")
+      [ -n "$v" ] && out="${out:+$out }${v#login: }"
+    done
+    printf '%s\n' "$out"
+  done
 }

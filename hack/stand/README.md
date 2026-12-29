@@ -536,6 +536,41 @@ measured as it is: the line says the key is absent. The verdict exits 1 when
 the job hung, ended without a summary, or fewer IDLE sessions opened than
 `SURV_IDLE`; errors and drops are the measurement and do not change it.
 
+## Backend restart under ManageSieve load
+
+```
+KUBECONFIG=~/.kube/sbox.yaml SURV_DELETE=force bash hack/stand/survival-managesieve.sh ~/windows/<name>
+```
+
+The ManageSieve job of `hack/loadtest/managesieve-job.yaml` runs on one
+store's accounts, with STARTTLS on port 4190. Each client keeps its own
+scripts and checks what the server returns. The backend pod the director pins
+the first account to is deleted `SURV_RESTART_AT` seconds in. It runs on the
+image that is deployed. One run on one image; bash 5, so the runner. The
+driver needs yarilo-loadtest 0.15.0 or later.
+
+| knob | default | what it changes |
+|:---|:---|:---|
+| `SURV_DELETE` | `graceful` | `graceful`: the pod gets SIGTERM and its grace; `force`: deleted with no grace |
+| `SURV_RESTART_AT` | 30 | seconds into the run the pod is deleted |
+| `SURV_RANGE` | `d00001.test:31:35` | the store and accounts, apart from accept.sh's ranges and the other survival scenarios |
+| `SURV_CLIENTS` | 8 | sessions |
+| `SURV_MIX` | empty | the driver's `-profile`; empty is its default mix |
+| `SURV_SCRIPTS` | 2 | scripts each client keeps |
+| `SURV_DURATION` | 180 | seconds of load |
+| `SURV_CLIENT_TIMEOUT` | 150 | the load clients' own timeout, seconds; the run refuses a value not above `login.backend_resume_window` read from ConfigMap `yarilo` |
+
+It prints the job's rows (count, errors, max ms), then how many sessions
+logged in again, the command errors per row, the wrong answers (errors in the
+rows `GETSCRIPT check`, `LISTSCRIPTS check` and `TRYLATER check`), and how many
+`NO (TRYLATER)` replies the client found done and not done. Then
+managesieve-login's `sessions_resumed_total`, `sessions_dropped_total` per
+reason and `resume_seconds` count and sum before and after, its resume log
+lines, when the new pod was Ready, and the directors' answers for the account.
+The verdict exits 1 when the job hung, ended without a summary, or fewer
+logins succeeded than `SURV_CLIENTS`; errors, wrong answers and drops are the
+measurement and do not change it.
+
 ## A silent peer and the kernel
 
 ```

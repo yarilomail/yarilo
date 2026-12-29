@@ -46,12 +46,6 @@ SURV_JOB_GRACE="${SURV_JOB_GRACE:-240}"
 # the client.
 SURV_CLIENT_TIMEOUT="${SURV_CLIENT_TIMEOUT:-150}"
 
-# survival_resume_window prints login.backend_resume_window from a rendered
-# yarilo.yaml on stdin; nothing when the release has no such key.
-survival_resume_window() {
-  sed -n 's/^ *backend_resume_window: *\([0-9][0-9]*\).*/\1/p' | head -1
-}
-
 # survival_imap_report prints, from the rows, the sessions that logged in again
 # and the errors; it judges none of them.
 survival_imap_report() {
@@ -78,20 +72,6 @@ survival_imap_verdict() {
   [ -s "$rows" ] || { printf 'job %s without a summary' "$result"; return; }
   opened=$(awk '$1 == "IDLE" && $2 == "open" { print $3 - $4 }' "$rows")
   [ "${opened:-0}" -ge "$idle" ] || printf '%s IDLE opens for %s IDLE clients' "${opened:-0}" "$idle"
-}
-
-# survival_resumes prints imap-login's resume lines: time, message, user, and
-# the reason of a session not resumed or a refusal.
-survival_resumes() {
-  local l f v out
-  { grep -E '"login: (session resumed|session not resumed|resume refused)"' "$1" || true; } | while IFS= read -r l; do
-    out=""
-    for f in time msg user reason; do
-      v=$(sed -n 's/.*"'"$f"'":"\([^"]*\)".*/\1/p' <<< "$l")
-      [ -n "$v" ] && out="${out:+$out }${v#login: }"
-    done
-    printf '%s\n' "$out"
-  done
 }
 
 counters() { login_counters imap-login '^yarilo_login_(sessions_resumed_total|sessions_dropped_total|resume_seconds_(count|sum))\{[^}]*protocol="imap"'; }
