@@ -223,6 +223,8 @@ func newE2EStackFor(t *testing.T, p Protocol, survival, tickets bool, mods ...fu
 				AuthAddr:            authAddr,
 				AuthClient:          yauth.OptionsFrom(config.Defaults().AuthClient),
 				PreambleReadTimeout: 5 * time.Second,
+				IdleTimeout:         time.Duration(config.Defaults().Protocol.POP3.IdleTimeout) * time.Second,
+				MaxBadCommands:      config.Defaults().Protocol.POP3.MaxBadCommands,
 			})
 			go srv.Serve(pod) //nolint:errcheck
 		} else {
