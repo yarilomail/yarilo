@@ -5,10 +5,10 @@
 # SURV_RESTART_AT seconds in, and the run reports the rows, how many sessions
 # logged in again, imap-login's resume counters before and after, and its
 # resume log lines, yarilo-fts's deferred and dropped passes per backend pod,
-# the searches that stopped waiting for the index, and the SEARCH row. Next to
-# the imap-login log it keeps the directors' log and the backend logs, the
-# deleted pod's included. It exits 1 when the job hung or left no summary, or not
-# every IDLE client opened.
+# the searches that stopped waiting for the index since the load start, and the
+# SEARCH row. Next to the imap-login log it keeps the directors' log and the
+# backend logs, the deleted pod's included. It exits 1 when the job hung or left
+# no summary, or not every IDLE client opened.
 #
 # Usage:
 #   KUBECONFIG=~/.kube/sbox.yaml bash hack/stand/survival-imap.sh ~/windows/<name>
@@ -116,7 +116,8 @@ until grep -q '"loadtest: starting"' <<< "$(kube logs job/yarilo-survival-imap 2
   sleep 1; waited=$((waited + 1))
 done
 start=$(date +%s)
-echo "-- load started $(date -u +%FT%TZ)"
+started=$(date -u +%FT%TZ)
+echo "-- load started $started"
 survival_follow job/yarilo-survival-imap "$OUT/job.log"
 jobfollower=$SURV_FOLLOWER
 pod=""
@@ -182,8 +183,8 @@ echo "== fts counters: pod/series before after ($pod counts again from 0 after i
 survival_counters "$OUT/fts-before.txt" "$OUT/fts-after.txt"
 echo "== fts counters of $pod just before its deletion: pod/series before at_delete"
 survival_counters "$OUT/fts-before.txt" "$OUT/fts-at-delete.txt" | grep "^$pod/" || echo none
-echo "== searches that stopped waiting for the index: count reason (the deleted pod and the pods left)"
-survival_giving_up "$OUT/backend-deleted.log" "$OUT/backend.log"
+echo "== searches that stopped waiting for the index from $started: count first last reason (the deleted pod and the pods left)"
+survival_giving_up "$started" "$OUT/backend-deleted.log" "$OUT/backend.log"
 echo "== SEARCH row: operation count errors max_ms"
 survival_search_rows "$OUT/rows.txt"
 echo "== imap-login resume lines: time message user (the pod was deleted at $deleted)"

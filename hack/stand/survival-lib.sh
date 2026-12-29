@@ -46,11 +46,19 @@ pod_counters() {
 }
 
 # survival_giving_up counts the searches that stopped waiting for the index in
-# backend logs, per reason; "none" when there are none.
+# backend logs from the load start ($1, UTC), per reason with its first and last
+# time; "none" when there are none.
 survival_giving_up() {
+  local from=$1; shift
   { cat "$@" 2>/dev/null || true; } | { grep -F '"search: fts catch-up giving up"' || true; } |
-    sed -n 's/.*"reason":"\([^"]*\)".*/\1/p' |
-    awk '{ n[$0]++; t++ } END { for (r in n) print n[r], r; if (!t) print "none" }' | sort -k2
+    sed -n 's/.*"time":"\([^"]*\)".*"reason":"\([^"]*\)".*/\1 \2/p' |
+    awk -v from="${from:0:19}" '{
+      t = substr($1, 1, 19); if (t < from) next
+      r = $0; sub(/^[^ ]* /, "", r)
+      if (!(r in n) || t < f[r]) f[r] = t
+      if (t > l[r]) l[r] = t
+      n[r]++; c++
+    } END { for (r in n) print n[r], f[r] "Z", l[r] "Z", r; if (!c) print "none" }' | sort -k4
 }
 
 # survival_search_rows prints the SEARCH row of the rows and its first error.

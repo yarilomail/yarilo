@@ -78,32 +78,38 @@ func TestSurvivalIMAPReadsTheFTSNamesOfTheCode(t *testing.T) {
 	}
 }
 
-// The searches that stopped waiting are counted per reason over the deleted
-// pod's log and the log of the pods left, prefixed lines included; other
-// search warnings are not counted.
+// The searches that stopped waiting are counted per reason from the load start
+// over the deleted pod's log and the log of the pods left, with the first and
+// last time; a line before the start and other search warnings are not counted.
 func TestSurvivalIMAPCountsTheSearchesThatGaveUp(t *testing.T) {
 	dir := t.TempDir()
 	deleted := filepath.Join(dir, "backend-deleted.log")
 	left := filepath.Join(dir, "backend.log")
-	write(t, deleted, `[pod/yarilo-backend-0/yarilo-imap] {"time":"2026-12-29T20:00:31Z","level":"WARN","msg":"search: fts catch-up giving up","user":"u26@d00001.test","folder":"INBOX","reason":"no progress","indexed":40,"want":52,"cold":false}
+	write(t, deleted, `[pod/yarilo-backend-0/yarilo-imap] {"time":"2026-12-29T19:59:58.912Z","level":"WARN","msg":"search: fts catch-up giving up","user":"u26@d00001.test","folder":"INBOX","reason":"no progress","indexed":1,"want":4,"cold":false}
+[pod/yarilo-backend-0/yarilo-imap] {"time":"2026-12-29T20:00:31Z","level":"WARN","msg":"search: fts catch-up giving up","user":"u26@d00001.test","folder":"INBOX","reason":"no progress","indexed":40,"want":52,"cold":false}
 [pod/yarilo-backend-0/yarilo-imap] {"time":"2026-12-29T20:00:32Z","level":"WARN","msg":"search: fts status failed","user":"u26@d00001.test","err":"EOF"}
 `)
-	write(t, left, `[pod/yarilo-backend-1/yarilo-imap] {"time":"2026-12-29T20:01:10Z","level":"WARN","msg":"search: fts catch-up giving up","user":"u27@d00001.test","folder":"INBOX","reason":"no progress","indexed":3,"want":9,"cold":false}
+	write(t, left, `[pod/yarilo-backend-1/yarilo-imap] {"time":"2026-12-29T20:01:10.437082563Z","level":"WARN","msg":"search: fts catch-up giving up","user":"u27@d00001.test","folder":"INBOX","reason":"no progress","indexed":3,"want":9,"cold":false}
 [pod/yarilo-backend-1/yarilo-imap] {"time":"2026-12-29T20:01:40Z","level":"WARN","msg":"search: fts catch-up giving up","user":"u28@d00001.test","folder":"INBOX","reason":"timed out","indexed":3,"want":9,"cold":false}
 [pod/yarilo-backend-1/yarilo-fts] {"time":"2026-12-29T20:01:41Z","level":"INFO","msg":"fts: index job done"}
 `)
 	funcs := scriptFuncs(t, "survival-lib.sh", "survival_giving_up")
 	for _, tc := range []struct {
-		name  string
-		files string
-		want  string
+		name string
+		args string
+		want string
 	}{
-		{"both logs", deleted + " " + left, "2 no progress\n1 timed out\n"},
-		{"the deleted pod only", deleted, "1 no progress\n"},
-		{"none", filepath.Join(dir, "absent.log"), "none\n"},
+		{"both logs", "2026-12-29T20:00:00Z " + deleted + " " + left,
+			"2 2026-12-29T20:00:31Z 2026-12-29T20:01:10Z no progress\n1 2026-12-29T20:01:40Z 2026-12-29T20:01:40Z timed out\n"},
+		{"the logs in the other order", "2026-12-29T20:00:00Z " + left + " " + deleted,
+			"2 2026-12-29T20:00:31Z 2026-12-29T20:01:10Z no progress\n1 2026-12-29T20:01:40Z 2026-12-29T20:01:40Z timed out\n"},
+		{"the deleted pod only", "2026-12-29T20:00:00Z " + deleted, "1 2026-12-29T20:00:31Z 2026-12-29T20:00:31Z no progress\n"},
+		{"a later start", "2026-12-29T20:01:10Z " + deleted + " " + left,
+			"1 2026-12-29T20:01:10Z 2026-12-29T20:01:10Z no progress\n1 2026-12-29T20:01:40Z 2026-12-29T20:01:40Z timed out\n"},
+		{"none", "2026-12-29T20:00:00Z " + filepath.Join(dir, "absent.log"), "none\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := runFuncs(t, funcs, "survival_giving_up "+tc.files); got != tc.want {
+			if got := runFuncs(t, funcs, "survival_giving_up "+tc.args); got != tc.want {
 				t.Errorf("got %q, want %q", got, tc.want)
 			}
 		})
