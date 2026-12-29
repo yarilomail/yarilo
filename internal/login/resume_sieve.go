@@ -42,10 +42,12 @@ const (
 // sieveCmd is one client command on its way through the pod.
 type sieveCmd struct {
 	name string
-	// raw is the command as the client sent it while it may be sent again;
-	// nil past the bound.
+	// raw is the command as the client sent it while it may be sent again.
 	raw []byte
-	// complete says every byte of it was read from the client.
+	// overflow says raw stopped at the bound: the command is not kept.
+	overflow bool
+	// complete says every byte of it was read from the client, or the
+	// backend ended it by refusing its literal.
 	complete bool
 	// literal says it carries a literal.
 	literal bool
@@ -54,19 +56,32 @@ type sieveCmd struct {
 	held bool
 	// sent says part of it reached the backend of the moment.
 	sent bool
-	// awaitCont says its last line ends with a synchronizing literal whose
-	// OK the backend has not sent yet.
-	awaitCont bool
-	// local says this pod answers it, NO (TRYLATER).
+	// cont is where the synchronizing literal of its last line stands.
+	cont contState
+	// local says this pod answers it, NO (TRYLATER); only replay sets it.
 	local bool
 }
 
+// contState is the answer to a line that ends with a synchronizing literal.
+type contState int
+
+const (
+	// The zero value: no synchronizing literal waits.
+	_ contState = iota
+	// contWait: the backend has not answered the line yet.
+	contWait
+	// contOK: the literal may go, after the backend's OK or this pod's.
+	contOK
+	// contRefused: the backend answered the line; the literal is not sent.
+	contRefused
+)
+
 func (c *sieveCmd) keep(b []byte, bound int) {
-	if c.local || (c.raw == nil && c.sent && !c.held) {
+	if c.overflow {
 		return
 	}
 	if len(c.raw)+len(b) > bound {
-		c.raw, c.local = nil, true
+		c.raw, c.overflow = nil, true
 		return
 	}
 	c.raw = append(c.raw, b...)
@@ -96,6 +111,9 @@ type sieveResumable struct {
 	inflight []*sieveCmd
 	held     []*sieveCmd
 
+	// track says this leg can be resumed from, so commands are kept and
+	// listed; a backend without RESUME-OK leaves the session untracked.
+	track      bool
 	legOK      atomic.Bool
 	leaving    atomic.Bool
 	leaveTimer *time.Timer
@@ -118,6 +136,7 @@ func (s *Server) proxySieveResumable(clientRd *bufio.Reader, client net.Conn, bs
 		clientIP: est.clientIP, localIP: est.localIP, ticket: est.ticket, conn: bs.conn, demux: bs.demux,
 		canResume: bs.canResume}
 	r.cond = sync.NewCond(&r.mu)
+	r.track = bs.canResume && est.ticket != ""
 	r.noteLeg()
 	s.sessMu.Lock()
 	sess.leave = r.leave
@@ -177,13 +196,23 @@ func (r *sieveResumable) up(rd *bufio.Reader) error {
 		for {
 			n, isLit := literalAtEnd(line)
 			sync := isLit && !bytes.Contains(line[bytes.LastIndexByte(line, '{'):], []byte("+}"))
-			if !r.send(c, line, bound, sync) {
+			if !r.send(c, line, bound, sync, !isLit) {
 				return io.EOF
 			}
 			if !isLit {
 				break
 			}
 			c.literal = true
+			if sync {
+				goOn, ok := r.awaitCont(c)
+				if !ok {
+					return io.EOF
+				}
+				if !goOn {
+					// The backend refused the line: the client sends no literal.
+					break
+				}
+			}
 			if err := r.sendLiteral(c, rd, n, bound); err != nil {
 				return err
 			}
@@ -197,11 +226,12 @@ func (r *sieveResumable) up(rd *bufio.Reader) error {
 	}
 }
 
-// send hands b of command c to the backend, or holds it during a resume. A
-// held line that asks for a synchronizing literal is answered OK by this pod:
-// the backend that will take the command has not been reached yet. It
-// reports false once the session has ended.
-func (r *sieveResumable) send(c *sieveCmd, b []byte, bound int, sync bool) bool {
+// send hands b of command c to the backend, or holds it during a resume. The
+// last piece makes the command complete before it goes out, so its reply
+// finds it so. A held line that asks for a synchronizing literal is answered
+// OK by this pod: the backend that will take the command is not reached yet.
+// It reports false once the session has ended.
+func (r *sieveResumable) send(c *sieveCmd, b []byte, bound int, sync, last bool) bool {
 	r.wmu.Lock()
 	defer r.wmu.Unlock()
 	r.mu.Lock()
@@ -209,13 +239,26 @@ func (r *sieveResumable) send(c *sieveCmd, b []byte, bound int, sync bool) bool 
 		r.mu.Unlock()
 		return false
 	}
+	if !r.track {
+		// Nothing kept or listed: the backend answers the literal's line to
+		// the client itself, and the literal follows as the client sends it.
+		if sync {
+			c.cont = contOK
+		}
+		conn := r.conn
+		r.mu.Unlock()
+		conn.Write(b) //nolint:errcheck
+		return true
+	}
 	if r.resuming && !c.held {
 		c.held = true
-		r.held = append(r.held, c)
-		if len(r.held) > r.s.opts.ResumeHeldCommands {
-			r.mu.Unlock()
-			r.giveUp(dropHeldFull, errors.New("held commands over the bound"))
-			return false
+		if !c.sent {
+			r.held = append(r.held, c)
+			if len(r.held) > r.s.opts.ResumeHeldCommands {
+				r.mu.Unlock()
+				r.giveUp(dropHeldFull, errors.New("held commands over the bound"))
+				return false
+			}
 		}
 	}
 	c.keep(b, bound)
@@ -223,11 +266,26 @@ func (r *sieveResumable) send(c *sieveCmd, b []byte, bound int, sync bool) bool 
 		r.inflight = append(r.inflight, c)
 	}
 	held, conn := c.held, r.conn
+	if sync {
+		c.cont = contWait
+		if held {
+			c.cont = contOK
+		}
+	}
+	n := 0
+	if last {
+		c.complete = true
+		if c.local {
+			n = r.localHead()
+		}
+	}
 	if !held {
 		c.sent = true
-		c.awaitCont = sync
 	}
 	r.mu.Unlock()
+	if n > 0 {
+		return r.answerLocal(n) == nil
+	}
 	if held {
 		if sync {
 			return r.toClient([]byte("OK\r\n")) == nil
@@ -240,30 +298,47 @@ func (r *sieveResumable) send(c *sieveCmd, b []byte, bound int, sync bool) bool 
 	return true
 }
 
+// awaitCont waits for the answer to c's synchronizing literal: goOn says
+// send it, ok false says the session ended.
+func (r *sieveResumable) awaitCont(c *sieveCmd) (goOn, ok bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for c.cont == contWait && !r.ended {
+		r.cond.Wait()
+	}
+	return c.cont == contOK, !r.ended
+}
+
 // sendLiteral passes n bytes of a literal, in pieces, the way send does.
 func (r *sieveResumable) sendLiteral(c *sieveCmd, rd *bufio.Reader, n int64, bound int) error {
 	buf := make([]byte, min(n, int64(loginproto.MaxFramePayload)))
 	for n > 0 {
-		k, err := io.ReadFull(rd, buf[:min(n, int64(len(buf)))])
-		if err != nil {
+		// What has come goes on now: a piece the client has not finished
+		// does not keep the bytes before it from the backend.
+		k, err := rd.Read(buf[:min(n, int64(len(buf)))])
+		if k == 0 && err != nil {
+			if errors.Is(err, io.EOF) {
+				return io.ErrUnexpectedEOF
+			}
 			return err
 		}
 		n -= int64(k)
-		if !r.send(c, buf[:k], bound, false) {
+		if !r.send(c, buf[:k], bound, false, false) {
 			return io.EOF
 		}
 	}
 	return nil
 }
 
-// completed marks c read whole. A held command with a literal stops the
-// reading until the resume ends, so the bytes held stay one command's (§6).
-// It reports false once the session has ended.
+// completed waits, after a held command with a literal, until the resume
+// ends, so the bytes held stay one command's (§6). It reports false once the
+// session has ended.
 func (r *sieveResumable) completed(c *sieveCmd) bool {
+	if sieveAfterLastPiece != nil {
+		sieveAfterLastPiece()
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	c.complete = true
-	r.cond.Broadcast()
 	if c.held && c.literal {
 		for r.resuming && !r.ended {
 			r.cond.Wait()
@@ -271,6 +346,10 @@ func (r *sieveResumable) completed(c *sieveCmd) bool {
 	}
 	return !r.ended
 }
+
+// sieveAfterLastPiece, when set by a test, runs between a command's last
+// piece and the rest of its reading.
+var sieveAfterLastPiece func()
 
 func (r *sieveResumable) toClient(p []byte) error {
 	r.cmu.Lock()
@@ -331,15 +410,20 @@ func (r *sieveResumable) carry() error {
 	}
 }
 
-// noteData follows the backend's data: the first line of a reply, the OK
-// that lets a synchronizing literal go, a BYE.
+// noteData follows the backend's data: the first line of a reply, the answer
+// to a line that waits for its literal's OK, a BYE.
 func (r *sieveResumable) noteData(p []byte) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(r.inflight) > 0 && r.inflight[0].awaitCont && !r.midReply {
-		// The OK of the literal the client waits for, not a reply.
-		r.inflight[0].awaitCont = false
-		return
+	if len(r.inflight) > 0 && r.inflight[0].cont == contWait && !r.midReply {
+		head := r.inflight[0]
+		r.cond.Broadcast()
+		if string(bytes.TrimRight(p, "\r\n")) == "OK" {
+			head.cont = contOK
+			return
+		}
+		// Anything but OK answers the line: the command ends here.
+		head.cont, head.complete = contRefused, true
 	}
 	if !r.midReply && bytes.HasPrefix(bytes.ToUpper(bytes.TrimLeft(p, " ")), []byte("BYE")) {
 		r.byeSeen = true
@@ -637,32 +721,25 @@ func (r *sieveResumable) replay() error {
 	defer r.wmu.Unlock()
 	r.mu.Lock()
 	var out [][]byte
-	var list []*sieveCmd
-	for _, c := range append(r.inflight, r.held...) {
-		switch {
-		case !c.complete && !c.held:
-			// Part of it reached the old backend and the client sends the
-			// rest: it goes on as a held command, and a client that waits
-			// for the OK of its literal gets it from this pod.
+	var cont bool
+	reached := len(r.inflight)
+	list := append(append([]*sieveCmd(nil), r.inflight...), r.held...)
+	for i, c := range list {
+		if !c.complete {
+			// The client sends the rest: it is held until replay is done.
 			c.held = true
-			if c.raw == nil {
-				c.local = true
-			}
-			if c.awaitCont {
-				c.awaitCont = false
-				r.mu.Unlock()
-				if err := r.toClient([]byte("OK\r\n")); err != nil {
-					return err
-				}
-				r.mu.Lock()
-			}
-		case c.complete && (c.raw == nil || (sieveRefused[c.name] && c.sent)):
+		}
+		if c.overflow || (i < reached && c.complete && sieveRefused[c.name]) {
+			// Not kept, or a second run can fail where the first did its work.
 			c.local = true
+		}
+		if c.cont == contWait {
+			// The client waits for its literal's OK: this pod sends it.
+			c.cont, cont = contOK, true
 		}
 		if !c.local {
 			out = append(out, nonSyncLiterals(c.raw))
 		}
-		list = append(list, c)
 	}
 	// raw stays until the reply: another break sends the command again.
 	for _, c := range list {
@@ -683,6 +760,11 @@ func (r *sieveResumable) replay() error {
 		if _, err := conn.Write(b); err != nil {
 			// The new leg broke: the backend-to-client goroutine resumes.
 			break
+		}
+	}
+	if cont {
+		if err := r.toClient([]byte("OK\r\n")); err != nil {
+			return err
 		}
 	}
 	return r.answerLocal(n)

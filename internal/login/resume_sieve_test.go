@@ -331,7 +331,7 @@ func TestAHeldLiteralStopsTheReadingUntilTheResume(t *testing.T) {
 	leg := &recordConn{}
 	cli, _ := net.Pipe()
 	defer cli.Close()
-	r := &sieveResumable{s: &Server{opts: Options{ResumeHeldCommands: 4, SieveMaxScriptSize: 64}}, client: cli, conn: leg}
+	r := &sieveResumable{s: &Server{opts: Options{ResumeHeldCommands: 4, SieveMaxScriptSize: 64}}, client: cli, conn: leg, track: true}
 	r.cond = sync.NewCond(&r.mu)
 	r.resuming = true
 	pr, pw := io.Pipe()
@@ -443,5 +443,214 @@ func TestALogoutInFlightIsNotResumed(t *testing.T) {
 	}
 	if d := testutil.ToFloat64(resumeSkipped.WithLabelValues(string(ProtocolManageSieve), "logout")) - before; d != 1 {
 		t.Errorf("resume_skipped{logout} rose by %v, want 1", d)
+	}
+}
+
+// (1) A reply that comes before the reader is done with its command still
+// finds the command complete: a pause after NOOP's last piece, NOOP answered,
+// a break, and the new backend gets only the client's next command.
+func TestAReplyBeforeTheReaderIsDoneTakesItsCommand(t *testing.T) {
+	answered, release := make(chan struct{}), make(chan struct{})
+	breakNow := make(chan struct{})
+	first := func(t *testing.T, pre loginproto.Preamble, c net.Conn, rd *bufio.Reader) {
+		sieveGreet(t, c)
+		readSieveCmd(t, rd)
+		sieveAnswer(t, c, "OK\r\n")
+		close(answered)
+		<-breakNow
+	}
+	got := make(chan string, 1)
+	backend, _ := scriptedBackends(t, first, secondLeg(got, "OK \"b\"\r\n", 1))
+	var once sync.Once
+	sieveAfterLastPiece = func() { once.Do(func() { <-release }) }
+	t.Cleanup(func() { sieveAfterLastPiece = nil })
+	c := sieveLogin(t, sieveServer(t, backend, (&resumeAuth{ticket: "t1"}).start(t), true))
+	c.send("NOOP")
+	<-answered
+	if r := c.reply(); len(r) != 1 || r[0] != "OK" {
+		t.Fatalf("NOOP: %q", r)
+	}
+	close(release)
+	close(breakNow)
+	c.send("LISTSCRIPTS")
+	if r := c.reply(); len(r) != 1 || r[0] != `OK "b"` {
+		t.Errorf("reply %q, want the new backend's one OK", r)
+	}
+	if g := <-got; g != "LISTSCRIPTS\r\n" {
+		t.Errorf("new backend got %q first, want LISTSCRIPTS", g)
+	}
+}
+
+// (2) A command over the bound with no break gets the backend's reply: NOOP
+// and a 200 KiB PUTSCRIPT sent together.
+func TestACommandOverTheBoundGetsTheBackendsReply(t *testing.T) {
+	big := strings.Repeat("#", 200<<10) + "\r\n"
+	leg := func(t *testing.T, pre loginproto.Preamble, c net.Conn, rd *bufio.Reader) {
+		sieveGreet(t, c)
+		readSieveCmd(t, rd)
+		sieveAnswer(t, c, "OK\r\n")
+		readSieveCmd(t, rd)
+		sieveAnswer(t, c, "NO (QUOTA/MAXSIZE) \"Script is too large.\"\r\n")
+		readSieveCmd(t, rd)
+	}
+	backend, _ := scriptedBackends(t, leg)
+	c := sieveLogin(t, sieveServer(t, backend, (&resumeAuth{ticket: "t1"}).start(t), true))
+	io.WriteString(c.conn, fmt.Sprintf("NOOP\r\nPUTSCRIPT \"big\" {%d+}\r\n%s\r\n", len(big), big)) //nolint:errcheck
+	for _, w := range []string{"OK", "NO (QUOTA/MAXSIZE)"} {
+		if r := c.reply(); len(r) != 1 || !strings.HasPrefix(r[0], w) {
+			t.Errorf("reply %q, want %s", r, w)
+		}
+	}
+}
+
+// (3) A command over the bound, half sent at the break, gets NO (TRYLATER)
+// once its last byte is read; the new backend gets none of it.
+func TestACommandOverTheBoundCutAtTheBreakIsRefusedWhenRead(t *testing.T) {
+	big := strings.Repeat("#", 200<<10) + "\r\n"
+	half := 100_000
+	first := func(t *testing.T, pre loginproto.Preamble, c net.Conn, rd *bufio.Reader) {
+		sieveGreet(t, c)
+		rd.ReadString('\n')                 //nolint:errcheck
+		io.ReadFull(rd, make([]byte, half)) //nolint:errcheck
+	}
+	got := make(chan string, 1)
+	backend, _ := scriptedBackends(t, first, secondLeg(got, "OK\r\n", 1))
+	a := &resumeAuth{ticket: "t1", resumed: make(chan struct{}, 1)}
+	c := sieveLogin(t, sieveServer(t, backend, a.start(t), true))
+	before := testutil.ToFloat64(sessionsResumed.WithLabelValues(string(ProtocolManageSieve)))
+	io.WriteString(c.conn, fmt.Sprintf("PUTSCRIPT \"big\" {%d+}\r\n%s", len(big), big[:half])) //nolint:errcheck
+	<-a.resumed
+	// The rest comes after the resume is over, so the read, not the replay,
+	// is what answers the command.
+	deadline := time.Now().Add(5 * time.Second)
+	for testutil.ToFloat64(sessionsResumed.WithLabelValues(string(ProtocolManageSieve))) == before {
+		if time.Now().After(deadline) {
+			t.Fatal("the session was not resumed")
+		}
+		runtime.Gosched()
+	}
+	io.WriteString(c.conn, big[half:]+"\r\n") //nolint:errcheck
+	if r := c.reply(); len(r) != 1 || !strings.HasPrefix(r[0], "NO (TRYLATER)") {
+		t.Fatalf("reply %q, want NO (TRYLATER)", r)
+	}
+	c.send("NOOP")
+	if r := c.reply(); len(r) != 1 || r[0] != "OK" {
+		t.Errorf("NOOP: %q", r)
+	}
+	if g := <-got; g != "NOOP\r\n" {
+		t.Errorf("new backend got %q first, want NOOP", g)
+	}
+}
+
+// (4) A leg that cannot resume keeps nothing: the commands go to the backend
+// and none is listed.
+func TestAnUntrackedLegKeepsNoCommand(t *testing.T) {
+	leg := &recordConn{}
+	cli, _ := net.Pipe()
+	defer cli.Close()
+	r := &sieveResumable{s: &Server{opts: Options{ResumeHeldCommands: 4, SieveMaxScriptSize: 64}}, client: cli, conn: leg}
+	r.cond = sync.NewCond(&r.mu)
+	sent := "NOOP\r\nPUTSCRIPT \"a\" {7}\r\nkeep;\r\n\r\nLISTSCRIPTS\r\n"
+	go r.up(bufio.NewReader(strings.NewReader(sent))) //nolint:errcheck
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		leg.mu.Lock()
+		got := leg.got.String()
+		leg.mu.Unlock()
+		if got == sent {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the backend got %q, want %q", got, sent)
+		}
+		runtime.Gosched()
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.inflight) != 0 || len(r.held) != 0 {
+		t.Errorf("%d in flight, %d held; want none", len(r.inflight), len(r.held))
+	}
+}
+
+// (5) A refused synchronizing literal ends its command: the client sends no
+// literal, its next command reaches the backend as a command, and a break
+// after it sends the new backend only the command that follows.
+func TestARefusedSynchronizingLiteralEndsTheCommand(t *testing.T) {
+	next := make(chan string, 1)
+	leg := func(t *testing.T, pre loginproto.Preamble, c net.Conn, rd *bufio.Reader) {
+		sieveGreet(t, c)
+		rd.ReadString('\n') //nolint:errcheck
+		sieveAnswer(t, c, "NO (QUOTA/MAXSIZE) \"Script is too large.\"\r\n")
+		next <- readSieveCmd(t, rd)
+		sieveAnswer(t, c, "OK\r\n")
+	}
+	got := make(chan string, 1)
+	backend, _ := scriptedBackends(t, leg, secondLeg(got, "OK \"b\"\r\n", 1))
+	c := sieveLogin(t, sieveServer(t, backend, (&resumeAuth{ticket: "t1"}).start(t), true))
+	c.send("PUTSCRIPT \"a\" {100}")
+	if r := c.reply(); len(r) != 1 || !strings.HasPrefix(r[0], "NO (QUOTA/MAXSIZE)") {
+		t.Fatalf("reply %q", r)
+	}
+	c.send("NOOP")
+	if r := c.reply(); len(r) != 1 || r[0] != "OK" {
+		t.Errorf("NOOP: %q", r)
+	}
+	if g := <-next; g != "NOOP\r\n" {
+		t.Errorf("the backend got %q, want NOOP", g)
+	}
+	c.send("LISTSCRIPTS")
+	if r := c.reply(); len(r) != 1 || r[0] != `OK "b"` {
+		t.Errorf("reply %q, want the new backend's", r)
+	}
+	if g := <-got; g != "LISTSCRIPTS\r\n" {
+		t.Errorf("new backend got %q first, want LISTSCRIPTS", g)
+	}
+}
+
+// A command half sent at the break whose rest comes during the resume goes
+// to the new backend once, then the next command.
+func TestACommandCutAtTheBreakGoesOnOnce(t *testing.T) {
+	body := strings.Repeat("#", 20_000) + "\r\n"
+	half := 10_000
+	put := fmt.Sprintf("PUTSCRIPT \"a\" {%d+}\r\n%s\r\n", len(body), body)
+	first := func(t *testing.T, pre loginproto.Preamble, c net.Conn, rd *bufio.Reader) {
+		sieveGreet(t, c)
+		rd.ReadString('\n')                 //nolint:errcheck
+		io.ReadFull(rd, make([]byte, half)) //nolint:errcheck
+	}
+	release := make(chan struct{})
+	got := make(chan string, 2)
+	b := secondLeg(got, "OK\r\n", 2)
+	slow := func(t *testing.T, pre loginproto.Preamble, c net.Conn, rd *bufio.Reader) {
+		<-release
+		b(t, pre, c, rd)
+	}
+	backend, _ := scriptedBackends(t, first, slow)
+	a := &resumeAuth{ticket: "t1", resumed: make(chan struct{}, 1)}
+	s := sieveServer(t, backend, a.start(t), true)
+	s.opts.ResumePace = 3 * time.Second
+	c := sieveLogin(t, s)
+	io.WriteString(c.conn, put[:len(put)-len(body)-2+half]) //nolint:errcheck
+	<-a.resumed
+	io.WriteString(c.conn, put[len(put)-len(body)-2+half:]) //nolint:errcheck
+	deadline := time.Now().Add(5 * time.Second)
+	for !upWaits() {
+		if time.Now().After(deadline) {
+			t.Fatal("the rest was not read during the resume")
+		}
+		runtime.Gosched()
+	}
+	close(release)
+	if r := c.reply(); len(r) != 1 || r[0] != "OK" {
+		t.Fatalf("PUTSCRIPT: %q", r)
+	}
+	c.send("NOOP")
+	if r := c.reply(); len(r) != 1 || r[0] != "OK" {
+		t.Errorf("NOOP: %q", r)
+	}
+	for _, w := range []string{put, "NOOP\r\n"} {
+		if g := <-got; g != w {
+			t.Errorf("new backend got %.40q, want %.40q", g, w)
+		}
 	}
 }
