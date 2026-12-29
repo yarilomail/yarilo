@@ -45,7 +45,9 @@ func (r *recordingFTS) Expunge(string, fts.MailboxRef, uint32, [16]byte) error {
 func (r *recordingFTS) Lookup(string, fts.MailboxRef, fts.Query) (fts.Result, error) {
 	return fts.Result{}, nil
 }
-func (r *recordingFTS) Status(string, fts.MailboxRef) (uint32, uint32, error) { return 0, 0, nil }
+func (r *recordingFTS) Status(string, fts.MailboxRef) (fts.Status, error) {
+	return fts.Status{LastUID: 0, Checksum: 0, Job: fts.JobIdle}, nil
+}
 func (r *recordingFTS) Rescan(string, fts.MailboxRef) error                   { return nil }
 func (r *recordingFTS) RescanUser(string) ([]string, error)                   { return nil, nil }
 func (r *recordingFTS) Counts(string) (uint64, uint64, uint64, uint64, error) { return 0, 0, 0, 0, nil }

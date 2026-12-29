@@ -35,9 +35,9 @@ func (r *recordingFTS) Lookup(_ string, m fts.MailboxRef, _ fts.Query) (fts.Resu
 	r.note("lookup " + m.Name)
 	return fts.Result{Definite: []uint32{1}, Maybe: []uint32{2}}, nil
 }
-func (r *recordingFTS) Status(_ string, m fts.MailboxRef) (uint32, uint32, error) {
+func (r *recordingFTS) Status(_ string, m fts.MailboxRef) (fts.Status, error) {
 	r.note("status " + m.Name)
-	return 7, 42, nil
+	return fts.Status{LastUID: 7, Checksum: 42, Job: fts.JobIdle}, nil
 }
 func (r *recordingFTS) Rescan(_ string, m fts.MailboxRef) error {
 	r.note("rescan " + m.Name)

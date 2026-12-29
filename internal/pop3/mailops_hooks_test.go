@@ -31,9 +31,11 @@ func (r *expungeRecorder) Prepend(string, fts.MailboxRef, uint32) error    { ret
 func (r *expungeRecorder) Lookup(string, fts.MailboxRef, fts.Query) (fts.Result, error) {
 	return fts.Result{}, nil
 }
-func (r *expungeRecorder) Status(string, fts.MailboxRef) (uint32, uint32, error) { return 0, 0, nil }
-func (r *expungeRecorder) Rescan(string, fts.MailboxRef) error                   { return nil }
-func (r *expungeRecorder) RescanUser(string) ([]string, error)                   { return nil, nil }
+func (r *expungeRecorder) Status(string, fts.MailboxRef) (fts.Status, error) {
+	return fts.Status{LastUID: 0, Checksum: 0, Job: fts.JobIdle}, nil
+}
+func (r *expungeRecorder) Rescan(string, fts.MailboxRef) error { return nil }
+func (r *expungeRecorder) RescanUser(string) ([]string, error) { return nil, nil }
 func (r *expungeRecorder) Counts(string) (uint64, uint64, uint64, uint64, error) {
 	return 0, 0, 0, 0, nil
 }

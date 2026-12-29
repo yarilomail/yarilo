@@ -94,7 +94,7 @@ func waitIndexedIn(t *testing.T, svc *Service, mbox fts.MailboxRef, uid uint32) 
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		if last, _, err := svc.Status(testUser, mbox); err == nil && last >= uid {
+		if st, err := svc.Status(testUser, mbox); err == nil && st.LastUID >= uid {
 			return
 		}
 		time.Sleep(20 * time.Millisecond)

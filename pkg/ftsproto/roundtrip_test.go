@@ -43,9 +43,9 @@ func (e *echoService) Lookup(u string, m fts.MailboxRef, q fts.Query) (fts.Resul
 	e.note("lookup %s %s %s", u, ref(m), q.Terms[0].Phrase)
 	return fts.Result{Definite: []uint32{3}, Maybe: []uint32{4}}, nil
 }
-func (e *echoService) Status(u string, m fts.MailboxRef) (uint32, uint32, error) {
+func (e *echoService) Status(u string, m fts.MailboxRef) (fts.Status, error) {
 	e.note("status %s %s", u, ref(m))
-	return 11, 22, nil
+	return fts.Status{LastUID: 11, Checksum: 22, Job: fts.JobDeferred}, nil
 }
 func (e *echoService) Rescan(u string, m fts.MailboxRef) error {
 	e.note("rescan %s %s", u, ref(m))
@@ -122,9 +122,9 @@ func TestEveryCallCrossesTheWire(t *testing.T) {
 			if !reflect.DeepEqual(res.Definite, []uint32{3}) || !reflect.DeepEqual(res.Maybe, []uint32{4}) {
 				t.Errorf("lookup = %+v", res)
 			}
-			last, sum, err := c.Status("u@x", m)
-			if err != nil || last != 11 || sum != 22 {
-				t.Errorf("status = %d %d %v", last, sum, err)
+			st, err := c.Status("u@x", m)
+			if err != nil || st != (fts.Status{LastUID: 11, Checksum: 22, Job: fts.JobDeferred}) {
+				t.Errorf("status = %+v %v", st, err)
 			}
 			must(c.Rescan("u@x", m))
 			done, err := c.RescanUser("u@x")

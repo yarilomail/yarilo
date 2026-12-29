@@ -122,14 +122,14 @@ func (p *Pool) Lookup(user string, m fts.MailboxRef, q fts.Query) (fts.Result, e
 }
 
 // Status implements Service.
-func (p *Pool) Status(user string, m fts.MailboxRef) (uint32, uint32, error) {
-	var last, sum uint32
+func (p *Pool) Status(user string, m fts.MailboxRef) (fts.Status, error) {
+	var st fts.Status
 	err := p.do(func(c *Lazy) error {
 		var e error
-		last, sum, e = c.Status(user, m)
+		st, e = c.Status(user, m)
 		return e
 	})
-	return last, sum, err
+	return st, err
 }
 
 // Counts implements Service.

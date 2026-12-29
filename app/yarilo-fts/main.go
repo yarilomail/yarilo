@@ -102,7 +102,7 @@ func main() {
 
 	// Its reconciles walk folders like a session's, under the same budget.
 	backend.SetWalkBudget(cfg.Storage)
-	svc, err := ftsservice.New(ftsservice.Options{
+	svc, err := ftsservice.New(busyRetryOptions(ftsservice.Options{
 		Engine:             engine,
 		AutoindexExclude:   cfg.FTS.AutoindexExclude,
 		IndexRoot:          cfg.FTS.IndexRoot,
@@ -134,7 +134,7 @@ func main() {
 		},
 		CommitLimit: fc.CommitLimit,
 		LockMailbox: lockMailbox(locker),
-	})
+	}, &fc))
 	if err != nil {
 		slog.Error("service init failed", "err", err)
 		os.Exit(1)
@@ -250,6 +250,15 @@ func lockMailbox(locker locks.Locker) func(user, folder string, fn func() error)
 		}
 		return nil
 	}
+}
+
+// busyRetryOptions sets the retry of a pass that finds its folder busy from
+// fts_index_busy_retries, _retry_delay_ms and _retry_max_delay (#3064).
+func busyRetryOptions(o ftsservice.Options, fc *config.FTSConfig) ftsservice.Options {
+	o.BusyRetries = fc.IndexBusyRetries
+	o.BusyRetryDelay = time.Duration(fc.IndexBusyRetryDelayMs) * time.Millisecond
+	o.BusyRetryMaxDelay = time.Duration(fc.IndexBusyRetryMaxDelay) * time.Second
+	return o
 }
 
 func buildLocker(cfg *config.Config) locks.Locker {

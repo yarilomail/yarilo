@@ -47,6 +47,14 @@ type stubFTS struct {
 	// so -- searching a stale index is refused now, not answered.
 	statusUID uint32
 	prepends  int32
+	// queuedFor answers that many Status calls with a queued pass at
+	// statusUID, then the folder caught up by a running one.
+	queuedFor int
+	// jobs, when set, is the job state of the Status calls in a circle, at
+	// statusUID.
+	jobs []fts.JobState
+	// script, when set, answers the n-th Status call, the last repeated.
+	script []fts.Status
 
 	asked    []string
 	statuses map[string]int // Status calls per folder
@@ -96,14 +104,25 @@ func (s *stubFTS) Rescan(string, fts.MailboxRef) error                    { retu
 func (s *stubFTS) RescanUser(string) ([]string, error)                    { return nil, nil }
 func (s *stubFTS) Counts(string) (uint64, uint64, uint64, uint64, error)  { return 0, 0, 0, 0, nil }
 func (s *stubFTS) Optimize(string) error                                  { return nil }
-func (s *stubFTS) Status(_ string, mbox fts.MailboxRef) (uint32, uint32, error) {
+func (s *stubFTS) Status(_ string, mbox fts.MailboxRef) (fts.Status, error) {
 	s.mu.Lock()
 	if s.statuses == nil {
 		s.statuses = map[string]int{}
 	}
 	s.statuses[mbox.Name]++
+	n := s.statuses[mbox.Name]
 	s.mu.Unlock()
-	return s.statusUID, 0, nil
+	switch {
+	case len(s.script) > 0:
+		return s.script[min(n, len(s.script))-1], nil
+	case len(s.jobs) > 0:
+		return fts.Status{LastUID: s.statusUID, Job: s.jobs[(n-1)%len(s.jobs)]}, nil
+	case s.queuedFor > 0 && n <= s.queuedFor:
+		return fts.Status{LastUID: s.statusUID, Job: fts.JobQueued}, nil
+	case s.queuedFor > 0:
+		return fts.Status{LastUID: 1, Job: fts.JobRunning}, nil
+	}
+	return fts.Status{LastUID: s.statusUID, Checksum: 0, Job: fts.JobRunning}, nil
 }
 func (s *stubFTS) Close() error { return nil }
 
@@ -473,6 +492,93 @@ func TestEmailQueryWaitsForALaggingIndexThenAsksForARetry(t *testing.T) {
 			t.Errorf("queued %d indexing requests without the knob, want 0", n)
 		}
 	})
+
+	// A pass that waits for a worker longer than the stall time is not a
+	// stalled index: the query waits for it and answers (#3064).
+	t.Run("queued past the stall time, then caught up", func(t *testing.T) {
+		stub := &stubFTS{queuedFor: 50, byFolder: map[string]fts.Result{"INBOX": {Definite: []uint32{1}}}}
+		s := searchServer(t, stub, 4, 8, map[string]string{"INBOX": "needle here"})
+		s.opts.FTS.AddMissing = "priority"
+		s.opts.FTS.Timeout = 5 * time.Second
+		s.opts.FTS.PollInterval, s.opts.FTS.StallTimeout = time.Millisecond, 10*time.Millisecond
+
+		got := emailQuery(t, s, `{"accountId":"`+testAccount+`","filter":{"text":"needle"}}`)
+		if ids := idsOf(t, got); len(ids) != 1 {
+			t.Errorf("ids = %v, want the hit once the queued pass ran", ids)
+		}
+	})
+
+	// Once the pass has had its turn, a flat checkpoint is a stall whatever the
+	// state, and a missing pass is asked for once: the query gives up within
+	// the stall time (#3064).
+	for name, jobs := range map[string][]fts.JobState{
+		"idle on every poll":                {fts.JobIdle},
+		"idle, queued, running in a circle": {fts.JobIdle, fts.JobQueued, fts.JobRunning},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stub := &stubFTS{jobs: jobs, byFolder: map[string]fts.Result{"INBOX": {Definite: []uint32{1}}}}
+			s := searchServer(t, stub, 4, 8, map[string]string{"INBOX": "needle here"})
+			s.opts.FTS.AddMissing = "priority"
+			s.opts.FTS.Timeout = 5 * time.Second
+			s.opts.FTS.PollInterval, s.opts.FTS.StallTimeout = time.Millisecond, 10*time.Millisecond
+
+			err := emailQueryError(t, s, `{"accountId":"`+testAccount+`","filter":{"text":"needle"}}`)
+			if err["type"] != "serverUnavailable" {
+				t.Errorf("type = %v, want serverUnavailable", err["type"])
+			}
+			if n := atomic.LoadInt32(&stub.prepends); n != 2 {
+				t.Errorf("%d PREPENDs, want 2: the first and one again", n)
+			}
+			stub.mu.Lock()
+			defer stub.mu.Unlock()
+			// 10 counted polls, the re-asked pass's first queued poll, and
+			// the first status.
+			if n := stub.statuses["INBOX"]; n > 15 {
+				t.Errorf("%d Status calls, want at most 15: it waited past the stall", n)
+			}
+		})
+	}
+
+	// A pass asked for again has not had its turn while it is queued; an idle
+	// poll after that ask is a stall at once, and so is the queue after it.
+	behind := func(job fts.JobState) fts.Status { return fts.Status{LastUID: 0, Job: job} }
+	queued50 := func() []fts.Status {
+		out := make([]fts.Status, 50)
+		for i := range out {
+			out[i] = behind(fts.JobQueued)
+		}
+		return out
+	}
+	caught := fts.Status{LastUID: 1, Job: fts.JobRunning}
+	for _, tc := range []struct {
+		name     string
+		script   []fts.Status
+		answered bool
+	}{
+		{"a pass asked for again waits its turn",
+			append(append([]fts.Status{behind(fts.JobQueued), behind(fts.JobIdle)}, queued50()...), caught), true},
+		{"idle again after the second ask counts at once",
+			append(append([]fts.Status{behind(fts.JobQueued), behind(fts.JobIdle), behind(fts.JobIdle)}, queued50()...), caught), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &stubFTS{script: tc.script, byFolder: map[string]fts.Result{"INBOX": {Definite: []uint32{1}}}}
+			s := searchServer(t, stub, 4, 8, map[string]string{"INBOX": "needle here"})
+			s.opts.FTS.AddMissing = "priority"
+			s.opts.FTS.Timeout = 5 * time.Second
+			s.opts.FTS.PollInterval, s.opts.FTS.StallTimeout = time.Millisecond, 10*time.Millisecond
+			q := `{"accountId":"` + testAccount + `","filter":{"text":"needle"}}`
+			if tc.answered {
+				if ids := idsOf(t, emailQuery(t, s, q)); len(ids) != 1 {
+					t.Errorf("ids = %v, want the hit once the second pass ran", ids)
+				}
+			} else if err := emailQueryError(t, s, q); err["type"] != "serverUnavailable" {
+				t.Errorf("type = %v, want serverUnavailable", err["type"])
+			}
+			if n := atomic.LoadInt32(&stub.prepends); n != 2 {
+				t.Errorf("%d PREPENDs, want 2", n)
+			}
+		})
+	}
 
 	// Caught up in time: the same wiring must then answer normally, or the
 	// case above would pass with a catch-up that never succeeds.

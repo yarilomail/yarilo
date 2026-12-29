@@ -14,6 +14,7 @@ import (
 
 	"github.com/yarilomail/yarilo/v2/internal/fts/language"
 	ftsquery "github.com/yarilomail/yarilo/v2/internal/fts/query"
+	"github.com/yarilomail/yarilo/v2/internal/storage/search"
 	"github.com/yarilomail/yarilo/v2/pkg/fts"
 	"github.com/yarilomail/yarilo/v2/pkg/ftsproto"
 	"github.com/yarilomail/yarilo/v2/pkg/jmapcore"
@@ -43,6 +44,9 @@ type FTS struct {
 	// cannot answer is searched by reading headers when the filter needs no
 	// more than headers, as IMAP scans (#2480).
 	ReadFallback bool
+	// PollInterval and StallTimeout are fts_search_poll_interval_ms and
+	// fts_search_stall_timeout_ms, as for IMAP.
+	PollInterval, StallTimeout time.Duration
 }
 
 // errIndexLagging and errPoolBusy are transient: the client should retry rather
@@ -225,7 +229,8 @@ func (e *ftsEvaluator) catchUp(ctx context.Context, h *userHandle, sf scopeFolde
 	maxUID := metas[len(metas)-1].UID
 	mbox := fts.MailboxRef{GUID: sf.guid, Name: sf.name, UIDValidity: sf.uidValidity}
 
-	last, _, err := e.fts.Client.Status(e.user, mbox)
+	st, err := e.fts.Client.Status(e.user, mbox)
+	last := st.LastUID
 	if err == nil && last >= maxUID {
 		return nil
 	}
@@ -243,27 +248,34 @@ func (e *ftsEvaluator) catchUp(ctx context.Context, h *userHandle, sf scopeFolde
 	if perr := e.fts.Client.Prepend(e.user, mbox, maxUID); perr != nil {
 		return fmt.Errorf("jmap: fts prepend %q: %w", sf.name, perr)
 	}
-	// Give up early when the checkpoint stops moving: a wedged index would
-	// otherwise hold the request for the whole budget, which the client's own
-	// deadline is usually shorter than -- so it hangs up and the work
-	// continues for nobody. IMAP grew the same early exit in #629.
-	const stallPolls = 8 // 8 x 250ms = ~2s of no movement
+	// Give up early when a running pass leaves the checkpoint flat, as IMAP
+	// does (#629); a pass that has not had its turn is waited for (#3064).
+	stallPolls := search.StallPolls(e.fts.StallTimeout, e.fts.PollInterval)
+	var turn search.Turn
 	best, stalls := last, 0
 	for time.Now().Before(e.deadline) {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(250 * time.Millisecond):
+		case <-time.After(e.fts.PollInterval):
 		}
-		cur, _, serr := e.fts.Client.Status(e.user, mbox)
+		st, serr := e.fts.Client.Status(e.user, mbox)
 		if serr != nil {
 			return fmt.Errorf("jmap: fts status %q: %w", sf.name, serr)
 		}
+		cur := st.LastUID
 		if cur >= maxUID {
 			return nil
 		}
 		if cur > best {
 			best, stalls = cur, 0
+			turn.Moved()
+			continue
+		}
+		if waiting, perr := turn.Waiting(e.fts.Client, e.user, mbox, st.Job, maxUID); perr != nil {
+			return fmt.Errorf("jmap: fts prepend %q: %w", sf.name, perr)
+		} else if waiting {
+			stalls = 0
 			continue
 		}
 		if stalls++; stalls >= stallPolls {

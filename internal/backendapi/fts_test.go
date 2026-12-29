@@ -50,10 +50,10 @@ func (f *fakeFTS) Lookup(_ string, _ fts.MailboxRef, q fts.Query) (fts.Result, e
 	f.lookups = append(f.lookups, q)
 	return f.result, nil
 }
-func (f *fakeFTS) Status(_ string, _ fts.MailboxRef) (uint32, uint32, error) {
+func (f *fakeFTS) Status(_ string, _ fts.MailboxRef) (fts.Status, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.status, 7, nil
+	return fts.Status{LastUID: f.status, Checksum: 7, Job: fts.JobIdle}, nil
 }
 func (f *fakeFTS) RescanUser(_ string) ([]string, error) {
 	f.mu.Lock()

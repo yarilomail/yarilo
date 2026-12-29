@@ -160,8 +160,8 @@ func testIndexerLockedFolder(t *testing.T, driver string) {
 	if d := gatherCounter(t, "mailbox_crypt_failed_total", "reason", "integrity") - integrity0; d != 0 {
 		t.Fatalf("%v failures counted integrity", d)
 	}
-	if last, _, err := svc.Status(testUser, testMbox); err != nil || last != 0 {
-		t.Fatalf("checkpoint %d (%v): it moved past messages it could not read", last, err)
+	if st, err := svc.Status(testUser, testMbox); err != nil || st.LastUID != 0 {
+		t.Fatalf("checkpoint %d (%v): it moved past messages it could not read", st.LastUID, err)
 	}
 
 	// The password cleared from the key: the same messages are indexed.
@@ -176,11 +176,12 @@ func testIndexerLockedFolder(t *testing.T, driver string) {
 	}
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		if last, _, _ := svc.Status(testUser, testMbox); last == n {
+		if st, _ := svc.Status(testUser, testMbox); st.LastUID == n {
 			return
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	last, _, err := svc.Status(testUser, testMbox)
+	st, err := svc.Status(testUser, testMbox)
+	last := st.LastUID
 	t.Fatalf("after the password was cleared the checkpoint is %d (%v), want %d", last, err, n)
 }

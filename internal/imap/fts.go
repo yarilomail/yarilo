@@ -42,6 +42,9 @@ type FTSOptions struct {
 	// stop querying it, but don't let the index go stale." Distinct from
 	// fts.enabled (all-or-nothing, including indexing) at the config layer.
 	SearchEnabled bool
+	// PollInterval and StallTimeout: fts_search_poll_interval_ms and
+	// fts_search_stall_timeout_ms.
+	PollInterval, StallTimeout time.Duration
 }
 
 // searchOptions is the evaluator's share of the FTS wiring.
@@ -49,6 +52,7 @@ func (o FTSOptions) searchOptions() search.Options {
 	return search.Options{
 		Client: o.Client, Chain: o.Chain, AddMissing: o.AddMissing, ReadFallback: o.ReadFallback,
 		Timeout: o.Timeout, Strict: o.Strict, FirstIndexGrace: o.FirstIndexGrace, Enabled: o.SearchEnabled,
+		PollInterval: o.PollInterval, StallTimeout: o.StallTimeout,
 	}
 }
 

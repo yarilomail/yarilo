@@ -20,14 +20,14 @@ type steppingIndex struct {
 	steps []uint32
 }
 
-func (s *steppingIndex) Status(string, fts.MailboxRef) (uint32, uint32, error) {
+func (s *steppingIndex) Status(string, fts.MailboxRef) (fts.Status, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	v := s.steps[0]
 	if len(s.steps) > 1 {
 		s.steps = s.steps[1:]
 	}
-	return v, 0, nil
+	return fts.Status{LastUID: v, Checksum: 0, Job: fts.JobRunning}, nil
 }
 
 // A SEARCH behind the index waits while the index moves and is answered by it;

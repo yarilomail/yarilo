@@ -56,8 +56,8 @@ func TestAutoindexHonoursMaxRecent(t *testing.T) {
 				}
 				time.Sleep(20 * time.Millisecond)
 			}
-			if last, _, err := svc.Status(testUser, testMbox); err != nil || last != 0 {
-				t.Errorf("checkpoint %d (%v) after a skipped pass, want 0", last, err)
+			if st, err := svc.Status(testUser, testMbox); err != nil || st.LastUID != 0 {
+				t.Errorf("checkpoint %d (%v) after a skipped pass, want 0", st.LastUID, err)
 			}
 		})
 	}

@@ -355,26 +355,15 @@ func New(cfg *config.Config) (*Server, error) {
 			QuotaClone:            quotaClone,
 			AutoexpungeBatch:      cfg.Storage.AutoexpungeBatch,
 			AutoexpungeStampSkew:  time.Duration(cfg.Storage.AutoexpungeRenameStampSkew) * time.Second,
-			FTS: imapsvr.FTSOptions{
-				Client:          ftsClient,
-				Chain:           ftsChain,
-				AddMissing:      cfg.FTS.SearchAddMissing,
-				ReadFallback:    cfg.FTS.SearchReadFallback,
-				Timeout:         time.Duration(cfg.FTS.SearchTimeoutSecs) * time.Second,
-				FirstIndexGrace: time.Duration(cfg.FTS.SearchFirstIndexGraceSecs) * time.Second,
-				Strict:          cfg.FTS.SearchStrict,
-				Autoindex:       cfg.FTS.Autoindex,
-				MaxRecent:       cfg.FTS.AutoindexMaxRecentMsgs,
-				SearchEnabled:   cfg.FTS.Search,
-			},
-			ACLEnabled:           cfg.ACL.Enabled,
-			ACLDefaultsFromInbox: cfg.ACL.DefaultsFromInbox,
-			ACLCacheTTL:          time.Duration(cfg.ACL.CacheTTL) * time.Second,
-			ACLGlobal:            aclGlobal,
-			ACLGlobalsOnly:       cfg.ACL.GlobalsOnly,
-			Namespaces:           buildNamespaces(cfg.Namespaces),
-			NamespaceMailboxes:   nsMailboxes,
-			FailureDelay:         time.Duration(cfg.Auth.FailureDelaySeconds) * time.Second,
+			FTS:                   imapFTSOptions(cfg, ftsClient, ftsChain),
+			ACLEnabled:            cfg.ACL.Enabled,
+			ACLDefaultsFromInbox:  cfg.ACL.DefaultsFromInbox,
+			ACLCacheTTL:           time.Duration(cfg.ACL.CacheTTL) * time.Second,
+			ACLGlobal:             aclGlobal,
+			ACLGlobalsOnly:        cfg.ACL.GlobalsOnly,
+			Namespaces:            buildNamespaces(cfg.Namespaces),
+			NamespaceMailboxes:    nsMailboxes,
+			FailureDelay:          time.Duration(cfg.Auth.FailureDelaySeconds) * time.Second,
 		})
 	}
 
@@ -1184,12 +1173,32 @@ type VirtualDeps struct {
 	Base        *mailbox.UserInfo
 }
 
+// imapFTSOptions is the IMAP session's share of the fts section.
+func imapFTSOptions(cfg *config.Config, ftsClient ftsproto.Client, ftsChain *language.MultiChain) imapsvr.FTSOptions {
+	return imapsvr.FTSOptions{
+		Client:          ftsClient,
+		Chain:           ftsChain,
+		AddMissing:      cfg.FTS.SearchAddMissing,
+		ReadFallback:    cfg.FTS.SearchReadFallback,
+		Timeout:         time.Duration(cfg.FTS.SearchTimeoutSecs) * time.Second,
+		FirstIndexGrace: time.Duration(cfg.FTS.SearchFirstIndexGraceSecs) * time.Second,
+		PollInterval:    time.Duration(cfg.FTS.SearchPollIntervalMs) * time.Millisecond,
+		StallTimeout:    time.Duration(cfg.FTS.SearchStallTimeoutMs) * time.Millisecond,
+		Strict:          cfg.FTS.SearchStrict,
+		Autoindex:       cfg.FTS.Autoindex,
+		MaxRecent:       cfg.FTS.AutoindexMaxRecentMsgs,
+		SearchEnabled:   cfg.FTS.Search,
+	}
+}
+
 // SearchOptions is the search share of the FTS configuration.
 func SearchOptions(cfg *config.Config, client ftsproto.Client, chain *language.MultiChain) search.Options {
 	return search.Options{
 		Client: client, Chain: chain, AddMissing: cfg.FTS.SearchAddMissing, ReadFallback: cfg.FTS.SearchReadFallback,
 		Timeout:         time.Duration(cfg.FTS.SearchTimeoutSecs) * time.Second,
 		FirstIndexGrace: time.Duration(cfg.FTS.SearchFirstIndexGraceSecs) * time.Second,
+		PollInterval:    time.Duration(cfg.FTS.SearchPollIntervalMs) * time.Millisecond,
+		StallTimeout:    time.Duration(cfg.FTS.SearchStallTimeoutMs) * time.Millisecond,
 		Strict:          cfg.FTS.SearchStrict, Enabled: cfg.FTS.Search,
 	}
 }

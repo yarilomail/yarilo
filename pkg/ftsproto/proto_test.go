@@ -64,9 +64,9 @@ func (s *stubService) Lookup(string, fts.MailboxRef, fts.Query) (fts.Result, err
 	s.lastCmd = "lookup"
 	return s.lookup, nil
 }
-func (s *stubService) Status(string, fts.MailboxRef) (uint32, uint32, error) {
+func (s *stubService) Status(string, fts.MailboxRef) (fts.Status, error) {
 	s.lastCmd = "status"
-	return 42, 7, nil
+	return fts.Status{LastUID: 42, Checksum: 7, Job: fts.JobIdle}, nil
 }
 func (s *stubService) Rescan(string, fts.MailboxRef) error {
 	s.lastCmd = "rescan"
@@ -92,7 +92,9 @@ func TestDispatch(t *testing.T) {
 		wantPfx string
 		wantCmd string
 	}{
-		{"handshake", "VERSION\t2", "VERSION\t2\tOK", ""},
+		{"handshake", "VERSION\t3", "VERSION\t3\tOK", ""},
+		// A client from before STATUS carried the job state is refused.
+		{"handshake of version 2", "VERSION\t2", "NO\t", ""},
 		{"handshake bad version", "VERSION\t9", "NO\t", ""},
 		{"index", "INDEX\tu@x\tINBOX\tg1\t1\t10\t0", "OK", "index"},
 		{"prepend", "PREPEND\tu@x\tINBOX\tg1\t1\t10", "OK", "prepend"},
@@ -100,7 +102,7 @@ func TestDispatch(t *testing.T) {
 		// The form without a guid is refused, not carried out on a guess.
 		{"expunge without a message", "EXPUNGE\tu@x\tINBOX\tg1\t1\t5", "NO", ""},
 		{"lookup", "LOOKUP\tu@x\tINBOX\tg1\t1\t" + q, "OK\t", "lookup"},
-		{"status", "STATUS\tu@x\tINBOX\tg1\t1", "OK\t42\t7", "status"},
+		{"status", "STATUS\tu@x\tINBOX\tg1\t1", "OK\t42\t7\tidle", "status"},
 		{"rescan", "RESCAN\tu@x\tINBOX\tg1\t1", "OK", "rescan"},
 		{"optimize", "OPTIMIZE\tu@x", "OK", "optimize"},
 		{"malformed index", "INDEX\tu@x\tINBOX", "NO\t", ""},
