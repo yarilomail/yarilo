@@ -249,10 +249,11 @@ func (o Options) wait(user string, mbox fts.MailboxRef, last, maxUID uint32) (bo
 	return false, serviceErr
 }
 
-// Turn follows one catch-up's pass across the polls. Only the wait for the
-// pass's first turn is not a stall: once it has run, or there is none, every
-// flat poll counts, and a missing pass is asked for once per move of the
-// checkpoint (#3064).
+// Turn follows one catch-up's pass across the polls. A pass that has not had
+// its turn yet, the first one or the one asked for again, is not a stall while
+// it is queued or deferred; once it has run, or there is none, every flat
+// poll counts. A missing pass is asked for once per move of the checkpoint
+// (#3064).
 type Turn struct {
 	ran, asked bool
 }
@@ -260,14 +261,14 @@ type Turn struct {
 // Moved is called when the checkpoint moved: a pass is at work again.
 func (t *Turn) Moved() { t.ran, t.asked = false, false }
 
-// Waiting says a flat poll in state job is the pass waiting for its turn,
-// which is not a stall; it asks for a pass again the first time it finds none.
+// Waiting says a flat poll in state job is a pass waiting for its turn, which
+// is not a stall; it asks for a pass again the first time it finds none.
 func (t *Turn) Waiting(c ftsproto.Client, user string, mbox fts.MailboxRef, job fts.JobState, maxUID uint32) (bool, error) {
 	switch {
-	case !t.ran && (job == fts.JobQueued || job == fts.JobDeferred):
-		return true, nil
+	case job == fts.JobQueued || job == fts.JobDeferred:
+		return !t.ran, nil
 	case job == fts.JobIdle && !t.asked:
-		t.ran, t.asked = true, true
+		t.ran, t.asked = false, true
 		return false, c.Prepend(user, mbox, maxUID)
 	}
 	t.ran = true

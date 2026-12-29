@@ -296,8 +296,8 @@ func waitIndexed(svc *ftsservice.Service, target uint32, timeout time.Duration) 
 func waitIndexedIn(svc *ftsservice.Service, mbox fts.MailboxRef, target uint32, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		last, _, err := svc.Status(benchUser, mbox)
-		if err == nil && last >= target {
+		st, err := svc.Status(benchUser, mbox)
+		if err == nil && st.LastUID >= target {
 			return nil
 		}
 		time.Sleep(50 * time.Millisecond)

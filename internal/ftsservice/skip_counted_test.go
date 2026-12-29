@@ -79,7 +79,8 @@ func TestSkippedMessageIsCounted(t *testing.T) {
 
 	// The run still finished: a message that cannot be read must not stop the
 	// folder, which is the whole point of skipping rather than halting.
-	last, _, err := svc.Status(testUser, testMbox)
+	st, err := svc.Status(testUser, testMbox)
+	last := st.LastUID
 	if err != nil {
 		t.Fatal(err)
 	}

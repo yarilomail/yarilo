@@ -114,7 +114,8 @@ func waitIndexed(t *testing.T, svc ftsproto.Service, uid uint32) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
-		last, _, err := svc.Status(testUser, testMbox)
+		st, err := svc.Status(testUser, testMbox)
+		last := st.LastUID
 		if err == nil && last >= uid {
 			return
 		}
@@ -214,7 +215,8 @@ func TestServiceWireRoundTrip(t *testing.T) {
 	if len(res.Definite) != 1 || res.Definite[0] != 1 {
 		t.Fatalf("wire lookup = %v, want [1]", res.Definite)
 	}
-	last, sum, err := cl.Status(testUser, testMbox)
+	st, err := cl.Status(testUser, testMbox)
+	last, sum := st.LastUID, st.Checksum
 	if err != nil || last != 1 || sum == 0 {
 		t.Fatalf("wire status = %d/%d/%v", last, sum, err)
 	}
@@ -254,8 +256,8 @@ func TestUIDValidityResetRebuild(t *testing.T) {
 	}
 	// Status must report "not indexed" on the UIDVALIDITY mismatch (so catch-up
 	// re-triggers), not the stale last_uid=10.
-	if last, _, serr := svc.Status(testUser, testMbox); serr != nil || last != 0 {
-		t.Fatalf("stale-uidvalidity Status = %d/%v, want 0", last, serr)
+	if st, serr := svc.Status(testUser, testMbox); serr != nil || st.LastUID != 0 {
+		t.Fatalf("stale-uidvalidity Status = %d/%v, want 0", st.LastUID, serr)
 	}
 
 	saveMessage(t, box, uidx, 2, "uidvcheck")
@@ -498,7 +500,8 @@ func TestBuildFailureCostsThePartNotTheRun(t *testing.T) {
 	}
 	waitIndexed(t, svc, 3)
 
-	last, _, err := svc.Status(testUser, testMbox)
+	st, err := svc.Status(testUser, testMbox)
+	last := st.LastUID
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -548,7 +551,8 @@ func TestUnparseableMessageIsIndexedAsOpaqueText(t *testing.T) {
 	}
 	waitIndexed(t, svc, 3)
 
-	last, _, err := svc.Status(testUser, testMbox)
+	st, err := svc.Status(testUser, testMbox)
+	last := st.LastUID
 	if err != nil {
 		t.Fatal(err)
 	}
