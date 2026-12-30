@@ -1,0 +1,5 @@
+## The run that names who holds a user's index lock (yarilo#3092): yarilo-fts
+## logs at debug, so each deferred pass leaves `fts: index job deferred` with
+## its job and the holder's fields. Never an arm: debug volume changes timing.
+logLevelOverrides:
+  yarilo-fts: debug
