@@ -55,6 +55,8 @@ type stubFTS struct {
 	jobs []fts.JobState
 	// script, when set, answers the n-th Status call, the last repeated.
 	script []fts.Status
+	// statusErr and prependErr, when set, fail every Status and Prepend call.
+	statusErr, prependErr error
 
 	asked    []string
 	statuses map[string]int // Status calls per folder
@@ -97,7 +99,7 @@ func (s *stubFTS) concurrentPeak() int { return int(atomic.LoadInt32(&s.maxSeen)
 func (s *stubFTS) Index(string, fts.MailboxRef, uint32, int) error { return nil }
 func (s *stubFTS) Prepend(string, fts.MailboxRef, uint32) error {
 	atomic.AddInt32(&s.prepends, 1)
-	return nil
+	return s.prependErr
 }
 func (s *stubFTS) Expunge(string, fts.MailboxRef, uint32, [16]byte) error { return nil }
 func (s *stubFTS) Rescan(string, fts.MailboxRef) error                    { return nil }
@@ -112,6 +114,9 @@ func (s *stubFTS) Status(_ string, mbox fts.MailboxRef) (fts.Status, error) {
 	s.statuses[mbox.Name]++
 	n := s.statuses[mbox.Name]
 	s.mu.Unlock()
+	if s.statusErr != nil {
+		return fts.Status{}, s.statusErr
+	}
 	switch {
 	case len(s.script) > 0:
 		return s.script[min(n, len(s.script))-1], nil

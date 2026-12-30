@@ -254,7 +254,8 @@ func Dial(addr string, tlsCfg *tls.Config, timeout time.Duration) (*Remote, erro
 	}
 	if line != CmdVersion+"\t"+ProtocolVersion+"\tOK" {
 		conn.Close()
-		return nil, fmt.Errorf("ftsproto: handshake mismatch: %q", line)
+		// The other version during a rollout is an outage, not a refusal (#3088).
+		return nil, fmt.Errorf("ftsproto: handshake mismatch: %q: %w", line, ErrUnavailable)
 	}
 	return r, nil
 }

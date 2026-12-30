@@ -22,7 +22,10 @@ func TestTheSearchWaitsTakeThePollAndTheStall(t *testing.T) {
 		t.Fatal(err)
 	}
 	imap := imapFTSOptions(cfg, nil, nil)
-	shared := SearchOptions(cfg, nil, nil)
+	shared := SearchOptions(cfg, nil, nil, "backend-api")
+	if shared.Protocol != "backend-api" {
+		t.Errorf("shared search protocol %q, want backend-api", shared.Protocol)
+	}
 	for _, c := range []struct {
 		name        string
 		poll, stall time.Duration

@@ -152,6 +152,7 @@ func (e *ftsEvaluator) prepare(ctx context.Context, h *userHandle, sf scopeFolde
 		return err
 	}
 	slog.Warn("jmap: fts cannot answer, reading headers instead", "user", e.user, "folder", sf.name, "err", err)
+	search.CountReadFallback("jmap")
 	e.store(sf.id, &folderMatches{headerScan: true})
 	return nil
 }
@@ -222,9 +223,18 @@ func (e *ftsEvaluator) lookupFolder(ctx context.Context, h *userHandle, sf scope
 // result computed from a half-indexed folder would be missing mail and say
 // nothing about it.
 func (e *ftsEvaluator) catchUp(ctx context.Context, h *userHandle, sf scopeFolder) error {
+	reason, err := e.waitForIndex(ctx, h, sf)
+	if reason != "" {
+		search.CountGaveUp("jmap", reason)
+	}
+	return err
+}
+
+// waitForIndex is catchUp, with the reason it gave up; "" when it did not.
+func (e *ftsEvaluator) waitForIndex(ctx context.Context, h *userHandle, sf scopeFolder) (string, error) {
 	metas, err := h.mbox.Messages(sf.id, mailbox.SeqSet{{From: 1, To: 0}})
 	if err != nil || len(metas) == 0 {
-		return nil
+		return "", nil
 	}
 	maxUID := metas[len(metas)-1].UID
 	mbox := fts.MailboxRef{GUID: sf.guid, Name: sf.name, UIDValidity: sf.uidValidity}
@@ -232,10 +242,10 @@ func (e *ftsEvaluator) catchUp(ctx context.Context, h *userHandle, sf scopeFolde
 	st, err := e.fts.Client.Status(e.user, mbox)
 	last := st.LastUID
 	if err == nil && last >= maxUID {
-		return nil
+		return "", nil
 	}
 	if err != nil {
-		return fmt.Errorf("jmap: fts status %q: %w", sf.name, err)
+		return "status error", fmt.Errorf("jmap: fts status %q: %w", sf.name, err)
 	}
 	// Queuing the folder needs the knob; noticing that the index is behind does
 	// not. Without it there is nothing to wait for, so the query says so at
@@ -243,10 +253,10 @@ func (e *ftsEvaluator) catchUp(ctx context.Context, h *userHandle, sf scopeFolde
 	if e.fts.AddMissing == "" {
 		slog.Warn("jmap: fts index behind and fts_search_add_missing is unset",
 			"user", e.user, "folder", sf.name, "indexed", last, "want", maxUID)
-		return errIndexLagging
+		return "add missing unset", errIndexLagging
 	}
 	if perr := e.fts.Client.Prepend(e.user, mbox, maxUID); perr != nil {
-		return fmt.Errorf("jmap: fts prepend %q: %w", sf.name, perr)
+		return "prepend error", fmt.Errorf("jmap: fts prepend %q: %w", sf.name, perr)
 	}
 	// Give up early when a running pass leaves the checkpoint flat, as IMAP
 	// does (#629); a pass that has not had its turn is waited for (#3064).
@@ -256,16 +266,16 @@ func (e *ftsEvaluator) catchUp(ctx context.Context, h *userHandle, sf scopeFolde
 	for time.Now().Before(e.deadline) {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return "", ctx.Err()
 		case <-time.After(e.fts.PollInterval):
 		}
 		st, serr := e.fts.Client.Status(e.user, mbox)
 		if serr != nil {
-			return fmt.Errorf("jmap: fts status %q: %w", sf.name, serr)
+			return "status error", fmt.Errorf("jmap: fts status %q: %w", sf.name, serr)
 		}
 		cur := st.LastUID
 		if cur >= maxUID {
-			return nil
+			return "", nil
 		}
 		if cur > best {
 			best, stalls = cur, 0
@@ -273,7 +283,7 @@ func (e *ftsEvaluator) catchUp(ctx context.Context, h *userHandle, sf scopeFolde
 			continue
 		}
 		if waiting, perr := turn.Waiting(e.fts.Client, e.user, mbox, st.Job, maxUID); perr != nil {
-			return fmt.Errorf("jmap: fts prepend %q: %w", sf.name, perr)
+			return "prepend error", fmt.Errorf("jmap: fts prepend %q: %w", sf.name, perr)
 		} else if waiting {
 			stalls = 0
 			continue
@@ -281,12 +291,12 @@ func (e *ftsEvaluator) catchUp(ctx context.Context, h *userHandle, sf scopeFolde
 		if stalls++; stalls >= stallPolls {
 			slog.Warn("jmap: fts index is not advancing, not waiting out the budget",
 				"user", e.user, "folder", sf.name, "indexed", cur, "want", maxUID)
-			return errIndexLagging
+			return "no progress", errIndexLagging
 		}
 	}
 	slog.Warn("jmap: fts index still behind, asking the client to retry",
 		"user", e.user, "folder", sf.name, "indexed", last, "want", maxUID)
-	return errIndexLagging
+	return "timed out", errIndexLagging
 }
 
 func (e *ftsEvaluator) store(id uint64, fm *folderMatches) {

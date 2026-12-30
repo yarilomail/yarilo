@@ -215,3 +215,40 @@ func TestAnUnreachableServiceIsUnavailable(t *testing.T) {
 		t.Errorf("dropped connection = %v, want ErrUnavailable", err)
 	}
 }
+
+// A service on the other wire version is an outage while a rollout lasts: the
+// handshake fails as unavailable, through the pool the callers use (#3088).
+func TestAHandshakeOnTheOtherVersionIsUnavailable(t *testing.T) {
+	for _, tc := range []struct{ name, reply string }{
+		{"an older server answers its own version", CmdVersion + "\t2\tOK"},
+		{"a newer server refuses this version", dispatch(CmdVersion+"\t2", nil)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { ln.Close() }) //nolint:errcheck
+			go func() {
+				for {
+					c, err := ln.Accept()
+					if err != nil {
+						return
+					}
+					buf := make([]byte, 256)
+					_, _ = c.Read(buf)
+					fmt.Fprintf(c, "%s\n", tc.reply) //nolint:errcheck
+					c.Close()                        //nolint:errcheck
+				}
+			}()
+			if _, err := Dial(ln.Addr().String(), nil, time.Second); !errors.Is(err, ErrUnavailable) {
+				t.Errorf("dial = %v, want ErrUnavailable", err)
+			}
+			p := NewPool(ln.Addr().String(), nil, 1, time.Second)
+			t.Cleanup(func() { p.Close() }) //nolint:errcheck
+			if _, err := p.Status("u@example.com", testMbox); !errors.Is(err, ErrUnavailable) {
+				t.Errorf("pool status = %v, want ErrUnavailable", err)
+			}
+		})
+	}
+}

@@ -48,6 +48,8 @@ type fakeFTS struct {
 	lookupIns [][]string
 	setHits   map[string][]uint32
 	setMaybe  map[string][]uint32
+	// setErr, when set, fails every search over a folder set.
+	setErr error
 	// behind names folders whose checkpoint stays at zero: catch-up there
 	// does not complete, as for a folder the indexer has not reached.
 	behind map[string]bool
@@ -80,6 +82,9 @@ func (f *fakeFTS) LookupIn(_ string, folders []fts.MailboxRef, q fts.Query) (fts
 	}
 	f.lookupIns = append(f.lookupIns, names)
 	f.queries = append(f.queries, q)
+	if f.setErr != nil {
+		return fts.SetResult{}, f.setErr
+	}
 	return out, nil
 }
 

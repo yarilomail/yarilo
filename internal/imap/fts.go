@@ -52,7 +52,7 @@ func (o FTSOptions) searchOptions() search.Options {
 	return search.Options{
 		Client: o.Client, Chain: o.Chain, AddMissing: o.AddMissing, ReadFallback: o.ReadFallback,
 		Timeout: o.Timeout, Strict: o.Strict, FirstIndexGrace: o.FirstIndexGrace, Enabled: o.SearchEnabled,
-		PollInterval: o.PollInterval, StallTimeout: o.StallTimeout,
+		PollInterval: o.PollInterval, StallTimeout: o.StallTimeout, Protocol: "imap",
 	}
 }
 
