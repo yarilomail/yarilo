@@ -61,6 +61,35 @@ survival_giving_up() {
     } END { for (r in n) print n[r], f[r] "Z", l[r] "Z", r; if (!c) print "none" }' | sort -k4
 }
 
+# survival_lock_holders prints the index lock refusals in backend logs from the
+# load start ($1, UTC): EXPUNGE notices refused busy and passes dropped, per
+# kind, user, folder and holder, as count first last kind user folder holder
+# site from held_for (the last); "none" when there are none (#3092).
+survival_lock_holders() {
+  local from=$1; shift
+  { cat "$@" 2>/dev/null || true; } |
+    { grep -E '"msg":"(imap: fts notify failed|fts: index job dropped after repeated lock contention)"' || true; } |
+    awk -v from="${from:0:19}" '
+      function f(k) { if (match($0, "\"" k "\":\"[^\"]*\"")) return substr($0, RSTART + length(k) + 4, RLENGTH - length(k) - 5); return "" }
+      {
+        t = substr(f("time"), 1, 19); if (t < from) next
+        if (index($0, "fts notify failed")) {
+          e = f("err"); if (!index(e, "resource is busy")) next
+          kind = "expunge"; who = "unknown"; site = "unknown"; src = "unknown"; held = "unknown"
+          if (match(e, /held by [^ ]+ \(site [^,]+, from [^)]+\) for [^ ]+/)) {
+            split(substr(e, RSTART, RLENGTH), w, " ")
+            who = w[3]; site = w[5]; sub(/,$/, "", site); src = w[7]; sub(/\)$/, "", src); held = w[9]
+          }
+        } else {
+          kind = "dropped"; who = f("held_by"); site = f("held_site"); src = f("held_from"); held = f("held_for")
+        }
+        k = kind " " f("user") " " f("folder") " " who " " site " " src
+        if (!(k in n) || t < fi[k]) fi[k] = t
+        if (t >= la[k]) { la[k] = t; lh[k] = held }
+        n[k]++; c++
+      } END { for (k in n) print n[k], fi[k] "Z", la[k] "Z", k, lh[k]; if (!c) print "none" }' | sort -k4
+}
+
 # survival_search_rows prints the SEARCH row of the rows and its first error.
 survival_search_rows() {
   awk '$1 == "first" { if (s) print; next } { s = ($1 == "SEARCH") } s' "$1"

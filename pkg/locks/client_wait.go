@@ -31,9 +31,9 @@ func (c *Client) LockWaiting(ctx context.Context, resource, owner string, ttl, l
 	resp, addr, gen, err := c.soloExchange(ctx, limit, cmd, resource, owner, ttlStr, CheckSite(ctx), waitStr)
 	if err != nil {
 		// One shape for one event: a read timeout and a cut connection are
-		// both "the limit ran out", and callers classify on this.
+		// both "the limit ran out", and neither names the holder.
 		if time.Since(started) >= limit || ctx.Err() != nil {
-			return Lock{Resource: resource, Owner: owner}, ErrBusy
+			return Lock{Resource: resource}, ErrBusy
 		}
 		return Lock{}, err
 	}
@@ -48,14 +48,7 @@ func (c *Client) LockWaiting(ctx context.Context, resource, owner string, ttl, l
 		c.recordHold(resource, resp[1], holdKind(shared))
 		return Lock{ID: resp[1], Resource: resource, Owner: owner, ExpiresAt: expires, Generation: gen}, nil
 	case respBusy:
-		current, site := "", SiteUnknown
-		if len(resp) > 1 {
-			current = resp[1]
-		}
-		if len(resp) > 2 && resp[2] != "" {
-			site = resp[2]
-		}
-		return Lock{Resource: resource, Owner: current, Site: site}, ErrBusy
+		return parseBusy(resp).busyLock(resource), ErrBusy
 	case respError:
 		if len(resp) > 1 && resp[1] == "unknown_command" {
 			// Loudly, not by polling: server and client ship in one image, so a

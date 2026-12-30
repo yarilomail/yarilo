@@ -88,7 +88,7 @@ func (b *RedisBackend) JoinAndTry(ctx context.Context, resource, owner, site, ti
 	}
 	res, err := script.Run(ctx, b.rdb,
 		[]string{b.resKey(resource), b.lockKey(id), b.sharedKey(resource), b.queueKey(resource)},
-		id, lockValue(resource, owner, kind, site), ttl.Milliseconds(), b.keyPrefix, ticket,
+		id, lockValue(resource, owner, kind, site, peerFrom(ctx)), ttl.Milliseconds(), b.keyPrefix, ticket,
 		b.wakeChannel(resource), ticketTTL.Milliseconds(),
 	).Result()
 	if err != nil {

@@ -134,7 +134,7 @@ func (s *Server) handleLockWait(ctx context.Context, conn net.Conn, fields []str
 				s.metrics.incBusy()
 				if time.Now().After(deadline) {
 					s.metrics.observeAcquire(time.Since(started).Seconds(), "busy")
-					_ = reply(respBusy, current.Owner, current.Site)
+					_ = reply(busyFields(current)...)
 					return true
 				}
 			default:
@@ -157,7 +157,7 @@ func (s *Server) handleLockWait(ctx context.Context, conn net.Conn, fields []str
 			return false
 		case <-time.After(time.Until(deadline)):
 			s.metrics.observeAcquire(time.Since(started).Seconds(), "busy")
-			_ = reply(respBusy, "", SiteUnknown)
+			_ = reply(busyFields(s.holderAtDeadline(ctx, resource))...)
 			return true
 		case <-wakes:
 			// The subscription only passes this ticket's own turn, so a signal
@@ -254,4 +254,33 @@ func newTicket() string {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])
+}
+
+// holderReader is a backend that can name a resource's holder without trying
+// to take it: one read for each waiter whose turn never came (#3092).
+type holderReader interface {
+	HolderOf(ctx context.Context, resource string) (Holder, error)
+}
+
+var (
+	_ holderReader = (*MemoryBackend)(nil)
+	_ holderReader = (*RedisBackend)(nil)
+)
+
+// holderAtDeadline names the holder for a wait that ran out before its turn.
+// A store that cannot say leaves the holder unknown; the refusal still goes out.
+func (s *Server) holderAtDeadline(ctx context.Context, resource string) Holder {
+	hr, ok := s.backend.(holderReader)
+	if !ok {
+		return Holder{Site: SiteUnknown}
+	}
+	h, err := hr.HolderOf(ctx, resource)
+	if err != nil {
+		s.logger.Warn("locks: could not name the holder of a refused wait", "resource", resource, "err", err)
+		return Holder{Site: SiteUnknown}
+	}
+	if h.Site == "" {
+		h.Site = SiteUnknown
+	}
+	return h
 }

@@ -5,10 +5,12 @@
 # SURV_RESTART_AT seconds in, and the run reports the rows, how many sessions
 # logged in again, imap-login's resume counters before and after, and its
 # resume log lines, yarilo-fts's deferred and dropped passes per backend pod,
-# the searches that stopped waiting for the index since the load start, and the
-# SEARCH row. Next to the imap-login log it keeps the directors' log and the
-# backend logs, the deleted pod's included. It exits 1 when the job hung or left
-# no summary, or not every IDLE client opened.
+# the searches that stopped waiting for the index since the load start, the
+# index lock refusals by holder, and the SEARCH row. Next to the imap-login log
+# it keeps the directors' log, the backend logs, the deleted pod's included, the
+# yarilo-locks log from the load start and the whole yarilo-fts log of each pod
+# left. It exits 1 when the job hung or left no summary, or not every IDLE
+# client opened.
 #
 # Usage:
 #   KUBECONFIG=~/.kube/sbox.yaml bash hack/stand/survival-imap.sh ~/windows/<name>
@@ -167,6 +169,11 @@ kube delete job yarilo-survival-imap --ignore-not-found > /dev/null
 kube logs -l app.kubernetes.io/component=imap-login --since=15m --tail=-1 > "$OUT/imap-login.log" 2>&1 || true
 kube logs -l app.kubernetes.io/component=backend --since=15m --tail=-1 --all-containers=true --prefix --max-log-requests=40 > "$OUT/backend.log" 2>&1 || true
 kube logs -l app.kubernetes.io/component=director --since=15m --tail=-1 --prefix --max-log-requests=10 > "$OUT/director.log" 2>&1 || true
+kube logs -l app.kubernetes.io/component=locks --since-time="$started" --tail=-1 --prefix --max-log-requests=10 > "$OUT/locks.log" 2>&1 || true
+# The whole yarilo-fts log of each pod left, past the 15 minutes above.
+for p in $(kube get pods -l app.kubernetes.io/component=backend -o name); do
+  [ "${p#pod/}" = "$pod" ] || kube logs "$p" -c yarilo-fts --tail=-1 > "$OUT/fts-${p#pod/}.log" 2>&1 || true
+done
 [ -z "$follower" ] || survival_unfollow "$follower" 30
 grep -q . "$OUT/job.log" && survival_whole_log "$OUT/job.log" || { echo "FAIL the job log does not start with the driver's start line: the run is not valid"; exit 1; }
 echo "== result: job=$result"
@@ -185,6 +192,8 @@ echo "== fts counters of $pod just before its deletion: pod/series before at_del
 survival_counters "$OUT/fts-before.txt" "$OUT/fts-at-delete.txt" | grep "^$pod/" || echo none
 echo "== searches that stopped waiting for the index from $started: count first last reason (the deleted pod and the pods left)"
 survival_giving_up "$started" "$OUT/backend-deleted.log" "$OUT/backend.log"
+echo "== index lock refusals from $started: count first last kind user folder holder site from held_for (the deleted pod and the pods left)"
+survival_lock_holders "$started" "$OUT/backend-deleted.log" "$OUT/backend.log"
 echo "== SEARCH row: operation count errors max_ms"
 survival_search_rows "$OUT/rows.txt"
 echo "== imap-login resume lines: time message user (the pod was deleted at $deleted)"

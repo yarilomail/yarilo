@@ -46,7 +46,7 @@ func (s *Service) deferJob(j job, err error) bool {
 		// log volume.
 		metricIndexDropped.Inc()
 		slog.Warn("fts: index job dropped after repeated lock contention",
-			"job_id", j.id, "user", j.user, "folder", j.mbox.Name, "attempts", j.attempt+1)
+			append([]any{"job_id", j.id, "user", j.user, "folder", j.mbox.Name, "attempts", j.attempt + 1}, holderAttrs(err)...)...)
 		return false
 	}
 	next := j
@@ -54,8 +54,8 @@ func (s *Service) deferJob(j job, err error) bool {
 	delay := s.retryDelay(j.attempt)
 	metricIndexDeferred.Inc()
 	slog.Debug("fts: index job deferred, mailbox is locked",
-		"job_id", j.id, "user", j.user, "folder", j.mbox.Name,
-		"attempt", next.attempt, "retry_in", delay)
+		append([]any{"job_id", j.id, "user", j.user, "folder", j.mbox.Name,
+			"attempt", next.attempt, "retry_in", delay}, holderAttrs(err)...)...)
 	// A push into a closed queue is a no-op, so a timer that fires after
 	// shutdown costs nothing.
 	// A pass a search asked for comes back at the front, and the queue answers
@@ -63,4 +63,11 @@ func (s *Service) deferJob(j job, err error) bool {
 	s.queue.deferred(next.key())
 	time.AfterFunc(delay, func() { s.queue.push(next, next.front) })
 	return true
+}
+
+// holderAttrs names the holder of the lock a pass was refused, "unknown" in
+// every field when the refusal did not say (#3092).
+func holderAttrs(err error) []any {
+	h, _ := locks.BusyHolder(err)
+	return h.LogAttrs()
 }
