@@ -10,6 +10,7 @@ import (
 
 	"github.com/yarilomail/yarilo/v2/pkg/fts"
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
+	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
 var (
@@ -122,7 +123,10 @@ type folderDocCounter interface {
 // holds, when retractions were deferred or the index holds more documents than
 // the folder has messages: a retraction lost to a restart, a dropped pass, or a
 // refused notice leaves them (#3092). Runs under the user's index lock.
-func (s *Service) reconcileIfStale(h *userHandle, j job) error {
+// reconcileIfStale compares the folder's documents with its messages up to
+// the checkpoint, on the pass's own snapshot first; only an excess there costs
+// the locked read (#3092).
+func (s *Service) reconcileIfStale(h *userHandle, j job, snapshot []*mailbox.MessageMeta, last uint32) error {
 	key := j.key()
 	p, marked := s.retract.take(key)
 	reason := "deferred retractions"
@@ -136,9 +140,15 @@ func (s *Service) reconcileIfStale(h *userHandle, j job) error {
 		if err != nil || n == 0 {
 			return err
 		}
+		snap := make([]fts.Copy, 0, len(snapshot))
+		for _, m := range snapshot {
+			snap = append(snap, fts.Copy{UID: m.UID, GUID: m.GUID})
+		}
+		if n <= distinctGUIDs(snap, last) {
+			return nil
+		}
 		docs, reason = n, "more documents than messages"
 	}
-	// The locked read: the pass's own snapshot can still list expunged mail.
 	live, _, _, err := s.presentCopies(h, j.mbox)
 	if err != nil {
 		if marked {
@@ -147,11 +157,12 @@ func (s *Service) reconcileIfStale(h *userHandle, j job) error {
 		return err
 	}
 	if !marked {
-		if docs <= distinctGUIDs(live) {
+		if docs <= distinctGUIDs(live, last) {
 			return nil
 		}
 		slog.Info("fts: folder index holds documents of messages that are gone",
-			"job_id", j.id, "user", j.user, "folder", j.mbox.Name, "documents", docs, "messages", distinctGUIDs(live))
+			"job_id", j.id, "user", j.user, "folder", j.mbox.Name, "documents", docs,
+			"messages", distinctGUIDs(live, last), "checkpoint_uid", last)
 	}
 	if _, err := h.ui.Rescan(j.mbox, live); err != nil {
 		if marked {
@@ -165,10 +176,14 @@ func (s *Service) reconcileIfStale(h *userHandle, j job) error {
 	return nil
 }
 
-func distinctGUIDs(live []fts.Copy) int {
-	seen := make(map[[16]byte]struct{}, len(live))
-	for _, c := range live {
-		seen[c.GUID] = struct{}{}
+// distinctGUIDs counts the messages at or below the checkpoint: one above it
+// has no document yet, so counting it would hide an excess.
+func distinctGUIDs(copies []fts.Copy, last uint32) int {
+	seen := make(map[[16]byte]struct{}, len(copies))
+	for _, c := range copies {
+		if c.UID <= last {
+			seen[c.GUID] = struct{}{}
+		}
 	}
 	return len(seen)
 }

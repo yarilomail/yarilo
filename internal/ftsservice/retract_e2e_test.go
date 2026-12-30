@@ -12,7 +12,9 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
+	"github.com/yarilomail/yarilo/v2/internal/storage/index/file"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxbase"
+	"github.com/yarilomail/yarilo/v2/pkg/fts"
 	"github.com/yarilomail/yarilo/v2/pkg/ftsproto"
 	"github.com/yarilomail/yarilo/v2/pkg/locks"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
@@ -203,5 +205,103 @@ func TestAHitForAMessageNoLongerInTheFolderIsDropped(t *testing.T) {
 	}
 	if len(res.Definite)+len(res.Maybe) != 0 {
 		t.Errorf("INBOX answers %v/%v for a message only in Archive, want nothing", res.Definite, res.Maybe)
+	}
+}
+
+// Messages above the checkpoint have no document yet: counting them would let
+// new mail hide documents of messages that are gone.
+func TestNewMailDoesNotHideALostRetraction(t *testing.T) {
+	svc, box, uidx := newTestService(t)
+	for uid := uint32(1); uid <= 6; uid++ {
+		saveMessage(t, box, uidx, uid, fmt.Sprintf("old%d", uid))
+	}
+	if err := svc.Index(testUser, testMbox, 6, 0); err != nil {
+		t.Fatal(err)
+	}
+	waitIndexedIn(t, svc, testMbox, 6)
+	for uid := uint32(1); uid <= 4; uid++ {
+		removeMessage(t, box, uidx, testMbox.Name, uid)
+	}
+	for uid := uint32(7); uid <= 16; uid++ {
+		saveMessage(t, box, uidx, uid, fmt.Sprintf("new%d", uid))
+	}
+	before := testutil.ToFloat64(metricReconciled.WithLabelValues("more documents than messages"))
+	if err := svc.Index(testUser, testMbox, 16, 0); err != nil {
+		t.Fatal(err)
+	}
+	waitIndexedIn(t, svc, testMbox, 16)
+	if n := docsOf(t, svc); n != 12 {
+		t.Errorf("%d documents, want 12: uid 5, 6 and the 10 new", n)
+	}
+	if got := testutil.ToFloat64(metricReconciled.WithLabelValues("more documents than messages")) - before; got != 1 {
+		t.Errorf("fts_index_reconciled_total{reason=more documents than messages} went up by %v, want 1", got)
+	}
+}
+
+// A healthy folder's pass decides on its own snapshot and does not read the
+// folder's messages under the lock.
+func TestAHealthyFolderPassTakesNoLockedRead(t *testing.T) {
+	svc, box, uidx := newTestService(t)
+	var reads atomic.Int32
+	svc.opts.onPresentRead = func() { reads.Add(1) }
+	for uid := uint32(1); uid <= 5; uid++ {
+		saveMessage(t, box, uidx, uid, fmt.Sprintf("a%d", uid))
+	}
+	if err := svc.Index(testUser, testMbox, 5, 0); err != nil {
+		t.Fatal(err)
+	}
+	waitIndexedIn(t, svc, testMbox, 5)
+	for uid := uint32(6); uid <= 10; uid++ {
+		saveMessage(t, box, uidx, uid, fmt.Sprintf("b%d", uid))
+	}
+	if err := svc.Index(testUser, testMbox, 10, 0); err != nil {
+		t.Fatal(err)
+	}
+	waitIndexedIn(t, svc, testMbox, 10)
+	if n := reads.Load(); n != 0 {
+		t.Errorf("%d locked reads of the folder's messages over two healthy passes, want 0", n)
+	}
+}
+
+// The recorded retractions of a folder deleted before its pass do not stay in
+// memory: DROPFOLDER and a pass that finds no folder both clear them.
+func TestTheRetractionsOfADeletedFolderAreCleared(t *testing.T) {
+	gone := fts.MailboxRef{GUID: "00000000000000000000000000000077", Name: "Gone", UIDValidity: 1}
+	rows := []struct {
+		name  string
+		clear func(*testing.T, *Service)
+	}{
+		{"dropfolder", func(t *testing.T, svc *Service) {
+			if err := svc.DropFolder(testUser, gone); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a pass on a folder with no index", func(t *testing.T, svc *Service) {
+			if err := svc.Index(testUser, gone, 3, 0); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+	for _, r := range rows {
+		t.Run(r.name, func(t *testing.T) {
+			svc, _, _ := newTestService(t)
+			// As yarilo-fts opens it (#993): a deleted folder is not made again.
+			svc.opts.Index = file.New(file.WithNoCreate())
+			svc.retract.add(jobKey{user: testUser, folder: gone.Name}, 3)
+			r.clear(t, svc)
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				svc.retract.mu.Lock()
+				n := len(svc.retract.byKey)
+				svc.retract.mu.Unlock()
+				if n == 0 {
+					return
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("%d entries still held for the deleted folder", n)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		})
 	}
 }
