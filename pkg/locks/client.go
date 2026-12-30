@@ -852,14 +852,15 @@ func acquireQueued(ctx context.Context, l Locker, resource, owner string, ttl ti
 	if !ok {
 		return Lock{}, nil, false
 	}
-	limit := defaultWaitLimit
-	if waitLimit > 0 && waitLimit < limit {
-		limit = waitLimit
-	}
+	// The default is for a caller with no limit and no deadline; one that names
+	// either waits that long, past the default if it says so.
+	limit := waitLimit
 	if deadline, has := ctx.Deadline(); has {
-		if remaining := time.Until(deadline); remaining < limit {
+		if remaining := time.Until(deadline); limit == 0 || remaining < limit {
 			limit = remaining
 		}
+	} else if limit == 0 {
+		limit = defaultWaitLimit
 	}
 	if limit <= 0 {
 		return Lock{}, wrapWaitErr(context.DeadlineExceeded), true
