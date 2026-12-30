@@ -1106,6 +1106,27 @@ func (u *userIndex) DocCount() (uint64, error) {
 	return uint64(len(ids)), nil
 }
 
+// FolderDocs counts the documents that hold mbox's folder term, read-only
+// across the shards, so a pass can see that a retraction was lost (#3092).
+func (u *userIndex) FolderDocs(mbox fts.MailboxRef) (int, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	paths, err := shardPaths(u.state().dir)
+	if err != nil {
+		return 0, err
+	}
+	db, err := xapian.OpenDBMulti(paths)
+	if err != nil || db == nil {
+		return 0, err
+	}
+	defer db.Close()
+	ids, err := db.DocIDsByTerm(folderTerm(mbox.GUID))
+	if err != nil {
+		return 0, err
+	}
+	return len(ids), nil
+}
+
 func (u *userIndex) Rescan(mbox fts.MailboxRef, present []fts.Copy) ([]uint32, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()

@@ -44,8 +44,9 @@ const (
 	// ProtocolVersion 2: EXPUNGE carries the message GUID, since the index
 	// names messages and a copy is not found from (folder, uid) alone (#1986).
 	// 3: STATUS carries the folder's job state, so a search waits out a pass
-	// that has not had its turn (#3064).
-	ProtocolVersion = "3"
+	// that has not had its turn (#3064). 4: STATUS carries the pass's progress,
+	// so a pass between two commits is not read as a stall (#3092).
+	ProtocolVersion = "4"
 )
 
 // The command verbs, one per Service method plus the handshake.
@@ -360,19 +361,20 @@ func (r *Remote) Status(user string, m fts.MailboxRef) (fts.Status, error) {
 		return fts.Status{}, err
 	}
 	f := strings.Split(payload, "\t")
-	if len(f) != 3 {
+	if len(f) != 4 {
 		return fts.Status{}, fmt.Errorf("ftsproto: bad STATUS payload %q", payload)
 	}
 	l, err1 := strconv.ParseUint(f[0], 10, 32)
 	s, err2 := strconv.ParseUint(f[1], 10, 32)
 	job := fts.JobState(f[2])
+	p, err3 := strconv.ParseUint(f[3], 10, 32)
 	switch {
-	case err1 != nil || err2 != nil:
+	case err1 != nil || err2 != nil || err3 != nil:
 		return fts.Status{}, fmt.Errorf("ftsproto: bad STATUS payload %q", payload)
 	case job != fts.JobIdle && job != fts.JobQueued && job != fts.JobDeferred && job != fts.JobRunning:
 		return fts.Status{}, fmt.Errorf("ftsproto: STATUS names no job state: %q", payload)
 	}
-	return fts.Status{LastUID: uint32(l), Checksum: uint32(s), Job: job}, nil
+	return fts.Status{LastUID: uint32(l), Checksum: uint32(s), Job: job, Progress: uint32(p)}, nil
 }
 
 // Rescan implements Service.

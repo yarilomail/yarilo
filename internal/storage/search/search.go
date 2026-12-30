@@ -225,9 +225,14 @@ func (o Options) wait(user string, mbox fts.MailboxRef, last, maxUID uint32) (bo
 		if cur >= maxUID {
 			return true, "", nil
 		}
+		progressed := turn.Progressed(st.Progress)
 		if cur > best {
 			best, stalls, cold = cur, 0, false
 			turn.Moved()
+			continue
+		}
+		if progressed {
+			stalls, cold = 0, false
 			continue
 		}
 		if waiting, perr := turn.Waiting(o.Client, user, mbox, st.Job, maxUID); perr != nil {
@@ -265,6 +270,19 @@ func (o Options) wait(user string, mbox fts.MailboxRef, last, maxUID uint32) (bo
 // (#3064).
 type Turn struct {
 	ran, asked bool
+	seen       bool
+	progress   uint32
+}
+
+// Progressed says the pass handled a message since the last poll: its
+// progress moved, which is not a stall even while the checkpoint waits for a
+// commit (#3092). The first poll only sets where progress stands.
+func (t *Turn) Progressed(p uint32) bool {
+	moved := t.seen && p > t.progress
+	if !t.seen || p > t.progress {
+		t.seen, t.progress = true, p
+	}
+	return moved
 }
 
 // Moved is called when the checkpoint moved: a pass is at work again.

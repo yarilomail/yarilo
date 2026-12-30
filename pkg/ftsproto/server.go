@@ -188,8 +188,8 @@ func dispatch(line string, svc Service) string {
 			if err != nil {
 				return noFor(err)
 			}
-			slog.Debug("fts: status", "user", user, "folder", mbox.Name, "last_indexed_uid", st.LastUID, "checksum", st.Checksum, "job", st.Job)
-			return fmt.Sprintf("%s\t%d\t%d\t%s", replyOK, st.LastUID, st.Checksum, st.Job)
+			slog.Debug("fts: status", "user", user, "folder", mbox.Name, "last_indexed_uid", st.LastUID, "checksum", st.Checksum, "job", st.Job, "progress", st.Progress)
+			return fmt.Sprintf("%s\t%d\t%d\t%s\t%d", replyOK, st.LastUID, st.Checksum, st.Job, st.Progress)
 		case CmdDropFolder:
 			if err := svc.DropFolder(user, mbox); err != nil {
 				return noFor(err)

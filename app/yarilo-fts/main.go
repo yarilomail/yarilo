@@ -132,8 +132,9 @@ func main() {
 			DedupBodyParts:       fc.DedupBodyParts,
 			DetectionSampleBytes: fc.DetectionSampleBytes,
 		},
-		CommitLimit: fc.CommitLimit,
-		LockMailbox: lockMailbox(locker),
+		CommitLimit:    fc.CommitLimit,
+		LockMailbox:    lockMailbox(locker),
+		TryLockMailbox: tryLockMailbox(locker),
 	}, &fc), &fc))
 	if err != nil {
 		slog.Error("service init failed", "err", err)
@@ -253,6 +254,24 @@ func lockMailbox(locker locks.Locker) func(user, folder string, fn func() error)
 			return err
 		}
 		return nil
+	}
+}
+
+// tryLockMailbox is lockMailbox without the queue: an EXPUNGE takes the user's
+// index if it is free now and otherwise answers at once (#3092).
+func tryLockMailbox(locker locks.Locker) func(user, folder string, fn func() error) error {
+	if locker == nil {
+		return nil
+	}
+	return func(user, folder string, fn func() error) error {
+		key := locks.FTSKey(user, folder)
+		ctx := locks.WithSite(context.Background(), "fts-expunge")
+		err := locks.WithLock(ctx, locker, key, locks.Owner(user, locks.NewID()),
+			locktimes.Get().FTSIndexTTL, locktimes.Renew(locktimes.Get().FTSIndexTTL), func(context.Context) error { return fn() })
+		if errors.Is(err, locks.ErrBusy) {
+			return fmt.Errorf("fts: lock %s: %w", key, err)
+		}
+		return err
 	}
 }
 
