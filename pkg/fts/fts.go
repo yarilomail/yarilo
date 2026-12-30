@@ -78,10 +78,13 @@ const (
 	JobRunning JobState = "running"
 )
 
-// Status is a folder's index checkpoint and the state of its pass.
+// Status is a folder's index checkpoint and the state of its pass. Progress is
+// the highest UID the running pass has handled, ahead of the checkpoint, which
+// moves only at a commit; it equals LastUID when no pass runs (#3092).
 type Status struct {
 	LastUID, Checksum uint32
 	Job               JobState
+	Progress          uint32
 }
 
 // Caps declares what an engine supports so the core can adapt query building

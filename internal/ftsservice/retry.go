@@ -45,6 +45,7 @@ func (s *Service) deferJob(j job, err error) bool {
 		// one so "the index is behind" is measurable rather than inferred from
 		// log volume.
 		metricIndexDropped.Inc()
+		s.dropRetractions(j, err)
 		slog.Warn("fts: index job dropped after repeated lock contention",
 			append([]any{"job_id", j.id, "user", j.user, "folder", j.mbox.Name, "attempts", j.attempt + 1}, holderAttrs(err)...)...)
 		return false

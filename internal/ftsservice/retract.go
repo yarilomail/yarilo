@@ -1,0 +1,174 @@
+package ftsservice
+
+import (
+	"errors"
+	"log/slog"
+	"sync"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
+
+	"github.com/yarilomail/yarilo/v2/pkg/fts"
+	"github.com/yarilomail/yarilo/v2/pkg/locks"
+)
+
+var (
+	metricRetractionsDeferred = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "fts_index_retractions_deferred_total",
+		Help: "EXPUNGE retractions left to the folder's next pass because the user's index was held.",
+	})
+	metricRetractionsDropped = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "fts_index_retractions_dropped_total",
+		Help: "Folders whose deferred EXPUNGE retractions were given up with their pass after repeated lock contention.",
+	})
+	metricReconciled = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "fts_index_reconciled_total",
+		Help: "Folders reconciled against their present messages at the start of a pass, by why: deferred retractions, or more documents than messages.",
+	}, []string{"reason"})
+)
+
+// retraction is the deferred EXPUNGEs of one folder, merged: the count and the
+// UID range, not the list, so a lock held under an expunge load does not grow
+// the queue (#3092).
+type retraction struct {
+	count          int
+	minUID, maxUID uint32
+}
+
+type retractions struct {
+	mu    sync.Mutex
+	byKey map[jobKey]retraction
+}
+
+func (r *retractions) add(key jobKey, uid uint32) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.byKey == nil {
+		r.byKey = map[jobKey]retraction{}
+	}
+	p, ok := r.byKey[key]
+	if !ok || uid < p.minUID {
+		p.minUID = uid
+	}
+	if uid > p.maxUID {
+		p.maxUID = uid
+	}
+	p.count++
+	r.byKey[key] = p
+}
+
+func (r *retractions) take(key jobKey) (retraction, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p, ok := r.byKey[key]
+	delete(r.byKey, key)
+	return p, ok
+}
+
+// putBack returns a taken entry whose reconcile failed, merged with any that
+// came meanwhile.
+func (r *retractions) putBack(key jobKey, p retraction) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.byKey == nil {
+		r.byKey = map[jobKey]retraction{}
+	}
+	if q, ok := r.byKey[key]; ok {
+		p.count += q.count
+		if q.minUID < p.minUID {
+			p.minUID = q.minUID
+		}
+		if q.maxUID > p.maxUID {
+			p.maxUID = q.maxUID
+		}
+	}
+	r.byKey[key] = p
+}
+
+// deferRetraction answers an EXPUNGE whose index was held at once: the folder's
+// next pass reconciles it, so the caller's connection is not held for the wait.
+func (s *Service) deferRetraction(user string, mbox fts.MailboxRef, uid uint32, err error) bool {
+	if !errors.Is(err, locks.ErrBusy) && !isDatabaseLocked(err) {
+		return false
+	}
+	key := jobKey{user: user, folder: mbox.Name}
+	s.retract.add(key, uid)
+	metricRetractionsDeferred.Inc()
+	slog.Debug("fts: expunge deferred to the folder's next pass, the index is held",
+		append([]any{"user", user, "folder", mbox.Name, "uid", uid, "err", err}, holderAttrs(err)...)...)
+	s.queue.push(job{id: nextJobID(), user: user, mbox: mbox}, false)
+	return true
+}
+
+// dropRetractions logs and counts the deferred retractions of a pass given up
+// after its busy retries; the count check of a later pass still finds them.
+func (s *Service) dropRetractions(j job, err error) {
+	p, ok := s.retract.take(j.key())
+	if !ok {
+		return
+	}
+	metricRetractionsDropped.Inc()
+	slog.Warn("fts: deferred retractions dropped after repeated lock contention",
+		append([]any{"job_id", j.id, "user", j.user, "folder", j.mbox.Name,
+			"count", p.count, "min_uid", p.minUID, "max_uid", p.maxUID}, holderAttrs(err)...)...)
+}
+
+// folderDocCounter is an engine that counts a folder's documents.
+type folderDocCounter interface {
+	FolderDocs(mbox fts.MailboxRef) (int, error)
+}
+
+// reconcileIfStale removes the documents of messages the folder no longer
+// holds, when retractions were deferred or the index holds more documents than
+// the folder has messages: a retraction lost to a restart, a dropped pass, or a
+// refused notice leaves them (#3092). Runs under the user's index lock.
+func (s *Service) reconcileIfStale(h *userHandle, j job) error {
+	key := j.key()
+	p, marked := s.retract.take(key)
+	reason := "deferred retractions"
+	docs := 0
+	if !marked {
+		dc, ok := h.ui.(folderDocCounter)
+		if !ok {
+			return nil
+		}
+		n, err := dc.FolderDocs(j.mbox)
+		if err != nil || n == 0 {
+			return err
+		}
+		docs, reason = n, "more documents than messages"
+	}
+	// The locked read: the pass's own snapshot can still list expunged mail.
+	live, _, _, err := s.presentCopies(h, j.mbox)
+	if err != nil {
+		if marked {
+			s.retract.putBack(key, p)
+		}
+		return err
+	}
+	if !marked {
+		if docs <= distinctGUIDs(live) {
+			return nil
+		}
+		slog.Info("fts: folder index holds documents of messages that are gone",
+			"job_id", j.id, "user", j.user, "folder", j.mbox.Name, "documents", docs, "messages", distinctGUIDs(live))
+	}
+	if _, err := h.ui.Rescan(j.mbox, live); err != nil {
+		if marked {
+			s.retract.putBack(key, p)
+		}
+		return err
+	}
+	metricReconciled.WithLabelValues(reason).Inc()
+	slog.Debug("fts: folder reconciled at the start of a pass", "job_id", j.id, "user", j.user,
+		"folder", j.mbox.Name, "reason", reason, "deferred", p.count)
+	return nil
+}
+
+func distinctGUIDs(live []fts.Copy) int {
+	seen := make(map[[16]byte]struct{}, len(live))
+	for _, c := range live {
+		seen[c.GUID] = struct{}{}
+	}
+	return len(seen)
+}

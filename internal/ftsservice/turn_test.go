@@ -32,7 +32,7 @@ func TestTheQueueReportsTheStateOfAPass(t *testing.T) {
 	}
 	for _, s := range steps {
 		s.do()
-		if got := q.state(key); got != s.want {
+		if got, _ := q.state(key); got != s.want {
 			t.Fatalf("%s: %s, want %s", s.name, got, s.want)
 		}
 	}
@@ -56,12 +56,12 @@ func TestADeferredSearchPassKeepsItsPlace(t *testing.T) {
 			if !s.deferJob(j, locks.ErrBusy) {
 				t.Fatal("a busy folder was not deferred")
 			}
-			if got := s.queue.state(j.key()); got != fts.JobDeferred {
+			if got, _ := s.queue.state(j.key()); got != fts.JobDeferred {
 				t.Fatalf("after the deferral: %s, want deferred", got)
 			}
 			s.queue.push(job{user: "background", mbox: fts.MailboxRef{Name: "INBOX"}}, false)
 			deadline := time.Now().Add(5 * time.Second)
-			for s.queue.state(j.key()) == fts.JobDeferred {
+			for st, _ := s.queue.state(j.key()); st == fts.JobDeferred; st, _ = s.queue.state(j.key()) {
 				if time.Now().After(deadline) {
 					t.Fatal("the retry never came")
 				}

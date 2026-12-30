@@ -277,9 +277,14 @@ func (e *ftsEvaluator) waitForIndex(ctx context.Context, h *userHandle, sf scope
 		if cur >= maxUID {
 			return "", nil
 		}
+		progressed := turn.Progressed(st.Progress)
 		if cur > best {
 			best, stalls = cur, 0
 			turn.Moved()
+			continue
+		}
+		if progressed {
+			stalls = 0
 			continue
 		}
 		if waiting, perr := turn.Waiting(e.fts.Client, e.user, mbox, st.Job, maxUID); perr != nil {

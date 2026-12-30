@@ -46,6 +46,9 @@ type Options struct {
 	// is tried again.
 	BusyRetries                       int
 	BusyRetryDelay, BusyRetryMaxDelay time.Duration
+	// TryLockMailbox is LockMailbox without the wait, for a request that must
+	// not hold its caller; nil uses LockMailbox.
+	TryLockMailbox func(user, folder string, fn func() error) error
 	// DBLockAttempts and DBLockRetryDelay are fts_index_db_lock_attempts and
 	// fts_index_db_lock_retry_delay_ms: an index write the search database
 	// refuses as locked is tried this many times in all, this far apart.
@@ -121,6 +124,7 @@ type Service struct {
 	builder       *buildmail.Builder
 	queue         *queue
 	optimizeQueue *optimizeQueue
+	retract       retractions
 
 	mu    sync.Mutex
 	users map[string]*userHandle
@@ -526,11 +530,16 @@ func (s *Service) Expunge(user string, mbox fts.MailboxRef, uid uint32, guid [16
 	if cerr != nil {
 		return cerr
 	}
-	err = s.opts.lockIndex(user, func() error {
+	// One try, in the request: a held index answers at once and the folder's
+	// next pass reconciles it, so a caller's connection never waits (#3092).
+	err = s.opts.tryLockIndex(user, func() error {
 		return h.ui.Expunge(mbox, guid, inFolder, anywhere)
 	})
 	slog.Debug("fts: expunge document", "user", user, "folder", mbox.Name, "uid", uid,
 		"in_folder", inFolder, "anywhere", anywhere, "ok", err == nil)
+	if s.deferRetraction(user, mbox, uid, err) {
+		return nil
+	}
 	return err
 }
 
@@ -684,7 +693,8 @@ func (s *Service) Status(user string, mbox fts.MailboxRef) (fts.Status, error) {
 	slog.Debug("fts: status", "user", user, "folder", mbox.Name,
 		"last_indexed_uid", last, "settings_checksum", sum,
 		"stored_uidvalidity", storedUIDV, "mbox_uidvalidity", mbox.UIDValidity, "stale_uidvalidity", staleUIDV, "err", err)
-	return fts.Status{LastUID: last, Checksum: sum, Job: s.queue.state(jobKey{user: user, folder: mbox.Name})}, err
+	job, progress := s.queue.state(jobKey{user: user, folder: mbox.Name})
+	return fts.Status{LastUID: last, Checksum: sum, Job: job, Progress: max(progress, last)}, err
 }
 
 func (s *Service) Rescan(user string, mbox fts.MailboxRef) error {
@@ -1183,6 +1193,9 @@ func (s *Service) runIndex(j job) error {
 			}
 			last = 0
 		}
+		if rerr := s.reconcileIfStale(h, j); rerr != nil {
+			return rerr
+		}
 		if j.maxUID <= last {
 			slog.Debug("fts: index run skipped, already current",
 				"job_id", j.id, "user", j.user, "folder", j.mbox.Name, "checkpoint_uid", last, "target_max_uid", j.maxUID)
@@ -1294,6 +1307,7 @@ func (s *Service) runIndex(j job) error {
 				indexedCount++
 			}
 			indexed = m.UID
+			s.queue.progressed(j.key(), m.UID)
 			batch++
 			if batch >= s.opts.CommitLimit {
 				if err := upd.Commit(); err != nil {
@@ -1456,6 +1470,15 @@ func (o *Options) lockIndex(user string, fn func() error) error {
 		time.Sleep(o.DBLockRetryDelay)
 	}
 	return err
+}
+
+// tryLockIndex runs fn under the user's index lock if it is free now, once:
+// a held lock or a locked database comes back to the caller at once.
+func (o *Options) tryLockIndex(user string, fn func() error) error {
+	if o.TryLockMailbox == nil {
+		return o.LockMailbox(user, "", fn)
+	}
+	return o.TryLockMailbox(user, "", fn)
 }
 
 // isDatabaseLocked says the write was refused by the search database's own

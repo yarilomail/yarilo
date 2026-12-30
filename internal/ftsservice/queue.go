@@ -55,6 +55,8 @@ type entry struct {
 	requeue bool
 	// front carries the priority of the request that set requeue.
 	front bool
+	// progress is the highest UID the running pass has handled (#3092).
+	progress uint32
 }
 
 // queue holds at most one pending pass per mailbox.
@@ -176,6 +178,7 @@ func (q *queue) pop(ctx context.Context) (job, bool) {
 			e, _ := el.Value.(*entry)
 			e.el = nil
 			e.running = true
+			e.progress = 0
 			q.busy[e.job.user]++
 			metricQueueWait.Observe(time.Since(e.queuedAt).Seconds())
 			metricQueueDepth.Set(float64(q.order.Len()))
@@ -224,6 +227,7 @@ func (q *queue) done(j job) {
 		return
 	}
 	e.running = false
+	e.progress = 0
 	if n := q.busy[key.user]; n <= 1 {
 		delete(q.busy, key.user)
 	} else {
@@ -256,19 +260,29 @@ func (q *queue) deferred(key jobKey) {
 	q.waiting[key] = true
 }
 
-// state is where the queue is with the pass of key.
-func (q *queue) state(key jobKey) fts.JobState {
+// state is where the queue is with the pass of key, and the progress of a
+// running one; 0 when none runs.
+func (q *queue) state(key jobKey) (fts.JobState, uint32) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	switch e, ok := q.index[key]; {
 	case ok && e.running:
-		return fts.JobRunning
+		return fts.JobRunning, e.progress
 	case ok:
-		return fts.JobQueued
+		return fts.JobQueued, 0
 	case q.waiting[key]:
-		return fts.JobDeferred
+		return fts.JobDeferred, 0
 	}
-	return fts.JobIdle
+	return fts.JobIdle, 0
+}
+
+// progressed records that the running pass of key has handled uid.
+func (q *queue) progressed(key jobKey, uid uint32) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if e, ok := q.index[key]; ok && e.running && uid > e.progress {
+		e.progress = uid
+	}
 }
 
 func (q *queue) close() {

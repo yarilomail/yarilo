@@ -92,7 +92,8 @@ func TestDispatch(t *testing.T) {
 		wantPfx string
 		wantCmd string
 	}{
-		{"handshake", "VERSION\t3", "VERSION\t3\tOK", ""},
+		{"handshake", "VERSION\t4", "VERSION\t4\tOK", ""},
+		{"handshake of version 3", "VERSION\t3", "NO\tunsupported protocol version", ""},
 		// A client from before STATUS carried the job state is refused.
 		{"handshake of version 2", "VERSION\t2", "NO\t", ""},
 		{"handshake bad version", "VERSION\t9", "NO\t", ""},
