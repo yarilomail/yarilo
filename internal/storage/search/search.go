@@ -39,6 +39,8 @@ type Options struct {
 	PollInterval, StallTimeout time.Duration
 	// Enabled gates searching only; indexing keeps running without it.
 	Enabled bool
+	// Protocol is the caller in the protocol label of the search metrics.
+	Protocol string
 }
 
 // Indexed reports whether the full-text index answers searches at all.
@@ -122,6 +124,7 @@ func (o Options) Plan(user string, mbox fts.MailboxRef, c *imaplib.SearchCriteri
 	if err != nil {
 		slog.Warn("search: fts lookup failed", "user", user, "folder", mbox.Name, "err", err)
 		if o.ReadFallback {
+			CountReadFallback(o.Protocol)
 			return nil, nil
 		}
 		return nil, fmt.Errorf("%w: %w", ErrLookup, err)
@@ -166,20 +169,23 @@ func (o Options) CatchUp(user string, mbox fts.MailboxRef, msgs []*mailbox.Messa
 		return false, nil
 	}
 	var serviceErr error
+	var reason string
 	if err != nil {
-		serviceErr = err
+		serviceErr, reason = err, "status error"
 		slog.Warn("search: fts status failed", "user", user, "err", err)
 	} else if perr := o.Client.Prepend(user, mbox, maxUID); perr != nil {
-		serviceErr = perr
+		serviceErr, reason = perr, "prepend error"
 		slog.Warn("search: fts prepend failed", "user", user, "err", perr)
 	} else {
 		var caughtUp bool
-		caughtUp, serviceErr = o.wait(user, mbox, last, maxUID)
+		caughtUp, reason, serviceErr = o.wait(user, mbox, last, maxUID)
 		if caughtUp {
 			return false, nil
 		}
 	}
+	CountGaveUp(o.Protocol, reason)
 	if o.ReadFallback {
+		CountReadFallback(o.Protocol)
 		return true, nil
 	}
 	if errors.Is(serviceErr, ftsproto.ErrUnavailable) {
@@ -192,7 +198,7 @@ func (o Options) CatchUp(user string, mbox fts.MailboxRef, msgs []*mailbox.Messa
 // passes; a cold index is given its grace before a stall counts (#1379). Only
 // a running pass stalls: a queued or deferred one has not had its turn, and a
 // folder with no pass is asked for again (#3064).
-func (o Options) wait(user string, mbox fts.MailboxRef, last, maxUID uint32) (bool, error) {
+func (o Options) wait(user string, mbox fts.MailboxRef, last, maxUID uint32) (bool, string, error) {
 	timeout := o.Timeout
 	deadline := time.Now().Add(timeout)
 	stallPolls := StallPolls(o.StallTimeout, o.PollInterval)
@@ -204,6 +210,7 @@ func (o Options) wait(user string, mbox fts.MailboxRef, last, maxUID uint32) (bo
 		coldGrace = timeout
 	}
 	coldDeadline := time.Now().Add(coldGrace)
+	began, start, job := time.Now(), last, "none"
 	var serviceErr error
 	for time.Now().Before(deadline) {
 		time.Sleep(o.PollInterval)
@@ -212,10 +219,11 @@ func (o Options) wait(user string, mbox fts.MailboxRef, last, maxUID uint32) (bo
 			serviceErr, reason = serr, "status error"
 			break
 		}
+		job = string(st.Job)
 		cur := st.LastUID
 		last = cur
 		if cur >= maxUID {
-			return true, nil
+			return true, "", nil
 		}
 		if cur > best {
 			best, stalls, cold = cur, 0, false
@@ -245,8 +253,9 @@ func (o Options) wait(user string, mbox fts.MailboxRef, last, maxUID uint32) (bo
 		reason = "first index not built within the timeout"
 	}
 	slog.Warn("search: fts catch-up giving up", "user", user, "folder", mbox.Name,
-		"reason", reason, "indexed", last, "want", maxUID, "cold", cold)
-	return false, serviceErr
+		"reason", reason, "indexed", last, "want", maxUID, "cold", cold,
+		"job", job, "waited_ms", time.Since(began).Milliseconds(), "start", start)
+	return false, reason, serviceErr
 }
 
 // Turn follows one catch-up's pass across the polls. A pass that has not had
@@ -341,11 +350,15 @@ func (o Options) folderPlan(user string, f *mailbox.Folder, c *imaplib.SearchCri
 	}
 	mbox := RefOf(f)
 	if scan, err := o.CatchUp(user, mbox, msgs); err != nil || scan {
+		if err != nil {
+			CountReadFallback(o.Protocol)
+		}
 		return nil
 	}
 	res, err := o.Client.LookupIn(user, []fts.MailboxRef{mbox}, q)
 	if err != nil {
 		slog.Warn("search: rule lookup failed", "user", user, "folder", f.Name, "err", err)
+		CountReadFallback(o.Protocol)
 		return nil
 	}
 	p := &Plan{Covered: map[uint32]bool{}, Verify: map[uint32]bool{}, Rest: rest, RestNeedsBody: restNeedsBody}

@@ -212,7 +212,7 @@ func New(cfg *config.Config) (*Server, error) {
 	// Per-namespace backends; a virtual one draws on the mail, index, search
 	// and owner lookup built above, so it is assembled after them.
 	nsMailboxes, err := BuildNamespaceMailboxes(cfg.Namespaces, cfg.Storage.MailDriver, cfg.Storage, locker, VirtualDeps{
-		Mailbox: mbox, Index: idx, Search: SearchOptions(cfg, ftsClient, ftsChain), MetadataDict: metadataDict,
+		Mailbox: mbox, Index: idx, Search: SearchOptions(cfg, ftsClient, ftsChain, "virtual"), MetadataDict: metadataDict,
 		ACL: cfg.ACL, SharedDict: sharedDict, OwnerLookup: ownerUserdbLookup(masterAddr, authTLS, authclient.SettingsFrom(cfg.AuthClient), resolver),
 		Base: DeploymentBase(resolver),
 	})
@@ -1191,8 +1191,9 @@ func imapFTSOptions(cfg *config.Config, ftsClient ftsproto.Client, ftsChain *lan
 	}
 }
 
-// SearchOptions is the search share of the FTS configuration.
-func SearchOptions(cfg *config.Config, client ftsproto.Client, chain *language.MultiChain) search.Options {
+// SearchOptions is the search share of the FTS configuration; protocol names
+// the caller in the search metrics.
+func SearchOptions(cfg *config.Config, client ftsproto.Client, chain *language.MultiChain, protocol string) search.Options {
 	return search.Options{
 		Client: client, Chain: chain, AddMissing: cfg.FTS.SearchAddMissing, ReadFallback: cfg.FTS.SearchReadFallback,
 		Timeout:         time.Duration(cfg.FTS.SearchTimeoutSecs) * time.Second,
@@ -1200,6 +1201,7 @@ func SearchOptions(cfg *config.Config, client ftsproto.Client, chain *language.M
 		PollInterval:    time.Duration(cfg.FTS.SearchPollIntervalMs) * time.Millisecond,
 		StallTimeout:    time.Duration(cfg.FTS.SearchStallTimeoutMs) * time.Millisecond,
 		Strict:          cfg.FTS.SearchStrict, Enabled: cfg.FTS.Search,
+		Protocol: protocol,
 	}
 }
 

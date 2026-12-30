@@ -218,6 +218,7 @@ func (s *session) prepareVirtualFTSSearch(criteria *imaplib.SearchCriteria, msgs
 	if err != nil {
 		slog.Warn("imap: fts lookup over a virtual mailbox failed", "user", user, "err", err)
 		if o.ReadFallback {
+			search.CountReadFallback(o.Protocol)
 			return nil, nil
 		}
 		return nil, fmt.Errorf("%w: %w", search.ErrLookup, err)

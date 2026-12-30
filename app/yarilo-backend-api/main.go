@@ -216,7 +216,7 @@ func main() {
 	// The same assembler as the session servers: a virtual namespace here draws
 	// on the same personal mail and search as there (#1805).
 	nsOverrides, err := backend.BuildNamespaceMailboxes(cfg.Namespaces, cfg.Storage.MailDriver, cfg.Storage, locker, backend.VirtualDeps{
-		Mailbox: mb, Index: idx, Search: backend.SearchOptions(cfg, ftsClient, ftsChain), MetadataDict: dicts["metadata"],
+		Mailbox: mb, Index: idx, Search: backend.SearchOptions(cfg, ftsClient, ftsChain, "virtual"), MetadataDict: dicts["metadata"],
 		ACL: cfg.ACL, SharedDict: dicts[cfg.ACL.SharedDict], OwnerLookup: ownerLookup(authcl, resolver),
 		Base: backend.DeploymentBase(resolver),
 	})
@@ -287,7 +287,7 @@ func main() {
 		},
 		FTSClient: ftsClient,
 		FTSChain:  ftsChain,
-		Search:    backend.SearchOptions(cfg, ftsClient, ftsChain),
+		Search:    backend.SearchOptions(cfg, ftsClient, ftsChain, "backend-api"),
 		POP3UIDL: pop3.UIDLSettings{
 			Format: cfg.Protocol.POP3.UIDLFormat, ReuseXUIDL: cfg.Protocol.POP3.ReuseXUIDL,
 			Duplicates: cfg.Protocol.POP3.UIDLDuplicates, Save: cfg.Protocol.POP3.SaveUIDL,
