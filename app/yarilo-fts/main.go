@@ -243,8 +243,12 @@ func lockMailbox(locker locks.Locker) func(user, folder string, fn func() error)
 		if err != nil {
 			// Either shape of "the wait limit ran out": the client reports the
 			// deadline, or cuts the connection first. retry.go keys on ErrBusy.
+			var be *locks.BusyError
+			if errors.As(err, &be) {
+				return fmt.Errorf("fts: lock %s: %w: %w", key, locks.ErrBusy, be)
+			}
 			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, locks.ErrBusy) {
-				return fmt.Errorf("fts: lock %s: %w after %s", key, locks.ErrBusy, locktimes.Get().FTSIndexWait)
+				return fmt.Errorf("fts: lock %s: %w after %s: %s", key, locks.ErrBusy, locktimes.Get().FTSIndexWait, locks.Holder{})
 			}
 			return err
 		}

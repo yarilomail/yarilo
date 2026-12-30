@@ -500,14 +500,7 @@ func (c *Client) lock(ctx context.Context, resource, owner string, ttl time.Dura
 		c.recordHold(resource, resp[1], HoldExclusive)
 		return Lock{ID: resp[1], Resource: resource, Owner: owner, ExpiresAt: expires, Generation: gen}, nil
 	case respBusy:
-		current, site := "", SiteUnknown
-		if len(resp) > 1 {
-			current = resp[1]
-		}
-		if len(resp) > 2 && resp[2] != "" {
-			site = resp[2]
-		}
-		return Lock{Resource: resource, Owner: current, Site: site}, ErrBusy
+		return parseBusy(resp).busyLock(resource), ErrBusy
 	case respError:
 		return Lock{}, serverError("locks/client: server error", resp)
 	}
@@ -537,14 +530,7 @@ func (c *Client) LockShared(ctx context.Context, resource, owner string, ttl tim
 		c.recordHold(resource, resp[1], HoldShared)
 		return Lock{ID: resp[1], Resource: resource, Owner: owner, ExpiresAt: expires, Generation: gen}, nil
 	case respBusy:
-		current, site := "", SiteUnknown
-		if len(resp) > 1 {
-			current = resp[1]
-		}
-		if len(resp) > 2 && resp[2] != "" {
-			site = resp[2]
-		}
-		return Lock{Resource: resource, Owner: current, Site: site}, ErrBusy
+		return parseBusy(resp).busyLock(resource), ErrBusy
 	case respError:
 		return Lock{}, serverError("locks/client: server error", resp)
 	}
@@ -837,10 +823,22 @@ func (c *Client) Close() error {
 // Acquire is Lock with blocking semantics: the wait happens in the backend, in
 // arrival order, and falls back to the polling loop below (#1821).
 func Acquire(ctx context.Context, l Locker, resource, owner string, ttl time.Duration) (Lock, error) {
+	return acquireWithin(ctx, l, resource, owner, ttl, 0)
+}
+
+// acquireWithin is Acquire with the caller's own wait limit, 0 for none. The
+// limit is not a deadline on ctx: one would cut the exchange before the
+// server's refusal, which names the holder, arrives (#3092).
+func acquireWithin(ctx context.Context, l Locker, resource, owner string, ttl, waitLimit time.Duration) (Lock, error) {
 	owner = CheckOwner(owner)
 	_ = CheckSite(ctx)
-	if lock, err, queued := acquireQueued(ctx, l, resource, owner, ttl, false, waitFailure); queued {
+	if lock, err, queued := acquireQueued(ctx, l, resource, owner, ttl, false, waitLimit, waitFailure); queued {
 		return lock, err
+	}
+	if waitLimit > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, waitLimit)
+		defer cancel()
 	}
 	return acquireBlocking(ctx, resource, waitFailure, func() (Lock, error) {
 		return l.Lock(ctx, resource, owner, ttl)
@@ -849,12 +847,15 @@ func Acquire(ctx context.Context, l Locker, resource, owner string, ttl time.Dur
 
 // acquireQueued runs the queued acquisition when both the Locker and the server
 // support it. queued is false when the caller must fall back to polling.
-func acquireQueued(ctx context.Context, l Locker, resource, owner string, ttl time.Duration, shared bool, wrapWaitErr func(error) error) (Lock, error, bool) {
+func acquireQueued(ctx context.Context, l Locker, resource, owner string, ttl time.Duration, shared bool, waitLimit time.Duration, wrapWaitErr func(error) error) (Lock, error, bool) {
 	w, ok := l.(waitingLocker)
 	if !ok {
 		return Lock{}, nil, false
 	}
 	limit := defaultWaitLimit
+	if waitLimit > 0 && waitLimit < limit {
+		limit = waitLimit
+	}
 	if deadline, has := ctx.Deadline(); has {
 		if remaining := time.Until(deadline); remaining < limit {
 			limit = remaining
@@ -870,7 +871,7 @@ func acquireQueued(ctx context.Context, l Locker, resource, owner string, ttl ti
 	clientAcquireWait.WithLabelValues(class).Observe(time.Since(started).Seconds())
 	if errors.Is(err, ErrBusy) {
 		clientGaveUp.WithLabelValues(class, attemptBucket(1)).Inc()
-		return Lock{}, wrapWaitErr(context.DeadlineExceeded), true
+		return Lock{}, wrapWaitErr(&BusyError{Resource: resource, Wait: limit, Holder: lock.holder()}), true
 	}
 	return lock, err, true
 }
@@ -893,7 +894,7 @@ const defaultWaitLimit = 30 * time.Second
 func AcquireShared(ctx context.Context, l Locker, resource, owner string, ttl time.Duration) (Lock, error) {
 	owner = CheckOwner(owner)
 	_ = CheckSite(ctx)
-	if lock, err, queued := acquireQueued(ctx, l, resource, owner, ttl, true, func(err error) error { return err }); queued {
+	if lock, err, queued := acquireQueued(ctx, l, resource, owner, ttl, true, 0, func(err error) error { return err }); queued {
 		return lock, err
 	}
 	return acquireBlocking(ctx, resource, func(err error) error { return err }, func() (Lock, error) {
@@ -1011,9 +1012,7 @@ func withLockEvents(ctx context.Context, l Locker, resource, owner string, ttl, 
 	}
 	switch {
 	case waitLimit > 0:
-		waitCtx, waitCancel := context.WithTimeout(ctx, waitLimit)
-		lock, err = Acquire(waitCtx, l, resource, owner, ttl)
-		waitCancel()
+		lock, err = acquireWithin(ctx, l, resource, owner, ttl, waitLimit)
 	case before != nil:
 		lock, err = carrier.LockEmit(ctx, resource, owner, ttl, *before)
 	default:

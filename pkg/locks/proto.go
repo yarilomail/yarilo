@@ -20,11 +20,11 @@ import (
 //
 //	> LOCK\t<resource>\t<owner>\t<ttl_ms>\n
 //	< OK\t<lock_id>\n                                    - acquired
-//	< BUSY\t<current_owner>\n                            - held by someone else
+//	< BUSY\t<owner>\t<site>\t<peer>\t<held_ms>\n          - held by someone else (#3092)
 //
 //	> LOCK-SHARED\t<resource>\t<owner>\t<ttl_ms>\n       - multiple concurrent holders allowed;
 //	< OK\t<lock_id>\n                                      only blocks against a LOCK (exclusive) holder
-//	< BUSY\t<current_owner>\n                            - an exclusive lock is currently held
+//	< BUSY\t<owner>\t<site>\t<peer>\t<held_ms>\n          - an exclusive lock is currently held
 //
 //	LOCK-SHARED stays at protocolVersion "1": older servers reply
 //	ERROR\tunknown_command. UNLOCK/RENEW work unchanged for shared lock

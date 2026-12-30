@@ -47,6 +47,12 @@ type memLock struct {
 	Site      string
 	ExpiresAt time.Time
 	Shared    bool
+	Peer      string
+	Since     time.Time
+}
+
+func (l *memLock) holder(now time.Time) Holder {
+	return Holder{Owner: l.Owner, Site: l.Site, Peer: l.Peer, Held: now.Sub(l.Since), HeldKnown: true}
 }
 
 // MemoryBackendOption tunes the backend at construction time.
@@ -89,7 +95,7 @@ func NewMemoryBackend(opts ...MemoryBackendOption) *MemoryBackend {
 
 // Acquire implements Backend. Fails if the resource has an exclusive
 // holder OR any shared holder - exclusive is exclusive against everyone.
-func (b *MemoryBackend) Acquire(_ context.Context, resource, owner, site, ticket string, ttl time.Duration) (string, Holder, error) {
+func (b *MemoryBackend) Acquire(ctx context.Context, resource, owner, site, ticket string, ttl time.Duration) (string, Holder, error) {
 	if resource == "" || owner == "" {
 		return "", Holder{}, fmt.Errorf("locks/memory: resource and owner must be non-empty")
 	}
@@ -100,15 +106,15 @@ func (b *MemoryBackend) Acquire(_ context.Context, resource, owner, site, ticket
 		return "", Holder{Site: "queued"}, ErrBusy
 	}
 	if existing, held := b.byRes[resource]; held {
-		return "", Holder{Owner: b.locks[existing].Owner, Site: b.locks[existing].Site}, ErrBusy
+		return "", b.locks[existing].holder(b.now()), ErrBusy
 	}
 	if shared := b.sharedRes[resource]; len(shared) > 0 {
 		for id := range shared {
-			who := b.locks[id].Owner
+			h := b.locks[id].holder(b.now())
 			if n := len(shared) - 1; n > 0 {
-				who = fmt.Sprintf("%s +%d", who, n)
+				h.Owner = fmt.Sprintf("%s +%d", h.Owner, n)
 			}
-			return "", Holder{Owner: who, Site: b.locks[id].Site}, ErrBusy
+			return "", h, ErrBusy
 		}
 	}
 	id, err := randID()
@@ -121,6 +127,8 @@ func (b *MemoryBackend) Acquire(_ context.Context, resource, owner, site, ticket
 		Owner:     owner,
 		Site:      site,
 		ExpiresAt: b.now().Add(ttl),
+		Peer:      peerFrom(ctx),
+		Since:     b.now(),
 	}
 	b.byRes[resource] = id
 	b.sweepByLocked(b.locks[id].ExpiresAt)
@@ -130,7 +138,7 @@ func (b *MemoryBackend) Acquire(_ context.Context, resource, owner, site, ticket
 
 // AcquireShared implements Backend. Multiple shared holders may coexist on
 // the same resource; only an exclusive holder blocks it.
-func (b *MemoryBackend) AcquireShared(_ context.Context, resource, owner, site, ticket string, ttl time.Duration) (string, Holder, error) {
+func (b *MemoryBackend) AcquireShared(ctx context.Context, resource, owner, site, ticket string, ttl time.Duration) (string, Holder, error) {
 	if resource == "" || owner == "" {
 		return "", Holder{}, fmt.Errorf("locks/memory: resource and owner must be non-empty")
 	}
@@ -138,7 +146,7 @@ func (b *MemoryBackend) AcquireShared(_ context.Context, resource, owner, site, 
 	defer b.mu.Unlock()
 	b.expireLocked()
 	if existing, held := b.byRes[resource]; held {
-		return "", Holder{Owner: b.locks[existing].Owner, Site: b.locks[existing].Site}, ErrBusy
+		return "", b.locks[existing].holder(b.now()), ErrBusy
 	}
 	id, err := randID()
 	if err != nil {
@@ -151,6 +159,8 @@ func (b *MemoryBackend) AcquireShared(_ context.Context, resource, owner, site, 
 		Site:      site,
 		ExpiresAt: b.now().Add(ttl),
 		Shared:    true,
+		Peer:      peerFrom(ctx),
+		Since:     b.now(),
 	}
 	b.sweepByLocked(b.locks[id].ExpiresAt)
 	if b.sharedRes[resource] == nil {
@@ -377,4 +387,22 @@ func randID() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(buf[:]), nil
+}
+
+// HolderOf implements holderReader.
+func (b *MemoryBackend) HolderOf(_ context.Context, resource string) (Holder, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.expireLocked()
+	if id, held := b.byRes[resource]; held {
+		return b.locks[id].holder(b.now()), nil
+	}
+	for id := range b.sharedRes[resource] {
+		h := b.locks[id].holder(b.now())
+		if n := len(b.sharedRes[resource]) - 1; n > 0 {
+			h.Owner = fmt.Sprintf("%s +%d", h.Owner, n)
+		}
+		return h, nil
+	}
+	return Holder{}, nil
 }

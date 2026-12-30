@@ -540,8 +540,12 @@ and `fts_index_dropped_total` of each backend pod before and after (the deleted
 pod counts again from 0 after its restart, so its values just before the delete
 are on a line of their own), the `search: fts catch-up giving up` lines of the
 deleted pod's log and of the backend pods left from the load start, per reason
-with the time of the first and the last line, and the SEARCH row
-with its first error. A release with no `login.backend_resume_window` is
+with the time of the first and the last line, the index lock refusals from the
+load start (EXPUNGE notices refused busy and passes dropped), per user, folder
+and the holder the refusal names, with its site, its address and how long it
+held the lock at the last refusal, and the SEARCH row with its first error.
+Next to the logs above it saves `locks.log`, the yarilo-locks log from the load
+start, and `fts-<pod>.log`, the whole yarilo-fts log of each backend pod left. A release with no `login.backend_resume_window` is
 measured as it is: the line says the key is absent. The verdict exits 1 when
 the job hung, ended without a summary, or fewer IDLE sessions opened than
 `SURV_IDLE`; errors and drops are the measurement and do not change it.

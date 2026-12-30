@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -145,6 +146,14 @@ func TestAPassPastTheWaitLimitReportsBusy(t *testing.T) {
 	})
 	if !errors.Is(err, locks.ErrBusy) {
 		t.Fatalf("a pass past the wait limit returned %v, want ErrBusy", err)
+	}
+	// The refusal names the holder, in its text and for the retry's log line (#3092).
+	who := locks.Owner(user, "holder")
+	if h, ok := locks.BusyHolder(err); !ok || h.Owner != who || h.Site != "other" {
+		t.Errorf("holder %+v (named %v), want %s at site other", h, ok, who)
+	}
+	if !strings.Contains(err.Error(), "held by "+who+" (site other") {
+		t.Errorf("refusal %q does not name the holder %s", err, who)
 	}
 }
 

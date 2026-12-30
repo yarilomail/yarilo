@@ -74,8 +74,10 @@ func (b *RedisBackend) ListenWakes(ctx context.Context) error {
 // scripts (string.find on '|').
 // lockValue is resource|owner|kind|site. The site was appended rather than
 // inserted so a value written before #1676 still parses, with an empty site.
-func lockValue(resource, owner, kind, site string) string {
-	return resource + "|" + owner + "|" + kind + "|" + site
+// lockValue is resource|owner|kind|site|peer; the script appends |since_ms
+// from the store's clock (#3092).
+func lockValue(resource, owner, kind, site, peer string) string {
+	return resource + "|" + owner + "|" + kind + "|" + site + "|" + peer
 }
 
 // resKey for the secondary index "resource → lockID" - the exclusive holder,
@@ -115,12 +117,28 @@ local function parseValue(v)
   local tail = string.sub(rest, sep2 + 1)
   local sep3 = string.find(tail, "|", 1, true)
   if not sep3 then return resource, owner, tail, "" end
-  return resource, owner, string.sub(tail, 1, sep3 - 1), string.sub(tail, sep3 + 1)
+  local kind, more = string.sub(tail, 1, sep3 - 1), string.sub(tail, sep3 + 1)
+  local sep4 = string.find(more, "|", 1, true)
+  if not sep4 then return resource, owner, kind, more end
+  local site, stamp = string.sub(more, 1, sep4 - 1), string.sub(more, sep4 + 1)
+  local sep5 = string.find(stamp, "|", 1, true)
+  if not sep5 then return resource, owner, kind, site, stamp, "" end
+  return resource, owner, kind, site, string.sub(stamp, 1, sep5 - 1), string.sub(stamp, sep5 + 1)
 end
 local function nowMs()
   local t = redis.call("TIME")
   return tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
 end
+-- holderOf is what a refusal names: owner, site, peer, and the age of the hold
+-- in ms, empty for a value written before the stamp travelled (#3092).
+local function holderOf(v)
+  if not v then return "", "", "", "" end
+  local _, o, _, st, pr, since = parseValue(v)
+  local held = ""
+  if since and since ~= "" and tonumber(since) then held = string.format("%.0f", nowMs() - tonumber(since)) end
+  return o or "", st or "", pr or "", held
+end
+local function stamped(v) return v .. "|" .. string.format("%.0f", nowMs()) end
 -- leaveLine takes a ticket out of the line and names whoever now stands
 -- first, in the same step, so the hand-off is not a second round trip.
 local function leaveLine(qkey, ticket, wakeCh)
@@ -165,10 +183,8 @@ if head[1] and head[1] ~= ARGV[5] then
 end
 local existing = redis.call("GET", KEYS[1])
 if existing then
-  local v = redis.call("GET", KEYS[1] .. ":val")
-  local owner, site = "", ""
-  if v then local _, o, _, st = parseValue(v); owner = o; site = st end
-  return {"BUSY", owner or "", site or ""}
+  local o, st, pr, held = holderOf(redis.call("GET", KEYS[1] .. ":val"))
+  return {"BUSY", o, st, pr, held}
 end
 redis.call("ZREMRANGEBYSCORE", KEYS[3], "-inf", nowMs())
 local sharedCount = redis.call("ZCARD", KEYS[3])
@@ -176,19 +192,17 @@ if sharedCount > 0 then
   -- Name one of the readers and say how many there are. The members are in
   -- hand, and a refusal that names nobody was 17% of them (#1652).
   local first = redis.call("ZRANGE", KEYS[3], 0, 0)
-  local who, site = "", ""
-  if first[1] then
-    local v = redis.call("GET", ARGV[4] .. "id:" .. first[1])
-    if v then local _, o, _, st = parseValue(v); who = o or ""; site = st or "" end
-  end
+  local who, site, pr, held = "", "", "", ""
+  if first[1] then who, site, pr, held = holderOf(redis.call("GET", ARGV[4] .. "id:" .. first[1])) end
   if sharedCount > 1 then
     who = who .. " +" .. tostring(sharedCount - 1)
   end
-  return {"BUSY", who, site}
+  return {"BUSY", who, site, pr, held}
 end
+local val = stamped(ARGV[2])
 redis.call("SET", KEYS[1], ARGV[1], "PX", ARGV[3])
-redis.call("SET", KEYS[1] .. ":val", ARGV[2], "PX", ARGV[3])
-redis.call("SET", KEYS[2], ARGV[2], "PX", ARGV[3])
+redis.call("SET", KEYS[1] .. ":val", val, "PX", ARGV[3])
+redis.call("SET", KEYS[2], val, "PX", ARGV[3])
 leaveLine(KEYS[4], ARGV[5], ARGV[6])
 return {"OK"}
 `
@@ -220,13 +234,11 @@ if head[1] and head[1] ~= ARGV[5] then
 end
 local existing = redis.call("GET", KEYS[1])
 if existing then
-  local v = redis.call("GET", KEYS[1] .. ":val")
-  local owner, site = "", ""
-  if v then local _, o, _, st = parseValue(v); owner = o; site = st end
-  return {"BUSY", owner or "", site or ""}
+  local o, st, pr, held = holderOf(redis.call("GET", KEYS[1] .. ":val"))
+  return {"BUSY", o, st, pr, held}
 end
 redis.call("ZADD", KEYS[3], nowMs() + tonumber(ARGV[3]), ARGV[1])
-redis.call("SET", KEYS[2], ARGV[2], "PX", ARGV[3])
+redis.call("SET", KEYS[2], stamped(ARGV[2]), "PX", ARGV[3])
 leaveLine(KEYS[4], ARGV[5], ARGV[6])
 return {"OK"}
 `
@@ -337,7 +349,7 @@ func (b *RedisBackend) Acquire(ctx context.Context, resource, owner, site, ticke
 	}
 	res, err := acquireScript.Run(ctx, b.rdb,
 		[]string{b.resKey(resource), b.lockKey(id), b.sharedKey(resource), b.queueKey(resource)},
-		id, lockValue(resource, owner, "x", site), ttl.Milliseconds(), b.keyPrefix, ticket, b.wakeChannel(resource),
+		id, lockValue(resource, owner, "x", site, peerFrom(ctx)), ttl.Milliseconds(), b.keyPrefix, ticket, b.wakeChannel(resource),
 	).Result()
 	if err != nil {
 		return "", Holder{}, fmt.Errorf("locks/redis: acquire: %w", err)
@@ -356,7 +368,7 @@ func (b *RedisBackend) AcquireShared(ctx context.Context, resource, owner, site,
 	}
 	res, err := acquireSharedScript.Run(ctx, b.rdb,
 		[]string{b.resKey(resource), b.lockKey(id), b.sharedKey(resource), b.queueKey(resource)},
-		id, lockValue(resource, owner, "s", site), ttl.Milliseconds(), b.keyPrefix, ticket, b.wakeChannel(resource),
+		id, lockValue(resource, owner, "s", site, peerFrom(ctx)), ttl.Milliseconds(), b.keyPrefix, ticket, b.wakeChannel(resource),
 	).Result()
 	if err != nil {
 		return "", Holder{}, fmt.Errorf("locks/redis: acquire shared: %w", err)
@@ -373,20 +385,19 @@ func parseAcquireResult(res interface{}, id string) (string, Holder, error) {
 	case "OK":
 		return id, Holder{}, nil
 	case "BUSY":
-		var h Holder
-		if len(arr) > 1 {
-			h.Owner, _ = arr[1].(string)
-		}
-		if len(arr) > 2 {
-			h.Site, _ = arr[2].(string)
-		}
-		if h.Site == "" {
-			// Written before the site travelled, or by a client that sent none.
-			h.Site = SiteUnknown
-		}
-		return "", h, ErrBusy
+		return "", holderFromScript(arr), ErrBusy
 	}
 	return "", Holder{}, fmt.Errorf("locks/redis: unexpected acquire response %v", arr)
+}
+
+// holderFromScript reads {"BUSY", owner, site, peer, held_ms}; a missing site
+// was written before it travelled, or by a client that sent none.
+func holderFromScript(arr []interface{}) Holder {
+	f := make([]string, len(arr))
+	for i, v := range arr {
+		f[i], _ = v.(string)
+	}
+	return parseBusy(f)
 }
 
 // Release implements Backend.
@@ -422,7 +433,7 @@ func (b *RedisBackend) AcquireEmit(ctx context.Context, resource, owner, site st
 	if err != nil {
 		return "", Holder{}, fmt.Errorf("locks/redis: generate id: %w", err)
 	}
-	args := append([]any{id, lockValue(resource, owner, "x", site), ttl.Milliseconds(), b.keyPrefix, "", b.wakeChannel(resource)}, b.eventArgs(evs)...)
+	args := append([]any{id, lockValue(resource, owner, "x", site, peerFrom(ctx)), ttl.Milliseconds(), b.keyPrefix, "", b.wakeChannel(resource)}, b.eventArgs(evs)...)
 	res, err := acquireEmitScript.Run(ctx, b.rdb,
 		[]string{b.resKey(resource), b.lockKey(id), b.sharedKey(resource), b.queueKey(resource)}, args...,
 	).Result()
@@ -558,4 +569,32 @@ func (b *RedisBackend) Generation(ctx context.Context) (string, error) {
 		return "", err
 	}
 	return b.rdb.Get(ctx, key).Result()
+}
+
+// holderScript names who holds a resource, reading only: the exclusive holder,
+// else the first live reader and how many more there are.
+var holderScript = redis.NewScript(luaParseValue + `
+if redis.call("GET", KEYS[1]) then
+  return {"BUSY", holderOf(redis.call("GET", KEYS[1] .. ":val"))}
+end
+local now = nowMs()
+local n = redis.call("ZCOUNT", KEYS[2], now, "+inf")
+if n == 0 then return {} end
+local first = redis.call("ZRANGEBYSCORE", KEYS[2], now, "+inf", "LIMIT", 0, 1)
+local o, st, pr, held = holderOf(redis.call("GET", ARGV[1] .. "id:" .. first[1]))
+if n > 1 then o = o .. " +" .. tostring(n - 1) end
+return {"BUSY", o, st, pr, held}
+`)
+
+// HolderOf implements holderReader.
+func (b *RedisBackend) HolderOf(ctx context.Context, resource string) (Holder, error) {
+	res, err := holderScript.Run(ctx, b.rdb, []string{b.resKey(resource), b.sharedKey(resource)}, b.keyPrefix).Result()
+	if err != nil {
+		return Holder{}, fmt.Errorf("locks/redis: holder: %w", err)
+	}
+	arr, _ := res.([]interface{})
+	if len(arr) == 0 {
+		return Holder{}, nil
+	}
+	return holderFromScript(arr), nil
 }

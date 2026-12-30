@@ -25,6 +25,11 @@ type Lock struct {
 	// Generation is the lock state that granted it, as the service named it at
 	// handshake; empty from a service that names none (#2425).
 	Generation string
+	// Peer, Held and HeldKnown name the holder's address and the age of its
+	// hold on a BUSY answer; a server that does not send them leaves them zero (#3092).
+	Peer      string
+	Held      time.Duration
+	HeldKnown bool
 }
 
 // Holder is who holds a lock and what they are doing with it. The two travel
@@ -32,6 +37,12 @@ type Lock struct {
 type Holder struct {
 	Owner string
 	Site  string
+	// Peer is the address the holder's request came from; empty when the
+	// stored value predates it (#3092).
+	Peer string
+	// Held is how long the lock has been held, valid when HeldKnown.
+	Held      time.Duration
+	HeldKnown bool
 }
 
 // EventType classifies an EVENT emitted by the server.

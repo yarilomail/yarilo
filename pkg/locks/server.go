@@ -192,6 +192,7 @@ func (s *Server) handleConn(ctx context.Context, conn net.Conn) {
 		_ = conn.Close()
 	}()
 	peer := conn.RemoteAddr().String()
+	ctx = withPeer(ctx, peer)
 	r := newReader(conn)
 
 	// A peer that closes before its first byte is a probe (the supervisor's
@@ -312,7 +313,7 @@ func (s *Server) answerLock(w io.Writer, peer, resource, owner, site, id string,
 		s.metrics.incBusy()
 		s.logger.Debug("locks: busy", "peer", peer, "resource", resource, "owner", owner,
 			"held_by", current.Owner, "held_site", current.Site)
-		_ = writeFields(w, respBusy, current.Owner, current.Site)
+		_ = writeFields(w, busyFields(current)...)
 	default:
 		s.metrics.observeAcquire(dur, "error")
 		s.logger.Error("locks: acquire failed", "peer", peer, "resource", resource, "err", err)
@@ -350,7 +351,7 @@ func (s *Server) handleLockShared(ctx context.Context, w io.Writer, fields []str
 		s.metrics.incBusy()
 		s.logger.Debug("locks: busy (shared)", "peer", peer, "resource", resource, "owner", owner,
 			"held_by", current.Owner, "held_site", current.Site)
-		_ = writeFields(w, respBusy, current.Owner, current.Site)
+		_ = writeFields(w, busyFields(current)...)
 	default:
 		s.metrics.observeAcquire(dur, "error")
 		s.logger.Error("locks: acquire shared failed", "peer", peer, "resource", resource, "err", err)
