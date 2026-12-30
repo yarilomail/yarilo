@@ -15,5 +15,9 @@ func testOpts(o Options) Options {
 	if o.BusyRetries == 0 {
 		o.BusyRetries, o.BusyRetryDelay, o.BusyRetryMaxDelay = 6, 500*time.Millisecond, 30*time.Second
 	}
+	// The defaults of fts_index_db_lock_attempts and _retry_delay_ms.
+	if o.DBLockAttempts == 0 {
+		o.DBLockAttempts, o.DBLockRetryDelay = 3, 200*time.Millisecond
+	}
 	return o
 }

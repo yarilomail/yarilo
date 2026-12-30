@@ -14,6 +14,7 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/lmtp"
 	"github.com/yarilomail/yarilo/v2/internal/storage/index/file"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/maildir"
+	"github.com/yarilomail/yarilo/v2/pkg/config"
 	"github.com/yarilomail/yarilo/v2/pkg/ftsproto"
 )
 
@@ -34,6 +35,9 @@ func (s *localStand) withFTS(t *testing.T) {
 		Chain:       chain,
 		CommitLimit: 2,
 		Workers:     1,
+		// The defaults of fts_index_db_lock_attempts and _retry_delay_ms.
+		DBLockAttempts:   config.Defaults().FTS.IndexDBLockAttempts,
+		DBLockRetryDelay: time.Duration(config.Defaults().FTS.IndexDBLockRetryDelayMs) * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatal(err)

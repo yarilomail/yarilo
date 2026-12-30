@@ -38,6 +38,9 @@ dict_service:
   dict_file_lock_wait: 9
 sieve:
   sieve_scripts_lock_wait: 2
+locks_client:
+  locks_client_default_wait: 11
+  locks_client_busy_backoff_max_ms: 40
 `)
 	if err != nil {
 		t.Fatal(err)
@@ -58,6 +61,8 @@ sieve:
 		"sieve wait":     {got.SieveScriptsWait, 2 * time.Second},
 		"late read wait": {got.ThreadLateWait, 700 * time.Millisecond},
 		"late read max":  {time.Duration(got.ThreadLateMax), 9},
+		"default wait":   {got.DefaultWait, 11 * time.Second},
+		"busy backoff":   {got.BusyBackoffMax, 40 * time.Millisecond},
 	} {
 		if pair[0] != pair[1] {
 			t.Errorf("%s: %v, want %v", name, pair[0], pair[1])

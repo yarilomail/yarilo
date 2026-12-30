@@ -12,7 +12,7 @@ hostname: ""
 ## the binary compares it against what it needs and says which settings it will
 ## be defaulting silently. The chart version cannot do this job: it does not
 ## move on develop (#1528).
-config_schema_version: 51
+config_schema_version: 52
 
 ## Size limit of the /tmp emptyDir in every pod; empty: none. Past it kubelet
 ## evicts the pod. storage.mail_temp_dir lives there, with its
@@ -1618,6 +1618,12 @@ components:
       ## Seconds a waiting lock request keeps its connection open past its wait
       ## limit, for the answer the service sends at the limit. Must be positive.
       wait_deadline_margin: 5
+      ## Seconds a queued lock request waits when its caller gives no limit and
+      ## no deadline of its own. Must be positive.
+      default_wait: 30
+      ## Longest pause, in ms, between tries on a lock service that does not
+      ## queue waiters. Must be positive.
+      busy_backoff_max_ms: 100
       ## Seconds the first connection may take after startup_wait ends; the
       ## startup deadline is startup_wait + dial_timeout. Must be positive.
       dial_timeout: 10
@@ -3565,6 +3571,11 @@ fts:
   fts_index_busy_retries: 6
   fts_index_busy_retry_delay_ms: 500
   fts_index_busy_retry_max_delay: 30
+  ## An index write that the search database refuses as locked (its own lock,
+  ## not yarilo-locks) is tried fts_index_db_lock_attempts times in all, the
+  ## first try included, fts_index_db_lock_retry_delay_ms apart. Both positive.
+  fts_index_db_lock_attempts: 3
+  fts_index_db_lock_retry_delay_ms: 200
   ## Seconds an unused per-user index handle stays open. The handle owns a
   ## writable index, which holds the on-disk write lock, so a user who moves to
   ## another backend leaves the old one holding that lock until this expires --

@@ -14,6 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
 )
 
 // defaultWaitPoolSize is the number of connections kept for waiting acquires.
@@ -860,7 +862,7 @@ func acquireQueued(ctx context.Context, l Locker, resource, owner string, ttl ti
 			limit = remaining
 		}
 	} else if limit == 0 {
-		limit = defaultWaitLimit
+		limit = locktimes.Get().DefaultWait
 	}
 	if limit <= 0 {
 		return Lock{}, wrapWaitErr(context.DeadlineExceeded), true
@@ -881,10 +883,6 @@ func acquireQueued(ctx context.Context, l Locker, resource, owner string, ttl ti
 type waitingLocker interface {
 	LockWaiting(ctx context.Context, resource, owner string, ttl, limit time.Duration, shared bool) (Lock, error)
 }
-
-// defaultWaitLimit caps how long the server may hold one request open. Callers
-// carry their own deadline; this is the ceiling for one that carries none.
-const defaultWaitLimit = 30 * time.Second
 
 // AcquireShared is LockShared with blocking semantics, mirroring Acquire. Use
 // it for read-path callers that must block only against an in-flight exclusive
@@ -913,7 +911,7 @@ func acquireBlocking(ctx context.Context, resource string, wrapWaitErr func(erro
 	started := time.Now()
 	attempts := 0
 	backoff := time.Millisecond
-	const maxBackoff = 100 * time.Millisecond
+	maxBackoff := locktimes.Get().BusyBackoffMax
 	for {
 		attempts++
 		lock, err := try()
