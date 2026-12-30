@@ -1622,6 +1622,12 @@ type LocksClientConfig struct {
 	// DialTimeoutSeconds: how long the first connection may take after the
 	// startup wait ends. Must be positive (#3018).
 	DialTimeoutSeconds int `koanf:"locks_client_dial_timeout"`
+	// DefaultWait, seconds: how long a queued acquire waits when its caller
+	// gives no limit and no deadline. Must be positive (#3095).
+	DefaultWait int `koanf:"locks_client_default_wait"`
+	// BusyBackoffMaxMs: the longest pause between tries on a lock service that
+	// does not queue waiters. Must be positive (#3095).
+	BusyBackoffMaxMs int `koanf:"locks_client_busy_backoff_max_ms"`
 }
 
 // StartupWait is how long a process waits at startup for auth to answer; 0
@@ -1755,6 +1761,10 @@ type FTSConfig struct {
 	IndexBusyRetries       int `koanf:"fts_index_busy_retries"`
 	IndexBusyRetryDelayMs  int `koanf:"fts_index_busy_retry_delay_ms"`
 	IndexBusyRetryMaxDelay int `koanf:"fts_index_busy_retry_max_delay"`
+	// IndexDBLockAttempts, IndexDBLockRetryDelayMs: an index write the search
+	// database refuses as locked is tried this many times in all, this far apart (#3095).
+	IndexDBLockAttempts     int `koanf:"fts_index_db_lock_attempts"`
+	IndexDBLockRetryDelayMs int `koanf:"fts_index_db_lock_retry_delay_ms"`
 	// Search disables FTS SEARCH while indexing keeps running (#726 item
 	// 3) - incident degradation (bad query results, engine misbehaving)
 	// without losing index freshness. Sessions treat Search=false as "no
@@ -3833,6 +3843,8 @@ func Defaults() *Config {
 	c.FTS.IndexBusyRetries = 6
 	c.FTS.IndexBusyRetryDelayMs = 500
 	c.FTS.IndexBusyRetryMaxDelay = 30
+	c.FTS.IndexDBLockAttempts = 3
+	c.FTS.IndexDBLockRetryDelayMs = 200
 	c.FTS.DecoderTimeoutSecs = 30
 	c.FTS.DecoderMaxAttempts = 2
 	c.FTS.FlatcurveCommitLimit = 500
@@ -4856,7 +4868,7 @@ func (cfg *Config) SubmissionHostname() string {
 // rendered at. Raised in the same commit that starts reading a key the chart
 // did not render before, together with the entry in schemaAdditions below and
 // the bump in values.yaml.
-const minConfigSchema = 51
+const minConfigSchema = 52
 
 // schemaAdditions names what each schema version started rendering, so a
 // warning can say which settings are being defaulted rather than only that a
@@ -4874,6 +4886,8 @@ var schemaAdditions = map[int][]string{
 	50: {"protocol.pop3.pop3_idle_timeout", "protocol.pop3.pop3_max_bad_commands"},
 	51: {"fts.fts_search_poll_interval_ms", "fts.fts_search_stall_timeout_ms", "fts.fts_index_busy_retries",
 		"fts.fts_index_busy_retry_delay_ms", "fts.fts_index_busy_retry_max_delay"},
+	52: {"fts.fts_index_db_lock_attempts", "fts.fts_index_db_lock_retry_delay_ms",
+		"locks_client.locks_client_default_wait", "locks_client.locks_client_busy_backoff_max_ms"},
 	2:  {"mailboxes", "lda_mailbox_autocreate", "lda_mailbox_autosubscribe"},
 	3:  {"quota_full_tempfail"},
 	4:  {"quota_status_success", "quota_status_toolarge", "quota_status_overquota"},

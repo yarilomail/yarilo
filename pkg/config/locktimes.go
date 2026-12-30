@@ -35,6 +35,8 @@ func setLockTimeDefaults(c *Config) {
 	c.Threading.ThreadingBackfillTimeout = sec(d.ThreadBackfillTimeout)
 	c.Threading.ThreadingLateLockWaitMs = ms(d.ThreadLateWait)
 	c.Threading.ThreadingLateMax = d.ThreadLateMax
+	c.LocksClient.DefaultWait = sec(d.DefaultWait)
+	c.LocksClient.BusyBackoffMaxMs = ms(d.BusyBackoffMax)
 }
 
 // LockTimes are the configured leases and waits.
@@ -73,6 +75,8 @@ func (c *Config) LockTimes() locktimes.Times {
 		ThreadLateWait:        ms(c.Threading.ThreadingLateLockWaitMs),
 		ThreadLateMax:         c.Threading.ThreadingLateMax,
 		WaitDeadlineMargin:    sec(c.LocksClient.WaitDeadlineMargin),
+		DefaultWait:           sec(c.LocksClient.DefaultWait),
+		BusyBackoffMax:        ms(c.LocksClient.BusyBackoffMaxMs),
 	}
 }
 

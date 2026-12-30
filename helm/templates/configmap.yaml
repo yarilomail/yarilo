@@ -719,6 +719,8 @@ data:
       fts_index_busy_retries: {{ $.Values.fts.fts_index_busy_retries | int64 }}
       fts_index_busy_retry_delay_ms: {{ $.Values.fts.fts_index_busy_retry_delay_ms | int64 }}
       fts_index_busy_retry_max_delay: {{ $.Values.fts.fts_index_busy_retry_max_delay | int64 }}
+      fts_index_db_lock_attempts: {{ $.Values.fts.fts_index_db_lock_attempts | int64 }}
+      fts_index_db_lock_retry_delay_ms: {{ $.Values.fts.fts_index_db_lock_retry_delay_ms | int64 }}
       fts_handle_idle_timeout: {{ $.Values.fts.fts_handle_idle_timeout | int64 }}
       language_tokenizer_generic_token_maxlen: {{ $.Values.fts.fts_language_tokenizer_generic_token_maxlen }}
       language_tokenizer_address_token_maxlen: {{ $.Values.fts.fts_language_tokenizer_address_token_maxlen }}
@@ -1293,6 +1295,8 @@ data:
       locks_client_startup_wait: {{ .Values.components.locks.client.startup_wait | int64 }}
       locks_client_wait_pool_size: {{ .Values.components.locks.client.wait_pool_size | int64 }}
       locks_client_wait_deadline_margin: {{ .Values.components.locks.client.wait_deadline_margin | int64 }}
+      locks_client_default_wait: {{ .Values.components.locks.client.default_wait | int64 }}
+      locks_client_busy_backoff_max_ms: {{ .Values.components.locks.client.busy_backoff_max_ms | int64 }}
       locks_client_dial_timeout: {{ .Values.components.locks.client.dial_timeout | int64 }}
       {{- if .Values.components.locks.enabled }}
       mode: remote

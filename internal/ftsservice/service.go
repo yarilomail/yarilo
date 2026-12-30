@@ -46,6 +46,11 @@ type Options struct {
 	// is tried again.
 	BusyRetries                       int
 	BusyRetryDelay, BusyRetryMaxDelay time.Duration
+	// DBLockAttempts and DBLockRetryDelay are fts_index_db_lock_attempts and
+	// fts_index_db_lock_retry_delay_ms: an index write the search database
+	// refuses as locked is tried this many times in all, this far apart.
+	DBLockAttempts   int
+	DBLockRetryDelay time.Duration
 	// HandleIdleTimeout bounds how long an unused per-user handle -- and the
 	// write lock its index holds -- is kept open. Zero selects the default.
 	HandleIdleTimeout time.Duration
@@ -157,6 +162,9 @@ func New(opts Options) (*Service, error) {
 	if opts.Engine == nil || opts.Mailbox == nil || opts.Index == nil ||
 		opts.ResolveUser == nil || opts.Chain == nil {
 		return nil, fmt.Errorf("ftsservice: incomplete options")
+	}
+	if opts.DBLockAttempts < 1 {
+		return nil, fmt.Errorf("ftsservice: DBLockAttempts %d: an index write needs at least one try", opts.DBLockAttempts)
 	}
 	// Memoise the per-driver backend once: mailboxFor caches a per-user handle,
 	// so without this the builder runs per account and holds one backend (and
@@ -1439,13 +1447,13 @@ func resolveToUIDs(res mailbox.GUIDResolver, guids [][16]byte, folder string) ([
 // database itself refuses: two passes meeting is a wait, not an error (#1986).
 func (o *Options) lockIndex(user string, fn func() error) error {
 	var err error
-	for attempt := 0; attempt < indexLockAttempts; attempt++ {
+	for attempt := 0; attempt < o.DBLockAttempts; attempt++ {
 		err = o.LockMailbox(user, "", fn)
-		if err == nil || !isDatabaseLocked(err) {
+		if err == nil || !isDatabaseLocked(err) || attempt+1 == o.DBLockAttempts {
 			return err
 		}
 		metricIndexLockRetry.Inc()
-		time.Sleep(indexLockBackoff)
+		time.Sleep(o.DBLockRetryDelay)
 	}
 	return err
 }
@@ -1455,11 +1463,6 @@ func (o *Options) lockIndex(user string, fn func() error) error {
 func isDatabaseLocked(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "DatabaseLockError")
 }
-
-const (
-	indexLockAttempts = 3
-	indexLockBackoff  = 200 * time.Millisecond
-)
 
 // optimize compacts the user's index, holding the lock only for the switch
 // when the engine can separate it from the merge (#1986).

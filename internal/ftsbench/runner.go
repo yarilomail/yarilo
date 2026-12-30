@@ -22,6 +22,7 @@ import (
 	"github.com/yarilomail/yarilo/v2/internal/storage/index/file"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/maildir"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailboxbase"
+	"github.com/yarilomail/yarilo/v2/pkg/config"
 	"github.com/yarilomail/yarilo/v2/pkg/fts"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
@@ -123,6 +124,9 @@ func Run(cfg Config) (Report, error) {
 		Chain:       chain,
 		CommitLimit: 500,
 		Workers:     1,
+		// The defaults of fts_index_db_lock_attempts and _retry_delay_ms.
+		DBLockAttempts:   config.Defaults().FTS.IndexDBLockAttempts,
+		DBLockRetryDelay: time.Duration(config.Defaults().FTS.IndexDBLockRetryDelayMs) * time.Millisecond,
 	})
 	if err != nil {
 		return Report{}, fmt.Errorf("ftsbench: service: %w", err)

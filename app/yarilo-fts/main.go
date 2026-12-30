@@ -102,7 +102,7 @@ func main() {
 
 	// Its reconciles walk folders like a session's, under the same budget.
 	backend.SetWalkBudget(cfg.Storage)
-	svc, err := ftsservice.New(busyRetryOptions(ftsservice.Options{
+	svc, err := ftsservice.New(dbLockOptions(busyRetryOptions(ftsservice.Options{
 		Engine:             engine,
 		AutoindexExclude:   cfg.FTS.AutoindexExclude,
 		IndexRoot:          cfg.FTS.IndexRoot,
@@ -134,7 +134,7 @@ func main() {
 		},
 		CommitLimit: fc.CommitLimit,
 		LockMailbox: lockMailbox(locker),
-	}, &fc))
+	}, &fc), &fc))
 	if err != nil {
 		slog.Error("service init failed", "err", err)
 		os.Exit(1)
@@ -262,6 +262,14 @@ func busyRetryOptions(o ftsservice.Options, fc *config.FTSConfig) ftsservice.Opt
 	o.BusyRetries = fc.IndexBusyRetries
 	o.BusyRetryDelay = time.Duration(fc.IndexBusyRetryDelayMs) * time.Millisecond
 	o.BusyRetryMaxDelay = time.Duration(fc.IndexBusyRetryMaxDelay) * time.Second
+	return o
+}
+
+// dbLockOptions sets the tries of an index write the search database refuses
+// as locked from fts_index_db_lock_attempts and _retry_delay_ms (#3095).
+func dbLockOptions(o ftsservice.Options, fc *config.FTSConfig) ftsservice.Options {
+	o.DBLockAttempts = fc.IndexDBLockAttempts
+	o.DBLockRetryDelay = time.Duration(fc.IndexDBLockRetryDelayMs) * time.Millisecond
 	return o
 }
 
