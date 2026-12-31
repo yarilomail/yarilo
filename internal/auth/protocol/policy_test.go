@@ -20,6 +20,7 @@ type stubPolicy struct {
 	beforeErr      error
 	afterDecision  PolicyDecision
 	afterErr       error
+	reported       chan struct{}
 }
 
 type afterCall struct {
@@ -54,6 +55,17 @@ func (p *stubPolicy) ReportAfter(_ context.Context, req PolicyRequest, success, 
 	p.mu.Lock()
 	p.reportCalls = append(p.reportCalls, reportCall{req, success, reject})
 	p.mu.Unlock()
+	p.reported <- struct{}{}
+}
+
+// waitReport returns once the server's report goroutine has called ReportAfter.
+func (p *stubPolicy) waitReport(t *testing.T) {
+	t.Helper()
+	select {
+	case <-p.reported:
+	case <-t.Context().Done():
+		t.Fatal("no ReportAfter call")
+	}
 }
 
 func newStubPolicy(beforeAllow bool) *stubPolicy {
@@ -64,6 +76,7 @@ func newStubPolicy(beforeAllow bool) *stubPolicy {
 	return &stubPolicy{
 		beforeDecision: d,
 		afterDecision:  PolicyDecision{Continue: true},
+		reported:       make(chan struct{}, 16),
 	}
 }
 
@@ -170,7 +183,7 @@ func TestWire_Policy_ReportAfter_FiresOnOK(t *testing.T) {
 	defer conn.Close()
 	fmt.Fprintf(conn, "AUTH\t4\tPLAIN\tservice=imap\tresp=AGFsaWNlAHNlY3JldA==\n")
 	sc.Scan()
-	time.Sleep(50 * time.Millisecond) // wait for goroutine
+	p.waitReport(t)
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -194,7 +207,7 @@ func TestWire_Policy_ReportAfter_FiresOnFail(t *testing.T) {
 	defer conn.Close()
 	fmt.Fprintf(conn, "AUTH\t5\tPLAIN\tservice=imap\tresp=AGFsaWNlAFdST05H\n")
 	sc.Scan()
-	time.Sleep(50 * time.Millisecond)
+	p.waitReport(t)
 
 	p.mu.Lock()
 	defer p.mu.Unlock()

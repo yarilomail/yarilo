@@ -3,9 +3,12 @@ package protocol
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -252,6 +255,22 @@ func readHandshake(t *testing.T, sc *bufio.Scanner) string {
 	return sb.String()
 }
 
+// dialWhenBound dials the unix socket ListenAndServe binds, once it is bound.
+func dialWhenBound(t *testing.T, addr string) net.Conn {
+	t.Helper()
+	path := strings.TrimPrefix(addr, "unix:")
+	for {
+		conn, err := (&net.Dialer{}).DialContext(t.Context(), "unix", path)
+		if err == nil {
+			return conn
+		}
+		if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ECONNREFUSED) {
+			t.Fatalf("dial: %v", err)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func TestListenAndServe_Handshake(t *testing.T) {
 	srv := NewServer(nil)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -259,12 +278,7 @@ func TestListenAndServe_Handshake(t *testing.T) {
 
 	addr := unixAddr(t)
 	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
-	time.Sleep(20 * time.Millisecond)
-
-	conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", strings.TrimPrefix(addr, "unix:"))
-	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
+	conn := dialWhenBound(t, addr)
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(time.Second))
 
@@ -285,12 +299,7 @@ func TestListenAndServe_AuthOK(t *testing.T) {
 
 	addr := unixAddr(t)
 	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
-	time.Sleep(20 * time.Millisecond)
-
-	conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", strings.TrimPrefix(addr, "unix:"))
-	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
+	conn := dialWhenBound(t, addr)
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(time.Second))
 
@@ -318,12 +327,7 @@ func TestListenAndServe_AuthFail(t *testing.T) {
 
 	addr := unixAddr(t)
 	go srv.ListenAndServe(ctx, addr, nil) //nolint:errcheck
-	time.Sleep(20 * time.Millisecond)
-
-	conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", strings.TrimPrefix(addr, "unix:"))
-	if err != nil {
-		t.Fatalf("dial: %v", err)
-	}
+	conn := dialWhenBound(t, addr)
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(time.Second))
 
@@ -348,7 +352,7 @@ func TestListenAndServe_GracefulShutdown(t *testing.T) {
 	addr := unixAddr(t)
 	done := make(chan error, 1)
 	go func() { done <- srv.ListenAndServe(ctx, addr, nil) }()
-	time.Sleep(20 * time.Millisecond)
+	dialWhenBound(t, addr).Close() //nolint:errcheck
 
 	cancel()
 	select {

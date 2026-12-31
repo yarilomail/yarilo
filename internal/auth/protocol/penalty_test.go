@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
-	"time"
 )
 
 // stubPenalty is an in-memory PenaltyStore for tests. Records
@@ -75,8 +75,7 @@ func TestWire_Penalty_IncrementsOnFail(t *testing.T) {
 		t.Fatal("no reply")
 	}
 
-	// Settle for the goroutine that processes the FAIL to update.
-	time.Sleep(20 * time.Millisecond)
+	// The update comes before the reply.
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -110,7 +109,6 @@ func TestWire_Penalty_ResetsOnOK(t *testing.T) {
 	if !strings.HasPrefix(sc.Text(), "OK") {
 		t.Fatalf("not OK: %q", sc.Text())
 	}
-	time.Sleep(20 * time.Millisecond)
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -146,7 +144,6 @@ func TestWire_Penalty_TempFailDoesNotUpdate(t *testing.T) {
 	if !strings.HasPrefix(sc.Text(), "FAIL") {
 		t.Fatalf("not FAIL: %q", sc.Text())
 	}
-	time.Sleep(20 * time.Millisecond)
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -180,7 +177,6 @@ func TestWire_Penalty_MasterFlowExempt(t *testing.T) {
 	if !sc.Scan() {
 		t.Fatal("no reply")
 	}
-	time.Sleep(20 * time.Millisecond)
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -216,11 +212,11 @@ func TestWire_Penalty_SleepsBeforePassdb(t *testing.T) {
 		t.Skip()
 	}
 	// Re-build with a func that records the call.
-	called := false
+	var called atomic.Bool
 	srv2 := NewServer(
 		[]Passdb{&credPassdb{"alice", "secret"}},
 		WithPenalty(p, func(c int) int {
-			called = true
+			called.Store(true)
 			_ = c
 			return 0
 		}),
@@ -238,8 +234,7 @@ func TestWire_Penalty_SleepsBeforePassdb(t *testing.T) {
 	if !sc.Scan() {
 		t.Fatal("no reply")
 	}
-	time.Sleep(20 * time.Millisecond)
-	if !called {
+	if !called.Load() {
 		t.Errorf("PenaltyToSecsFunc not invoked for non-zero penalty")
 	}
 }

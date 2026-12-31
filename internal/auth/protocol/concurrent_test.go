@@ -6,22 +6,21 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 )
 
-// slowPassdb blocks for delay before answering, standing in for the deliberate
-// sleeps on the AUTH path (auth-penalty tarpit, policy tarpit, failure delays).
+// slowPassdb holds a request until hold is closed, standing in for the
+// deliberate waits on the AUTH path (auth-penalty tarpit, policy tarpit, failure delays).
 type slowPassdb struct {
 	user, pass string
-	delay      time.Duration
-	// slowUser, when non-empty, limits the delay to that username so a test can
-	// have one slow and one fast request on the same connection.
+	hold       <-chan struct{}
+	// slowUser, when non-empty, holds only that username so a test can have
+	// one slow and one fast request on the same connection.
 	slowUser string
 }
 
 func (p *slowPassdb) Authenticate(req *Request) (Result, error) {
-	if p.slowUser == "" || req.Username == p.slowUser {
-		time.Sleep(p.delay)
+	if p.hold != nil && (p.slowUser == "" || req.Username == p.slowUser) {
+		<-p.hold
 	}
 	if req.Username != p.user || req.Password != p.pass {
 		return ResultFail, nil
@@ -35,9 +34,8 @@ func (p *slowPassdb) Authenticate(req *Request) (Result, error) {
 // connection. Before this change handleConn processed commands one at a time, so
 // a single tarpitted request stalled every login behind it.
 func TestConcurrentCommandsOnOneConnection(t *testing.T) {
-	const delay = 700 * time.Millisecond
-
-	srv := NewServer([]Passdb{&slowPassdb{user: "alice", pass: "secret", delay: delay, slowUser: "slowpoke"}})
+	hold := make(chan struct{})
+	srv := NewServer([]Passdb{&slowPassdb{user: "alice", pass: "secret", hold: hold, slowUser: "slowpoke"}})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	srvLn := listenLocal(t)
@@ -51,13 +49,9 @@ func TestConcurrentCommandsOnOneConnection(t *testing.T) {
 	fmt.Fprintf(conn, "AUTH\t1\tPLAIN\tservice=imap\tresp=AHNsb3dwb2tlAG5vcGU=\n")
 	fmt.Fprintf(conn, "AUTH\t2\tPLAIN\tservice=imap\tresp=AGFsaWNlAHNlY3JldA==\n")
 
-	type reply struct {
-		id   string
-		when time.Duration
-	}
-	start := time.Now()
-	var got []reply
-	for range 2 {
+	// The fast request answers while the slow one is still held: that is the
+	// whole point of per-command goroutines.
+	for _, want := range []string{"2", "1"} {
 		if !sc.Scan() {
 			t.Fatalf("no reply: %v", sc.Err())
 		}
@@ -65,19 +59,12 @@ func TestConcurrentCommandsOnOneConnection(t *testing.T) {
 		if len(fields) < 2 {
 			t.Fatalf("malformed reply %q", sc.Text())
 		}
-		got = append(got, reply{id: fields[1], when: time.Since(start)})
-	}
-
-	// The fast request (id 2) must answer first, and well before the slow one's
-	// delay elapses - that is the whole point of per-command goroutines.
-	if got[0].id != "2" {
-		t.Fatalf("first reply id = %q, want \"2\" (fast request blocked behind the slow one)", got[0].id)
-	}
-	if got[0].when >= delay {
-		t.Fatalf("fast reply took %v, want well under the slow request's %v", got[0].when, delay)
-	}
-	if got[1].id != "1" {
-		t.Fatalf("second reply id = %q, want \"1\"", got[1].id)
+		if fields[1] != want {
+			t.Fatalf("reply id = %q, want %q (the fast request waits behind the held one)", fields[1], want)
+		}
+		if want == "2" {
+			close(hold)
+		}
 	}
 }
 
@@ -87,7 +74,8 @@ func TestConcurrentCommandsOnOneConnection(t *testing.T) {
 func TestConcurrentRepliesAreNotInterleaved(t *testing.T) {
 	const requests = 60
 
-	srv := NewServer([]Passdb{&slowPassdb{user: "alice", pass: "secret", delay: time.Millisecond}})
+	hold := make(chan struct{})
+	srv := NewServer([]Passdb{&slowPassdb{user: "alice", pass: "secret", hold: hold}})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	srvLn := listenLocal(t)
@@ -109,6 +97,7 @@ func TestConcurrentRepliesAreNotInterleaved(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+	close(hold) // the handlers held so far answer together
 
 	seen := make(map[string]bool, requests)
 	for range requests {
@@ -159,7 +148,7 @@ func TestMaxConcurrentRequestsBound(t *testing.T) {
 
 func TestSerialisedConnectionStillAnswersEveryRequest(t *testing.T) {
 	srv := NewServer(
-		[]Passdb{&slowPassdb{user: "alice", pass: "secret", delay: time.Millisecond}},
+		[]Passdb{&credPassdb{"alice", "secret"}},
 		WithMaxConcurrentRequests(1),
 	)
 	ctx, cancel := context.WithCancel(context.Background())
