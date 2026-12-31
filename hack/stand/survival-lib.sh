@@ -44,7 +44,7 @@ pod_counters() {
         grep -E "$2" | sed "s#^#$p/#" || true
     done
   done | awk '{ v = $NF; k = substr($0, 1, length($0) - length(v) - 1); gsub(/ /, "_", k); s[k] += v }
-    END { for (k in s) print k, s[k] }' | sort
+    END { for (k in s) print k, s[k] }' | LC_ALL=C sort
 }
 
 # survival_reconciles counts the count-check reconciles of yarilo-fts in backend

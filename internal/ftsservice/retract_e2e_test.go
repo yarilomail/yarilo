@@ -55,6 +55,25 @@ func removeMessage(t *testing.T, box mailbox.UserMailbox, uidx mailbox.UserIndex
 	}
 }
 
+// passAgain runs one more pass of the folder up to maxUID and waits for it.
+func passAgain(t *testing.T, svc *Service, maxUID uint32) {
+	t.Helper()
+	if err := svc.Index(testUser, testMbox, maxUID, 0); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		st, err := svc.Status(testUser, testMbox)
+		if err == nil && st.Job == fts.JobIdle && st.LastUID >= maxUID {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the pass did not end: %+v, %v", st, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func docsOf(t *testing.T, svc *Service) uint64 {
 	t.Helper()
 	docs, _, _, _, err := svc.Counts(testUser)
@@ -161,8 +180,8 @@ func TestDeferredRetractionsMergeIntoOneEntry(t *testing.T) {
 }
 
 // A retraction that never reached the index - lost at a restart, dropped, or
-// refused - is removed by the folder's next pass, which finds more documents
-// than messages.
+// refused - is removed once two passes in a row find more documents than
+// messages; the first only notes it (#3103).
 func TestALostRetractionIsRemovedByTheNextPass(t *testing.T) {
 	svc, box, uidx := newTestService(t)
 	for uid := uint32(1); uid <= 3; uid++ {
@@ -180,8 +199,18 @@ func TestALostRetractionIsRemovedByTheNextPass(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitIndexedIn(t, svc, testMbox, 4)
+	if n := docsOf(t, svc); n != 4 {
+		t.Errorf("%d documents after the first pass, want 4: the excess is noted, not reconciled", n)
+	}
+	passAgain(t, svc, 4)
 	if n := docsOf(t, svc); n != 2 {
-		t.Errorf("%d documents after the pass, want 2: uid 3 and 4", n)
+		t.Errorf("%d documents after the second pass, want 2: uid 3 and 4", n)
+	}
+	svc.excess.mu.Lock()
+	left := len(svc.excess.byKey)
+	svc.excess.mu.Unlock()
+	if left != 0 {
+		t.Errorf("%d folders still noted after the reconcile, want 0", left)
 	}
 	if got := testutil.ToFloat64(metricReconciled.WithLabelValues("more documents than messages")) - before; got != 1 {
 		t.Errorf("fts_index_reconciled_total{reason=more documents than messages} went up by %v, want 1", got)
@@ -230,6 +259,7 @@ func TestNewMailDoesNotHideALostRetraction(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitIndexedIn(t, svc, testMbox, 16)
+	passAgain(t, svc, 16)
 	if n := docsOf(t, svc); n != 12 {
 		t.Errorf("%d documents, want 12: uid 5, 6 and the 10 new", n)
 	}
@@ -263,7 +293,7 @@ func TestAHealthyFolderPassTakesNoLockedRead(t *testing.T) {
 	}
 }
 
-// The recorded retractions of a folder deleted before its pass do not stay in
+// The recorded retractions and the noted excess of a folder deleted before its pass do not stay in
 // memory: DROPFOLDER and a pass that finds no folder both clear them.
 func TestTheRetractionsOfADeletedFolderAreCleared(t *testing.T) {
 	gone := fts.MailboxRef{GUID: "00000000000000000000000000000077", Name: "Gone", UIDValidity: 1}
@@ -288,11 +318,14 @@ func TestTheRetractionsOfADeletedFolderAreCleared(t *testing.T) {
 			// As yarilo-fts opens it (#993): a deleted folder is not made again.
 			svc.opts.Index = file.New(file.WithNoCreate())
 			svc.retract.add(jobKey{user: testUser, folder: gone.Name}, 3)
+			svc.excess.first(jobKey{user: testUser, folder: gone.Name})
 			r.clear(t, svc)
 			deadline := time.Now().Add(5 * time.Second)
 			for {
 				svc.retract.mu.Lock()
-				n := len(svc.retract.byKey)
+				svc.excess.mu.Lock()
+				n := len(svc.retract.byKey) + len(svc.excess.byKey)
+				svc.excess.mu.Unlock()
 				svc.retract.mu.Unlock()
 				if n == 0 {
 					return
@@ -303,5 +336,78 @@ func TestTheRetractionsOfADeletedFolderAreCleared(t *testing.T) {
 				time.Sleep(10 * time.Millisecond)
 			}
 		})
+	}
+}
+
+// An excess whose EXPUNGE notice arrives before the folder's next pass is not
+// reconciled: the notice removes the document, and the next pass finds the
+// folder healthy and forgets the excess (#3103).
+func TestAnExcessWhoseNoticeArrivesIsNotReconciled(t *testing.T) {
+	svc, box, uidx := newTestService(t)
+	for uid := uint32(1); uid <= 3; uid++ {
+		saveMessage(t, box, uidx, uid, fmt.Sprintf("word%d", uid))
+	}
+	if err := svc.Index(testUser, testMbox, 3, 0); err != nil {
+		t.Fatal(err)
+	}
+	waitIndexedIn(t, svc, testMbox, 3)
+	guid := guidOfUID(t, uidx, 2)
+	removeMessage(t, box, uidx, testMbox.Name, 2)
+	reconciled := testutil.ToFloat64(metricReconciled.WithLabelValues("more documents than messages"))
+	postponed := testutil.ToFloat64(metricReconcilePostponed)
+	passAgain(t, svc, 3)
+	if err := svc.Expunge(testUser, testMbox, 2, guid); err != nil {
+		t.Fatal(err)
+	}
+	passAgain(t, svc, 3)
+	passAgain(t, svc, 3)
+	if n := docsOf(t, svc); n != 2 {
+		t.Errorf("%d documents, want 2: the notice removed uid 2", n)
+	}
+	if got := testutil.ToFloat64(metricReconciled.WithLabelValues("more documents than messages")) - reconciled; got != 0 {
+		t.Errorf("fts_index_reconciled_total{reason=more documents than messages} went up by %v, want 0", got)
+	}
+	if got := testutil.ToFloat64(metricReconcilePostponed) - postponed; got != 1 {
+		t.Errorf("fts_index_reconcile_postponed_total went up by %v, want 1", got)
+	}
+	svc.excess.mu.Lock()
+	left := len(svc.excess.byKey)
+	svc.excess.mu.Unlock()
+	if left != 0 {
+		t.Errorf("%d folders still noted after a healthy pass, want 0", left)
+	}
+}
+
+// A noted excess that the locked read does not confirm is forgotten: the
+// snapshot was behind, and the next excess counts as a first again (#3103).
+func TestAnExcessTheLockedReadDoesNotConfirmIsForgotten(t *testing.T) {
+	svc, box, uidx := newTestService(t)
+	for uid := uint32(1); uid <= 3; uid++ {
+		saveMessage(t, box, uidx, uid, fmt.Sprintf("word%d", uid))
+	}
+	if err := svc.Index(testUser, testMbox, 3, 0); err != nil {
+		t.Fatal(err)
+	}
+	waitIndexedIn(t, svc, testMbox, 3)
+	h, err := svc.handle(testUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.release(h)
+	j := job{id: 1, user: testUser, mbox: testMbox}
+	svc.excess.first(j.key())
+	reconciled := testutil.ToFloat64(metricReconciled.WithLabelValues("more documents than messages"))
+	// An empty snapshot: the excess is only there.
+	if err := svc.opts.lockIndex(testUser, func() error { return svc.reconcileIfStale(h, j, nil, 3) }); err != nil {
+		t.Fatal(err)
+	}
+	svc.excess.mu.Lock()
+	left := len(svc.excess.byKey)
+	svc.excess.mu.Unlock()
+	if left != 0 {
+		t.Errorf("%d folders still noted after the locked read found the folder healthy, want 0", left)
+	}
+	if got := testutil.ToFloat64(metricReconciled.WithLabelValues("more documents than messages")) - reconciled; got != 0 {
+		t.Errorf("reconciled %v times on an excess the locked read did not confirm, want 0", got)
 	}
 }

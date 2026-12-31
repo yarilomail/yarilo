@@ -115,3 +115,27 @@ func TestAFailedReconcileKeepsItsRetractions(t *testing.T) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}
 }
+
+// An excess is a first sight once per folder until it is cleared, and a clear
+// of one folder leaves the others noted (#3103).
+func TestAnExcessIsAFirstSightOncePerFolder(t *testing.T) {
+	var e excessSeen
+	a, b := jobKey{user: "u@test.com", folder: "INBOX"}, jobKey{user: "u@test.com", folder: "Archive"}
+	steps := []struct {
+		op   string
+		key  jobKey
+		want bool
+	}{
+		{"first", a, true}, {"first", a, false}, {"first", b, true},
+		{"clear", a, false}, {"first", a, true}, {"first", b, false},
+	}
+	for i, s := range steps {
+		if s.op == "clear" {
+			e.clear(s.key)
+			continue
+		}
+		if got := e.first(s.key); got != s.want {
+			t.Errorf("step %d: first(%s) = %v, want %v", i, s.key.folder, got, s.want)
+		}
+	}
+}
