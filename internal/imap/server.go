@@ -435,7 +435,10 @@ func (s *Server) ListenAndServeTLS() error {
 }
 
 func (s *Server) Serve(ln net.Listener) error {
-	return s.srv.Serve(s.wrapProxy(ln))
+	// The wrappers are Serve's: their auth client goes when it returns (#3084).
+	ln = s.wrapProxy(ln)
+	defer ln.Close() //nolint:errcheck
+	return s.srv.Serve(ln)
 }
 
 func (s *Server) ListenAndServe() error {

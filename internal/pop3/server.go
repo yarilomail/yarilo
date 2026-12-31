@@ -155,7 +155,9 @@ func (s *Server) ListenAndServe() error {
 
 // Serve accepts connections on the given listener.
 func (s *Server) Serve(ln net.Listener) error {
+	// The wrappers are Serve's: their auth client goes when it returns (#3084).
 	ln = s.wrapListeners(ln)
+	defer ln.Close() //nolint:errcheck
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
