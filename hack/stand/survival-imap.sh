@@ -198,6 +198,10 @@ if [ -n "${SURV_FTS_LOGS:-}" ]; then
   for f in "$SURV_FTS_LOGS"/fts-*.log; do [ -e "$f" ] && LOGS+=("$f"); done
 fi
 echo "== logs read by the analyses below: ${LOGS[*]}"
+if [ -n "${SURV_FTS_LOGS:-}" ]; then
+  echo "== kept yarilo-fts logs: file bytes lines first_line last_line (pod $pod deleted at $deleted)"
+  fts_kept_logs "$SURV_FTS_LOGS"/fts-*.log
+fi
 echo "== searches that stopped waiting for the index from $started: count first last reason (the deleted pod and the pods left)"
 survival_giving_up "$started" "${LOGS[@]}"
 echo "== count-check reconciles of yarilo-fts from $started: count first last pod excess_1 excess_more max_excess (the deleted pod and the pods left)"

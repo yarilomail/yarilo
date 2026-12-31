@@ -232,6 +232,18 @@ fts_follow_scan() {
   done < <(kube get pods -l app.kubernetes.io/component=backend -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.uid} {range .status.containerStatuses[?(@.name=="yarilo-fts")]}{.restartCount} {.state.running.startedAt}{end}{"\n"}{end}' 2>/dev/null || true)
 }
 
+# fts_kept_logs prints each kept file's bytes, lines and the times of its first
+# and last line: a stream that broke early shows as a last line before its pod
+# ended, one past a rotation as a first line at the container's start.
+fts_kept_logs() {
+  local f
+  for f in "$@"; do
+    [ -e "$f" ] || continue
+    printf '%s %s %s %s %s\n' "$(basename "$f")" "$(wc -c < "$f" | tr -d ' ')" "$(wc -l < "$f" | tr -d ' ')" \
+      "$(head -1 "$f" | sed -n 's/.*"time":"\([^"]*\)".*/\1/p')" "$(tail -1 "$f" | sed -n 's/.*"time":"\([^"]*\)".*/\1/p')"
+  done
+}
+
 # fts_follow_start scans for new yarilo-fts containers each
 # SURV_FTS_FOLLOW_EVERY seconds until fts_follow_stop.
 fts_follow_start() {

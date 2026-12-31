@@ -112,3 +112,27 @@ func TestTheReadersCountALineInTwoLogsOnce(t *testing.T) {
 		}
 	})
 }
+
+// The report names each kept file with its size, lines and first and last
+// times, so a stream that broke early or lost the start shows in it (#3116).
+func TestTheKeptLogsAreReportedWithTheirSpan(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "fts-yarilo-backend-0-aaaaaaaa-0.log"),
+		`[pod/yarilo-backend-0/yarilo-fts] {"time":"2026-12-31T17:20:01.5Z","msg":"fts: started"}`+"\n"+
+			`[pod/yarilo-backend-0/yarilo-fts] {"time":"2026-12-31T17:42:46Z","msg":"fts: status"}`+"\n")
+	write(t, filepath.Join(dir, "fts-yarilo-backend-1-bbbbbbbb-0.log"),
+		`[pod/yarilo-backend-1/yarilo-fts] {"time":"2026-12-31T17:20:02Z","msg":"fts: started"}`+"\n")
+	got := runFuncs(t, scriptFuncs(t, "survival-lib.sh", "fts_kept_logs"), "fts_kept_logs '"+dir+"'/fts-*.log '"+dir+"/absent.log'")
+	want := "fts-yarilo-backend-0-aaaaaaaa-0.log 175 2 2026-12-31T17:20:01.5Z 2026-12-31T17:42:46Z\n" +
+		"fts-yarilo-backend-1-bbbbbbbb-0.log 87 1 2026-12-31T17:20:02Z 2026-12-31T17:20:02Z\n"
+	if got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// The scenario prints the kept files' span when it reads them.
+func TestSurvivalIMAPReportsTheKeptLogs(t *testing.T) {
+	if !strings.Contains(read(t, "survival-imap.sh"), "\n  fts_kept_logs \"$SURV_FTS_LOGS\"/fts-*.log\n") {
+		t.Error("survival-imap.sh does not report the kept files")
+	}
+}
