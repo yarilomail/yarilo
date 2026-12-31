@@ -309,8 +309,13 @@ func TestDropSummaryTakesTheThreadLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- DropSummary(dial(), "d@example.com", dir) }()
-	time.Sleep(200 * time.Millisecond)
+	drop := &waitCounter{Locker: dial(), reached: make(chan struct{})}
+	go func() { done <- DropSummary(drop, "d@example.com", dir) }()
+	select {
+	case <-drop.reached: // the drop waits for the held lock
+	case err := <-done:
+		t.Fatalf("the drop ended (%v) without waiting for the held thread lock", err)
+	}
 	if foldercounts.Read(dir) == nil {
 		t.Fatal("the summary went while the thread lock was held elsewhere")
 	}
@@ -359,7 +364,8 @@ func TestABusyLockLeavesTheRowForTheNextWrite(t *testing.T) {
 // returns.
 func TestAnUnthreadedSaveWaitsForItsRow(t *testing.T) {
 	dial := lockstest.Server(t)
-	box, o, dir := openUser(t, dial, "nothreads@example.com", t.TempDir())
+	saver := &waitCounter{Locker: dial(), reached: make(chan struct{})}
+	box, o, dir := openUser(t, func() locks.Locker { return saver }, "nothreads@example.com", t.TempDir())
 	o.cfg.Threads = nil
 	ctx := locks.WithSite(context.Background(), "test")
 	holder := dial()
@@ -368,7 +374,7 @@ func TestAnUnthreadedSaveWaitsForItsRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	go func() {
-		time.Sleep(500 * time.Millisecond)
+		<-saver.reached // the save waits for its row
 		_ = holder.Unlock(ctx, held.ID)
 	}()
 	save(t, o, box, "INBOX", 2)

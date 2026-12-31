@@ -291,17 +291,22 @@ func TestASaveQueuesUpToTheBoundThenLeavesTheMessageForThreadLate(t *testing.T) 
 }
 
 // waitCounter is a real locker that counts the requests made through the
-// waiting path, and passes them on.
+// waiting path, and passes them on; reached, when set, closes at the first.
 type waitCounter struct {
 	locks.Locker
 	mu      sync.Mutex
 	waiting int
+	reached chan struct{}
+	once    sync.Once
 }
 
 func (w *waitCounter) LockWaiting(ctx context.Context, resource, owner string, ttl, limit time.Duration, shared bool) (locks.Lock, error) {
 	w.mu.Lock()
 	w.waiting++
 	w.mu.Unlock()
+	if w.reached != nil {
+		w.once.Do(func() { close(w.reached) })
+	}
 	return w.Locker.(interface {
 		LockWaiting(context.Context, string, string, time.Duration, time.Duration, bool) (locks.Lock, error)
 	}).LockWaiting(ctx, resource, owner, ttl, limit, shared)
@@ -332,8 +337,9 @@ func TestAFreeThreadLockNeverTakesTheWaitingPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	lk.reached = make(chan struct{})
 	go func() {
-		time.Sleep(200 * time.Millisecond)
+		<-lk.reached // the record is on the waiting path
 		_ = lk.Unlock(ctx, held.ID)
 	}()
 	o.recordThread([16]byte{2}, []byte("Message-ID: <held@x>\r\nSubject: s\r\n\r\n"), nil)
