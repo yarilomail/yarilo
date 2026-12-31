@@ -1,7 +1,6 @@
 package login
 
 import (
-	"bytes"
 	"runtime"
 	"strings"
 	"testing"
@@ -27,7 +26,6 @@ func replayAt(t *testing.T, r *resumable) chan string {
 		reason, _ := r.replay(nil)
 		done <- reason
 	}()
-	buf := make([]byte, 1<<20)
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		select {
@@ -36,10 +34,8 @@ func replayAt(t *testing.T, r *resumable) chan string {
 			return done
 		default:
 		}
-		for _, g := range bytes.Split(buf[:runtime.Stack(buf, true)], []byte("\n\n")) {
-			if bytes.Contains(g, []byte("(*resumable).replay")) && bytes.Contains(g, []byte("sync.(*Cond).Wait")) {
-				return done
-			}
+		if waitsIn("(*resumable).replay", "sync.(*Cond).Wait") {
+			return done
 		}
 		runtime.Gosched()
 	}

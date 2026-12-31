@@ -140,8 +140,8 @@ func TestKeptClientIDIsBounded(t *testing.T) {
 func TestTheAuthLineSaysWhatTheConnectionIs(t *testing.T) {
 	serverTLS, clientTLS := cleartextTLS(t)
 	got := make(chan string, 4)
-	srv := New(testOpts(Options{Protocol: ProtocolIMAPS, AuthAddr: capturingAuth(t, got), BackendAddr: "127.0.0.1:1",
-		LocalIP: "127.0.0.1", ExtTLS: serverTLS}))
+	srv := newServer(t, Options{Protocol: ProtocolIMAPS, AuthAddr: capturingAuth(t, got), BackendAddr: "127.0.0.1:1",
+		LocalIP: "127.0.0.1", ExtTLS: serverTLS})
 	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -203,10 +203,10 @@ func answerAfterGreeting(t *testing.T, proto Protocol, authAddr string, extra Op
 	t.Helper()
 	o := extra
 	o.Protocol, o.AuthAddr, o.BackendAddr, o.LocalIP = proto, authAddr, "127.0.0.1:1", "127.0.0.1"
-	srv := New(testOpts(o))
+	srv := newServer(t, o)
 	client, server := net.Pipe()
 	t.Cleanup(func() { client.Close(); server.Close() }) //nolint:errcheck
-	go srv.handleConn(server)
+	startSession(t, srv, server)
 	client.SetDeadline(time.Now().Add(10 * time.Second)) //nolint:errcheck
 	rd := bufio.NewReader(client)
 	greeting(t, proto, rd)
@@ -303,8 +303,8 @@ func TestATrustedPeerLogsInWithoutPenalty(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got := make(chan string, 4)
 			_, nets, _ := net.ParseCIDR(tc.trusted)
-			srv := New(testOpts(Options{Protocol: ProtocolIMAP, AuthAddr: capturingAuth(t, got), BackendAddr: "127.0.0.1:1",
-				LocalIP: "127.0.0.1", XClientNets: []*net.IPNet{nets}}))
+			srv := newServer(t, Options{Protocol: ProtocolIMAP, AuthAddr: capturingAuth(t, got), BackendAddr: "127.0.0.1:1",
+				LocalIP: "127.0.0.1", XClientNets: []*net.IPNet{nets}})
 			ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 			if err != nil {
 				t.Fatal(err)
@@ -340,8 +340,8 @@ func TestATrustedPeerLogsInWithoutPenalty(t *testing.T) {
 func TestBehindAProxyTheRealPeerIsTheProxy(t *testing.T) {
 	got := make(chan string, 4)
 	_, loopback, _ := net.ParseCIDR("127.0.0.0/8")
-	srv := New(testOpts(Options{Protocol: ProtocolIMAP, AuthAddr: capturingAuth(t, got), BackendAddr: "127.0.0.1:1",
-		LocalIP: "127.0.0.1", HAProxy: true, HAProxyTimeout: 5 * time.Second, HAProxyNets: []*net.IPNet{loopback}}))
+	srv := newServer(t, Options{Protocol: ProtocolIMAP, AuthAddr: capturingAuth(t, got), BackendAddr: "127.0.0.1:1",
+		LocalIP: "127.0.0.1", HAProxy: true, HAProxyTimeout: 5 * time.Second, HAProxyNets: []*net.IPNet{loopback}})
 	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -380,7 +380,7 @@ func authLineOver(t *testing.T, opts Options, lines ...string) string {
 	t.Helper()
 	got := make(chan string, 4)
 	opts.Protocol, opts.AuthAddr, opts.BackendAddr, opts.LocalIP = ProtocolIMAP, capturingAuth(t, got), "127.0.0.1:1", "127.0.0.1"
-	srv := New(testOpts(opts))
+	srv := newServer(t, opts)
 	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

@@ -31,19 +31,22 @@ func (c *storeCounter) DialHook(next redis.DialHook) redis.DialHook {
 
 func (c *storeCounter) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 	return func(ctx context.Context, cmd redis.Cmder) error {
+		// Counted once done: a test that waits for a count waits for the command.
+		err := next(ctx, cmd)
 		c.mu.Lock()
 		c.cmds[cmd.Name()]++
 		c.mu.Unlock()
-		return next(ctx, cmd)
+		return err
 	}
 }
 
 func (c *storeCounter) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
 	return func(ctx context.Context, cmds []redis.Cmder) error {
+		err := next(ctx, cmds)
 		c.mu.Lock()
 		c.cmds["pipeline"]++
 		c.mu.Unlock()
-		return next(ctx, cmds)
+		return err
 	}
 }
 

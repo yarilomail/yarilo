@@ -225,7 +225,7 @@ func selectThenBreakFrom(resumeOK bool, partial func(t *testing.T, c net.Conn)) 
 
 func resumeServer(t *testing.T, backend, auth string, window time.Duration) *Server {
 	t.Helper()
-	return &Server{
+	srv := &Server{
 		opts: testOpts(Options{
 			Protocol:            ProtocolIMAP,
 			AuthAddr:            auth,
@@ -238,6 +238,8 @@ func resumeServer(t *testing.T, backend, auth string, window time.Duration) *Ser
 		}),
 		sessions: make(map[string][]*liveSession),
 	}
+	shutdownAtEnd(t, srv)
+	return srv
 }
 
 func selected(t *testing.T, s *Server) *compressClient {
@@ -551,7 +553,9 @@ func TestTheWaitEndsByTheClientOrTheWindow(t *testing.T) {
 			deadline := time.Now().Add(3 * time.Second)
 			for testutil.ToFloat64(sessionsGauge.WithLabelValues(string(ProtocolIMAP))) != open {
 				if time.Now().After(deadline) {
-					t.Fatal("the session did not end")
+					// What #3089 could not tell: which session holds the gauge.
+					t.Fatalf("the session did not end: sessions{imap} %v, %v before; session goroutines:\n%s",
+						testutil.ToFloat64(sessionsGauge.WithLabelValues(string(ProtocolIMAP))), open, stacksWith("(*Server).proxyResumable"))
 				}
 				time.Sleep(10 * time.Millisecond)
 			}

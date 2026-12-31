@@ -152,6 +152,7 @@ fts_index_reconciled_total{reason="deferred retractions"} 3
 fts_index_reconciled_total{reason="more documents than messages"} 506
 fts_index_retractions_deferred_total 12
 fts_index_retractions_dropped_total 0
+fts_index_reconcile_postponed_total 7
 fts_index_lock_retry_total 9
 `)
 	funcs := scriptFuncs(t, "survival-lib.sh", "pod_counters")
@@ -167,7 +168,8 @@ kube() {
 kubectl() { cat "$D/b0-8085"; }
 ` + series + "\n"
 	got := runFuncs(t, funcs, fake+`pod_counters backend "$FTS_SERIES"`)
-	want := `yarilo-backend-0/fts_index_reconciled_total{reason="deferred_retractions"} 3` + "\n" +
+	want := "yarilo-backend-0/fts_index_reconcile_postponed_total 7\n" +
+		`yarilo-backend-0/fts_index_reconciled_total{reason="deferred_retractions"} 3` + "\n" +
 		`yarilo-backend-0/fts_index_reconciled_total{reason="more_documents_than_messages"} 506` + "\n" +
 		"yarilo-backend-0/fts_index_retractions_deferred_total 12\nyarilo-backend-0/fts_index_retractions_dropped_total 0\n"
 	if got != want {
@@ -213,7 +215,7 @@ func TestSurvivalIMAPCountsTheReconciles(t *testing.T) {
 // The names the script reads are the names yarilo-fts registers.
 func TestSurvivalIMAPReadsTheRetractionNamesOfTheCode(t *testing.T) {
 	code := read(t, "../../internal/ftsservice/retract.go")
-	for _, name := range []string{"fts_index_retractions_deferred_total", "fts_index_retractions_dropped_total", "fts_index_reconciled_total"} {
+	for _, name := range []string{"fts_index_retractions_deferred_total", "fts_index_retractions_dropped_total", "fts_index_reconciled_total", "fts_index_reconcile_postponed_total"} {
 		if !strings.Contains(code, `Name: "`+name+`"`) {
 			t.Errorf("internal/ftsservice/retract.go registers no %s", name)
 		}

@@ -80,7 +80,7 @@ survival_imap_verdict() {
 }
 
 counters() { login_counters imap-login "$(survival_resume_series imap)"; }
-FTS_SERIES='^fts_index_(deferred|dropped|retractions_deferred|retractions_dropped|reconciled)_total'
+FTS_SERIES='^fts_index_(deferred|dropped|retractions_deferred|retractions_dropped|reconciled|reconcile_postponed)_total'
 fts_counters() { pod_counters backend "$FTS_SERIES"; }
 
 mkdir -p "$OUT"

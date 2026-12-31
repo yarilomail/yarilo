@@ -17,6 +17,7 @@ func TestAKickedSessionLogsItsReason(t *testing.T) {
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
 	s := &Server{opts: testOpts(Options{Protocol: ProtocolIMAP}), sessions: make(map[string][]*liveSession)}
+	shutdownAtEnd(t, s)
 	sess, client, done := proxiedPair(t, "s1", "u@example.com")
 	s.sessions["u@example.com"] = []*liveSession{sess}
 	_ = client

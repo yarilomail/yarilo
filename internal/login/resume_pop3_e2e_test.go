@@ -64,7 +64,7 @@ func TestAPOP3SessionOutlivesTheRemovalOfItsBackend(t *testing.T) {
 	cur := st.seedPOP3(3)
 	before := testutil.ToFloat64(sessionsResumed.WithLabelValues(string(ProtocolPOP3)))
 	srv, cli := pipePair(t)
-	go st.login.handleConn(srv)
+	startSession(t, st.login, srv)
 	cli.SetDeadline(time.Now().Add(20 * time.Second)) //nolint:errcheck
 	c := &pop3Client{t: t, conn: cli, rd: bufio.NewReader(cli)}
 	c.line()
@@ -125,7 +125,7 @@ func TestTooManyBadPOP3CommandsEndTheSessionEndToEnd(t *testing.T) {
 	st.seedPOP3(1)
 	before := testutil.ToFloat64(sessionsResumed.WithLabelValues(string(ProtocolPOP3)))
 	srv, cli := pipePair(t)
-	go st.login.handleConn(srv)
+	startSession(t, st.login, srv)
 	cli.SetDeadline(time.Now().Add(20 * time.Second)) //nolint:errcheck
 	c := &pop3Client{t: t, conn: cli, rd: bufio.NewReader(cli)}
 	c.line()

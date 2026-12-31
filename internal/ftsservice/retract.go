@@ -22,6 +22,10 @@ var (
 		Name: "fts_index_retractions_dropped_total",
 		Help: "Folders whose deferred EXPUNGE retractions were given up with their pass after repeated lock contention.",
 	})
+	metricReconcilePostponed = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "fts_index_reconcile_postponed_total",
+		Help: "Passes that saw more documents than messages with no deferred retraction and left the reconcile to the folder's next pass.",
+	})
 	metricReconciled = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "fts_index_reconciled_total",
 		Help: "Folders reconciled against their present messages at the start of a pass, by why: deferred retractions, or more documents than messages.",
@@ -86,6 +90,33 @@ func (r *retractions) putBack(key jobKey, p retraction) {
 	r.byKey[key] = p
 }
 
+// excessSeen is the folders whose last pass saw more documents than messages
+// with no deferred retraction.
+type excessSeen struct {
+	mu    sync.Mutex
+	byKey map[jobKey]struct{}
+}
+
+// first records an excess and reports whether it is the folder's first in a row.
+func (e *excessSeen) first(key jobKey) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, seen := e.byKey[key]; seen {
+		return false
+	}
+	if e.byKey == nil {
+		e.byKey = map[jobKey]struct{}{}
+	}
+	e.byKey[key] = struct{}{}
+	return true
+}
+
+func (e *excessSeen) clear(key jobKey) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	delete(e.byKey, key)
+}
+
 // deferRetraction answers an EXPUNGE whose index was held at once: the folder's
 // next pass reconciles it, so the caller's connection is not held for the wait.
 func (s *Service) deferRetraction(user string, mbox fts.MailboxRef, uid uint32, err error) bool {
@@ -145,6 +176,15 @@ func (s *Service) reconcileIfStale(h *userHandle, j job, snapshot []*mailbox.Mes
 			snap = append(snap, fts.Copy{UID: m.UID, GUID: m.GUID})
 		}
 		if n <= distinctGUIDs(snap, last) {
+			s.excess.clear(key)
+			return nil
+		}
+		// An EXPUNGE whose notice is still on its way reads as an excess; the
+		// folder is reconciled when its next pass sees one again (#3103).
+		if s.excess.first(key) {
+			metricReconcilePostponed.Inc()
+			slog.Debug("fts: folder excess left to the next pass", "job_id", j.id, "user", j.user,
+				"folder", j.mbox.Name, "documents", n, "messages", distinctGUIDs(snap, last), "checkpoint_uid", last)
 			return nil
 		}
 		docs, reason = n, "more documents than messages"
@@ -158,6 +198,7 @@ func (s *Service) reconcileIfStale(h *userHandle, j job, snapshot []*mailbox.Mes
 	}
 	if !marked {
 		if docs <= distinctGUIDs(live, last) {
+			s.excess.clear(key)
 			return nil
 		}
 		slog.Info("fts: folder index holds documents of messages that are gone",
@@ -170,6 +211,7 @@ func (s *Service) reconcileIfStale(h *userHandle, j job, snapshot []*mailbox.Mes
 		}
 		return err
 	}
+	s.excess.clear(key)
 	metricReconciled.WithLabelValues(reason).Inc()
 	slog.Debug("fts: folder reconciled at the start of a pass", "job_id", j.id, "user", j.user,
 		"folder", j.mbox.Name, "reason", reason, "deferred", p.count)

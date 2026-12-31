@@ -127,6 +127,7 @@ type Service struct {
 	queue         *queue
 	optimizeQueue *optimizeQueue
 	retract       retractions
+	excess        excessSeen
 
 	mu    sync.Mutex
 	users map[string]*userHandle
@@ -847,6 +848,7 @@ func (s *Service) DropFolder(user string, mbox fts.MailboxRef) error {
 			return err
 		}
 		s.retract.take(jobKey{user: user, folder: mbox.Name})
+		s.excess.clear(jobKey{user: user, folder: mbox.Name})
 		return nil
 	})
 }
@@ -1134,6 +1136,7 @@ func (s *Service) runIndex(j job) error {
 			slog.Debug("ftsservice: folder has no index yet, skipping",
 				"user", j.user, "folder", j.mbox.Name)
 			s.retract.take(j.key())
+			s.excess.clear(j.key())
 			return nil
 		}
 		return fmt.Errorf("ftsservice: open folder: %w", err)

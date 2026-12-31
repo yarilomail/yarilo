@@ -35,6 +35,7 @@ func proxiedPair(t *testing.T, id, user string) (*liveSession, net.Conn, <-chan 
 // client leaving, not the server acting.
 func TestKickUser_FreesTheSessionWhileTheClientIsSilent(t *testing.T) {
 	s := &Server{opts: testOpts(Options{Protocol: ProtocolIMAP}), sessions: make(map[string][]*liveSession)}
+	shutdownAtEnd(t, s)
 	sess, client, done := proxiedPair(t, "s1", "u@example.com")
 	s.sessions["u@example.com"] = []*liveSession{sess}
 	_ = client // held open on purpose, never read from, never closed
@@ -52,6 +53,7 @@ func TestKickUser_FreesTheSessionWhileTheClientIsSilent(t *testing.T) {
 // one session by id and had the same half-close defect.
 func TestKickSession_FreesTheSessionWhileTheClientIsSilent(t *testing.T) {
 	s := &Server{opts: testOpts(Options{Protocol: ProtocolIMAP}), sessions: make(map[string][]*liveSession)}
+	shutdownAtEnd(t, s)
 	sess, client, done := proxiedPair(t, "s2", "u@example.com")
 	s.sessions["u@example.com"] = []*liveSession{sess}
 	_ = client

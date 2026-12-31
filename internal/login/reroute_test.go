@@ -86,6 +86,7 @@ func TestReroute_SameBackendDoesNotLoop(t *testing.T) {
 	dir := rerouteStubDirector(t, func() string { return dead }, &reports)
 
 	s := &Server{opts: testOpts(Options{Protocol: ProtocolIMAP, DirectorAddr: dir, LocalIP: "127.0.0.1"})}
+	shutdownAtEnd(t, s)
 	conn, _, err := s.dialBackendWithReroute("u@example.com", "imap", dead, time.Now().Add(5*time.Second), slog.Default())
 	if err == nil {
 		if conn != nil {
@@ -123,6 +124,7 @@ func TestReroute_ToLiveBackendSucceeds(t *testing.T) {
 	dir := rerouteStubDirector(t, func() string { return liveAddr }, &reports)
 
 	s := &Server{opts: testOpts(Options{Protocol: ProtocolIMAP, DirectorAddr: dir, LocalIP: "127.0.0.1"})}
+	shutdownAtEnd(t, s)
 	conn, addr, err := s.dialBackendWithReroute("u@example.com", "imap", dead, time.Now().Add(5*time.Second), slog.Default())
 	if err != nil {
 		t.Fatalf("re-route to a live backend must succeed, got %v", err)
@@ -171,6 +173,7 @@ func TestReroute_ABlackholedAddressLeavesTheRerouteItsShare(t *testing.T) {
 	var reports int32
 	dir := rerouteStubDirector(t, func() string { return live.Addr().String() }, &reports)
 	s := &Server{opts: testOpts(Options{Protocol: ProtocolIMAP, DirectorAddr: dir, LocalIP: "127.0.0.1"})}
+	shutdownAtEnd(t, s)
 
 	budget := 2 * time.Second
 	start := time.Now()
@@ -202,6 +205,7 @@ func TestReroute_AFailedRerouteNamesTheNewAddress(t *testing.T) {
 	var reports int32
 	dir := rerouteStubDirector(t, func() string { return rerouted }, &reports)
 	s := &Server{opts: testOpts(Options{Protocol: ProtocolIMAP, DirectorAddr: dir, LocalIP: "127.0.0.1"})}
+	shutdownAtEnd(t, s)
 
 	_, addr, err := s.openBackendSession(&handshake{}, &preamble{}, &authclient.AuthResult{}, "u@example.com", "imap", dead, "", "", time.Now().Add(time.Second), slog.Default())
 	if err == nil {

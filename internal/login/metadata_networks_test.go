@@ -87,8 +87,8 @@ func TestAnAddressNamedInIDCountsOnlyFromATrustedPeer(t *testing.T) {
 			go backend.Serve(served) //nolint:errcheck
 
 			_, nets, _ := net.ParseCIDR(tc.trusted)
-			srv := New(testOpts(Options{Protocol: ProtocolIMAP, AuthAddr: startOKAuthWith(t, ""), BackendAddr: bl.Addr().String(),
-				LocalIP: "127.0.0.1", XClient: true, XClientNets: []*net.IPNet{nets}}))
+			srv := newServer(t, Options{Protocol: ProtocolIMAP, AuthAddr: startOKAuthWith(t, ""), BackendAddr: bl.Addr().String(),
+				LocalIP: "127.0.0.1", XClient: true, XClientNets: []*net.IPNet{nets}})
 			ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 			if err != nil {
 				t.Fatal(err)

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -211,9 +212,10 @@ func TestComponentsStartInOrderAndWaitForAnAnsweringSocket(t *testing.T) {
 // A component that has worked is started again at once; one that dies young
 // waits, doubling to the ceiling.
 func TestAWorkingComponentRestartsAtOnceAndAYoungOneBacksOff(t *testing.T) {
+	var buf safeBuffer
 	r := newRig(t, func(r *rig) []Component {
 		return []Component{r.comp("imap"), r.comp("pop3", "HELPER_MODE=crash")}
-	})
+	}, func(o *Options) { o.Logger = slog.New(slog.NewJSONHandler(&buf, nil)) })
 	go r.sup.Run()
 	st := r.waitState("imap", StateRunning, 3*time.Second)
 	time.Sleep(fast.WorkingUptime + 100*time.Millisecond)
@@ -238,11 +240,20 @@ func TestAWorkingComponentRestartsAtOnceAndAYoungOneBacksOff(t *testing.T) {
 		gaps = append(gaps, crashes[i].Sub(crashes[i-1]).Round(10*time.Millisecond))
 	}
 	t.Logf("gaps between crash restarts: %v", gaps)
+	exits := exitLines(t, buf.String(), "pop3")
 	want := []time.Duration{100, 200, 400, 400}
 	for i, w := range want {
 		w *= time.Millisecond
+		if i >= len(exits) {
+			t.Fatalf("%d exit lines for pop3, want %d", len(exits), len(want))
+		}
+		if exits[i].delay != w {
+			t.Errorf("exit %d chose a delay of %v, want %v", i, exits[i].delay, w)
+		}
 		if gaps[i] < w-30*time.Millisecond || gaps[i] > w+150*time.Millisecond {
-			t.Errorf("gap %d = %v, want about %v", i, gaps[i], w)
+			// Which part was late: the run and reap of the crash, or the wait and the next start (#3107).
+			t.Errorf("gap %d = %v, want about %v; start to exit line %v, exit line to next start %v",
+				i, gaps[i], w, exits[i].at.Sub(crashes[i]), crashes[i+1].Sub(exits[i].at))
 		}
 	}
 	if got := testutil.ToFloat64(r.sup.m.restarts.WithLabelValues("pop3", "exit")); got < 4 {
@@ -737,6 +748,36 @@ func TestAnExitIsAWarningNamingTheComponent(t *testing.T) {
 		}
 	}
 	t.Fatalf("no exit line in %s", buf.String())
+}
+
+// exitLine is one "component exited" record: when it was logged and the
+// delay the supervisor chose.
+type exitLine struct {
+	at    time.Time
+	delay time.Duration
+}
+
+func exitLines(t *testing.T, log, component string) []exitLine {
+	t.Helper()
+	var out []exitLine
+	sc := bufio.NewScanner(strings.NewReader(log))
+	for sc.Scan() {
+		var rec struct {
+			Time      time.Time `json:"time"`
+			Msg       string    `json:"msg"`
+			Component string    `json:"component"`
+			Next      string    `json:"next_start_in"`
+		}
+		if json.Unmarshal(sc.Bytes(), &rec) != nil || rec.Msg != "master: component exited" || rec.Component != component {
+			continue
+		}
+		d, err := time.ParseDuration(rec.Next)
+		if err != nil {
+			t.Fatalf("next_start_in %q: %v", rec.Next, err)
+		}
+		out = append(out, exitLine{at: rec.Time, delay: d})
+	}
+	return out
 }
 
 type safeBuffer struct {

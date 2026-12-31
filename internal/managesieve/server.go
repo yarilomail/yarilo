@@ -98,6 +98,8 @@ func (srv *Server) ServeManageSieve(ctx context.Context, ln net.Listener) error 
 			ReadTimeout:     srv.opts.PreambleReadTimeout,
 		}
 	}
+	// The wrapper is ours: its auth client goes when this returns (#3084).
+	defer ln.Close() //nolint:errcheck
 	for {
 		conn, err := ln.Accept()
 		if err != nil {

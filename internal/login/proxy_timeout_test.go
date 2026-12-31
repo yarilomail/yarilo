@@ -43,6 +43,7 @@ func TestTheProxyTimeoutIsTheUsersElseTheConfiguredOne(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &Server{opts: testOpts(Options{ProxyTimeout: tc.opts})}
+			shutdownAtEnd(t, s)
 			got, err := s.proxyTimeout(tc.res)
 			if tc.bad {
 				if err == nil {
@@ -124,13 +125,14 @@ func loginOnce(t *testing.T, authAddr, backend string, timeout time.Duration) (s
 		}),
 		sessions: make(map[string][]*liveSession),
 	}
+	shutdownAtEnd(t, s)
 	t.Cleanup(func() {
 		if s.wardenPool != nil {
 			s.wardenPool.Close()
 		}
 	})
 	srv, cli := pipePair(t)
-	go s.handleConn(srv)
+	startSession(t, s, srv)
 	crd := bufio.NewReader(cli)
 	crd.ReadString('\n')                           //nolint:errcheck // greeting
 	cli.Write([]byte("a1 LOGIN alice secret\r\n")) //nolint:errcheck

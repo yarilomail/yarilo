@@ -166,7 +166,9 @@ func newE2EStackFor(t *testing.T, p Protocol, survival, tickets bool, mods ...fu
 	}
 
 	authLn := listen("127.0.0.1:0")
-	authOpts := []authprotocol.ServerOption{authprotocol.WithTokenStore(authtoken.New(time.Hour))}
+	tokens := authtoken.New(time.Hour)
+	t.Cleanup(tokens.Close)
+	authOpts := []authprotocol.ServerOption{authprotocol.WithTokenStore(tokens)}
 	if tickets {
 		authOpts = append(authOpts, authprotocol.WithResume([]byte("e2e-key"), allLive{}, "imap", "pop3", "managesieve"))
 	}
@@ -260,7 +262,7 @@ func newE2EStackFor(t *testing.T, p Protocol, survival, tickets bool, mods ...fu
 	for _, m := range mods {
 		m(&opts)
 	}
-	st.login = New(testOpts(opts))
+	st.login = newServer(t, opts)
 	go st.login.Watch(ctx)
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -285,7 +287,7 @@ type e2eClient struct {
 func (st *e2eStack) client() *e2eClient {
 	st.t.Helper()
 	srv, cli := pipePair(st.t)
-	go st.login.handleConn(srv)
+	startSession(st.t, st.login, srv)
 	cli.SetDeadline(time.Now().Add(20 * time.Second)) //nolint:errcheck
 	c := &e2eClient{t: st.t, conn: cli, rd: bufio.NewReader(cli)}
 	c.line() // greeting
@@ -710,7 +712,7 @@ func (s *Server) knowsRemoved(ip string) bool {
 func (st *e2eStack) rawClient() *e2eClient {
 	st.t.Helper()
 	srv, cli := pipePair(st.t)
-	go st.login.handleConn(srv)
+	startSession(st.t, st.login, srv)
 	cli.SetDeadline(time.Now().Add(20 * time.Second)) //nolint:errcheck
 	c := &e2eClient{t: st.t, conn: cli, rd: bufio.NewReader(cli)}
 	c.line()
@@ -972,7 +974,7 @@ func TestAManageSieveSessionOutlivesTheRemovalOfItsBackend(t *testing.T) {
 	st := newE2EStackFor(t, ProtocolManageSieve, true, true)
 	before := testutil.ToFloat64(sessionsResumed.WithLabelValues(string(ProtocolManageSieve)))
 	srv, cli := pipePair(t)
-	go st.login.handleConn(srv)
+	startSession(t, st.login, srv)
 	cli.SetDeadline(time.Now().Add(20 * time.Second)) //nolint:errcheck
 	c := &sieveClient{t: t, conn: cli, rd: bufio.NewReader(cli)}
 	c.reply()

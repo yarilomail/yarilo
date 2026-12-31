@@ -61,10 +61,10 @@ func TestAPassdbNologinRefusesTheLogin(t *testing.T) {
 // answer runs one login and returns the proxy's last reply to it.
 func answer(t *testing.T, proto Protocol, authAddr string, lines []string) string {
 	t.Helper()
-	srv := New(testOpts(Options{Protocol: proto, AuthAddr: authAddr, BackendAddr: "127.0.0.1:1", LocalIP: "127.0.0.1"}))
+	srv := newServer(t, Options{Protocol: proto, AuthAddr: authAddr, BackendAddr: "127.0.0.1:1", LocalIP: "127.0.0.1"})
 	client, server := net.Pipe()
 	t.Cleanup(func() { client.Close(); server.Close() }) //nolint:errcheck
-	go srv.handleConn(server)
+	startSession(t, srv, server)
 	client.SetDeadline(time.Now().Add(10 * time.Second)) //nolint:errcheck
 	rd := bufio.NewReader(client)
 	rd.ReadString('\n') //nolint:errcheck // greeting

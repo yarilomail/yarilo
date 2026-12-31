@@ -20,7 +20,7 @@ import (
 
 func pop3Server(t *testing.T, backend, auth string, survival bool) *Server {
 	t.Helper()
-	return &Server{
+	srv := &Server{
 		opts: testOpts(Options{
 			Protocol:            ProtocolPOP3,
 			AuthAddr:            auth,
@@ -33,6 +33,8 @@ func pop3Server(t *testing.T, backend, auth string, survival bool) *Server {
 		}),
 		sessions: make(map[string][]*liveSession),
 	}
+	shutdownAtEnd(t, srv)
+	return srv
 }
 
 type pop3Client struct {
@@ -45,7 +47,7 @@ type pop3Client struct {
 func pop3Login(t *testing.T, s *Server) *pop3Client {
 	t.Helper()
 	srv, cli := pipePair(t)
-	go s.handleConn(srv)
+	startSession(t, s, srv)
 	cli.SetDeadline(time.Now().Add(10 * time.Second)) //nolint:errcheck
 	c := &pop3Client{t: t, conn: cli, rd: bufio.NewReader(cli)}
 	c.line()

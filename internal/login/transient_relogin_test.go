@@ -32,6 +32,7 @@ func TestTransientReloginCap(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &Server{opts: testOpts(Options{TransientReloginCap: tc.configured})}
+			shutdownAtEnd(t, s)
 			if got := s.transientReloginCap(); got != tc.want {
 				t.Fatalf("transientReloginCap() = %d, want %d", got, tc.want)
 			}
@@ -60,8 +61,9 @@ func TestTransientReloginKeepsConnectionOpen(t *testing.T) {
 		}),
 		sessions: make(map[string][]*liveSession),
 	}
+	shutdownAtEnd(t, s)
 	srv, cli := pipePair(t)
-	go s.handleConn(srv)
+	startSession(t, s, srv)
 
 	crd := bufio.NewReader(cli)
 	if _, err := crd.ReadString('\n'); err != nil { // greeting
@@ -130,6 +132,7 @@ func TestTransientReloginReleasesWardenSlot(t *testing.T) {
 		}),
 		sessions: make(map[string][]*liveSession),
 	}
+	shutdownAtEnd(t, s)
 	// Close the shared warden pool before the embedded warden server is torn down,
 	// or warden's graceful Serve would block on wg.Wait for handlers reading on
 	// the still-open pool connections. LIFO ordering runs this before the warden
