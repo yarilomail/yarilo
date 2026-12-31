@@ -118,8 +118,9 @@ func TestALockedDatabaseIsTriedTheConfiguredTimes(t *testing.T) {
 	}
 }
 
-// A service with no try for an index write is refused, not built to drop
-// writes; with one try it is built.
+// A service with no try for an index write, or with no time to close an unused
+// handle, is refused, naming the field; with one try and a positive time it is
+// built (#3099).
 func TestAServiceWithNoDBLockTryIsRefused(t *testing.T) {
 	chain, err := language.NewMultiChain(nil, nil, nil, 100, 100, 0)
 	if err != nil {
@@ -127,18 +128,24 @@ func TestAServiceWithNoDBLockTryIsRefused(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		attempts int
-		refused  bool
-	}{{0, true}, {1, false}} {
-		t.Run(fmt.Sprint(tc.attempts), func(t *testing.T) {
+		idle     time.Duration
+		field    string
+	}{
+		{0, time.Minute, "DBLockAttempts"},
+		{1, 0, "HandleIdleTimeout"},
+		{1, -time.Second, "HandleIdleTimeout"},
+		{1, time.Second, ""},
+	} {
+		t.Run(fmt.Sprint(tc.attempts, " ", tc.idle), func(t *testing.T) {
 			o := testOpts(Options{Engine: stubEngine{}, Mailbox: maildir.New(), Index: fileindex.New(), Chain: chain,
 				ResolveUser: func(string) (*mailbox.UserInfo, error) { return nil, errors.New("no user") }})
-			o.DBLockAttempts = tc.attempts
+			o.DBLockAttempts, o.HandleIdleTimeout = tc.attempts, tc.idle
 			svc, err := New(o)
 			if svc != nil {
 				_ = svc.Close()
 			}
-			if refused := err != nil; refused != tc.refused || (refused && !strings.Contains(err.Error(), "DBLockAttempts")) {
-				t.Errorf("DBLockAttempts %d: err %v, want refused %v", tc.attempts, err, tc.refused)
+			if refused := err != nil; refused != (tc.field != "") || (refused && !strings.Contains(err.Error(), tc.field)) {
+				t.Errorf("DBLockAttempts %d, HandleIdleTimeout %v: err %v, want refused naming %q", tc.attempts, tc.idle, err, tc.field)
 			}
 		})
 	}
