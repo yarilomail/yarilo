@@ -179,7 +179,7 @@ const acquireBody = `
 -- ticket waits behind anyone who has one (#1809).
 local head = redis.call("ZRANGE", KEYS[4], 0, 0)
 if head[1] and head[1] ~= ARGV[5] then
-  return {"BUSY", "", "queued"}
+  return {"BUSY", "queued:" .. head[1], "queued"}
 end
 local existing = redis.call("GET", KEYS[1])
 if existing then
@@ -230,7 +230,7 @@ var joinAcquireScript = redis.NewScript(luaParseValue + "local function take()\n
 const acquireSharedBody = `
 local head = redis.call("ZRANGE", KEYS[4], 0, 0)
 if head[1] and head[1] ~= ARGV[5] then
-  return {"BUSY", "", "queued"}
+  return {"BUSY", "queued:" .. head[1], "queued"}
 end
 local existing = redis.call("GET", KEYS[1])
 if existing then

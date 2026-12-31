@@ -102,8 +102,8 @@ func (b *MemoryBackend) Acquire(ctx context.Context, resource, owner, site, tick
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.expireLocked()
-	if _, blocked := b.queuedAhead(resource, ticket); blocked {
-		return "", Holder{Site: "queued"}, ErrBusy
+	if head, blocked := b.queuedAhead(resource, ticket); blocked {
+		return "", Holder{Owner: "queued:" + head, Site: "queued"}, ErrBusy
 	}
 	if existing, held := b.byRes[resource]; held {
 		return "", b.locks[existing].holder(b.now()), ErrBusy
