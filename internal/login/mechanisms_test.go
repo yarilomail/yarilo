@@ -44,7 +44,6 @@ func realService(t *testing.T, mechs []string) relayDialer {
 	t.Cleanup(cancel)
 	srv := protocol.NewServer([]protocol.Passdb{scramChain{}}, protocol.WithMechanisms(mechs))
 	go srv.Serve(ctx, ln) //nolint:errcheck
-	time.Sleep(30 * time.Millisecond)
 	return relayTo(t, addr)
 }
 
