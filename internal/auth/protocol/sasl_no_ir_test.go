@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 )
 
 // A PLAIN or LOGIN client may leave the initial response out (RFC 4954 §4):
@@ -40,7 +39,6 @@ func TestPasswordMechanismsWithoutAnInitialResponse(t *testing.T) {
 			defer cancel()
 			ln := listenLocal(t)
 			go srv.Serve(ctx, ln) //nolint:errcheck
-			time.Sleep(20 * time.Millisecond)
 			conn, sc := dialAndHandshake(t, ln.Addr().String())
 			defer conn.Close() //nolint:errcheck
 			for i, line := range tc.lines {

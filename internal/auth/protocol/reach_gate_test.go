@@ -162,7 +162,6 @@ func stallServer(t *testing.T, db *stallDB, cache *Cache) string {
 	srvLn := listenLocal(t)
 	addr := srvLn.Addr().String()
 	go srv.Serve(ctx, srvLn) //nolint:errcheck
-	time.Sleep(20 * time.Millisecond)
 	return addr
 }
 

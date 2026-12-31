@@ -266,6 +266,5 @@ func startTestServer(t *testing.T, srv *Server) (string, func()) {
 	srvLn := listenLocal(t)
 	addr := srvLn.Addr().String()
 	go srv.Serve(ctx, srvLn) //nolint:errcheck
-	time.Sleep(20 * time.Millisecond)
 	return addr, cancel
 }

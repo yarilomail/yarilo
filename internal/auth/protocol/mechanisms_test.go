@@ -8,7 +8,6 @@ import (
 	"net"
 	"strings"
 	"testing"
-	"time"
 )
 
 // With auth.mechanisms set the handshake announces only the list, and an AUTH
@@ -21,7 +20,6 @@ func TestTheServiceOffersAndRunsOnlyTheList(t *testing.T) {
 	srvLn := listenLocal(t)
 	addr := srvLn.Addr().String()
 	go srv.Serve(ctx, srvLn) //nolint:errcheck
-	time.Sleep(20 * time.Millisecond)
 	conn, err := new(net.Dialer).DialContext(ctx, "tcp", addr)
 	if err != nil {
 		t.Fatal(err)

@@ -59,7 +59,6 @@ func outageServer(t *testing.T, db Passdb, cache *Cache) (net.Conn, *bufio.Scann
 	srvLn := listenLocal(t)
 	addr := srvLn.Addr().String()
 	go srv.Serve(ctx, srvLn) //nolint:errcheck
-	time.Sleep(20 * time.Millisecond)
 	conn, sc := dialAndHandshake(t, addr)
 	t.Cleanup(func() { conn.Close() })
 	return conn, sc
@@ -262,7 +261,6 @@ func penaltyRun(t *testing.T, db Passdb, cache *Cache) (net.Conn, *bufio.Scanner
 	srvLn := listenLocal(t)
 	addr := srvLn.Addr().String()
 	go srv.Serve(ctx, srvLn) //nolint:errcheck
-	time.Sleep(20 * time.Millisecond)
 	conn, sc := dialAndHandshake(t, addr)
 	t.Cleanup(func() { conn.Close() })
 	return conn, sc, p, func() []int {
@@ -340,7 +338,6 @@ func TestOutageRefusalsTakeTheSameTime(t *testing.T) {
 	srvLn := listenLocal(t)
 	addr := srvLn.Addr().String()
 	go srv.Serve(ctx, srvLn) //nolint:errcheck
-	time.Sleep(20 * time.Millisecond)
 	conn, sc := dialAndHandshake(t, addr)
 	t.Cleanup(func() { conn.Close() })
 	if r := outageAuth(t, conn, sc, 1, "PLAIN", outagePlain("alice", "secret")); !strings.HasPrefix(r, "OK\t1") {
