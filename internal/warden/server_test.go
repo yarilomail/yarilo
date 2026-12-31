@@ -19,7 +19,6 @@ func startServer(t *testing.T, max int) (addr string, cancel context.CancelFunc)
 	srvLn := listenLocal(t)
 	addr = srvLn.Addr().String()
 	go srv.Serve(ctx, srvLn) //nolint:errcheck
-	time.Sleep(20 * time.Millisecond)
 	return addr, cancel
 }
 
@@ -62,7 +61,6 @@ func TestHandshake(t *testing.T) {
 
 	addr := srvLn.Addr().String()
 	go srv.Serve(ctx, srvLn) //nolint:errcheck
-	time.Sleep(20 * time.Millisecond)
 
 	conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "tcp", addr)
 	if err != nil {

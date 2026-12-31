@@ -36,7 +36,6 @@ func TestServer_PenaltyLookup_DefaultZero(t *testing.T) {
 	srvLn := listenLocal(t)
 	addr := srvLn.Addr().String()
 	go srv.Serve(ctx, srvLn) //nolint:errcheck
-	time.Sleep(20 * time.Millisecond)
 
 	c := dialWarden(t, addr)
 	defer c.Close()
@@ -59,7 +58,6 @@ func TestServer_PenaltyUpdate_RoundTrip(t *testing.T) {
 	srvLn := listenLocal(t)
 	addr := srvLn.Addr().String()
 	go srv.Serve(ctx, srvLn) //nolint:errcheck
-	time.Sleep(20 * time.Millisecond)
 
 	c := dialWarden(t, addr)
 	defer c.Close()
@@ -85,7 +83,6 @@ func TestServer_PenaltyUpdate_ZeroClearsEntry(t *testing.T) {
 	srvLn := listenLocal(t)
 	addr := srvLn.Addr().String()
 	go srv.Serve(ctx, srvLn) //nolint:errcheck
-	time.Sleep(20 * time.Millisecond)
 
 	c := dialWarden(t, addr)
 	defer c.Close()
@@ -113,7 +110,6 @@ func TestServer_PenaltyUpdate_Clamps(t *testing.T) {
 	srvLn := listenLocal(t)
 	addr := srvLn.Addr().String()
 	go srv.Serve(ctx, srvLn) //nolint:errcheck
-	time.Sleep(20 * time.Millisecond)
 
 	c := dialWarden(t, addr)
 	defer c.Close()
@@ -143,7 +139,6 @@ func TestServer_PenaltyDecay(t *testing.T) {
 	srvLn := listenLocal(t)
 	addr := srvLn.Addr().String()
 	go srv.Serve(ctx, srvLn) //nolint:errcheck
-	time.Sleep(20 * time.Millisecond)
 
 	c := dialWarden(t, addr)
 	defer c.Close()
@@ -166,7 +161,6 @@ func TestServer_PenaltyIPIsolation(t *testing.T) {
 	srvLn := listenLocal(t)
 	addr := srvLn.Addr().String()
 	go srv.Serve(ctx, srvLn) //nolint:errcheck
-	time.Sleep(20 * time.Millisecond)
 
 	c := dialWarden(t, addr)
 	defer c.Close()
