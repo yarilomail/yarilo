@@ -356,6 +356,16 @@ func resumedNow() float64 {
 	return testutil.ToFloat64(sessionsResumed.WithLabelValues(string(ProtocolIMAP)))
 }
 
+// resumedAfter waits for a session to move past before and returns how many
+// moved; the kick reaches the login pod after BACKEND-DOWN returns (#3123).
+func resumedAfter(before float64) float64 {
+	deadline := time.Now().Add(5 * time.Second)
+	for resumedNow() == before && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	return resumedNow() - before
+}
+
 // When the director removes the backend of a resumable session, the session
 // is not kicked: it leaves the backend and goes on with the next one. An IDLE
 // session stays open across the move and sees the next message (#3043).
@@ -450,11 +460,7 @@ func TestAQuietSessionLeavesARemovedBackendThatStillRuns(t *testing.T) {
 	before := resumedNow()
 	old := st.backendOf()
 	st.remove(old)
-	deadline := time.Now().Add(5 * time.Second)
-	for resumedNow() == before && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if got := resumedNow() - before; got != 1 {
+	if got := resumedAfter(before); got != 1 {
 		t.Fatalf("sessions resumed %v while the removed backend runs, want 1", got)
 	}
 	c.send("DONE")
@@ -526,7 +532,12 @@ func TestSessionSurvivalOffEndsTheSessionWithItsBackend(t *testing.T) {
 				}
 				return
 			}
-			if !tc.kick {
+			if tc.kick {
+				// The backend still runs: DONE sent before the kick arrives would be answered there.
+				if got := resumedAfter(before); got != 1 {
+					t.Fatalf("sessions resumed %v after the kick, want 1", got)
+				}
+			} else {
 				// The resume needs the director to name another backend.
 				st.remove(old)
 			}
