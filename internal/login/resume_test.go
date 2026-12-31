@@ -517,28 +517,39 @@ func TestNoResumeAsksForNoSnapshots(t *testing.T) {
 
 // A client that leaves while the pod waits for a backend is not a drop of the
 // resume: the window did not run out. One that stays to the end of the window
-// is a window drop and reads BYE.
+// is a window drop and reads BYE. The window is an hour of a clock the row
+// moves: only that move ends it (#3114).
 func TestTheWaitEndsByTheClientOrTheWindow(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		leaves bool
-		window time.Duration
 		want   string // the reason counted, "" none
 	}{
-		{"client leaves", true, 5 * time.Second, ""},
-		{"window ends", false, 300 * time.Millisecond, dropWindow},
+		{"client leaves", true, ""},
+		{"window ends", false, dropWindow},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			auth := &resumeAuth{ticket: "tkt1", resumed: make(chan struct{}, 1)}
 			// Every later leg closes at once, so the pod keeps waiting.
 			backend, _ := scriptedBackends(t, selectThenBreak(nil))
-			open := testutil.ToFloat64(sessionsGauge.WithLabelValues(string(ProtocolIMAP)))
 			reasons := []string{dropPassword, dropNotResumable, dropNoSnapshot, dropViewOpen, dropMidLine, dropWindow, dropHeldFull, dropCredential, dropRefused}
 			before := map[string]float64{}
 			for _, r := range reasons {
 				before[r] = dropped(r)
 			}
-			c := selected(t, resumeServer(t, backend, auth.start(t), tc.window))
+			srv := resumeServer(t, backend, auth.start(t), time.Hour)
+			// A day off the real clock: a window not read from this clock never ends.
+			base := time.Now().Add(-24 * time.Hour)
+			var reads atomic.Int32
+			// Read 1 sets the window, read 2 lets the second attempt run, read 3
+			// is past the window for the row that stays.
+			srv.opts.WindowClock = func() time.Time {
+				if !tc.leaves && reads.Add(1) >= 3 {
+					return base.Add(2 * time.Hour)
+				}
+				return base
+			}
+			c := selected(t, srv)
 			c.send("n1 NOOP")
 			select {
 			case <-auth.resumed:
@@ -547,15 +558,19 @@ func TestTheWaitEndsByTheClientOrTheWindow(t *testing.T) {
 			}
 			if tc.leaves {
 				c.conn.Close() //nolint:errcheck
-			} else if rest, _ := io.ReadAll(c.rd); !strings.Contains(string(rest), "* BYE [UNAVAILABLE]") {
-				t.Fatalf("at the end of the window the client read %q, want BYE", rest)
+			} else {
+				c.conn.SetReadDeadline(time.Now().Add(10 * time.Second)) //nolint:errcheck
+				if rest, _ := io.ReadAll(c.rd); !strings.Contains(string(rest), "* BYE [UNAVAILABLE]") {
+					t.Fatalf("at the end of the window the client read %q, want BYE", rest)
+				}
 			}
-			deadline := time.Now().Add(3 * time.Second)
-			for testutil.ToFloat64(sessionsGauge.WithLabelValues(string(ProtocolIMAP))) != open {
+			// This server's own record of the session, not the process-wide gauge
+			// another test's session also moves (#3089).
+			deadline := time.Now().Add(5 * time.Second)
+			for srv.liveSessions() != 0 {
 				if time.Now().After(deadline) {
-					// What #3089 could not tell: which session holds the gauge.
-					t.Fatalf("the session did not end: sessions{imap} %v, %v before; session goroutines:\n%s",
-						testutil.ToFloat64(sessionsGauge.WithLabelValues(string(ProtocolIMAP))), open, stacksWith("(*Server).proxyResumable"))
+					t.Fatalf("the session did not end: %d live on the server; session goroutines:\n%s",
+						srv.liveSessions(), stacksWith("(*Server).proxyResumable"))
 				}
 				time.Sleep(10 * time.Millisecond)
 			}
@@ -570,6 +585,17 @@ func TestTheWaitEndsByTheClientOrTheWindow(t *testing.T) {
 			}
 		})
 	}
+}
+
+// liveSessions counts the sessions the server has on record.
+func (s *Server) liveSessions() int {
+	s.sessMu.Lock()
+	defer s.sessMu.Unlock()
+	n := 0
+	for _, l := range s.sessions {
+		n += len(l)
+	}
+	return n
 }
 
 // A kicked session is not resumed.

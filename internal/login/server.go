@@ -184,6 +184,9 @@ type Options struct {
 	// is kept while it is resumed elsewhere (login.backend_resume_window); 0
 	// ends the session at the break.
 	BackendResumeWindow time.Duration
+	// WindowClock is the clock of BackendResumeWindow; nil is time.Now. A test
+	// ends the window by moving it, not by waiting (#3114).
+	WindowClock func() time.Time
 	// BackendLeaveWait bounds the wait of a session that a backend-removed
 	// kick finds with a command in flight (login.backend_leave_wait); 0 waits
 	// without a bound.
