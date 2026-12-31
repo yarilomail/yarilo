@@ -76,6 +76,8 @@ const (
 	JobDeferred JobState = "deferred"
 	// JobRunning means a worker is in the folder's pass.
 	JobRunning JobState = "running"
+	// JobCommitting means the running pass writes its batch and checkpoint (#3111).
+	JobCommitting JobState = "committing"
 )
 
 // Status is a folder's index checkpoint and the state of its pass. Progress is

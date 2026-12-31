@@ -109,6 +109,8 @@ type Options struct {
 	beforeIndexWrite func(uid uint32)
 	// onPresentRead runs at each locked read of a folder's messages.
 	onPresentRead func()
+	// beforeCommit runs at the start of each commit of a pass (#3111).
+	beforeCommit func()
 
 	// afterList runs once a job has its message list and before any is read.
 	afterList func()
@@ -853,6 +855,16 @@ func (s *Service) DropFolder(user string, mbox fts.MailboxRef) error {
 	})
 }
 
+// commitPass writes a pass's batch and checkpoint; STATUS says committing meanwhile (#3111).
+func (s *Service) commitPass(key jobKey, write func() error) error {
+	return s.queue.commit(key, func() error {
+		if s.opts.beforeCommit != nil {
+			s.opts.beforeCommit()
+		}
+		return write()
+	})
+}
+
 // expungedMidJob reports whether the record this job read is gone by now, by
 // the message it was: a uid alone is reused (#2026).
 func (s *Service) expungedMidJob(h *userHandle, folderID uint64, m *mailbox.MessageMeta) bool {
@@ -1157,6 +1169,14 @@ func (s *Service) runIndex(j job) error {
 	// can skip the cross-process lock (#1249).
 	msgs, err := h.mailboxOf().Messages(folder.ID, mailbox.SeqSet{})
 	if err != nil {
+		// Deleted before its pass: nothing to index, DROPFOLDER takes its documents (#3105).
+		if errors.Is(err, mailbox.ErrFolderGone) {
+			slog.Debug("ftsservice: folder deleted before its pass, skipping",
+				"user", j.user, "folder", j.mbox.Name)
+			s.retract.take(j.key())
+			s.excess.clear(j.key())
+			return nil
+		}
 		return fmt.Errorf("ftsservice: list messages: %w", err)
 	}
 
@@ -1315,25 +1335,29 @@ func (s *Service) runIndex(j job) error {
 			s.queue.progressed(j.key(), m.UID)
 			batch++
 			if batch >= s.opts.CommitLimit {
-				if err := upd.Commit(); err != nil {
-					return err
-				}
-				if err := h.ui.SetCheckpoint(j.mbox, indexed, curUIDV, checksum); err != nil {
+				if err := s.commitPass(j.key(), func() error {
+					if err := upd.Commit(); err != nil {
+						return err
+					}
+					return h.ui.SetCheckpoint(j.mbox, indexed, curUIDV, checksum)
+				}); err != nil {
 					return err
 				}
 				batch = 0
 			}
 		}
-		if err := upd.Commit(); err != nil {
-			return err
-		}
-		// Recorded from the list this pass already read: whatever is left above
-		// the checkpoint is what search will not find. Costs no extra reads.
-		s.lag.observe(j.key(), msgs, indexed)
-		if indexed != last {
-			return h.ui.SetCheckpoint(j.mbox, indexed, curUIDV, checksum)
-		}
-		return nil
+		return s.commitPass(j.key(), func() error {
+			if err := upd.Commit(); err != nil {
+				return err
+			}
+			// Recorded from the list this pass already read: whatever is left above
+			// the checkpoint is what search will not find. Costs no extra reads.
+			s.lag.observe(j.key(), msgs, indexed)
+			if indexed != last {
+				return h.ui.SetCheckpoint(j.mbox, indexed, curUIDV, checksum)
+			}
+			return nil
+		})
 	})
 	metricIndexMessages.Add(float64(indexedCount))
 	slog.Debug("fts: index run done", "job_id", j.id, "user", j.user, "folder", j.mbox.Name,

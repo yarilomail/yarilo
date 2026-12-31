@@ -288,10 +288,14 @@ func (t *Turn) Progressed(p uint32) bool {
 // Moved is called when the checkpoint moved: a pass is at work again.
 func (t *Turn) Moved() { t.ran, t.asked = false, false }
 
-// Waiting says a flat poll in state job is a pass waiting for its turn, which
+// Waiting says a flat poll in state job is a pass waiting for its turn or committing, which
 // is not a stall; it asks for a pass again the first time it finds none.
 func (t *Turn) Waiting(c ftsproto.Client, user string, mbox fts.MailboxRef, job fts.JobState, maxUID uint32) (bool, error) {
 	switch {
+	case job == fts.JobCommitting:
+		// The pass writes its batch; the whole-search timeout bounds a hung commit (#3111).
+		t.ran = true
+		return true, nil
 	case job == fts.JobQueued || job == fts.JobDeferred:
 		return !t.ran, nil
 	case job == fts.JobIdle && !t.asked:

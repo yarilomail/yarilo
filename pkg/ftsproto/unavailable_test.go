@@ -224,6 +224,8 @@ func TestAHandshakeOnTheOtherVersionIsUnavailable(t *testing.T) {
 		{"a newer server refuses this version", dispatch(CmdVersion+"\t2", nil)},
 		{"a version 3 server answers its own version", CmdVersion + "\t3\tOK"},
 		{"this server refuses a version 3 caller", dispatch(CmdVersion+"\t3", nil)},
+		{"a version 4 server answers its own version", CmdVersion + "\t4\tOK"},
+		{"this server refuses a version 4 caller", dispatch(CmdVersion+"\t4", nil)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")

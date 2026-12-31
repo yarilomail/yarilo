@@ -38,13 +38,38 @@ func (e *BusyError) Error() string {
 // change how every caller of Acquire classifies the error.
 func (e *BusyError) Is(target error) bool { return target == context.DeadlineExceeded }
 
-// BusyHolder returns the holder a refused wait named, and whether it named one.
+// HeldError is ErrBusy from a try with no wait, naming the holder the
+// server gave (#3109).
+type HeldError struct {
+	Resource string
+	Holder   Holder
+}
+
+// Error is ErrBusy's text with the holder.
+func (e *HeldError) Error() string { return ErrBusy.Error() + ": " + e.Holder.String() }
+
+// Is makes errors.Is(err, ErrBusy) hold, as for a bare ErrBusy.
+func (e *HeldError) Is(target error) bool { return target == ErrBusy }
+
+// heldErr is err with the holder of lock when a busy answer named one.
+func heldErr(err error, lock Lock) error {
+	if !errors.Is(err, ErrBusy) || lock.Owner == "" {
+		return err
+	}
+	return &HeldError{Resource: lock.Resource, Holder: lock.holder()}
+}
+
+// BusyHolder returns the holder a refused lock named, and whether it named one.
 func BusyHolder(err error) (Holder, bool) {
 	var be *BusyError
-	if !errors.As(err, &be) || be.Holder.Owner == "" {
-		return Holder{}, false
+	if errors.As(err, &be) && be.Holder.Owner != "" {
+		return be.Holder, true
 	}
-	return be.Holder, true
+	var he *HeldError
+	if errors.As(err, &he) && he.Holder.Owner != "" {
+		return he.Holder, true
+	}
+	return Holder{}, false
 }
 
 // LogAttrs is the holder as log fields, the same four on every refusal line.

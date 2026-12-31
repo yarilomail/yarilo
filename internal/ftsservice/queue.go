@@ -57,6 +57,8 @@ type entry struct {
 	front bool
 	// progress is the highest UID the running pass has handled (#3092).
 	progress uint32
+	// committing is true while the running pass writes a batch and its checkpoint (#3111).
+	committing bool
 }
 
 // queue holds at most one pending pass per mailbox.
@@ -179,6 +181,7 @@ func (q *queue) pop(ctx context.Context) (job, bool) {
 			e.el = nil
 			e.running = true
 			e.progress = 0
+			e.committing = false
 			q.busy[e.job.user]++
 			metricQueueWait.Observe(time.Since(e.queuedAt).Seconds())
 			metricQueueDepth.Set(float64(q.order.Len()))
@@ -228,6 +231,7 @@ func (q *queue) done(j job) {
 	}
 	e.running = false
 	e.progress = 0
+	e.committing = false
 	if n := q.busy[key.user]; n <= 1 {
 		delete(q.busy, key.user)
 	} else {
@@ -266,6 +270,8 @@ func (q *queue) state(key jobKey) (fts.JobState, uint32) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	switch e, ok := q.index[key]; {
+	case ok && e.running && e.committing:
+		return fts.JobCommitting, e.progress
 	case ok && e.running:
 		return fts.JobRunning, e.progress
 	case ok:
@@ -274,6 +280,21 @@ func (q *queue) state(key jobKey) (fts.JobState, uint32) {
 		return fts.JobDeferred, 0
 	}
 	return fts.JobIdle, 0
+}
+
+// commit marks the running pass of key as committing while write runs (#3111).
+func (q *queue) commit(key jobKey, write func() error) error {
+	q.setCommitting(key, true)
+	defer q.setCommitting(key, false)
+	return write()
+}
+
+func (q *queue) setCommitting(key jobKey, on bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if e, ok := q.index[key]; ok && e.running {
+		e.committing = on
+	}
 }
 
 // progressed records that the running pass of key has handled uid.
