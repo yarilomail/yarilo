@@ -55,3 +55,40 @@ func TestQueueContextCancel(t *testing.T) {
 		t.Fatal("pop must unblock on context cancel")
 	}
 }
+
+// A running pass reads as committing only while its commit runs, with its
+// progress; a pass that is not running has no commit to report (#3111).
+func TestAPassReadsAsCommittingWhileItsCommitRuns(t *testing.T) {
+	mb := fts.MailboxRef{Name: "INBOX"}
+	for _, tc := range []struct {
+		name         string
+		run          bool
+		during, then fts.JobState
+	}{
+		{name: "running pass", run: true, during: fts.JobCommitting, then: fts.JobRunning},
+		{name: "queued pass", run: false, during: fts.JobQueued, then: fts.JobQueued},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := newQueue()
+			j := job{user: "u", mbox: mb}
+			q.push(j, false)
+			if tc.run {
+				if _, ok := q.pop(context.Background()); !ok {
+					t.Fatal("no pass popped")
+				}
+				q.progressed(j.key(), 40)
+			}
+			var during fts.JobState
+			if err := q.commit(j.key(), func() error { during, _ = q.state(j.key()); return nil }); err != nil {
+				t.Fatal(err)
+			}
+			then, _ := q.state(j.key())
+			if during != tc.during || then != tc.then {
+				t.Errorf("state during the commit %q, after %q; want %q, %q", during, then, tc.during, tc.then)
+			}
+			if _, p := q.state(j.key()); tc.run && p != 40 {
+				t.Errorf("progress %d after the commit, want 40", p)
+			}
+		})
+	}
+}

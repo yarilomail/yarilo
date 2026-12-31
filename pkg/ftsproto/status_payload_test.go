@@ -20,6 +20,7 @@ func TestAStatusReplyNamesTheJobState(t *testing.T) {
 	}{
 		{"queued", "OK\t5\t9\tqueued\t5", fts.Status{LastUID: 5, Checksum: 9, Job: fts.JobQueued, Progress: 5}, ""},
 		{"running, ahead of the checkpoint", "OK\t5\t9\trunning\t83", fts.Status{LastUID: 5, Checksum: 9, Job: fts.JobRunning, Progress: 83}, ""},
+		{"committing", "OK\t5\t9\tcommitting\t83", fts.Status{LastUID: 5, Checksum: 9, Job: fts.JobCommitting, Progress: 83}, ""},
 		{"a server from before the state", "OK\t5\t9", fts.Status{}, "bad STATUS payload"},
 		{"a server from before the progress", "OK\t5\t9\trunning", fts.Status{}, "bad STATUS payload"},
 		{"a state the client does not know", "OK\t5\t9\tparked\t5", fts.Status{}, "names no job state"},

@@ -45,8 +45,9 @@ const (
 	// names messages and a copy is not found from (folder, uid) alone (#1986).
 	// 3: STATUS carries the folder's job state, so a search waits out a pass
 	// that has not had its turn (#3064). 4: STATUS carries the pass's progress,
-	// so a pass between two commits is not read as a stall (#3092).
-	ProtocolVersion = "4"
+	// so a pass between two commits is not read as a stall (#3092). 5: STATUS
+	// names the job state committing, so a pass's commit is not a stall (#3111).
+	ProtocolVersion = "5"
 )
 
 // The command verbs, one per Service method plus the handshake.
@@ -371,7 +372,7 @@ func (r *Remote) Status(user string, m fts.MailboxRef) (fts.Status, error) {
 	switch {
 	case err1 != nil || err2 != nil || err3 != nil:
 		return fts.Status{}, fmt.Errorf("ftsproto: bad STATUS payload %q", payload)
-	case job != fts.JobIdle && job != fts.JobQueued && job != fts.JobDeferred && job != fts.JobRunning:
+	case job != fts.JobIdle && job != fts.JobQueued && job != fts.JobDeferred && job != fts.JobRunning && job != fts.JobCommitting:
 		return fts.Status{}, fmt.Errorf("ftsproto: STATUS names no job state: %q", payload)
 	}
 	return fts.Status{LastUID: uint32(l), Checksum: uint32(s), Job: job, Progress: uint32(p)}, nil
