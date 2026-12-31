@@ -69,43 +69,49 @@ survival_reconciles() {
 }
 
 # survival_reconcile_follow prints, for each count-check reconcile of yarilo-fts
-# with an excess of one in backend logs, the next EXPUNGE notice yarilo-fts
-# logged for the same user and folder: time pod user folder ms_after, or "none"
-# in place of ms_after. The notice is a Debug line, so this reads a run with
-# yarilo-fts at debug (#3103).
+# with an excess of one in backend logs, the nearest EXPUNGE notice yarilo-fts
+# logged for the same user and folder, before or after it: time pod user folder
+# ms kind, with ms signed (negative: the notice came first) and kind removed or
+# deferred; "none none" when the logs have no such notice. The notice lines are
+# Debug, so this reads a run with yarilo-fts at debug (#3103).
 survival_reconcile_follow() {
   { cat "$@" 2>/dev/null || true; } |
-    { grep -E '"msg":"fts: (folder index holds documents of messages that are gone|expunge document)"' || true; } |
+    { grep -E '"msg":"fts: (folder index holds documents of messages that are gone|expunge document|expunge deferred to the folder.s next pass, the index is held)"' || true; } |
     awk '
       function f(k) { if (match($0, "\"" k "\":[^,}]*")) { v = substr($0, RSTART + length(k) + 3, RLENGTH - length(k) - 3); gsub(/"/, "", v); return v }; return "" }
       function ms(t) { return ((substr(t, 1, 4) * 372 + substr(t, 6, 2) * 31 + substr(t, 9, 2)) * 86400 + substr(t, 12, 2) * 3600 + substr(t, 15, 2) * 60 + substr(t, 18, 6)) * 1000 }
       {
         t = f("time"); k = f("user") " " f("folder")
         pod = $1; sub(/^\[pod\//, "", pod); sub(/\/.*/, "", pod)
-        if (index($0, "expunge document")) { n++; et[n] = ms(t); ek[n] = k; next }
+        if (index($0, "expunge deferred")) { n++; et[n] = ms(t); ek[n] = k; ekind[n] = "deferred"; next }
+        if (index($0, "expunge document")) { if (f("ok") != "true") next; n++; et[n] = ms(t); ek[n] = k; ekind[n] = "removed"; next }
         if (f("documents") - f("messages") != 1) next
         r++; rt[r] = ms(t); rs[r] = t; rk[r] = k; rp[r] = pod
       } END {
         for (i = 1; i <= r; i++) {
-          best = -1
-          for (j = 1; j <= n; j++) if (ek[j] == rk[i] && et[j] >= rt[i] && (best < 0 || et[j] < best)) best = et[j]
-          print rs[i], rp[i], rk[i], (best < 0 ? "none" : sprintf("%d", best - rt[i] + 0.5))
+          best = -1; bd = 0; bk = ""
+          for (j = 1; j <= n; j++) {
+            if (ek[j] != rk[i]) continue
+            d = et[j] - rt[i]; a = d < 0 ? -d : d
+            if (best < 0 || a < best) { best = a; bd = d; bk = ekind[j] }
+          }
+          if (best < 0) print rs[i], rp[i], rk[i], "none", "none"
+          else print rs[i], rp[i], rk[i], sprintf("%d", bd < 0 ? bd - 0.5 : bd + 0.5), bk
         }
         if (!r) print "none"
       }' | sort
 }
 
-# survival_follow_summary sums the lines of survival_reconcile_follow: count
-# followed none min_ms median_ms max_ms; "none" when there was no reconcile.
+# survival_follow_summary sums the lines of survival_reconcile_follow by the
+# distance to the nearest notice: count within_100ms within_1s within_10s
+# farther none; "none" when there was no reconcile.
 survival_follow_summary() {
   awk '$1 == "none" && NF == 1 { next }
-    $NF == "none" { z++; next }
-    { d[++k] = $NF + 0 }
-    END {
-      if (!k && !z) { print "none"; exit }
-      for (i = 2; i <= k; i++) { x = d[i]; for (j = i - 1; j >= 1 && d[j] > x; j--) d[j + 1] = d[j]; d[j + 1] = x }
-      if (k) print k + z, k, z + 0, d[1], d[int((k + 1) / 2)], d[k]; else print z, 0, z, "-", "-", "-"
-    }' "$1"
+    { c++ }
+    $(NF - 1) == "none" { z++; next }
+    { d = $(NF - 1); if (d < 0) d = -d
+      if (d <= 100) a++; else if (d <= 1000) b++; else if (d <= 10000) e++; else g++ }
+    END { if (!c) { print "none"; exit } print c, a + 0, b + 0, e + 0, g + 0, z + 0 }' "$1"
 }
 
 # survival_giving_up counts the searches that stopped waiting for the index in

@@ -220,10 +220,12 @@ func TestSurvivalIMAPReadsTheRetractionNamesOfTheCode(t *testing.T) {
 	}
 }
 
-// Each reconcile with an excess of one is matched with the next EXPUNGE notice
-// of the same user and folder; an earlier notice, another folder or another
-// user is not its follower, and a larger excess is not listed (#3103).
-func TestSurvivalIMAPFollowsAReconcileToItsExpunge(t *testing.T) {
+// Each reconcile with an excess of one is matched with the nearest EXPUNGE
+// notice of the same user and folder on either side, with the signed distance
+// and whether it removed the document or was deferred; another folder or user
+// is not its pair, a failed notice is not one, and a larger excess is not
+// listed. The summary puts a notice 60 s away in "farther", not near (#3103).
+func TestSurvivalIMAPPairsAReconcileWithItsNearestExpunge(t *testing.T) {
 	dir := t.TempDir()
 	deleted := filepath.Join(dir, "backend-deleted.log")
 	left := filepath.Join(dir, "backend.log")
@@ -231,29 +233,40 @@ func TestSurvivalIMAPFollowsAReconcileToItsExpunge(t *testing.T) {
 		return `[pod/` + pod + `/yarilo-fts] {"time":"` + at + `","level":"INFO","msg":"fts: folder index holds documents of messages that are gone","service":"fts","job_id":1,"user":"` + user + `","folder":"INBOX","documents":` +
 			strconv.Itoa(docs) + `,"messages":` + strconv.Itoa(msgs) + `,"checkpoint_uid":201}` + "\n"
 	}
-	exp := func(pod, at, user, folder string) string {
-		return `[pod/` + pod + `/yarilo-fts] {"time":"` + at + `","level":"DEBUG","msg":"fts: expunge document","service":"fts","user":"` + user + `","folder":"` + folder + `","uid":7,"in_folder":false,"anywhere":false,"ok":true}` + "\n"
+	exp := func(pod, at, user, folder, ok string) string {
+		return `[pod/` + pod + `/yarilo-fts] {"time":"` + at + `","level":"DEBUG","msg":"fts: expunge document","service":"fts","user":"` + user + `","folder":"` + folder + `","uid":7,"in_folder":false,"anywhere":false,"ok":` + ok + `}` + "\n"
 	}
-	write(t, deleted, exp("yarilo-backend-1", "2026-12-31T00:10:33.900Z", "u13@d00001.test", "INBOX")+
+	deferred := func(pod, at, user string) string {
+		return `[pod/` + pod + `/yarilo-fts] {"time":"` + at + `","level":"DEBUG","msg":"fts: expunge deferred to the folder's next pass, the index is held","service":"fts","user":"` + user + `","folder":"INBOX","uid":9,"err":"busy"}` + "\n"
+	}
+	write(t, deleted, exp("yarilo-backend-1", "2026-12-31T00:10:33.000Z", "u13@d00001.test", "INBOX", "true")+
+		exp("yarilo-backend-1", "2026-12-31T00:10:34.060Z", "u13@d00001.test", "INBOX", "true")+
 		rec("yarilo-backend-1", "2026-12-31T00:10:34.089Z", "u13@d00001.test", 200, 199)+
-		exp("yarilo-backend-1", "2026-12-31T00:10:34.100Z", "u13@d00001.test", "Archive")+
-		exp("yarilo-backend-1", "2026-12-31T00:10:34.120Z", "u5@d00001.test", "INBOX")+
-		exp("yarilo-backend-1", "2026-12-31T00:10:34.131Z", "u13@d00001.test", "INBOX")+
+		exp("yarilo-backend-1", "2026-12-31T00:10:34.100Z", "u13@d00001.test", "Archive", "true")+
+		exp("yarilo-backend-1", "2026-12-31T00:10:34.110Z", "u5@d00001.test", "INBOX", "true")+
+		exp("yarilo-backend-1", "2026-12-31T00:10:34.300Z", "u13@d00001.test", "INBOX", "true")+
 		rec("yarilo-backend-1", "2026-12-31T00:10:35Z", "u5@d00001.test", 201, 200)+
+		exp("yarilo-backend-1", "2026-12-31T00:10:35.400Z", "u3@d00001.test", "INBOX", "false")+
+		deferred("yarilo-backend-1", "2026-12-31T00:10:35.400Z", "u3@d00001.test")+
+		rec("yarilo-backend-1", "2026-12-31T00:10:35.450Z", "u3@d00001.test", 300, 299)+
+		rec("yarilo-backend-1", "2026-12-31T00:20:00Z", "u7@d00001.test", 50, 49)+
+		exp("yarilo-backend-1", "2026-12-31T00:20:10Z", "u7@d00001.test", "INBOX", "false")+
 		rec("yarilo-backend-1", "2026-12-31T00:22:29.9Z", "u26@d00001.test", 349, 143))
-	write(t, left, exp("yarilo-backend-0", "2026-12-31T00:10:36.5Z", "u5@d00001.test", "INBOX"))
+	write(t, left, exp("yarilo-backend-0", "2026-12-31T00:11:35Z", "u5@d00001.test", "INBOX", "true"))
 	follow := runFuncs(t, scriptFuncs(t, "survival-lib.sh", "survival_reconcile_follow"), "survival_reconcile_follow "+deleted+" "+left)
-	want := "2026-12-31T00:10:34.089Z yarilo-backend-1 u13@d00001.test INBOX 42\n" +
-		"2026-12-31T00:10:35Z yarilo-backend-1 u5@d00001.test INBOX 1500\n"
+	want := "2026-12-31T00:10:34.089Z yarilo-backend-1 u13@d00001.test INBOX -29 removed\n" +
+		"2026-12-31T00:10:35.450Z yarilo-backend-1 u3@d00001.test INBOX -50 deferred\n" +
+		"2026-12-31T00:10:35Z yarilo-backend-1 u5@d00001.test INBOX -890 removed\n" +
+		"2026-12-31T00:20:00Z yarilo-backend-1 u7@d00001.test INBOX none none\n"
 	if follow != want {
 		t.Fatalf("got\n%s\nwant\n%s", follow, want)
 	}
 	file := filepath.Join(dir, "follow.txt")
 	summary := scriptFuncs(t, "survival-lib.sh", "survival_follow_summary")
 	for _, tc := range []struct{ name, lines, want string }{
-		{"two followed", follow, "2 2 0 42 42 1500\n"},
-		{"one not followed", follow + "2026-12-31T00:11:00Z yarilo-backend-1 u3@d00001.test INBOX none\n", "3 2 1 42 42 1500\n"},
-		{"none followed", "2026-12-31T00:11:00Z yarilo-backend-1 u3@d00001.test INBOX none\n", "1 0 1 - - -\n"},
+		{"the run above", follow, "4 2 1 0 0 1\n"},
+		{"a notice 60 s after is not near", "2026-12-31T00:11:00Z yarilo-backend-1 u3@d00001.test INBOX 60000 removed\n", "1 0 0 0 1 0\n"},
+		{"a notice 5 s before", "2026-12-31T00:11:00Z yarilo-backend-1 u3@d00001.test INBOX -5000 removed\n", "1 0 0 1 0 0\n"},
 		{"no reconcile", "none\n", "none\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
