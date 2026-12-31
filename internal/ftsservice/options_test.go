@@ -19,5 +19,9 @@ func testOpts(o Options) Options {
 	if o.DBLockAttempts == 0 {
 		o.DBLockAttempts, o.DBLockRetryDelay = 3, 200*time.Millisecond
 	}
+	// The default of fts_handle_idle_timeout.
+	if o.HandleIdleTimeout == 0 {
+		o.HandleIdleTimeout = 300 * time.Second
+	}
 	return o
 }

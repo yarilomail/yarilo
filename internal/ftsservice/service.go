@@ -55,7 +55,7 @@ type Options struct {
 	DBLockAttempts   int
 	DBLockRetryDelay time.Duration
 	// HandleIdleTimeout bounds how long an unused per-user handle -- and the
-	// write lock its index holds -- is kept open. Zero selects the default.
+	// write lock its index holds -- is kept open (fts_handle_idle_timeout).
 	HandleIdleTimeout time.Duration
 	// PrefetchDepth is how many messages a pass reads ahead of the one it is
 	// indexing. Below two it reads one at a time, which is the sequential
@@ -156,13 +156,6 @@ type userHandle struct {
 	lastUsed time.Time
 }
 
-// defaultHandleIdleTimeout is deliberately generous: closing a handle costs a
-// reopen on the next operation, and the case it exists for -- a user that moved
-// to another backend and will never come back here -- is not urgent to the
-// second. Five minutes bounds the stall for the new owner while leaving a busy
-// account's handle open through any realistic gap in its traffic.
-const defaultHandleIdleTimeout = 5 * time.Minute
-
 // New builds the service and starts its workers.
 func New(opts Options) (*Service, error) {
 	if opts.Engine == nil || opts.Mailbox == nil || opts.Index == nil ||
@@ -171,6 +164,9 @@ func New(opts Options) (*Service, error) {
 	}
 	if opts.DBLockAttempts < 1 {
 		return nil, fmt.Errorf("ftsservice: DBLockAttempts %d: an index write needs at least one try", opts.DBLockAttempts)
+	}
+	if opts.HandleIdleTimeout <= 0 {
+		return nil, fmt.Errorf("ftsservice: HandleIdleTimeout %v: an unused handle needs a time to close", opts.HandleIdleTimeout)
 	}
 	// Memoise the per-driver backend once: mailboxFor caches a per-user handle,
 	// so without this the builder runs per account and holds one backend (and
@@ -291,10 +287,7 @@ func (s *Service) release(h *userHandle) {
 // handleIdleTimeout is how long a user handle may sit unused before it is
 // closed and its write lock released.
 func (s *Service) handleIdleTimeout() time.Duration {
-	if s.opts.HandleIdleTimeout > 0 {
-		return s.opts.HandleIdleTimeout
-	}
-	return defaultHandleIdleTimeout
+	return s.opts.HandleIdleTimeout
 }
 
 // idleSweeper closes handles nobody has touched for the idle timeout. The

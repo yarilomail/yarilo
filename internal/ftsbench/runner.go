@@ -127,6 +127,8 @@ func Run(cfg Config) (Report, error) {
 		// The defaults of fts_index_db_lock_attempts and _retry_delay_ms.
 		DBLockAttempts:   config.Defaults().FTS.IndexDBLockAttempts,
 		DBLockRetryDelay: time.Duration(config.Defaults().FTS.IndexDBLockRetryDelayMs) * time.Millisecond,
+		// The default of fts_handle_idle_timeout.
+		HandleIdleTimeout: time.Duration(config.Defaults().FTS.HandleIdleTimeoutSecs) * time.Second,
 	})
 	if err != nil {
 		return Report{}, fmt.Errorf("ftsbench: service: %w", err)
