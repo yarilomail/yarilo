@@ -60,6 +60,7 @@ components:
     service:
       wait_backstop_ms: 1001
       wake_ping_ms: 15001
+      wake_retry_ms: 101
 protocol:
   jmap:
     jmap_lock_ttl: 17
@@ -86,7 +87,7 @@ fts:
 		DictFileWait: 33 * s, JMAPTTL: 17 * s, JMAPWait: 14 * s, SieveScriptsTTL: 6 * s, SieveScriptsWait: 4 * s,
 		FTSIndexTTL: 301 * s, FTSIndexWait: 34 * s,
 		WaitDeadlineMargin: 6 * s, DefaultWait: 31 * s, BusyBackoffMax: 101 * ms, BusyBackoffMin: 2 * ms,
-		WaitBackstop: 1001 * ms, WakePing: 15001 * ms,
+		WaitBackstop: 1001 * ms, WakePing: 15001 * ms, WakeRetry: 101 * ms,
 	}
 	if got := loadRendered(t, out).LockTimes(); got != want {
 		t.Errorf("chart values render to %+v\nwant %+v", got, want)

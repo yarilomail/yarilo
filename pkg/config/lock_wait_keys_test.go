@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// The lock keys of #3095, #3100 and #3114 load their defaults when left out, and a 0
+// The lock keys of #3095, #3100, #3114 and #3117 load their defaults when left out, and a 0
 // or a negative value is refused at load, naming the key.
 func TestTheLockWaitKeysArePositive(t *testing.T) {
 	keys := []struct{ section, key string }{
@@ -16,6 +16,7 @@ func TestTheLockWaitKeysArePositive(t *testing.T) {
 		{"locks_client", "locks_client_busy_backoff_min_ms"},
 		{"locks_service", "locks_service_wait_backstop_ms"},
 		{"locks_service", "locks_service_wake_ping_ms"},
+		{"locks_service", "locks_service_wake_retry_ms"},
 	}
 	cfg, err := loadYAML(t, "mode: single\n")
 	if err != nil {
@@ -25,8 +26,8 @@ func TestTheLockWaitKeysArePositive(t *testing.T) {
 		t.Errorf("left out, the keys load as %d %d %d %d %d, want 3 200 30 100 1",
 			f.IndexDBLockAttempts, f.IndexDBLockRetryDelayMs, l.DefaultWait, l.BusyBackoffMaxMs, l.BusyBackoffMinMs)
 	}
-	if s := cfg.LocksService; s.WaitBackstopMs != 1000 || s.WakePingMs != 15000 {
-		t.Errorf("left out, the locks_service keys load as %d %d, want 1000 15000", s.WaitBackstopMs, s.WakePingMs)
+	if s := cfg.LocksService; s.WaitBackstopMs != 1000 || s.WakePingMs != 15000 || s.WakeRetryMs != 100 {
+		t.Errorf("left out, the locks_service keys load as %d %d %d, want 1000 15000 100", s.WaitBackstopMs, s.WakePingMs, s.WakeRetryMs)
 	}
 	for _, k := range keys {
 		for _, v := range []string{"0", "-1"} {

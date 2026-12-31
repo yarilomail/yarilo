@@ -1610,6 +1610,9 @@ components:
       ## pinged; no answer to the ping takes the subscription again.
       ## Must be positive.
       wake_ping_ms: 15000
+      ## Milliseconds between attempts to take the release subscription again
+      ## after its connection to Redis broke. Must be positive.
+      wake_retry_ms: 100
 
     ## client - the side every other component uses to reach yarilo-locks.
     client:

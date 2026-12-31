@@ -448,6 +448,43 @@ func TestTheSubscriptionPingIsTheConfiguredOne(t *testing.T) {
 	}
 }
 
+// After the subscription's connection broke, the replica waits the configured
+// pause between its attempts to subscribe again (#3117). The store is down for
+// the first attempt; the pause brings it back.
+func TestTheResubscribePauseIsTheConfiguredOne(t *testing.T) {
+	for _, retry := range []time.Duration{7 * time.Millisecond, 300 * time.Millisecond} {
+		locktimestest.With(t, func(x *locktimes.Times) { x.WakeRetry, x.WakePing = retry, time.Second })
+		mr := miniredis.RunT(t)
+		rdb := redis.NewClient(&redis.Options{Addr: mr.Addr(), MaxRetries: -1})
+		t.Cleanup(func() { _ = rdb.Close() })
+		b := NewRedisBackend(rdb)
+		b.RegisterMetrics(prometheus.NewRegistry())
+		asked := make(chan time.Duration, 1)
+		b.wakes.pause = func(d time.Duration) {
+			select {
+			case asked <- d:
+				if err := mr.Restart(); err != nil {
+					t.Errorf("restart the store: %v", err)
+				}
+			default:
+			}
+		}
+		if err := b.ListenWakes(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = b.Close() })
+		mr.Close()
+		select {
+		case got := <-asked:
+			if got != retry {
+				t.Errorf("paused %v between attempts, want %v", got, retry)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("no attempt to subscribe again was paused")
+		}
+	}
+}
+
 // quietTimers puts the wait backstop and the subscription ping past the row:
 // a count then holds only what the path asks, however long a wait takes on
 // the runner (#3114). Before the replicas: the ping is read when they start.

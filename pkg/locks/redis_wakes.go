@@ -19,10 +19,6 @@ import (
 // to be answered: a connection that died without a word would otherwise hold
 // every waiter of the replica to the backstop until TCP gives up.
 
-// wakeRetry spaces the attempts to reach the store again after the
-// subscription's connection broke.
-const wakeRetry = 100 * time.Millisecond
-
 // wakeHub is the one subscription a replica keeps to the release channels of
 // every resource. Before it, each waiting acquire opened a connection of its
 // own to the store and subscribed on it; on the stand that was four acquires
@@ -31,6 +27,10 @@ type wakeHub struct {
 	rdb    redis.UniversalClient
 	prefix string // release channel prefix; the resource follows it
 	ping   time.Duration
+	// retry spaces the attempts to subscribe again after the connection broke;
+	// pause waits it out, a test reads what it was asked.
+	retry time.Duration
+	pause func(time.Duration)
 
 	mu      sync.Mutex
 	ps      *redis.PubSub
@@ -50,6 +50,8 @@ func newWakeHub(rdb redis.UniversalClient, prefix string) *wakeHub {
 		rdb:     rdb,
 		prefix:  prefix,
 		ping:    locktimes.Get().WakePing,
+		retry:   locktimes.Get().WakeRetry,
+		pause:   time.Sleep,
 		waiters: make(map[string]map[*wakeWaiter]struct{}),
 		resubscribed: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "yarilo_locks_wake_resubscribed_total",
@@ -148,7 +150,7 @@ func (h *wakeHub) resubscribe(ctx context.Context, old *redis.PubSub) *redis.Pub
 			h.wakeAll()
 			return ps
 		}
-		time.Sleep(wakeRetry)
+		h.pause(h.retry)
 	}
 }
 

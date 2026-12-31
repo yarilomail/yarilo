@@ -286,6 +286,7 @@ func requiredKeys(cfg *Config) []intKey {
 		{"locks_client.locks_client_busy_backoff_min_ms", &cfg.LocksClient.BusyBackoffMinMs},
 		{"locks_service.locks_service_wait_backstop_ms", &cfg.LocksService.WaitBackstopMs},
 		{"locks_service.locks_service_wake_ping_ms", &cfg.LocksService.WakePingMs},
+		{"locks_service.locks_service_wake_retry_ms", &cfg.LocksService.WakeRetryMs},
 		{"warden_service.conns", &cfg.WardenService.Conns},
 		{"warden_service.warden_service_event_queue_size", &cfg.WardenService.EventQueueSize},
 		{"quota.quota_storage_percentage", &cfg.Quota.StoragePercentage},
