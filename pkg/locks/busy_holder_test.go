@@ -106,15 +106,17 @@ func TestAWaitTheClientCutNamesNoHolder(t *testing.T) {
 	}
 }
 
-// A try with no wait that finds the lock held names the holder as a refused
-// wait does, and stays ErrBusy for the caller that defers on it (#3109).
+// A try with no wait names who stands in its way and stays ErrBusy for the
+// caller that defers on it: the holder of a held lock, or the head of the line
+// of a free one (#3109, #3115).
 func TestABusyTryNamesItsHolder(t *testing.T) {
 	const (
 		resource = "fts:u26@d00001.test:"
 		holder   = "test.bin/1/u26@d00001.test/holder"
 		trier    = "test.bin/2/u26@d00001.test/expunge"
+		ticket   = "waiter-ticket-1"
 	)
-	rows := []struct {
+	backends := []struct {
 		name    string
 		backend func(t *testing.T) locks.Backend
 	}{
@@ -123,25 +125,44 @@ func TestABusyTryNamesItsHolder(t *testing.T) {
 			return locks.NewRedisBackend(redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()}))
 		}},
 	}
-	for _, r := range rows {
-		t.Run(r.name, func(t *testing.T) {
-			addr := tcpLockServer(t, r.backend(t))
-			held := tcpLockClient(t, addr)
-			if _, err := held.Lock(locks.WithSite(context.Background(), "fts-index"), resource, holder, time.Minute); err != nil {
-				t.Fatalf("holder: %v", err)
-			}
-			err := locks.WithLock(locks.WithSite(context.Background(), "fts-expunge"), tcpLockClient(t, addr),
-				resource, trier, time.Minute, 20*time.Second, func(context.Context) error { return nil })
-			if !errors.Is(err, locks.ErrBusy) {
-				t.Fatalf("err %v, want ErrBusy", err)
-			}
-			h, ok := locks.BusyHolder(err)
-			if !ok {
-				t.Fatalf("err %v names no holder", err)
-			}
-			if h.Owner != holder || h.Site != "fts-index" || !strings.HasPrefix(h.Peer, "127.0.0.1:") || !h.HeldKnown {
-				t.Errorf("holder %+v, want %s at fts-index from 127.0.0.1 with its age", h, holder)
-			}
-		})
+	cases := []struct {
+		name      string
+		queued    bool
+		owner     string
+		site      string
+		peer, age bool
+	}{
+		{"held", false, holder, "fts-index", true, true},
+		{"free with a waiter in line", true, "queued:" + ticket, "queued", false, false},
+	}
+	for _, b := range backends {
+		for _, c := range cases {
+			t.Run(b.name+"/"+c.name, func(t *testing.T) {
+				backend := b.backend(t)
+				addr := tcpLockServer(t, backend)
+				if c.queued {
+					if _, err := backend.(locks.WaitQueue).Enqueue(context.Background(), resource, ticket); err != nil {
+						t.Fatalf("enqueue: %v", err)
+					}
+				} else if _, err := tcpLockClient(t, addr).Lock(locks.WithSite(context.Background(), "fts-index"), resource, holder, time.Minute); err != nil {
+					t.Fatalf("holder: %v", err)
+				}
+				err := locks.WithLock(locks.WithSite(context.Background(), "fts-expunge"), tcpLockClient(t, addr),
+					resource, trier, time.Minute, 20*time.Second, func(context.Context) error { return nil })
+				if !errors.Is(err, locks.ErrBusy) {
+					t.Fatalf("err %v, want ErrBusy", err)
+				}
+				h, ok := locks.BusyHolder(err)
+				if !ok {
+					t.Fatalf("err %v names no holder", err)
+				}
+				if h.Owner != c.owner || h.Site != c.site {
+					t.Errorf("holder %+v, want %s at %s", h, c.owner, c.site)
+				}
+				if strings.HasPrefix(h.Peer, "127.0.0.1:") != c.peer || h.HeldKnown != c.age {
+					t.Errorf("holder %+v: peer named %v, age known %v", h, c.peer, c.age)
+				}
+			})
+		}
 	}
 }
