@@ -1018,7 +1018,7 @@ func withLockEvents(ctx context.Context, l Locker, resource, owner string, ttl, 
 		lock, err = l.Lock(ctx, resource, owner, ttl)
 	}
 	if err != nil {
-		return err
+		return heldErr(err, lock)
 	}
 	// The hold renews on ctx's values, never its deadline (#2835).
 	h := startHold(ctx, l, lock, resource, ttl, renewEvery)

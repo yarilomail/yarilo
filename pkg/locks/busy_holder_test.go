@@ -105,3 +105,43 @@ func TestAWaitTheClientCutNamesNoHolder(t *testing.T) {
 		t.Errorf("err %v: want holder unknown, and not the waiter", err)
 	}
 }
+
+// A try with no wait that finds the lock held names the holder as a refused
+// wait does, and stays ErrBusy for the caller that defers on it (#3109).
+func TestABusyTryNamesItsHolder(t *testing.T) {
+	const (
+		resource = "fts:u26@d00001.test:"
+		holder   = "test.bin/1/u26@d00001.test/holder"
+		trier    = "test.bin/2/u26@d00001.test/expunge"
+	)
+	rows := []struct {
+		name    string
+		backend func(t *testing.T) locks.Backend
+	}{
+		{"memory", func(*testing.T) locks.Backend { return locks.NewMemoryBackend() }},
+		{"redis", func(t *testing.T) locks.Backend {
+			return locks.NewRedisBackend(redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()}))
+		}},
+	}
+	for _, r := range rows {
+		t.Run(r.name, func(t *testing.T) {
+			addr := tcpLockServer(t, r.backend(t))
+			held := tcpLockClient(t, addr)
+			if _, err := held.Lock(locks.WithSite(context.Background(), "fts-index"), resource, holder, time.Minute); err != nil {
+				t.Fatalf("holder: %v", err)
+			}
+			err := locks.WithLock(locks.WithSite(context.Background(), "fts-expunge"), tcpLockClient(t, addr),
+				resource, trier, time.Minute, 20*time.Second, func(context.Context) error { return nil })
+			if !errors.Is(err, locks.ErrBusy) {
+				t.Fatalf("err %v, want ErrBusy", err)
+			}
+			h, ok := locks.BusyHolder(err)
+			if !ok {
+				t.Fatalf("err %v names no holder", err)
+			}
+			if h.Owner != holder || h.Site != "fts-index" || !strings.HasPrefix(h.Peer, "127.0.0.1:") || !h.HeldKnown {
+				t.Errorf("holder %+v, want %s at fts-index from 127.0.0.1 with its age", h, holder)
+			}
+		})
+	}
+}
