@@ -9,15 +9,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
+
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
 )
 
-// wakePing is how long the shared subscription may stay silent before it is
-// pinged, and how long the ping has to be answered. A connection that died
-// without a word would otherwise hold every waiter of the replica to the
-// backstop until TCP gives up.
-const wakePing = 15 * time.Second
+// The subscription's ping (locktimes WakePing) is also how long the ping has
+// to be answered: a connection that died without a word would otherwise hold
+// every waiter of the replica to the backstop until TCP gives up.
 
 // wakeRetry spaces the attempts to reach the store again after the
 // subscription's connection broke.
@@ -49,7 +49,7 @@ func newWakeHub(rdb redis.UniversalClient, prefix string) *wakeHub {
 	return &wakeHub{
 		rdb:     rdb,
 		prefix:  prefix,
-		ping:    wakePing,
+		ping:    locktimes.Get().WakePing,
 		waiters: make(map[string]map[*wakeWaiter]struct{}),
 		resubscribed: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "yarilo_locks_wake_resubscribed_total",

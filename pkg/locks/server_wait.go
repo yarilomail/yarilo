@@ -9,11 +9,9 @@ import (
 	"net"
 	"sync"
 	"time"
-)
 
-// lostWakeBackstop covers a release announcement that never arrived -- a
-// subscription dropped mid-reconnect. It is not how a handover happens.
-const lostWakeBackstop = time.Second
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
+)
 
 // handleLockWait answers when the lock is the caller's, not when the resource
 // happens to be free. The order is the backend's, shared by every replica (#1821).
@@ -90,7 +88,9 @@ func (s *Server) handleLockWait(ctx context.Context, conn net.Conn, fields []str
 
 	deadline := time.Now().Add(limit)
 	started := time.Now()
-	backstop := time.NewTicker(lostWakeBackstop)
+	// The backstop covers a release announcement that never arrived, a
+	// subscription dropped mid-reconnect; it is not how a handover happens.
+	backstop := time.NewTicker(locktimes.Get().WaitBackstop)
 	defer backstop.Stop()
 
 	// The first contender may try at once; afterwards a turn is named, and one

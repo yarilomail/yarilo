@@ -42,6 +42,9 @@ locks_client:
   locks_client_default_wait: 11
   locks_client_busy_backoff_max_ms: 40
   locks_client_busy_backoff_min_ms: 3
+locks_service:
+  locks_service_wait_backstop_ms: 1200
+  locks_service_wake_ping_ms: 9000
 `)
 	if err != nil {
 		t.Fatal(err)
@@ -65,6 +68,8 @@ locks_client:
 		"default wait":   {got.DefaultWait, 11 * time.Second},
 		"busy backoff":   {got.BusyBackoffMax, 40 * time.Millisecond},
 		"busy first":     {got.BusyBackoffMin, 3 * time.Millisecond},
+		"wait backstop":  {got.WaitBackstop, 1200 * time.Millisecond},
+		"wake ping":      {got.WakePing, 9 * time.Second},
 	} {
 		if pair[0] != pair[1] {
 			t.Errorf("%s: %v, want %v", name, pair[0], pair[1])

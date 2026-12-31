@@ -60,6 +60,10 @@ type Times struct {
 	// BusyBackoffMax: the longest pause between tries on a non-queueing service.
 	// BusyBackoffMin: the first such pause, doubled per try up to the max.
 	DefaultWait, BusyBackoffMax, BusyBackoffMin time.Duration
+	// WaitBackstop: how often yarilo-locks tries again for a queued waiter
+	// when no release announcement came. WakePing: how long its release
+	// subscription may be silent before it is pinged.
+	WaitBackstop, WakePing time.Duration
 }
 
 // Defaults are the keys' defaults, the values the locks had as constants.
@@ -90,6 +94,8 @@ func Defaults() Times {
 		DefaultWait:           30 * time.Second,
 		BusyBackoffMax:        100 * time.Millisecond,
 		BusyBackoffMin:        time.Millisecond,
+		WaitBackstop:          time.Second,
+		WakePing:              15 * time.Second,
 	}
 }
 
