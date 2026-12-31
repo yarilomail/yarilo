@@ -954,8 +954,18 @@ func TestARemovalWithTheViewOpenWaitsForTheViewToClose(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the backend never opened a view for the EXPUNGE")
 	}
+	left := make(chan struct{})
+	st.login.sessMu.Lock()
+	sess := st.login.sessions["alice@test.com"][0]
+	leave := sess.leave
+	sess.leave = func() bool { ok := leave(); close(left); return ok }
+	st.login.sessMu.Unlock()
 	st.remove(old)
-	time.Sleep(300 * time.Millisecond)
+	select { // the kick reached the session while its view is open
+	case <-left:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the removal never reached the session")
+	}
 	close(st.hold.release)
 
 	if r := c.reply("e1"); !strings.Contains(r, "* 1 EXPUNGE") || !strings.Contains(r, "e1 OK") {
