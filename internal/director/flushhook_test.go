@@ -69,8 +69,21 @@ func expectNoFile(t *testing.T, outFile string) {
 func confirmUser(t *testing.T, s *Server, user string, grace time.Duration) {
 	t.Helper()
 	s.noteSessionClosed(user)
-	time.Sleep(grace + 20*time.Millisecond)
+	ageKillConfirms(s, grace)
 	s.sweepKills(grace)
+}
+
+// ageKillConfirms moves every armed confirm back past grace, so a sweep finds
+// it due without the test waiting the grace out.
+func ageKillConfirms(s *Server, grace time.Duration) {
+	s.killMu.Lock()
+	defer s.killMu.Unlock()
+	for h, st := range s.killing {
+		if !st.zeroSince.IsZero() {
+			st.zeroSince = st.zeroSince.Add(-grace - time.Millisecond)
+			s.killing[h] = st
+		}
+	}
 }
 
 // TestFlushHook_RunsOnConfirmedMove: an admin move fires the hook after the kill

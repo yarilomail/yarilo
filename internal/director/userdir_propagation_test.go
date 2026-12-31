@@ -17,7 +17,7 @@ func TestUserDir_LookupPropagatesToRing(t *testing.T) {
 	waitFor(t, 3*time.Second, func() bool {
 		return len(srvA.membership.Members()) == 2 && len(srvB.membership.Members()) == 2
 	})
-	time.Sleep(200 * time.Millisecond) // let the ring connection settle
+	waitRingLinked(t, srvA, srvB)
 
 	// Backend on A so its LOOKUP resolves; B needs nothing to receive the pin.
 	srvA.ring.AddBackend(&ring.Backend{Vhosts: 100, IP: "10.7.7.7", Port: 993, Tag: "imap", Up: true})

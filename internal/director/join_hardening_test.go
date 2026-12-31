@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
 // ---- #773: CIDR join filter ------------------------------------------------
@@ -37,6 +39,7 @@ func TestMembership_Join_CIDRFilter_RejectsOutsideNet(t *testing.T) {
 			// setting the filter here (post-Start) races with nothing.
 			srvA.membership.joinAllowedNets = []*net.IPNet{allowed}
 
+			before := testutil.ToFloat64(joinRejected)
 			srvB, _ := startRingNode(t, "shared-secret", []string{addrA}, 3)
 
 			if tt.wantJoin {
@@ -44,7 +47,7 @@ func TestMembership_Join_CIDRFilter_RejectsOutsideNet(t *testing.T) {
 					return len(srvB.membership.Members()) == 2
 				})
 			} else {
-				time.Sleep(500 * time.Millisecond)
+				waitJoinRejected(t, before)
 				if members := srvB.membership.Members(); len(members) != 1 {
 					t.Fatalf("JOIN from outside join_allowed_nets must be rejected, got members=%v", members)
 				}

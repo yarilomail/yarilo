@@ -47,8 +47,13 @@ func TestUserDir_JoinSnapshot_NewerLocalNotClobbered(t *testing.T) {
 	waitFor(t, 3*time.Second, func() bool {
 		return len(srvB.membership.Members()) == 2
 	})
-	// Let any snapshot/anti-entropy exchange settle.
-	time.Sleep(300 * time.Millisecond)
+	// The sync point: an event A sends after its snapshot, on the same link.
+	waitRingLinked(t, srvA, srvB)
+	srvA.originateRingEvent("USER-MOVED", "sync@example.com\t10.0.0.9\t993", nil)
+	waitFor(t, 3*time.Second, func() bool {
+		e := srvB.userDir.Get("sync@example.com")
+		return e != nil && e.Host == "10.0.0.9:993"
+	})
 
 	if e := srvB.userDir.GetByHash(h); e == nil || e.Host != "10.0.0.2:993" {
 		t.Fatalf("B's newer local assignment must survive the snapshot merge, got %+v", e)

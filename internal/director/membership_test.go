@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"github.com/yarilomail/yarilo/v2/internal/cluster/ring"
 )
 
@@ -135,6 +137,41 @@ func waitFor(t *testing.T, timeout time.Duration, cond func() bool) {
 	t.Fatal("condition not met before timeout")
 }
 
+// waitRingLinked waits until each node holds a ring connection with its right
+// neighbour; at N=2 the higher member has none and holds its left one's dial.
+func waitRingLinked(t *testing.T, srvs ...*Server) {
+	t.Helper()
+	waitFor(t, 5*time.Second, func() bool {
+		for _, s := range srvs {
+			m := s.membership
+			peer, ok := m.rightNeighbor()
+			if !ok {
+				if peer, ok = m.leftNeighbor(); !ok {
+					return false
+				}
+			}
+			m.rightMu.Lock()
+			linked := false
+			for _, meta := range m.ringConns {
+				if meta.peer.equal(peer) {
+					linked = true
+				}
+			}
+			m.rightMu.Unlock()
+			if !linked {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+// waitJoinRejected waits until an acceptor has refused a join since before.
+func waitJoinRejected(t *testing.T, before float64) {
+	t.Helper()
+	waitFor(t, 5*time.Second, func() bool { return testutil.ToFloat64(joinRejected) > before })
+}
+
 // ---- N=1: no peer machinery at all -----------------------------------------
 
 func TestMembership_N1_NoPeerMachinery(t *testing.T) {
@@ -177,11 +214,11 @@ func TestMembership_Join_AcceptsWithCorrectSecret(t *testing.T) {
 
 func TestMembership_Join_RejectsWithWrongSecret(t *testing.T) {
 	_, addrA := startRingNode(t, "shared-secret", nil, 3)
+	before := testutil.ToFloat64(joinRejected)
 	srvB, _ := startRingNode(t, "wrong-secret", []string{addrA}, 3)
 
-	// Give the (doomed) join attempt a real chance, then confirm it never
-	// succeeds - B must stay a singleton forever with a rejected secret.
-	time.Sleep(500 * time.Millisecond)
+	// The sync point: A refused the join; B must stay a singleton.
+	waitJoinRejected(t, before)
 	if members := srvB.membership.Members(); len(members) != 1 {
 		t.Fatalf("join with wrong secret must not succeed, got members=%v", members)
 	}
@@ -189,9 +226,10 @@ func TestMembership_Join_RejectsWithWrongSecret(t *testing.T) {
 
 func TestMembership_Join_RejectsWhenNoSecretConfigured(t *testing.T) {
 	_, addrA := startRingNode(t, "", nil, 3) // acceptor has ring auth disabled
+	before := testutil.ToFloat64(joinRejected)
 	srvB, _ := startRingNode(t, "anything", []string{addrA}, 3)
 
-	time.Sleep(500 * time.Millisecond)
+	waitJoinRejected(t, before)
 	if members := srvB.membership.Members(); len(members) != 1 {
 		t.Fatalf("join against a node with no ring_secret must not succeed, got members=%v", members)
 	}
@@ -237,7 +275,7 @@ func TestMembership_AntiEntropy_HealsMissedMemberBroadcast(t *testing.T) {
 	waitFor(t, 3*time.Second, func() bool {
 		return len(srvA.membership.Members()) == 2 && len(srvB.membership.Members()) == 2
 	})
-	time.Sleep(300 * time.Millisecond) // let the N=2 ring connection settle
+	waitRingLinked(t, srvA, srvB)
 
 	// A real, dialable third node (an unjoined singleton) - using a live
 	// address keeps reconcile()'s post-merge dial from declaring it dead
@@ -417,7 +455,7 @@ func TestMembership_LeftNeighborDeath_DetectedByAcceptSide(t *testing.T) {
 	waitFor(t, 5*time.Second, func() bool {
 		return len(srvA.membership.Members()) == 2 && len(srvB.membership.Members()) == 2
 	})
-	time.Sleep(300 * time.Millisecond) // let the single N=2 connection settle
+	waitRingLinked(t, srvA, srvB)
 
 	lower, higher := srvA, srvB
 	killLower := killA
@@ -632,8 +670,7 @@ func TestMembership_N2_OriginAbsorb_RingChangeConverges(t *testing.T) {
 	waitFor(t, 3*time.Second, func() bool {
 		return len(srvA.membership.Members()) == 2 && len(srvB.membership.Members()) == 2
 	})
-	// Let both sides' right-connections come up before generating traffic.
-	time.Sleep(300 * time.Millisecond)
+	waitRingLinked(t, srvA, srvB)
 
 	// USER-MOVED (unlike RING-CHANGE's "up" case, which needs the backend
 	// already known from the initial handshake - see applyRingChangeFields)
@@ -654,7 +691,13 @@ func TestMembership_N2_OriginAbsorb_RingChangeConverges(t *testing.T) {
 	seqAfterFirstRound := srvA.membership.lastSeq[key]
 	srvA.membership.mu.RUnlock()
 
-	time.Sleep(300 * time.Millisecond)
+	// The sync point: B forwards before it applies, on the one link back to
+	// A, so an event B sends now reaches A after any bounce of the first.
+	srvB.originateRingEvent("USER-MOVED", "user2@example.com\t10.0.0.6\t993", nil)
+	waitFor(t, 3*time.Second, func() bool {
+		e := srvA.userDir.Get("user2@example.com")
+		return e != nil && e.Host == "10.0.0.6:993"
+	})
 
 	srvA.membership.mu.RLock()
 	seqLater := srvA.membership.lastSeq[key]
@@ -676,7 +719,7 @@ func TestMembership_N3_EventReachesAllMembers(t *testing.T) {
 			len(srvB.membership.Members()) == 3 &&
 			len(srvC.membership.Members()) == 3
 	})
-	time.Sleep(300 * time.Millisecond) // let all right-neighbor dials settle
+	waitRingLinked(t, srvA, srvB, srvC)
 
 	srvA.originateRingEvent("USER-MOVED", "user@example.com\t10.0.0.7\t993", nil)
 
@@ -822,7 +865,7 @@ func TestMembership_N3_ShrinkToN2_ReusesExistingConnectionForward(t *testing.T) 
 		t.Fatalf("initial 3-way convergence timed out; n1=%v n2=%v n3=%v",
 			n1.membership.Members(), n2.membership.Members(), n3.membership.Members())
 	}
-	time.Sleep(500 * time.Millisecond) // let all right-neighbor dials settle
+	waitRingLinked(t, n1, n2, n3)
 
 	sort.Slice(nodes, func(i, j int) bool { return nodes[i].membership.self.less(nodes[j].membership.self) })
 	low, mid, high := nodes[0], nodes[1], nodes[2]
