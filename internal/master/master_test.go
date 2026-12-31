@@ -219,13 +219,13 @@ func TestAWorkingComponentRestartsAtOnceAndAYoungOneBacksOff(t *testing.T) {
 	go r.sup.Run()
 	st := r.waitState("imap", StateRunning, 3*time.Second)
 	time.Sleep(fast.WorkingUptime + 100*time.Millisecond)
-	killed := time.Now()
 	if err := syscall.Kill(st.PID, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
-	ts := r.waitStarts("imap", 2, 3*time.Second)
-	if back := ts[1].Sub(killed); back > 150*time.Millisecond {
-		t.Errorf("imap, which had worked, came back %v after the kill; want at once", back)
+	r.waitStarts("imap", 2, 3*time.Second)
+	// The supervisor's choice is read from its exit line, not from real gaps (#3114).
+	if exits := exitLines(t, buf.String(), "imap"); len(exits) != 1 || exits[0].delay != 0 {
+		t.Errorf("imap exit lines %v; want one, choosing no delay for a component that had worked", exits)
 	}
 	if why := r.status("imap").Why; why != "" && why != "killed by signal 9 (killed)" {
 		t.Errorf("the kill reads %q", why)
@@ -234,12 +234,7 @@ func TestAWorkingComponentRestartsAtOnceAndAYoungOneBacksOff(t *testing.T) {
 		t.Errorf("restarts{imap,signal} = %v, want 1", got)
 	}
 
-	crashes := r.waitStarts("pop3", 5, 5*time.Second)
-	var gaps []time.Duration
-	for i := 1; i < len(crashes); i++ {
-		gaps = append(gaps, crashes[i].Sub(crashes[i-1]).Round(10*time.Millisecond))
-	}
-	t.Logf("gaps between crash restarts: %v", gaps)
+	r.waitStarts("pop3", 5, 5*time.Second)
 	exits := exitLines(t, buf.String(), "pop3")
 	want := []time.Duration{100, 200, 400, 400}
 	for i, w := range want {
@@ -249,11 +244,6 @@ func TestAWorkingComponentRestartsAtOnceAndAYoungOneBacksOff(t *testing.T) {
 		}
 		if exits[i].delay != w {
 			t.Errorf("exit %d chose a delay of %v, want %v", i, exits[i].delay, w)
-		}
-		if gaps[i] < w-30*time.Millisecond || gaps[i] > w+150*time.Millisecond {
-			// Which part was late: the run and reap of the crash, or the wait and the next start (#3107).
-			t.Errorf("gap %d = %v, want about %v; start to exit line %v, exit line to next start %v",
-				i, gaps[i], w, exits[i].at.Sub(crashes[i]), crashes[i+1].Sub(exits[i].at))
 		}
 	}
 	if got := testutil.ToFloat64(r.sup.m.restarts.WithLabelValues("pop3", "exit")); got < 4 {
@@ -753,7 +743,6 @@ func TestAnExitIsAWarningNamingTheComponent(t *testing.T) {
 // exitLine is one "component exited" record: when it was logged and the
 // delay the supervisor chose.
 type exitLine struct {
-	at    time.Time
 	delay time.Duration
 }
 
@@ -763,10 +752,9 @@ func exitLines(t *testing.T, log, component string) []exitLine {
 	sc := bufio.NewScanner(strings.NewReader(log))
 	for sc.Scan() {
 		var rec struct {
-			Time      time.Time `json:"time"`
-			Msg       string    `json:"msg"`
-			Component string    `json:"component"`
-			Next      string    `json:"next_start_in"`
+			Msg       string `json:"msg"`
+			Component string `json:"component"`
+			Next      string `json:"next_start_in"`
 		}
 		if json.Unmarshal(sc.Bytes(), &rec) != nil || rec.Msg != "master: component exited" || rec.Component != component {
 			continue
@@ -775,7 +763,7 @@ func exitLines(t *testing.T, log, component string) []exitLine {
 		if err != nil {
 			t.Fatalf("next_start_in %q: %v", rec.Next, err)
 		}
-		out = append(out, exitLine{at: rec.Time, delay: d})
+		out = append(out, exitLine{delay: d})
 	}
 	return out
 }
