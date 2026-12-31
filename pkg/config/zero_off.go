@@ -283,6 +283,7 @@ func requiredKeys(cfg *Config) []intKey {
 		{"locks_client.locks_client_dial_timeout", &cfg.LocksClient.DialTimeoutSeconds},
 		{"locks_client.locks_client_default_wait", &cfg.LocksClient.DefaultWait},
 		{"locks_client.locks_client_busy_backoff_max_ms", &cfg.LocksClient.BusyBackoffMaxMs},
+		{"locks_client.locks_client_busy_backoff_min_ms", &cfg.LocksClient.BusyBackoffMinMs},
 		{"warden_service.conns", &cfg.WardenService.Conns},
 		{"warden_service.warden_service_event_queue_size", &cfg.WardenService.EventQueueSize},
 		{"quota.quota_storage_percentage", &cfg.Quota.StoragePercentage},

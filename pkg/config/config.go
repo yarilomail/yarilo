@@ -1628,6 +1628,9 @@ type LocksClientConfig struct {
 	// BusyBackoffMaxMs: the longest pause between tries on a lock service that
 	// does not queue waiters. Must be positive (#3095).
 	BusyBackoffMaxMs int `koanf:"locks_client_busy_backoff_max_ms"`
+	// BusyBackoffMinMs: the first such pause, doubled per try up to the max.
+	// Positive and not above locks_client_busy_backoff_max_ms (#3100).
+	BusyBackoffMinMs int `koanf:"locks_client_busy_backoff_min_ms"`
 }
 
 // StartupWait is how long a process waits at startup for auth to answer; 0
@@ -4868,7 +4871,7 @@ func (cfg *Config) SubmissionHostname() string {
 // rendered at. Raised in the same commit that starts reading a key the chart
 // did not render before, together with the entry in schemaAdditions below and
 // the bump in values.yaml.
-const minConfigSchema = 52
+const minConfigSchema = 53
 
 // schemaAdditions names what each schema version started rendering, so a
 // warning can say which settings are being defaulted rather than only that a
@@ -4888,6 +4891,7 @@ var schemaAdditions = map[int][]string{
 		"fts.fts_index_busy_retry_delay_ms", "fts.fts_index_busy_retry_max_delay"},
 	52: {"fts.fts_index_db_lock_attempts", "fts.fts_index_db_lock_retry_delay_ms",
 		"locks_client.locks_client_default_wait", "locks_client.locks_client_busy_backoff_max_ms"},
+	53: {"locks_client.locks_client_busy_backoff_min_ms"},
 	2:  {"mailboxes", "lda_mailbox_autocreate", "lda_mailbox_autosubscribe"},
 	3:  {"quota_full_tempfail"},
 	4:  {"quota_status_success", "quota_status_toolarge", "quota_status_overquota"},

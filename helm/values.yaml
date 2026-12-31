@@ -12,7 +12,7 @@ hostname: ""
 ## the binary compares it against what it needs and says which settings it will
 ## be defaulting silently. The chart version cannot do this job: it does not
 ## move on develop (#1528).
-config_schema_version: 52
+config_schema_version: 53
 
 ## Size limit of the /tmp emptyDir in every pod; empty: none. Past it kubelet
 ## evicts the pod. storage.mail_temp_dir lives there, with its
@@ -1624,6 +1624,10 @@ components:
       ## Longest pause, in ms, between tries on a lock service that does not
       ## queue waiters. Must be positive.
       busy_backoff_max_ms: 100
+      ## First pause, in ms, between tries on a lock service that does not
+      ## queue waiters; it doubles per try up to busy_backoff_max_ms.
+      ## Positive and not above busy_backoff_max_ms.
+      busy_backoff_min_ms: 1
       ## Seconds the first connection may take after startup_wait ends; the
       ## startup deadline is startup_wait + dial_timeout. Must be positive.
       dial_timeout: 10
