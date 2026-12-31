@@ -285,9 +285,9 @@ func TestSurvivalIMAPPairsAReconcileWithItsNearestExpunge(t *testing.T) {
 func TestSurvivalIMAPReportsTheReconciles(t *testing.T) {
 	script := read(t, "survival-imap.sh")
 	for _, call := range []string{
-		`survival_reconciles "$started" "$OUT/backend-deleted.log" "$OUT/backend.log"`,
-		`survival_reconciles "" "$OUT/backend-deleted.log" "$OUT/backend.log"`,
-		`survival_reconcile_follow "$OUT/backend-deleted.log" "$OUT/backend.log" > "$OUT/reconcile-follow.txt"`,
+		`survival_reconciles "$started" "${LOGS[@]}"`,
+		`survival_reconciles "" "${LOGS[@]}"`,
+		`survival_reconcile_follow "${LOGS[@]}" > "$OUT/reconcile-follow.txt"`,
 		`survival_follow_summary "$OUT/reconcile-follow.txt"`,
 	} {
 		if !strings.Contains(script, "\n"+call+"\n") {
