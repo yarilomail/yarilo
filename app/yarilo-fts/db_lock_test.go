@@ -10,10 +10,11 @@ import (
 	"github.com/yarilomail/yarilo/v2/pkg/config"
 )
 
-// The two database lock keys reach the service options as written (#3095).
+// The two database lock keys and the reconcile wait reach the service options
+// as written (#3095, #3120).
 func TestTheDBLockKeysReachTheService(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "yarilo.yaml")
-	yaml := "fts:\n  fts_index_db_lock_attempts: 5\n  fts_index_db_lock_retry_delay_ms: 70\n"
+	yaml := "fts:\n  fts_index_db_lock_attempts: 5\n  fts_index_db_lock_retry_delay_ms: 70\n  fts_index_reconcile_after_ms: 1234\n"
 	if err := os.WriteFile(path, []byte(yaml), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -28,6 +29,7 @@ func TestTheDBLockKeysReachTheService(t *testing.T) {
 	}{
 		{"DBLockAttempts", o.DBLockAttempts, 5},
 		{"DBLockRetryDelay", o.DBLockRetryDelay, 70 * time.Millisecond},
+		{"ReconcileAfter", o.ReconcileAfter, 1234 * time.Millisecond},
 		{"Workers, set by the caller", o.Workers, 4},
 	} {
 		if c.got != c.want {

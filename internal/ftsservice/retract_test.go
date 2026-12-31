@@ -116,26 +116,55 @@ func TestAFailedReconcileKeepsItsRetractions(t *testing.T) {
 	}
 }
 
-// An excess is a first sight once per folder until it is cleared, and a clear
-// of one folder leaves the others noted (#3103).
-func TestAnExcessIsAFirstSightOncePerFolder(t *testing.T) {
-	var e excessSeen
+// An excess is due when its first sighting is at least the set time old: a
+// later sighting keeps the first time, a clear starts over, and each folder
+// counts on its own (#3103, #3120).
+func TestAnExcessIsDueTheSetTimeAfterItsFirstSighting(t *testing.T) {
 	a, b := jobKey{user: "u@test.com", folder: "INBOX"}, jobKey{user: "u@test.com", folder: "Archive"}
-	steps := []struct {
-		op   string
-		key  jobKey
-		want bool
-	}{
-		{"first", a, true}, {"first", a, false}, {"first", b, true},
-		{"clear", a, false}, {"first", a, true}, {"first", b, false},
+	t0 := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	type step struct {
+		op  string
+		key jobKey
+		at  time.Duration
+		due bool
+		age time.Duration
 	}
-	for i, s := range steps {
-		if s.op == "clear" {
-			e.clear(s.key)
-			continue
-		}
-		if got := e.first(s.key); got != s.want {
-			t.Errorf("step %d: first(%s) = %v, want %v", i, s.key.folder, got, s.want)
-		}
+	rows := []struct {
+		name  string
+		after time.Duration
+		steps []step
+	}{
+		{"5 s", 5 * time.Second, []step{
+			{"see", a, 0, false, 0},
+			{"see", b, time.Second, false, 0},
+			{"see", a, 4999 * time.Millisecond, false, 4999 * time.Millisecond},
+			{"see", a, 5 * time.Second, true, 5 * time.Second},
+			{"see", b, 5 * time.Second, false, 4 * time.Second},
+			{"see", a, 6 * time.Second, true, 6 * time.Second},
+			{"clear", a, 0, false, 0},
+			{"see", a, 7 * time.Second, false, 0},
+			{"see", a, 11999 * time.Millisecond, false, 4999 * time.Millisecond},
+			{"see", a, 12 * time.Second, true, 5 * time.Second},
+			{"see", b, 6 * time.Second, true, 5 * time.Second},
+		}},
+		{"0", 0, []step{
+			{"see", a, 0, false, 0},
+			{"see", a, 0, true, 0},
+		}},
+	}
+	for _, r := range rows {
+		t.Run(r.name, func(t *testing.T) {
+			var e excessSeen
+			for i, s := range r.steps {
+				if s.op == "clear" {
+					e.clear(s.key)
+					continue
+				}
+				due, age := e.due(s.key, t0.Add(s.at), r.after)
+				if due != s.due || age != s.age {
+					t.Errorf("step %d: due(%s, +%v) = %v, %v; want %v, %v", i, s.key.folder, s.at, due, age, s.due, s.age)
+				}
+			}
+		})
 	}
 }

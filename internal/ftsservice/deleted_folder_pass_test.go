@@ -5,6 +5,7 @@ package ftsservice
 import (
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/yarilomail/yarilo/v2/pkg/fts"
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
@@ -53,14 +54,21 @@ func TestAPassOfAFolderDeletedBeforeItIsSkipped(t *testing.T) {
 			if err := svc.runIndex(job{user: testUser, mbox: ref, maxUID: 7}); err != nil {
 				t.Fatalf("first pass: %v", err)
 			}
-			svc.excess.first(key)
+			svc.excess.due(key, time.Time{}, 0)
 			gone.Store(tc.deleted)
 			if err := svc.runIndex(job{user: testUser, mbox: ref, maxUID: 7}); err != nil {
 				t.Fatalf("pass: %v; want nothing to index", err)
 			}
-			if tc.deleted && !svc.excess.first(key) {
+			if tc.deleted && excessMarked(svc, key) {
 				t.Error("the deleted folder's excess mark was kept")
 			}
 		})
 	}
+}
+
+func excessMarked(svc *Service, key jobKey) bool {
+	svc.excess.mu.Lock()
+	defer svc.excess.mu.Unlock()
+	_, ok := svc.excess.byKey[key]
+	return ok
 }

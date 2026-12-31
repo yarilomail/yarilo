@@ -118,34 +118,37 @@ func TestALockedDatabaseIsTriedTheConfiguredTimes(t *testing.T) {
 	}
 }
 
-// A service with no try for an index write, or with no time to close an unused
-// handle, is refused, naming the field; with one try and a positive time it is
-// built (#3099).
+// A service with no try for an index write, no time to close an unused handle
+// or a negative reconcile wait is refused, naming the field; with one try, a
+// positive time and a wait of 0 it is built (#3099, #3120).
 func TestAServiceWithNoDBLockTryIsRefused(t *testing.T) {
 	chain, err := language.NewMultiChain(nil, nil, nil, 100, 100, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		attempts int
-		idle     time.Duration
-		field    string
+		attempts  int
+		idle      time.Duration
+		reconcile time.Duration
+		field     string
 	}{
-		{0, time.Minute, "DBLockAttempts"},
-		{1, 0, "HandleIdleTimeout"},
-		{1, -time.Second, "HandleIdleTimeout"},
-		{1, time.Second, ""},
+		{0, time.Minute, 0, "DBLockAttempts"},
+		{1, 0, 0, "HandleIdleTimeout"},
+		{1, -time.Second, 0, "HandleIdleTimeout"},
+		{1, time.Second, -time.Millisecond, "ReconcileAfter"},
+		{1, time.Second, 0, ""},
+		{1, time.Second, 5 * time.Second, ""},
 	} {
-		t.Run(fmt.Sprint(tc.attempts, " ", tc.idle), func(t *testing.T) {
+		t.Run(fmt.Sprint(tc.attempts, " ", tc.idle, " ", tc.reconcile), func(t *testing.T) {
 			o := testOpts(Options{Engine: stubEngine{}, Mailbox: maildir.New(), Index: fileindex.New(), Chain: chain,
 				ResolveUser: func(string) (*mailbox.UserInfo, error) { return nil, errors.New("no user") }})
-			o.DBLockAttempts, o.HandleIdleTimeout = tc.attempts, tc.idle
+			o.DBLockAttempts, o.HandleIdleTimeout, o.ReconcileAfter = tc.attempts, tc.idle, tc.reconcile
 			svc, err := New(o)
 			if svc != nil {
 				_ = svc.Close()
 			}
 			if refused := err != nil; refused != (tc.field != "") || (refused && !strings.Contains(err.Error(), tc.field)) {
-				t.Errorf("DBLockAttempts %d, HandleIdleTimeout %v: err %v, want refused naming %q", tc.attempts, tc.idle, err, tc.field)
+				t.Errorf("DBLockAttempts %d, HandleIdleTimeout %v, ReconcileAfter %v: err %v, want refused naming %q", tc.attempts, tc.idle, tc.reconcile, err, tc.field)
 			}
 		})
 	}

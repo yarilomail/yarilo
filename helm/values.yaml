@@ -12,7 +12,7 @@ hostname: ""
 ## the binary compares it against what it needs and says which settings it will
 ## be defaulting silently. The chart version cannot do this job: it does not
 ## move on develop (#1528).
-config_schema_version: 54
+config_schema_version: 55
 
 ## Size limit of the /tmp emptyDir in every pod; empty: none. Past it kubelet
 ## evicts the pod. storage.mail_temp_dir lives there, with its
@@ -3591,6 +3591,10 @@ fts:
   ## first try included, fts_index_db_lock_retry_delay_ms apart. Both positive.
   fts_index_db_lock_attempts: 3
   fts_index_db_lock_retry_delay_ms: 200
+  ## Ms after a folder's first count-check excess before a pass reconciles it.
+  ## An EXPUNGE whose notice is still on its way reads as an excess; a pass
+  ## before this time leaves it. 0: the next pass reconciles.
+  fts_index_reconcile_after_ms: 5000
   ## Seconds an unused per-user index handle stays open. The handle owns a
   ## writable index, which holds the on-disk write lock, so a user who moves to
   ## another backend leaves the old one holding that lock until this expires --

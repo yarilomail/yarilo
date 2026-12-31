@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
@@ -91,24 +92,26 @@ func (r *retractions) putBack(key jobKey, p retraction) {
 }
 
 // excessSeen is the folders whose last pass saw more documents than messages
-// with no deferred retraction.
+// with no deferred retraction, with the time of the first sighting.
 type excessSeen struct {
 	mu    sync.Mutex
-	byKey map[jobKey]struct{}
+	byKey map[jobKey]time.Time
 }
 
-// first records an excess and reports whether it is the folder's first in a row.
-func (e *excessSeen) first(key jobKey) bool {
+// due records an excess and reports whether its first sighting is at least
+// after old; a first sighting is never due. It returns the age of the first.
+func (e *excessSeen) due(key jobKey, now time.Time, after time.Duration) (bool, time.Duration) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if _, seen := e.byKey[key]; seen {
-		return false
+	first, seen := e.byKey[key]
+	if !seen {
+		if e.byKey == nil {
+			e.byKey = map[jobKey]time.Time{}
+		}
+		e.byKey[key] = now
+		return false, 0
 	}
-	if e.byKey == nil {
-		e.byKey = map[jobKey]struct{}{}
-	}
-	e.byKey[key] = struct{}{}
-	return true
+	return now.Sub(first) >= after, now.Sub(first)
 }
 
 func (e *excessSeen) clear(key jobKey) {
@@ -180,11 +183,12 @@ func (s *Service) reconcileIfStale(h *userHandle, j job, snapshot []*mailbox.Mes
 			return nil
 		}
 		// An EXPUNGE whose notice is still on its way reads as an excess; the
-		// folder is reconciled when its next pass sees one again (#3103).
-		if s.excess.first(key) {
+		// folder is reconciled when a pass sees one ReconcileAfter later (#3103, #3120).
+		if due, seen := s.excess.due(key, s.opts.Clock(), s.opts.ReconcileAfter); !due {
 			metricReconcilePostponed.Inc()
 			slog.Debug("fts: folder excess left to the next pass", "job_id", j.id, "user", j.user,
-				"folder", j.mbox.Name, "documents", n, "messages", distinctGUIDs(snap, last), "checkpoint_uid", last)
+				"folder", j.mbox.Name, "documents", n, "messages", distinctGUIDs(snap, last), "checkpoint_uid", last,
+				"seen_for_ms", seen.Milliseconds())
 			return nil
 		}
 		docs, reason = n, "more documents than messages"
