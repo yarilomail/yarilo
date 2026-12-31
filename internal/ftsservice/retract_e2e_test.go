@@ -318,7 +318,7 @@ func TestTheRetractionsOfADeletedFolderAreCleared(t *testing.T) {
 			// As yarilo-fts opens it (#993): a deleted folder is not made again.
 			svc.opts.Index = file.New(file.WithNoCreate())
 			svc.retract.add(jobKey{user: testUser, folder: gone.Name}, 3)
-			svc.excess.first(jobKey{user: testUser, folder: gone.Name})
+			svc.excess.due(jobKey{user: testUser, folder: gone.Name}, time.Time{}, 0)
 			r.clear(t, svc)
 			deadline := time.Now().Add(5 * time.Second)
 			for {
@@ -395,7 +395,7 @@ func TestAnExcessTheLockedReadDoesNotConfirmIsForgotten(t *testing.T) {
 	}
 	defer svc.release(h)
 	j := job{id: 1, user: testUser, mbox: testMbox}
-	svc.excess.first(j.key())
+	svc.excess.due(j.key(), time.Time{}, 0)
 	reconciled := testutil.ToFloat64(metricReconciled.WithLabelValues("more documents than messages"))
 	// An empty snapshot: the excess is only there.
 	if err := svc.opts.lockIndex(testUser, func() error { return svc.reconcileIfStale(h, j, nil, 3) }); err != nil {
@@ -409,5 +409,70 @@ func TestAnExcessTheLockedReadDoesNotConfirmIsForgotten(t *testing.T) {
 	}
 	if got := testutil.ToFloat64(metricReconciled.WithLabelValues("more documents than messages")) - reconciled; got != 0 {
 		t.Errorf("reconciled %v times on an excess the locked read did not confirm, want 0", got)
+	}
+}
+
+// A folder's excess is reconciled by a pass that sees it fts_index_reconcile_after_ms
+// after its first sighting, on the service's clock; a pass before that leaves
+// the mark and its time, and the notice in between clears it (#3120).
+func TestAnExcessIsReconciledTheSetTimeAfterItsFirstSighting(t *testing.T) {
+	const after = 5 * time.Second
+	rows := []struct {
+		name       string
+		after      time.Duration
+		passes     []time.Duration
+		noticeAt   int
+		docs       uint64
+		reconciled float64
+		postponed  float64
+		marked     bool
+	}{
+		{"seen again before the time", after, []time.Duration{0, after - time.Millisecond}, -1, 3, 0, 2, true},
+		{"the second sighting keeps the first time", after, []time.Duration{0, after - time.Second, after}, -1, 2, 1, 2, false},
+		{"seen again after the time", after, []time.Duration{0, after + time.Second}, -1, 2, 1, 1, false},
+		{"0 reconciles at the second sighting", 0, []time.Duration{0, 0}, -1, 2, 1, 1, false},
+		{"the notice in between clears the mark", after, []time.Duration{0, after + time.Second}, 1, 2, 0, 1, false},
+	}
+	for _, r := range rows {
+		t.Run(r.name, func(t *testing.T) {
+			svc, box, uidx := newTestService(t)
+			var now atomic.Int64
+			t0 := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+			svc.opts.Clock = func() time.Time { return t0.Add(time.Duration(now.Load())) }
+			svc.opts.ReconcileAfter = r.after
+			for uid := uint32(1); uid <= 3; uid++ {
+				saveMessage(t, box, uidx, uid, fmt.Sprintf("word%d", uid))
+			}
+			if err := svc.runIndex(job{user: testUser, mbox: testMbox, maxUID: 3}); err != nil {
+				t.Fatal(err)
+			}
+			guid := guidOfUID(t, uidx, 2)
+			removeMessage(t, box, uidx, testMbox.Name, 2)
+			reconciled := testutil.ToFloat64(metricReconciled.WithLabelValues("more documents than messages"))
+			postponed := testutil.ToFloat64(metricReconcilePostponed)
+			for i, at := range r.passes {
+				if i == r.noticeAt {
+					if err := svc.Expunge(testUser, testMbox, 2, guid); err != nil {
+						t.Fatal(err)
+					}
+				}
+				now.Store(int64(at))
+				if err := svc.runIndex(job{user: testUser, mbox: testMbox, maxUID: 3}); err != nil {
+					t.Fatalf("pass at +%v: %v", at, err)
+				}
+			}
+			if n := docsOf(t, svc); n != r.docs {
+				t.Errorf("%d documents, want %d", n, r.docs)
+			}
+			if got := testutil.ToFloat64(metricReconciled.WithLabelValues("more documents than messages")) - reconciled; got != r.reconciled {
+				t.Errorf("fts_index_reconciled_total{reason=more documents than messages} went up by %v, want %v", got, r.reconciled)
+			}
+			if got := testutil.ToFloat64(metricReconcilePostponed) - postponed; got != r.postponed {
+				t.Errorf("fts_index_reconcile_postponed_total went up by %v, want %v", got, r.postponed)
+			}
+			if got := excessMarked(svc, jobKey{user: testUser, folder: testMbox.Name}); got != r.marked {
+				t.Errorf("folder still marked %v, want %v", got, r.marked)
+			}
+		})
 	}
 }

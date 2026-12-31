@@ -1768,6 +1768,9 @@ type FTSConfig struct {
 	// database refuses as locked is tried this many times in all, this far apart (#3095).
 	IndexDBLockAttempts     int `koanf:"fts_index_db_lock_attempts"`
 	IndexDBLockRetryDelayMs int `koanf:"fts_index_db_lock_retry_delay_ms"`
+	// IndexReconcileAfterMs: a folder's excess is reconciled by a pass that sees
+	// it at least this long after the first sighting; 0 by the next pass (#3120).
+	IndexReconcileAfterMs int `koanf:"fts_index_reconcile_after_ms"`
 	// Search disables FTS SEARCH while indexing keeps running (#726 item
 	// 3) - incident degradation (bad query results, engine misbehaving)
 	// without losing index freshness. Sessions treat Search=false as "no
@@ -3855,6 +3858,7 @@ func Defaults() *Config {
 	c.FTS.IndexBusyRetryMaxDelay = 30
 	c.FTS.IndexDBLockAttempts = 3
 	c.FTS.IndexDBLockRetryDelayMs = 200
+	c.FTS.IndexReconcileAfterMs = 5000
 	c.FTS.DecoderTimeoutSecs = 30
 	c.FTS.DecoderMaxAttempts = 2
 	c.FTS.FlatcurveCommitLimit = 500
@@ -4878,7 +4882,7 @@ func (cfg *Config) SubmissionHostname() string {
 // rendered at. Raised in the same commit that starts reading a key the chart
 // did not render before, together with the entry in schemaAdditions below and
 // the bump in values.yaml.
-const minConfigSchema = 54
+const minConfigSchema = 55
 
 // schemaAdditions names what each schema version started rendering, so a
 // warning can say which settings are being defaulted rather than only that a
@@ -4901,6 +4905,7 @@ var schemaAdditions = map[int][]string{
 	53: {"locks_client.locks_client_busy_backoff_min_ms"},
 	54: {"locks_service.locks_service_wait_backstop_ms", "locks_service.locks_service_wake_ping_ms",
 		"locks_service.locks_service_wake_retry_ms"},
+	55: {"fts.fts_index_reconcile_after_ms"},
 	2:  {"mailboxes", "lda_mailbox_autocreate", "lda_mailbox_autosubscribe"},
 	3:  {"quota_full_tempfail"},
 	4:  {"quota_status_success", "quota_status_toolarge", "quota_status_overquota"},

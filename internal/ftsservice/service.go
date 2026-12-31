@@ -54,6 +54,11 @@ type Options struct {
 	// refuses as locked is tried this many times in all, this far apart.
 	DBLockAttempts   int
 	DBLockRetryDelay time.Duration
+	// ReconcileAfter is fts_index_reconcile_after_ms: a folder's excess is
+	// reconciled by a pass that sees it at least this long after the first; 0 by the next.
+	ReconcileAfter time.Duration
+	// Clock is the service's time for ReconcileAfter; nil is time.Now.
+	Clock func() time.Time
 	// HandleIdleTimeout bounds how long an unused per-user handle -- and the
 	// write lock its index holds -- is kept open (fts_handle_idle_timeout).
 	HandleIdleTimeout time.Duration
@@ -167,6 +172,12 @@ func New(opts Options) (*Service, error) {
 	}
 	if opts.DBLockAttempts < 1 {
 		return nil, fmt.Errorf("ftsservice: DBLockAttempts %d: an index write needs at least one try", opts.DBLockAttempts)
+	}
+	if opts.ReconcileAfter < 0 {
+		return nil, fmt.Errorf("ftsservice: ReconcileAfter %v is negative", opts.ReconcileAfter)
+	}
+	if opts.Clock == nil {
+		opts.Clock = time.Now
 	}
 	if opts.HandleIdleTimeout <= 0 {
 		return nil, fmt.Errorf("ftsservice: HandleIdleTimeout %v: an unused handle needs a time to close", opts.HandleIdleTimeout)
