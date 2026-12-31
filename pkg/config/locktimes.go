@@ -37,6 +37,7 @@ func setLockTimeDefaults(c *Config) {
 	c.Threading.ThreadingLateMax = d.ThreadLateMax
 	c.LocksClient.DefaultWait = sec(d.DefaultWait)
 	c.LocksClient.BusyBackoffMaxMs = ms(d.BusyBackoffMax)
+	c.LocksClient.BusyBackoffMinMs = ms(d.BusyBackoffMin)
 }
 
 // LockTimes are the configured leases and waits.
@@ -77,6 +78,7 @@ func (c *Config) LockTimes() locktimes.Times {
 		WaitDeadlineMargin:    sec(c.LocksClient.WaitDeadlineMargin),
 		DefaultWait:           sec(c.LocksClient.DefaultWait),
 		BusyBackoffMax:        ms(c.LocksClient.BusyBackoffMaxMs),
+		BusyBackoffMin:        ms(c.LocksClient.BusyBackoffMinMs),
 	}
 }
 
@@ -109,6 +111,9 @@ func checkLockTimes(c *Config) error {
 	case s.MdboxRebuildLockWait <= s.MdboxRebuildLockTTL:
 		return fmt.Errorf("config: storage.mdbox_rebuild_lock_wait %d must exceed storage.mdbox_rebuild_lock_ttl %d, so a waiter outlasts a rebuild that died",
 			s.MdboxRebuildLockWait, s.MdboxRebuildLockTTL)
+	case c.LocksClient.BusyBackoffMinMs > c.LocksClient.BusyBackoffMaxMs:
+		return fmt.Errorf("config: locks_client.locks_client_busy_backoff_min_ms %d must not be above locks_client.locks_client_busy_backoff_max_ms %d, the pause it doubles up to",
+			c.LocksClient.BusyBackoffMinMs, c.LocksClient.BusyBackoffMaxMs)
 	case c.BackendAPI.IndexRebuildLockWait <= s.MailLockTTL:
 		return fmt.Errorf("config: backend_api.index_rebuild_lock_wait %d must exceed storage.mail_lock_ttl %d, the lease of the sessions it waits on",
 			c.BackendAPI.IndexRebuildLockWait, s.MailLockTTL)

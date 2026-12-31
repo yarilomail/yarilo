@@ -41,6 +41,7 @@ sieve:
 locks_client:
   locks_client_default_wait: 11
   locks_client_busy_backoff_max_ms: 40
+  locks_client_busy_backoff_min_ms: 3
 `)
 	if err != nil {
 		t.Fatal(err)
@@ -63,6 +64,7 @@ locks_client:
 		"late read max":  {time.Duration(got.ThreadLateMax), 9},
 		"default wait":   {got.DefaultWait, 11 * time.Second},
 		"busy backoff":   {got.BusyBackoffMax, 40 * time.Millisecond},
+		"busy first":     {got.BusyBackoffMin, 3 * time.Millisecond},
 	} {
 		if pair[0] != pair[1] {
 			t.Errorf("%s: %v, want %v", name, pair[0], pair[1])

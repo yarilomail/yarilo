@@ -910,7 +910,7 @@ func acquireBlocking(ctx context.Context, resource string, wrapWaitErr func(erro
 	class := resourceClass(resource)
 	started := time.Now()
 	attempts := 0
-	backoff := time.Millisecond
+	backoff := locktimes.Get().BusyBackoffMin
 	maxBackoff := locktimes.Get().BusyBackoffMax
 	for {
 		attempts++

@@ -89,3 +89,18 @@ func TestTheBusyBackoffStopsAtItsKey(t *testing.T) {
 		})
 	}
 }
+
+// The first pause is locks_client_busy_backoff_min_ms: with it equal to the max,
+// every pause is that long from the first try on (#3100).
+func TestTheBusyBackoffStartsAtItsKey(t *testing.T) {
+	locktimestest.With(t, func(lt *locktimes.Times) {
+		lt.BusyBackoffMin, lt.BusyBackoffMax = 50*time.Millisecond, 50*time.Millisecond
+	})
+	b := &busyCounter{}
+	ctx, cancel := context.WithTimeout(WithSite(context.Background(), "test"), 200*time.Millisecond)
+	defer cancel()
+	_, _ = Acquire(ctx, b, "r", "test.bin/1/u@example.com/a", time.Minute)
+	if b.tries < 3 || b.tries > 6 {
+		t.Errorf("%d tries in 200 ms with every pause about 50 ms, want 3 to 6", b.tries)
+	}
+}

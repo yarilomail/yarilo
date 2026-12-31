@@ -58,7 +58,8 @@ type Times struct {
 	WaitDeadlineMargin time.Duration
 	// DefaultWait: a queued acquire's wait when its caller names none.
 	// BusyBackoffMax: the longest pause between tries on a non-queueing service.
-	DefaultWait, BusyBackoffMax time.Duration
+	// BusyBackoffMin: the first such pause, doubled per try up to the max.
+	DefaultWait, BusyBackoffMax, BusyBackoffMin time.Duration
 }
 
 // Defaults are the keys' defaults, the values the locks had as constants.
@@ -88,6 +89,7 @@ func Defaults() Times {
 		WaitDeadlineMargin:    5 * time.Second,
 		DefaultWait:           30 * time.Second,
 		BusyBackoffMax:        100 * time.Millisecond,
+		BusyBackoffMin:        time.Millisecond,
 	}
 }
 
