@@ -34,7 +34,8 @@ login_counters() {
 }
 
 # pod_counters prints the series of one component's metrics that match a
-# pattern, per pod: "pod/series value", summed over the pod's ports.
+# pattern, per pod: "pod/series value", summed over the pod's ports. A space in
+# a label value becomes "_", so the series stays one field.
 pod_counters() {
   local p port
   for p in $(kube get pods -l app.kubernetes.io/component="$1" -o name | sed 's#pod/##'); do
@@ -42,7 +43,75 @@ pod_counters() {
       kubectl --request-timeout=20s get --raw "/api/v1/namespaces/$NS/pods/$p:$port/proxy/metrics" 2>/dev/null |
         grep -E "$2" | sed "s#^#$p/#" || true
     done
-  done | awk '{ s[$1] += $2 } END { for (k in s) print k, s[k] }' | sort
+  done | awk '{ v = $NF; k = substr($0, 1, length($0) - length(v) - 1); gsub(/ /, "_", k); s[k] += v }
+    END { for (k in s) print k, s[k] }' | sort
+}
+
+# survival_reconciles counts the count-check reconciles of yarilo-fts in backend
+# logs from $1 (UTC; empty for the whole logs), per pod, as count first last
+# pod excess_1 excess_more max_excess; "none" when there are none (#3103).
+survival_reconciles() {
+  local from=$1; shift
+  { cat "$@" 2>/dev/null || true; } |
+    { grep -F '"msg":"fts: folder index holds documents of messages that are gone"' || true; } |
+    awk -v from="${from:0:19}" '
+      function f(k) { if (match($0, "\"" k "\":[^,}]*")) { v = substr($0, RSTART + length(k) + 3, RLENGTH - length(k) - 3); gsub(/"/, "", v); return v }; return "" }
+      {
+        t = substr(f("time"), 1, 19); if (from != "" && t < from) next
+        pod = $1; sub(/^\[pod\//, "", pod); sub(/\/.*/, "", pod)
+        x = f("documents") - f("messages")
+        if (!(pod in n) || t < fi[pod]) fi[pod] = t
+        if (t > la[pod]) la[pod] = t
+        n[pod]++; c++
+        if (x == 1) one[pod]++; else more[pod]++
+        if (x > mx[pod]) mx[pod] = x
+      } END { for (p in n) print n[p], fi[p] "Z", la[p] "Z", p, one[p] + 0, more[p] + 0, mx[p]; if (!c) print "none" }' | sort -k4
+}
+
+# survival_reconcile_follow prints, for each count-check reconcile of yarilo-fts
+# with an excess of one in backend logs, the nearest EXPUNGE notice yarilo-fts
+# logged for the same user and folder, before or after it: time pod user folder
+# ms kind, with ms signed (negative: the notice came first) and kind removed or
+# deferred; "none none" when the logs have no such notice. The notice lines are
+# Debug, so this reads a run with yarilo-fts at debug (#3103).
+survival_reconcile_follow() {
+  { cat "$@" 2>/dev/null || true; } |
+    { grep -E '"msg":"fts: (folder index holds documents of messages that are gone|expunge document|expunge deferred to the folder.s next pass, the index is held)"' || true; } |
+    awk '
+      function f(k) { if (match($0, "\"" k "\":[^,}]*")) { v = substr($0, RSTART + length(k) + 3, RLENGTH - length(k) - 3); gsub(/"/, "", v); return v }; return "" }
+      function ms(t) { return ((substr(t, 1, 4) * 372 + substr(t, 6, 2) * 31 + substr(t, 9, 2)) * 86400 + substr(t, 12, 2) * 3600 + substr(t, 15, 2) * 60 + substr(t, 18, 6)) * 1000 }
+      {
+        t = f("time"); k = f("user") " " f("folder")
+        pod = $1; sub(/^\[pod\//, "", pod); sub(/\/.*/, "", pod)
+        if (index($0, "expunge deferred")) { n++; et[n] = ms(t); ek[n] = k; ekind[n] = "deferred"; next }
+        if (index($0, "expunge document")) { if (f("ok") != "true") next; n++; et[n] = ms(t); ek[n] = k; ekind[n] = "removed"; next }
+        if (f("documents") - f("messages") != 1) next
+        r++; rt[r] = ms(t); rs[r] = t; rk[r] = k; rp[r] = pod
+      } END {
+        for (i = 1; i <= r; i++) {
+          best = -1; bd = 0; bk = ""
+          for (j = 1; j <= n; j++) {
+            if (ek[j] != rk[i]) continue
+            d = et[j] - rt[i]; a = d < 0 ? -d : d
+            if (best < 0 || a < best) { best = a; bd = d; bk = ekind[j] }
+          }
+          if (best < 0) print rs[i], rp[i], rk[i], "none", "none"
+          else print rs[i], rp[i], rk[i], sprintf("%d", bd < 0 ? bd - 0.5 : bd + 0.5), bk
+        }
+        if (!r) print "none"
+      }' | sort
+}
+
+# survival_follow_summary sums the lines of survival_reconcile_follow by the
+# distance to the nearest notice: count within_100ms within_1s within_10s
+# farther none; "none" when there was no reconcile.
+survival_follow_summary() {
+  awk '$1 == "none" && NF == 1 { next }
+    { c++ }
+    $(NF - 1) == "none" { z++; next }
+    { d = $(NF - 1); if (d < 0) d = -d
+      if (d <= 100) a++; else if (d <= 1000) b++; else if (d <= 10000) e++; else g++ }
+    END { if (!c) { print "none"; exit } print c, a + 0, b + 0, e + 0, g + 0, z + 0 }' "$1"
 }
 
 # survival_giving_up counts the searches that stopped waiting for the index in
