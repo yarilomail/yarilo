@@ -1966,6 +1966,13 @@ type LocksServiceConfig struct {
 	KeyPrefix        string         `koanf:"key_prefix"`     // remote: default "yarilo:locks:"
 	ChannelPrefix    string         `koanf:"channel_prefix"` // remote: default "yarilo:events:"
 	Shutdown         ShutdownConfig `koanf:"shutdown"`
+	// WaitBackstopMs: how often a queued waiter is tried again when no release
+	// announcement came. WakePingMs: how long the release subscription may be
+	// silent before it is pinged. WakeRetryMs: the pause between attempts to
+	// subscribe again after its connection broke. All positive (#3114, #3117).
+	WaitBackstopMs int `koanf:"locks_service_wait_backstop_ms"`
+	WakePingMs     int `koanf:"locks_service_wake_ping_ms"`
+	WakeRetryMs    int `koanf:"locks_service_wake_retry_ms"`
 }
 
 // SocketPerm is the permission the embedded mode's socket gets.
@@ -4871,7 +4878,7 @@ func (cfg *Config) SubmissionHostname() string {
 // rendered at. Raised in the same commit that starts reading a key the chart
 // did not render before, together with the entry in schemaAdditions below and
 // the bump in values.yaml.
-const minConfigSchema = 53
+const minConfigSchema = 54
 
 // schemaAdditions names what each schema version started rendering, so a
 // warning can say which settings are being defaulted rather than only that a
@@ -4892,6 +4899,8 @@ var schemaAdditions = map[int][]string{
 	52: {"fts.fts_index_db_lock_attempts", "fts.fts_index_db_lock_retry_delay_ms",
 		"locks_client.locks_client_default_wait", "locks_client.locks_client_busy_backoff_max_ms"},
 	53: {"locks_client.locks_client_busy_backoff_min_ms"},
+	54: {"locks_service.locks_service_wait_backstop_ms", "locks_service.locks_service_wake_ping_ms",
+		"locks_service.locks_service_wake_retry_ms"},
 	2:  {"mailboxes", "lda_mailbox_autocreate", "lda_mailbox_autosubscribe"},
 	3:  {"quota_full_tempfail"},
 	4:  {"quota_status_success", "quota_status_toolarge", "quota_status_overquota"},

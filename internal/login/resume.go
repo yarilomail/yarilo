@@ -874,14 +874,22 @@ func (r *resumable) resumeCheck() (string, *loginproto.FetchCont) {
 	return "", &loginproto.FetchCont{UID: r.respUID, Skip: r.respBytes, Command: head.raw}
 }
 
+// windowNow reads the clock of the resume window.
+func (s *Server) windowNow() time.Time {
+	if s.opts.WindowClock != nil {
+		return s.opts.WindowClock()
+	}
+	return time.Now()
+}
+
 // reopen tries the backend the director names, on the clock of §4.3, until
 // the window ends.
 func (r *resumable) reopen(cont *loginproto.FetchCont) (*leg.Start, string, string) {
 	s := r.s
-	deadline := time.Now().Add(s.opts.BackendResumeWindow)
+	deadline := s.windowNow().Add(s.opts.BackendResumeWindow)
 	for attempt := 0; ; attempt++ {
 		if attempt > 0 {
-			if time.Until(deadline) < s.opts.ResumePace {
+			if deadline.Sub(s.windowNow()) < s.opts.ResumePace {
 				return nil, "", dropWindow
 			}
 			time.Sleep(s.opts.ResumePace)

@@ -449,10 +449,10 @@ func (r *pop3Resumable) continuation() (*loginproto.FetchCont, string) {
 // the window ends.
 func (r *pop3Resumable) reopen(cont *loginproto.FetchCont) (net.Conn, *loginproto.Demux, string, string) {
 	s := r.s
-	deadline := time.Now().Add(s.opts.BackendResumeWindow)
+	deadline := s.windowNow().Add(s.opts.BackendResumeWindow)
 	for attempt := 0; ; attempt++ {
 		if attempt > 0 {
-			if time.Until(deadline) < s.opts.ResumePace {
+			if deadline.Sub(s.windowNow()) < s.opts.ResumePace {
 				return nil, nil, "", dropWindow
 			}
 			time.Sleep(s.opts.ResumePace)

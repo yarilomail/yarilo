@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes"
+	"github.com/yarilomail/yarilo/v2/pkg/locktimes/locktimestest"
+
 	"github.com/alicebob/miniredis/v2"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/redis/go-redis/v9"
@@ -184,7 +187,7 @@ func TestAWaiterOnOneReplicaIsWokenByAReleaseThroughTheOther(t *testing.T) {
 	if r.err != nil {
 		t.Fatal(r.err)
 	}
-	if r.after >= lostWakeBackstop {
+	if r.after >= locktimes.Get().WaitBackstop {
 		t.Errorf("the waiter took the lock %v after the release; the backstop, not the release, woke it", r.after)
 	}
 	if n := counterNow(t, rs[1].metrics.waitBackstop); n != 0 {
@@ -399,6 +402,7 @@ const freeLockCommands = 2
 const waitedLockCommands = 3
 
 func TestAFreeLockCostsAKnownNumberOfStoreCommands(t *testing.T) {
+	quietTimers(t)
 	mr := miniredis.RunT(t)
 	rs := redisReplicas(t, mr, 1)
 	ctx := waitCtx(t)
@@ -431,6 +435,62 @@ func TestAFreeLockCostsAKnownNumberOfStoreCommands(t *testing.T) {
 	if got != freeLockCommands {
 		t.Errorf("a free lock took %d store commands, want %d", got, freeLockCommands)
 	}
+}
+
+// A replica's release subscription is pinged after the configured silence.
+func TestTheSubscriptionPingIsTheConfiguredOne(t *testing.T) {
+	for _, ping := range []time.Duration{7 * time.Second, time.Hour} {
+		locktimestest.With(t, func(x *locktimes.Times) { x.WakePing = ping })
+		rs := redisReplicas(t, miniredis.RunT(t), 1)
+		if got := rs[0].backend.wakes.ping; got != ping {
+			t.Errorf("ping after %v of silence, want %v", got, ping)
+		}
+	}
+}
+
+// After the subscription's connection broke, the replica waits the configured
+// pause between its attempts to subscribe again (#3117). The store is down for
+// the first attempt; the pause brings it back.
+func TestTheResubscribePauseIsTheConfiguredOne(t *testing.T) {
+	for _, retry := range []time.Duration{7 * time.Millisecond, 300 * time.Millisecond} {
+		locktimestest.With(t, func(x *locktimes.Times) { x.WakeRetry, x.WakePing = retry, time.Second })
+		mr := miniredis.RunT(t)
+		rdb := redis.NewClient(&redis.Options{Addr: mr.Addr(), MaxRetries: -1})
+		t.Cleanup(func() { _ = rdb.Close() })
+		b := NewRedisBackend(rdb)
+		b.RegisterMetrics(prometheus.NewRegistry())
+		asked := make(chan time.Duration, 1)
+		b.wakes.pause = func(d time.Duration) {
+			select {
+			case asked <- d:
+				if err := mr.Restart(); err != nil {
+					t.Errorf("restart the store: %v", err)
+				}
+			default:
+			}
+		}
+		if err := b.ListenWakes(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = b.Close() })
+		mr.Close()
+		select {
+		case got := <-asked:
+			if got != retry {
+				t.Errorf("paused %v between attempts, want %v", got, retry)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("no attempt to subscribe again was paused")
+		}
+	}
+}
+
+// quietTimers puts the wait backstop and the subscription ping past the row:
+// a count then holds only what the path asks, however long a wait takes on
+// the runner (#3114). Before the replicas: the ping is read when they start.
+func quietTimers(t *testing.T) {
+	t.Helper()
+	locktimestest.With(t, func(x *locktimes.Times) { x.WaitBackstop, x.WakePing = time.Hour, time.Hour })
 }
 
 func commandsSince(sc *storeCounter, was map[string]int) (int, map[string]int) {
@@ -523,6 +583,7 @@ func waitedOnce(t *testing.T, mr *miniredis.Miniredis, rs []redisReplica, resour
 // wakes every waiter of its resource. Late on a slow runner, on the counted
 // resource it woke the counted waiter into a fourth command (#2735).
 func TestAWaitedLockCostsAKnownNumberOfStoreCommands(t *testing.T) {
+	quietTimers(t)
 	mr := miniredis.RunT(t)
 	rs := redisReplicas(t, mr, 2)
 	logWakes(t, mr, rs[1].backend, wakeResource)
@@ -542,6 +603,7 @@ func TestAWaitedLockCostsAKnownNumberOfStoreCommands(t *testing.T) {
 // takes it for its turn, tries once, and is refused: exactly one command more
 // than a waited lock, and no backstop (#2735).
 func TestAReleaseNamingNoTicketCostsAWaiterOneTry(t *testing.T) {
+	quietTimers(t)
 	mr := miniredis.RunT(t)
 	rs := redisReplicas(t, mr, 2)
 	logWakes(t, mr, rs[1].backend, wakeResource)
@@ -612,7 +674,7 @@ func TestQueuedReadersShareTheLockWhenTheWriterGoes(t *testing.T) {
 	first := <-granted
 	select {
 	case second := <-granted:
-		if d := second.Sub(first); d >= lostWakeBackstop {
+		if d := second.Sub(first); d >= locktimes.Get().WaitBackstop {
 			t.Errorf("the second reader came %v after the first; the backstop, not the hand-off, let it in", d)
 		}
 	case <-time.After(3 * time.Second):

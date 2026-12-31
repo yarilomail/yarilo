@@ -38,6 +38,9 @@ func setLockTimeDefaults(c *Config) {
 	c.LocksClient.DefaultWait = sec(d.DefaultWait)
 	c.LocksClient.BusyBackoffMaxMs = ms(d.BusyBackoffMax)
 	c.LocksClient.BusyBackoffMinMs = ms(d.BusyBackoffMin)
+	c.LocksService.WaitBackstopMs = ms(d.WaitBackstop)
+	c.LocksService.WakePingMs = ms(d.WakePing)
+	c.LocksService.WakeRetryMs = ms(d.WakeRetry)
 }
 
 // LockTimes are the configured leases and waits.
@@ -79,6 +82,9 @@ func (c *Config) LockTimes() locktimes.Times {
 		DefaultWait:           sec(c.LocksClient.DefaultWait),
 		BusyBackoffMax:        ms(c.LocksClient.BusyBackoffMaxMs),
 		BusyBackoffMin:        ms(c.LocksClient.BusyBackoffMinMs),
+		WaitBackstop:          ms(c.LocksService.WaitBackstopMs),
+		WakePing:              ms(c.LocksService.WakePingMs),
+		WakeRetry:             ms(c.LocksService.WakeRetryMs),
 	}
 }
 

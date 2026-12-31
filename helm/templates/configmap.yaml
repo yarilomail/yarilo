@@ -1264,6 +1264,9 @@ data:
       socket_group: {{ .Values.components.locks.service.socket_group | quote }}
       key_prefix: {{ .Values.components.locks.service.key_prefix | default "yarilo:locks:" | quote }}
       channel_prefix: {{ .Values.components.locks.service.channel_prefix | default "yarilo:events:" | quote }}
+      locks_service_wait_backstop_ms: {{ .Values.components.locks.service.wait_backstop_ms | int64 }}
+      locks_service_wake_ping_ms: {{ .Values.components.locks.service.wake_ping_ms | int64 }}
+      locks_service_wake_retry_ms: {{ .Values.components.locks.service.wake_retry_ms | int64 }}
       {{- if .Values.redis.bundled }}
       redis: {{ printf "redis://%s-redis.%s.svc.cluster.local:6379/0" (include "yarilo.fullname" .) .Release.Namespace | quote }}
       {{- else }}

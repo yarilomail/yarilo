@@ -12,7 +12,7 @@ hostname: ""
 ## the binary compares it against what it needs and says which settings it will
 ## be defaulting silently. The chart version cannot do this job: it does not
 ## move on develop (#1528).
-config_schema_version: 53
+config_schema_version: 54
 
 ## Size limit of the /tmp emptyDir in every pod; empty: none. Past it kubelet
 ## evicts the pod. storage.mail_temp_dir lives there, with its
@@ -1602,6 +1602,17 @@ components:
       ## dedicated Redis.
       key_prefix: "yarilo:locks:"
       channel_prefix: "yarilo:events:"
+      ## Milliseconds between tries for a queued waiter when no release
+      ## announcement came: the cover for an announcement that was lost.
+      ## Must be positive.
+      wait_backstop_ms: 1000
+      ## Milliseconds the release subscription may stay silent before it is
+      ## pinged; no answer to the ping takes the subscription again.
+      ## Must be positive.
+      wake_ping_ms: 15000
+      ## Milliseconds between attempts to take the release subscription again
+      ## after its connection to Redis broke. Must be positive.
+      wake_retry_ms: 100
 
     ## client - the side every other component uses to reach yarilo-locks.
     client:
