@@ -20,9 +20,8 @@ func TestMemoryBackendTTLExpiry(t *testing.T) {
 		t.Fatalf("acquire: %v", err)
 	}
 
-	// Advance past the TTL and let the sweeper observe.
+	// Past the TTL: Renew expires the lock itself, with no sweeper to wait for.
 	clock.advance(2 * time.Second)
-	time.Sleep(50 * time.Millisecond)
 
 	if err := b.Renew(ctx, id, time.Second); !errors.Is(err, ErrExpired) {
 		t.Fatalf("expected ErrExpired after sweep, got %v", err)

@@ -14,7 +14,8 @@ import (
 
 // joinAndVanish takes a place in the line over a raw connection and drops the
 // connection without ever leaving it - a session whose client is gone.
-func joinAndVanish(t *testing.T, addr, resource string) {
+// queued waits until the line holds the ticket.
+func joinAndVanish(t *testing.T, addr, resource string, queued func()) {
 	t.Helper()
 	conn, err := new(net.Dialer).DialContext(t.Context(), "tcp", addr)
 	if err != nil {
@@ -34,7 +35,7 @@ func joinAndVanish(t *testing.T, addr, resource string) {
 	}
 	// Refuse the answer rather than the request: the server must see the line
 	// go, not a reply it could not write.
-	time.Sleep(200 * time.Millisecond)
+	queued()
 	_ = conn.Close()
 }
 
@@ -57,7 +58,7 @@ func TestAVanishedContenderDoesNotHoldTheLine(t *testing.T) {
 	if herr != nil {
 		t.Fatal(herr)
 	}
-	joinAndVanish(t, addr, resource)
+	joinAndVanish(t, addr, resource, func() { memoryInLine(t, backend, resource, 1) })
 	if uerr := client.Unlock(holdCtx, held.ID); uerr != nil {
 		t.Fatal(uerr)
 	}
@@ -124,3 +125,19 @@ func standAddr(t *testing.T, backend Backend) (string, *Client) {
 }
 
 func testLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+
+// memoryInLine waits until the memory backend's line of resource holds n tickets.
+func memoryInLine(t *testing.T, b *MemoryBackend, resource string, n int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		b.qmu.Lock()
+		got := len(b.queues[resource])
+		b.qmu.Unlock()
+		if got == n {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("the line of %s did not reach %d tickets", resource, n)
+}
