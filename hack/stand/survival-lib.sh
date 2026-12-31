@@ -53,7 +53,7 @@ pod_counters() {
 survival_reconciles() {
   local from=$1; shift
   { cat "$@" 2>/dev/null || true; } |
-    { grep -F '"msg":"fts: folder index holds documents of messages that are gone"' || true; } |
+    { grep -F '"msg":"fts: folder index holds documents of messages that are gone"' || true; } | awk '!seen[$0]++' |
     awk -v from="${from:0:19}" '
       function f(k) { if (match($0, "\"" k "\":[^,}]*")) { v = substr($0, RSTART + length(k) + 3, RLENGTH - length(k) - 3); gsub(/"/, "", v); return v }; return "" }
       {
@@ -76,7 +76,7 @@ survival_reconciles() {
 # Debug, so this reads a run with yarilo-fts at debug (#3103).
 survival_reconcile_follow() {
   { cat "$@" 2>/dev/null || true; } |
-    { grep -E '"msg":"fts: (folder index holds documents of messages that are gone|expunge document|expunge deferred to the folder.s next pass, the index is held)"' || true; } |
+    { grep -E '"msg":"fts: (folder index holds documents of messages that are gone|expunge document|expunge deferred to the folder.s next pass, the index is held)"' || true; } | awk '!seen[$0]++' |
     awk '
       function f(k) { if (match($0, "\"" k "\":[^,}]*")) { v = substr($0, RSTART + length(k) + 3, RLENGTH - length(k) - 3); gsub(/"/, "", v); return v }; return "" }
       function ms(t) { return ((substr(t, 1, 4) * 372 + substr(t, 6, 2) * 31 + substr(t, 9, 2)) * 86400 + substr(t, 12, 2) * 3600 + substr(t, 15, 2) * 60 + substr(t, 18, 6)) * 1000 }
@@ -119,7 +119,7 @@ survival_follow_summary() {
 # time; "none" when there are none.
 survival_giving_up() {
   local from=$1; shift
-  { cat "$@" 2>/dev/null || true; } | { grep -F '"search: fts catch-up giving up"' || true; } |
+  { cat "$@" 2>/dev/null || true; } | { grep -F '"search: fts catch-up giving up"' || true; } | awk '!seen[$0]++' |
     sed -n 's/.*"time":"\([^"]*\)".*"reason":"\([^"]*\)".*/\1 \2/p' |
     awk -v from="${from:0:19}" '{
       t = substr($1, 1, 19); if (t < from) next
@@ -137,7 +137,7 @@ survival_giving_up() {
 survival_lock_holders() {
   local from=$1; shift
   { cat "$@" 2>/dev/null || true; } |
-    { grep -E '"msg":"(imap: fts notify failed|fts: index job dropped after repeated lock contention)"' || true; } |
+    { grep -E '"msg":"(imap: fts notify failed|fts: index job dropped after repeated lock contention)"' || true; } | awk '!seen[$0]++' |
     awk -v from="${from:0:19}" '
       function f(k) { if (match($0, "\"" k "\":\"[^\"]*\"")) return substr($0, RSTART + length(k) + 4, RLENGTH - length(k) - 5); return "" }
       {
@@ -216,6 +216,55 @@ survival_follow() {
   esac
   kubectl -n "$NS" logs -f "$1" ${args[@]+"${args[@]}"} --tail=-1 --max-log-requests="$n" > "$2" 2>&1 &
   SURV_FOLLOWER=$!
+}
+
+# fts_follow_scan follows the yarilo-fts log of each running backend container
+# that has no follower yet: one file per pod, uid and restart, each line
+# prefixed as kube logs --prefix does. A rotated log file is past kube logs'
+# reach (#3116); a stream taken from the container's start keeps every line.
+fts_follow_scan() {
+  local dir=$1 name uid restarts running
+  while read -r name uid restarts running; do
+    [ -n "$name" ] && [ -n "$running" ] || continue
+    [ -e "$dir/fts-$name-${uid:0:8}-$restarts.log" ] && continue
+    kubectl -n "$NS" logs -f "pod/$name" -c yarilo-fts --prefix --tail=-1 > "$dir/fts-$name-${uid:0:8}-$restarts.log" 2>&1 &
+    echo "$!" >> "$dir/followers.pids"
+  done < <(kube get pods -l app.kubernetes.io/component=backend -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.uid} {range .status.containerStatuses[?(@.name=="yarilo-fts")]}{.restartCount} {.state.running.startedAt}{end}{"\n"}{end}' 2>/dev/null || true)
+}
+
+# fts_kept_logs prints each kept file's bytes, lines and the times of its first
+# and last line: a stream that broke early shows as a last line before its pod
+# ended, one past a rotation as a first line at the container's start.
+fts_kept_logs() {
+  local f
+  for f in "$@"; do
+    [ -e "$f" ] || continue
+    printf '%s %s %s %s %s\n' "$(basename "$f")" "$(wc -c < "$f" | tr -d ' ')" "$(wc -l < "$f" | tr -d ' ')" \
+      "$(head -1 "$f" | sed -n 's/.*"time":"\([^"]*\)".*/\1/p')" "$(tail -1 "$f" | sed -n 's/.*"time":"\([^"]*\)".*/\1/p')"
+  done
+}
+
+# fts_follow_start scans for new yarilo-fts containers each
+# SURV_FTS_FOLLOW_EVERY seconds until fts_follow_stop.
+fts_follow_start() {
+  local dir=$1
+  mkdir -p "$dir"
+  rm -f "$dir/stop"
+  ( while [ ! -e "$dir/stop" ]; do
+    fts_follow_scan "$dir"
+    sleep "${SURV_FTS_FOLLOW_EVERY:-5}"
+  done ) > /dev/null 2>&1 &
+  echo "$!" > "$dir/scan.pid"
+}
+
+# fts_follow_stop ends the scan, then gives each follower $2 seconds to end
+# with its stream.
+fts_follow_stop() {
+  local dir=$1 pid
+  touch "$dir/stop"
+  [ -s "$dir/scan.pid" ] && survival_unfollow "$(cat "$dir/scan.pid")" "${2:-5}"
+  [ -s "$dir/followers.pids" ] || return 0
+  while read -r pid; do survival_unfollow "$pid" "${2:-5}"; done < "$dir/followers.pids"
 }
 
 # survival_unfollow gives a follower $2 seconds to end with its stream, then stops it.

@@ -528,6 +528,25 @@ or later (`-idle`).
 | `SURV_DURATION` | 180 | seconds of load |
 | `SURV_IDLE` | 8 | sessions held in IDLE |
 | `SURV_IDLE_REFRESH` | `20s` | how often an IDLE session ends its IDLE with DONE and starts another |
+| `SURV_FTS_LOGS` | none | the directory of `fts-follow.sh`: the analyses also read the yarilo-fts logs it kept |
+
+### yarilo-fts logs of a whole session
+
+```
+KUBECONFIG=~/.kube/sbox.yaml bash hack/stand/fts-follow.sh start ~/windows/<name>/fts
+# accept.sh, then the scenarios
+KUBECONFIG=~/.kube/sbox.yaml bash hack/stand/fts-follow.sh stop ~/windows/<name>/fts
+```
+
+`kube logs` serves only a container's current log file. The stand's kubelet
+rotates it at 10 MiB; with yarilo-fts on debug, that is every few seconds
+(#3116). `fts-follow.sh start` follows the yarilo-fts log of each backend
+container from its start, and keeps one file for each pod, uid and restart. It
+scans for new containers each `SURV_FTS_FOLLOW_EVERY` seconds (5), so a pod
+that a deploy or a delete brings is followed too. Start it before accept.sh and
+stop it after the last scenario. Give the directory to survival-imap.sh as
+`SURV_FTS_LOGS`. A line that is both in a kept file and in the scenario's own
+capture counts once. On debug, a pod's file is about 1 GB for 20 minutes.
 | `SURV_CLIENT_TIMEOUT` | 150 | the load clients' own timeout, seconds; the run refuses a value not above `login.backend_resume_window` read from ConfigMap `yarilo` |
 
 It prints the job's rows (count, errors, max ms), then how many mix and IDLE

@@ -10,7 +10,9 @@
 # the load start, the index lock refusals by holder, and the SEARCH row. Next to the imap-login log
 # it keeps the directors' log, the backend logs, the deleted pod's included, the
 # yarilo-locks log from the load start and the whole yarilo-fts log of each pod
-# left. It exits 1 when the job hung or left no summary, or not every IDLE
+# left. With SURV_FTS_LOGS, the directory of hack/stand/fts-follow.sh, the
+# analyses also read the yarilo-fts logs it kept from the session start
+# (#3116). It exits 1 when the job hung or left no summary, or not every IDLE
 # client opened.
 #
 # Usage:
@@ -191,17 +193,26 @@ echo "== fts counters: pod/series before after ($pod counts again from 0 after i
 survival_counters "$OUT/fts-before.txt" "$OUT/fts-after.txt"
 echo "== fts counters of $pod just before its deletion: pod/series before at_delete"
 survival_counters "$OUT/fts-before.txt" "$OUT/fts-at-delete.txt" | grep "^$pod/" || echo none
+LOGS=("$OUT/backend-deleted.log" "$OUT/backend.log")
+if [ -n "${SURV_FTS_LOGS:-}" ]; then
+  for f in "$SURV_FTS_LOGS"/fts-*.log; do [ -e "$f" ] && LOGS+=("$f"); done
+fi
+echo "== logs read by the analyses below: ${LOGS[*]}"
+if [ -n "${SURV_FTS_LOGS:-}" ]; then
+  echo "== kept yarilo-fts logs: file bytes lines first_line last_line (pod $pod deleted at $deleted)"
+  fts_kept_logs "$SURV_FTS_LOGS"/fts-*.log
+fi
 echo "== searches that stopped waiting for the index from $started: count first last reason (the deleted pod and the pods left)"
-survival_giving_up "$started" "$OUT/backend-deleted.log" "$OUT/backend.log"
+survival_giving_up "$started" "${LOGS[@]}"
 echo "== count-check reconciles of yarilo-fts from $started: count first last pod excess_1 excess_more max_excess (the deleted pod and the pods left)"
-survival_reconciles "$started" "$OUT/backend-deleted.log" "$OUT/backend.log"
+survival_reconciles "$started" "${LOGS[@]}"
 echo "== count-check reconciles in the whole saved logs: count first last pod excess_1 excess_more max_excess"
-survival_reconciles "" "$OUT/backend-deleted.log" "$OUT/backend.log"
-survival_reconcile_follow "$OUT/backend-deleted.log" "$OUT/backend.log" > "$OUT/reconcile-follow.txt"
+survival_reconciles "" "${LOGS[@]}"
+survival_reconcile_follow "${LOGS[@]}" > "$OUT/reconcile-follow.txt"
 echo "== count-check reconciles with an excess of one in the whole saved logs, by the nearest EXPUNGE notice of the same user and folder, before or after (Debug lines; each line, with the signed ms and removed or deferred, in $OUT/reconcile-follow.txt): count within_100ms within_1s within_10s farther none"
 survival_follow_summary "$OUT/reconcile-follow.txt"
 echo "== index lock refusals from $started: count first last kind user folder holder site from held_for (the deleted pod and the pods left)"
-survival_lock_holders "$started" "$OUT/backend-deleted.log" "$OUT/backend.log"
+survival_lock_holders "$started" "${LOGS[@]}"
 echo "== SEARCH row: operation count errors max_ms"
 survival_search_rows "$OUT/rows.txt"
 echo "== imap-login resume lines: time message user (the pod was deleted at $deleted)"
