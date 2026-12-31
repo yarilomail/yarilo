@@ -43,10 +43,7 @@ func TestStateBackendPubSubContract(t *testing.T) {
 				t.Fatalf("subscribe other: %v", err)
 			}
 
-			// Redis PUBLISH only reaches subscribers already registered; the
-			// SUBSCRIBE round trip above is confirmed before Subscribe returns,
-			// so a short settle is enough for the relay goroutine to be reading.
-			time.Sleep(50 * time.Millisecond)
+			// Both backends register the subscription before Subscribe returns.
 			if err := b.Emit("kick:imap", "sess-1"); err != nil {
 				t.Fatalf("emit: %v", err)
 			}
@@ -63,10 +60,17 @@ func TestStateBackendPubSubContract(t *testing.T) {
 				t.Fatal("timed out waiting for emitted event")
 			}
 
+			// The sync point: an event of its own channel, sent after ours, comes first.
+			if err := b.Emit("kick:pop3", "sess-2"); err != nil {
+				t.Fatalf("emit other: %v", err)
+			}
 			select {
 			case got := <-other:
-				t.Fatalf("unrelated channel received %q, want nothing", got)
-			case <-time.After(100 * time.Millisecond):
+				if got != "sess-2" {
+					t.Fatalf("unrelated channel received %q, want only its own sess-2", got)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for the other channel's own event")
 			}
 
 			// Cancelling the subscriber context closes its channel.
