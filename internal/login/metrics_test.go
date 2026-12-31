@@ -48,6 +48,7 @@ func TestObservePhaseRecordsUnderProtocolLabel(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := &Server{opts: testOpts(Options{Protocol: tc.protocol})}
+			shutdownAtEnd(t, srv)
 			before := testutil.CollectAndCount(phaseSeconds)
 			srv.observePhase(tc.phase, time.Now())
 			if got := testutil.CollectAndCount(phaseSeconds); got < before {
@@ -80,6 +81,7 @@ func TestIncResultRecordsEveryOutcome(t *testing.T) {
 		{"tls error", "tls_error"},
 	}
 	srv := &Server{opts: testOpts(Options{Protocol: ProtocolIMAP})}
+	shutdownAtEnd(t, srv)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			srv.incResult(tc.result)

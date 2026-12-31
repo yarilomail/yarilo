@@ -86,9 +86,10 @@ func TestBackendPreambleCarriesTheResolvedIdentity(t *testing.T) {
 		}),
 		sessions: make(map[string][]*liveSession),
 	}
+	shutdownAtEnd(t, s)
 
 	srv, cli := pipePair(t)
-	go s.handleConn(srv)
+	startSession(t, s, srv)
 	crd := bufio.NewReader(cli)
 	crd.ReadString('\n') //nolint:errcheck // greeting
 
@@ -157,6 +158,7 @@ func TestRerouteLookupUsesTheResolvedIdentity(t *testing.T) {
 		}),
 		sessions: make(map[string][]*liveSession),
 	}
+	shutdownAtEnd(t, s)
 
 	// On a failure the row tells what the pod did with the backend address:
 	// each dial's result and the pod's log of the session (#3037).
@@ -176,7 +178,7 @@ func TestRerouteLookupUsesTheResolvedIdentity(t *testing.T) {
 	}
 
 	srv, cli := pipePair(t)
-	go s.handleConn(srv)
+	startSession(t, s, srv)
 	crd := bufio.NewReader(cli)
 	crd.ReadString('\n')                                        //nolint:errcheck // greeting
 	cli.Write([]byte("a1 LOGIN alice*admin-master secret\r\n")) //nolint:errcheck

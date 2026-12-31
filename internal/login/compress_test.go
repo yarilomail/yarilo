@@ -159,7 +159,7 @@ func (c *countingReader) Read(p []byte) (int, error) {
 func loginSession(t *testing.T, s *Server) *compressClient {
 	t.Helper()
 	srv, cli := pipePair(t)
-	go s.handleConn(srv)
+	startSession(t, s, srv)
 	cli.SetDeadline(time.Now().Add(10 * time.Second)) //nolint:errcheck
 	rd := bufio.NewReader(cli)
 	rd.ReadString('\n')                              //nolint:errcheck // greeting
@@ -224,7 +224,7 @@ func (c *compressClient) compress(tag string) string {
 
 func compressServer(t *testing.T, backend string, guard *memGuard) *Server {
 	t.Helper()
-	return &Server{
+	srv := &Server{
 		opts: testOpts(Options{
 			Protocol:        ProtocolIMAP,
 			AuthAddr:        startOKAuth(t),
@@ -235,6 +235,8 @@ func compressServer(t *testing.T, backend string, guard *memGuard) *Server {
 		sessions: make(map[string][]*liveSession),
 		guard:    guard,
 	}
+	shutdownAtEnd(t, srv)
+	return srv
 }
 
 // One decompressor, started at the tagged OK, reads every reply after it:

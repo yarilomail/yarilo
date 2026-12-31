@@ -2,6 +2,7 @@ package login
 
 import (
 	"bufio"
+	"io"
 	"net"
 	"strings"
 	"testing"
@@ -30,11 +31,15 @@ func startPOP3Backend(t *testing.T, first string) string {
 				return
 			}
 			go func(c net.Conn) {
+				defer c.Close() //nolint:errcheck
 				// One line: the preamble is a single LF-terminated record.
-				if _, err := bufio.NewReader(c).ReadString('\n'); err != nil {
+				rd := bufio.NewReader(c)
+				if _, err := rd.ReadString('\n'); err != nil {
 					return
 				}
 				c.Write([]byte(first)) //nolint:errcheck
+				// Then, as a backend does, read on until the leg closes.
+				io.Copy(io.Discard, rd) //nolint:errcheck
 			}(c)
 		}
 	}()
@@ -70,6 +75,7 @@ func TestThePASSReplyIsTheBackendsOwnAnswer(t *testing.T) {
 				}),
 				sessions: make(map[string][]*liveSession),
 			}
+			shutdownAtEnd(t, s)
 			t.Cleanup(func() {
 				if s.wardenPool != nil {
 					s.wardenPool.Close()
@@ -77,7 +83,7 @@ func TestThePASSReplyIsTheBackendsOwnAnswer(t *testing.T) {
 			})
 
 			srv, cli := pipePair(t)
-			go s.handleConn(srv)
+			startSession(t, s, srv)
 			cli.SetDeadline(time.Now().Add(5 * time.Second)) //nolint:errcheck
 			crd := bufio.NewReader(cli)
 			crd.ReadString('\n') //nolint:errcheck // the proxy's own greeting
@@ -116,6 +122,7 @@ func TestADeclinedSessionIsCountedOnce(t *testing.T) {
 		}),
 		sessions: make(map[string][]*liveSession),
 	}
+	shutdownAtEnd(t, s)
 	t.Cleanup(func() {
 		if s.wardenPool != nil {
 			s.wardenPool.Close()
@@ -126,7 +133,7 @@ func TestADeclinedSessionIsCountedOnce(t *testing.T) {
 	declinedBefore := testutil.ToFloat64(resultTotal.WithLabelValues(proto, "backend_declined"))
 
 	srv, cli := pipePair(t)
-	go s.handleConn(srv)
+	startSession(t, s, srv)
 	cli.SetDeadline(time.Now().Add(5 * time.Second)) //nolint:errcheck
 	crd := bufio.NewReader(cli)
 	crd.ReadString('\n')                 //nolint:errcheck

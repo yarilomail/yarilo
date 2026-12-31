@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,7 +23,7 @@ import (
 
 func sieveServer(t *testing.T, backend, auth string, survival bool) *Server {
 	t.Helper()
-	return &Server{
+	srv := &Server{
 		opts: testOpts(Options{
 			Protocol:            ProtocolManageSieve,
 			AuthAddr:            auth,
@@ -36,6 +37,8 @@ func sieveServer(t *testing.T, backend, auth string, survival bool) *Server {
 		}),
 		sessions: make(map[string][]*liveSession),
 	}
+	shutdownAtEnd(t, srv)
+	return srv
 }
 
 type sieveClient struct {
@@ -48,7 +51,7 @@ type sieveClient struct {
 func sieveLogin(t *testing.T, s *Server) *sieveClient {
 	t.Helper()
 	srv, cli := pipePair(t)
-	go s.handleConn(srv)
+	startSession(t, s, srv)
 	cli.SetDeadline(time.Now().Add(10 * time.Second)) //nolint:errcheck
 	c := &sieveClient{t: t, conn: cli, rd: bufio.NewReader(cli)}
 	c.reply()
@@ -315,25 +318,26 @@ func (c *recordConn) Close() error                    { return nil }
 func (c *recordConn) SetReadDeadline(time.Time) error { return nil }
 
 // runUp runs r.up and ends the test only after it returns: a reader left over
-// reads the next test's sieveAfterLastPiece.
+// reads the next test's sieveAfterLastPiece. A test that stops inside the
+// resume ends it first, or the reader waits in completed for ever (#3084).
 func runUp(t *testing.T, r *sieveResumable, rd *bufio.Reader) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		r.up(rd) //nolint:errcheck
 	}()
-	t.Cleanup(func() { <-done })
+	t.Cleanup(func() {
+		r.mu.Lock()
+		r.resuming = false
+		r.cond.Broadcast()
+		r.mu.Unlock()
+		<-done
+	})
 }
 
 // upWaits says the client reader waits in completed for the resume to end.
 func upWaits() bool {
-	buf := make([]byte, 1<<20)
-	for _, g := range bytes.Split(buf[:runtime.Stack(buf, true)], []byte("\n\n")) {
-		if bytes.Contains(g, []byte("(*sieveResumable).completed")) && bytes.Contains(g, []byte("sync.(*Cond).Wait")) {
-			return true
-		}
-	}
-	return false
+	return waitsIn("(*sieveResumable).completed", "sync.(*Cond).Wait")
 }
 
 // Held during a resume, a command with a literal stops the reading until
@@ -737,5 +741,49 @@ func TestACommandCutAtTheBreakGoesOnOnce(t *testing.T) {
 		if g := <-got; g != w {
 			t.Errorf("new backend got %.40q, want %.40q", g, w)
 		}
+	}
+}
+
+// A ManageSieve resume that cannot reach its backend tells the director, as
+// the login dial does, and gives back the address it tried; a director that
+// is down too does not change that.
+func TestAManageSieveResumeReportsABackendItCannotReach(t *testing.T) {
+	closedAddr := func() string {
+		ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close() //nolint:errcheck
+		return ln.Addr().String()
+	}
+	for _, tc := range []struct {
+		name        string
+		directorUp  bool
+		wantReports int32
+	}{
+		{"director up", true, 1},
+		{"director down", false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dead := closedAddr()
+			var reports int32
+			dir := closedAddr()
+			if tc.directorUp {
+				dir = rerouteStubDirector(t, func() string { return dead }, &reports)
+			}
+			s := sieveServer(t, dead, (&resumeAuth{ticket: "t1"}).start(t), true)
+			s.opts.DirectorAddr, s.opts.LocalIP = dir, "127.0.0.1"
+			r := &sieveResumable{s: s, authUser: "alice", sessID: "sid1", ticket: "t1", tag: "managesieve"}
+			_, _, addr, reason, err := r.attempt()
+			if err == nil {
+				t.Fatal("a resume to a closed port connected")
+			}
+			if addr != dead || reason != "" {
+				t.Errorf("attempt gave addr %q, reason %q; want %q and no drop reason", addr, reason, dead)
+			}
+			if got := atomic.LoadInt32(&reports); got != tc.wantReports {
+				t.Errorf("the director got %d unreachable reports, want %d", got, tc.wantReports)
+			}
+		})
 	}
 }

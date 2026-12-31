@@ -69,6 +69,7 @@ func TestPOP3QUITThroughTheLoginPodClosesTheConnection(t *testing.T) {
 		}),
 		sessions: make(map[string][]*liveSession),
 	}
+	shutdownAtEnd(t, s)
 	t.Cleanup(func() {
 		if s.wardenPool != nil {
 			s.wardenPool.Close()
@@ -76,7 +77,7 @@ func TestPOP3QUITThroughTheLoginPodClosesTheConnection(t *testing.T) {
 	})
 
 	srv, cli := pipePair(t)
-	go s.handleConn(srv)
+	startSession(t, s, srv)
 	cli.SetDeadline(time.Now().Add(5 * time.Second)) //nolint:errcheck
 	crd := bufio.NewReader(cli)
 	crd.ReadString('\n') //nolint:errcheck // greeting

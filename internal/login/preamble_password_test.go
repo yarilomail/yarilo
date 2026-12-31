@@ -49,6 +49,7 @@ func TestThePasswordReachesTheBackendOnlyInPasswordMode(t *testing.T) {
 				got <- p
 			}()
 			s := &Server{opts: testOpts(Options{Protocol: ProtocolIMAP, BackendAddr: ln.Addr().String(), PasswordToBackend: tc.on})}
+			shutdownAtEnd(t, s)
 			pre := tc.pre
 			res := &authclient.AuthResult{Token: "t"}
 			switch {

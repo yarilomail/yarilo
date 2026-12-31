@@ -42,6 +42,7 @@ func (c closeCount) Close() error { c.n.Add(1); return nil }
 // handshake not dialled yet learns the removal (#3049).
 func TestARemovalClosesItsHandshakeOnce(t *testing.T) {
 	s := &Server{}
+	shutdownAtEnd(t, s)
 	var closed atomic.Int32
 	on := s.beginHandshake()
 	pending := s.beginHandshake()

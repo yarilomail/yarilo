@@ -464,16 +464,16 @@ func TestALoginWithoutATokenIsRefusedBeforeTheBackend(t *testing.T) {
 		}
 	}()
 
-	srv := New(testOpts(Options{
+	srv := newServer(t, Options{
 		Protocol:    ProtocolIMAP,
 		AuthAddr:    ln.Addr().String(),
 		AuthClient:  authclient.OptionsFrom(config.Defaults().AuthClient),
 		BackendAddr: backend.Addr().String(),
 		LocalIP:     "127.0.0.1",
-	}))
+	})
 	client, server := net.Pipe()
 	t.Cleanup(func() { client.Close(); server.Close() }) //nolint:errcheck
-	go srv.handleConn(server)
+	startSession(t, srv, server)
 
 	rd := bufio.NewReader(client)
 	if _, err := rd.ReadString('\n'); err != nil {
@@ -511,6 +511,7 @@ func plainService() relayContext {
 					return
 				}
 				go func() {
+					defer c.Close() //nolint:errcheck
 					fmt.Fprint(c, "VERSION\t1\t0\nMECH\tPLAIN\tplaintext\nMECH\tLOGIN\tplaintext\nDONE\n")
 					_, _ = io.Copy(io.Discard, c)
 				}()
@@ -521,6 +522,8 @@ func plainService() relayContext {
 			panic(err)
 		}
 		plainClient = cl
+		// The package's one service goes when the package ends (TestMain).
+		plainClose = func() { cl.Close(); ln.Close() } //nolint:errcheck
 	})
 	return relayContext{dial: func() (*authclient.Client, error) { return plainClient, nil }}
 }
@@ -528,4 +531,5 @@ func plainService() relayContext {
 var (
 	plainOnce   sync.Once
 	plainClient *authclient.Client
+	plainClose  = func() {}
 )

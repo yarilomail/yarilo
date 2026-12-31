@@ -104,6 +104,7 @@ func startEmbeddedWarden(t *testing.T) string {
 // of that session is closed.
 func TestKickSession_ClosesBackendConn(t *testing.T) {
 	s := &Server{sessions: make(map[string][]*liveSession)}
+	shutdownAtEnd(t, s)
 	cliEnd, srvEnd := net.Pipe()
 	defer cliEnd.Close()
 	sess := &liveSession{id: "abc123", user: "alice@example.com", backendConn: srvEnd}
@@ -121,6 +122,7 @@ func TestKickSession_ClosesBackendConn(t *testing.T) {
 
 func TestKickSession_NoMatchIsNoop(t *testing.T) {
 	s := &Server{sessions: make(map[string][]*liveSession)}
+	shutdownAtEnd(t, s)
 	if s.kickSession("ghost") {
 		t.Fatal("kickSession returned true for missing id")
 	}
@@ -136,6 +138,7 @@ func TestKickSubscriberDispatchesEvent(t *testing.T) {
 		opts:     testOpts(Options{Protocol: ProtocolIMAP, WardenAddr: addr}),
 		sessions: make(map[string][]*liveSession),
 	}
+	shutdownAtEnd(t, s)
 	cliEnd, srvEnd := net.Pipe()
 	defer cliEnd.Close()
 	s.sessions["alice@example.com"] = []*liveSession{{
@@ -178,6 +181,7 @@ func TestKickSubscriberReconnectsAfterDrop(t *testing.T) {
 		opts:     testOpts(Options{Protocol: ProtocolIMAP, WardenAddr: proxy.addr()}),
 		sessions: make(map[string][]*liveSession),
 	}
+	shutdownAtEnd(t, s)
 	cli1, srv1 := net.Pipe()
 	defer cli1.Close()
 	cli2, srv2 := net.Pipe()

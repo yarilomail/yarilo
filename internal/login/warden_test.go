@@ -201,7 +201,7 @@ func buildWardenLoginServerAuth(t *testing.T, wardenAddr, authAddr string) (logi
 	backendAddr := stubIMAPBackend(t)
 	dirAddr := stubDirector(t, backendAddr)
 
-	srv := New(testOpts(Options{
+	srv := newServer(t, Options{
 		Protocol:       ProtocolIMAP,
 		DirectorAddr:   dirAddr,
 		WardenAddr:     wardenAddr,
@@ -210,7 +210,7 @@ func buildWardenLoginServerAuth(t *testing.T, wardenAddr, authAddr string) (logi
 		WardenFailOpen: false,
 		AuthAddr:       authAddr,
 		AuthClient:     yauth.OptionsFrom(config.Defaults().AuthClient),
-	}))
+	})
 	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -338,14 +338,14 @@ func TestLogin_Warden_FailOpen_WhenUnreachable(t *testing.T) {
 	dirAddr := stubDirector(t, backendAddr)
 	authAddr := startStubAuth(t)
 
-	srv := New(testOpts(Options{
+	srv := newServer(t, Options{
 		Protocol:       ProtocolIMAP,
 		DirectorAddr:   dirAddr,
 		WardenAddr:     "127.0.0.1:1", // unreachable
 		WardenFailOpen: true,
 		AuthAddr:       authAddr,
 		AuthClient:     yauth.OptionsFrom(config.Defaults().AuthClient),
-	}))
+	})
 	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -379,14 +379,14 @@ func TestLogin_Warden_FailClosed_WhenUnreachable(t *testing.T) {
 	dirAddr := stubDirector(t, backendAddr)
 	authAddr := startStubAuth(t)
 
-	srv := New(testOpts(Options{
+	srv := newServer(t, Options{
 		Protocol:       ProtocolIMAP,
 		DirectorAddr:   dirAddr,
 		WardenAddr:     "127.0.0.1:1", // unreachable
 		WardenFailOpen: false,
 		AuthAddr:       authAddr,
 		AuthClient:     yauth.OptionsFrom(config.Defaults().AuthClient),
-	}))
+	})
 	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

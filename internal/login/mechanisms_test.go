@@ -242,8 +242,9 @@ func TestTheGreetingWaitsForTheAuthService(t *testing.T) {
 			dead := deadBackendAddr(t)
 			s := &Server{opts: withPoll(testOpts(Options{Protocol: tc.p, AuthAddr: dead,
 				GreetingTimeout: 400 * time.Millisecond}), poll), sessions: make(map[string][]*liveSession)}
+			shutdownAtEnd(t, s)
 			srv, cli := pipePair(t)
-			go s.handleConn(srv)
+			startSession(t, s, srv)
 			_ = cli.SetReadDeadline(time.Now().Add(3 * time.Second))
 			r := bufio.NewReader(cli)
 			start := time.Now()
@@ -273,8 +274,9 @@ func TestTheGreetingWaitsForTheAuthService(t *testing.T) {
 			addr := authLn.Addr().String()
 			s = &Server{opts: withPoll(testOpts(Options{Protocol: tc.p, AuthAddr: addr, BackendAddr: "127.0.0.1:1",
 				GreetingTimeout: 3 * time.Second}), poll), sessions: make(map[string][]*liveSession)}
+			shutdownAtEnd(t, s)
 			srv, cli = pipePair(t)
-			go s.handleConn(srv)
+			startSession(t, s, srv)
 			_ = cli.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
 			if n, _ := cli.Read(make([]byte, 1)); n != 0 {
 				t.Fatal("a greeting went out with the auth service unreachable")
@@ -350,6 +352,7 @@ func TestTheWaitForTheAuthServiceIsBounded(t *testing.T) {
 			s := &Server{opts: testOpts(Options{Protocol: tc.p, AuthAddr: addr, AuthWaitLimit: 1,
 				GreetingTimeout: 500 * time.Millisecond}),
 				sessions: make(map[string][]*liveSession)}
+			shutdownAtEnd(t, s)
 			first, _ := pipePair(t)
 			waited := make(chan struct{})
 			go func() { s.handleConn(first); close(waited) }()
@@ -358,7 +361,7 @@ func TestTheWaitForTheAuthServiceIsBounded(t *testing.T) {
 				time.Sleep(10 * time.Millisecond)
 			}
 			srv, cli := pipePair(t)
-			go s.handleConn(srv)
+			startSession(t, s, srv)
 			_ = cli.SetReadDeadline(time.Now().Add(2 * time.Second))
 			line, err := bufio.NewReader(cli).ReadString('\n')
 			if err != nil || !strings.HasPrefix(line, tc.want) || strings.Contains(line, "PLAIN") {
@@ -398,11 +401,12 @@ func TestTheGreetingFollowsALiveAuthService(t *testing.T) {
 			o.Start([]string{"PLAIN"})
 			s := &Server{opts: withPoll(testOpts(Options{Protocol: tc.p, AuthAddr: o.Addr, BackendAddr: "127.0.0.1:1",
 				GreetingTimeout: 400 * time.Millisecond}), poll), sessions: make(map[string][]*liveSession)}
+			shutdownAtEnd(t, s)
 			t.Cleanup(s.closeAuthClient)
 			list := func() string {
 				t.Helper()
 				srv, cli := pipePair(t)
-				go s.handleConn(srv)
+				startSession(t, s, srv)
 				_ = cli.SetDeadline(time.Now().Add(5 * time.Second))
 				r := bufio.NewReader(cli)
 				text := readUntilJoined(t, r, tc.greetEnd)
@@ -419,7 +423,7 @@ func TestTheGreetingFollowsALiveAuthService(t *testing.T) {
 			o.Stop()
 			time.Sleep(200 * time.Millisecond) // the client reads the close
 			srv, cli := pipePair(t)
-			go s.handleConn(srv)
+			startSession(t, s, srv)
 			_ = cli.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
 			if n, _ := cli.Read(make([]byte, 1)); n != 0 {
 				t.Fatal("greeted with the auth service gone")

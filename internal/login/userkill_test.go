@@ -70,6 +70,7 @@ func TestDirectorLookupWithHold_RetriesThenSucceeds(t *testing.T) {
 	dir := holdThenHostDirector(t, "10.0.0.5:993", 2) // hold twice, then HOST
 	s := &Server{opts: testOpts(Options{Protocol: ProtocolIMAP, DirectorAddr: dir, LocalIP: "127.0.0.1",
 		LookupHoldMax: 5, LookupHoldBackoff: time.Millisecond})}
+	shutdownAtEnd(t, s)
 
 	addr, err := s.directorLookupWithHold("u@example.com", "imap", slog.Default())
 	if err != nil {
@@ -87,6 +88,7 @@ func TestDirectorLookupWithHold_GivesUpAfterBudget(t *testing.T) {
 	dir := holdThenHostDirector(t, "10.0.0.5:993", 1000) // always hold
 	s := &Server{opts: testOpts(Options{Protocol: ProtocolIMAP, DirectorAddr: dir, LocalIP: "127.0.0.1",
 		LookupHoldMax: 3, LookupHoldBackoff: time.Millisecond})}
+	shutdownAtEnd(t, s)
 
 	if _, err := s.directorLookupWithHold("u@example.com", "imap", slog.Default()); err == nil {
 		t.Fatal("a lookup held past the retry budget must return an error, not spin forever")
@@ -97,6 +99,7 @@ func TestDirectorLookupWithHold_GivesUpAfterBudget(t *testing.T) {
 // app/guard checks it.
 func TestLookupHoldBudget_TakenAsGiven(t *testing.T) {
 	zero := &Server{opts: Options{}}
+	shutdownAtEnd(t, zero)
 	if got := zero.maxLookupHolds(); got != 0 {
 		t.Errorf("maxLookupHolds = %d, want 0", got)
 	}
@@ -104,6 +107,7 @@ func TestLookupHoldBudget_TakenAsGiven(t *testing.T) {
 		t.Errorf("lookupHoldBackoff = %v, want 0", got)
 	}
 	over := &Server{opts: testOpts(Options{LookupHoldMax: 7, LookupHoldBackoff: 40 * time.Millisecond})}
+	shutdownAtEnd(t, over)
 	if got := over.maxLookupHolds(); got != 7 {
 		t.Errorf("override maxLookupHolds = %d, want 7", got)
 	}

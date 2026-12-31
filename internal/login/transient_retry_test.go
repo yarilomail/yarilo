@@ -22,6 +22,7 @@ func TestTransientRetriesDefault(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &Server{opts: testOpts(Options{TransientRetries: tc.configured})}
+			shutdownAtEnd(t, s)
 			if got := s.transientRetries(); got != tc.want {
 				t.Fatalf("transientRetries() = %d, want %d", got, tc.want)
 			}
@@ -34,6 +35,7 @@ func TestTransientRetriesDefault(t *testing.T) {
 // exhausted says a client actually saw the failure.
 func TestTransientCountersAreSeparate(t *testing.T) {
 	s := &Server{opts: testOpts(Options{Protocol: ProtocolIMAP})}
+	shutdownAtEnd(t, s)
 
 	stages := []string{stageAuthDial, stageAuth, stageBackendSession}
 	for _, stage := range stages {

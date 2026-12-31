@@ -61,6 +61,7 @@ func TestBackendBringupDeadlineDoesNotHang(t *testing.T) {
 		}),
 		sessions: make(map[string][]*liveSession),
 	}
+	shutdownAtEnd(t, s)
 	t.Cleanup(func() {
 		if s.wardenPool != nil {
 			s.wardenPool.Close()
@@ -68,7 +69,7 @@ func TestBackendBringupDeadlineDoesNotHang(t *testing.T) {
 	})
 
 	srv, cli := pipePair(t)
-	go s.handleConn(srv)
+	startSession(t, s, srv)
 	crd := bufio.NewReader(cli)
 	crd.ReadString('\n') //nolint:errcheck // greeting
 

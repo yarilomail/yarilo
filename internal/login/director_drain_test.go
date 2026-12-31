@@ -31,7 +31,7 @@ func TestLookupAfterDirectorDrain(t *testing.T) {
 	addr := lnA.Addr().String()
 	srvA, stopA := serve(lnA, "10.0.0.1")
 
-	s := New(testOpts(Options{DirectorAddr: addr, LocalIP: "127.0.0.1"}))
+	s := newServer(t, Options{DirectorAddr: addr, LocalIP: "127.0.0.1"})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go s.Watch(ctx)

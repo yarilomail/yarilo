@@ -103,7 +103,7 @@ func TestASessionLetInWithoutTheWardenIsCountedWhenItReturns(t *testing.T) {
 	link := startCutLink(t, wln.Addr().String())
 
 	backendAddr := stubIMAPBackend(t)
-	srv := New(testOpts(Options{
+	srv := newServer(t, Options{
 		Protocol:       ProtocolIMAP,
 		DirectorAddr:   stubDirector(t, backendAddr),
 		WardenAddr:     link.addr,
@@ -111,7 +111,7 @@ func TestASessionLetInWithoutTheWardenIsCountedWhenItReturns(t *testing.T) {
 		WardenFailOpen: true,
 		AuthAddr:       startStubAuth(t),
 		AuthClient:     yauth.OptionsFrom(config.Defaults().AuthClient),
-	}))
+	})
 	t.Cleanup(srv.closeWardenPool)
 	// The pool learns the warden's TTL from a CONNECT before the outage.
 	if err := srv.wardenClient().Connect("teach", "nobody", "10.9.9.9", "imap"); err != nil {
