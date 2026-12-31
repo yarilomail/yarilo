@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -140,4 +141,142 @@ func read(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(raw)
+}
+
+// A labelled series with a space in its value stays one field, per pod and per
+// reason, and the three series of #3092 are read (#3103).
+func TestSurvivalIMAPReadsTheLabelledFTSSeries(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "b0-8085"), `# TYPE fts_index_reconciled_total counter
+fts_index_reconciled_total{reason="deferred retractions"} 3
+fts_index_reconciled_total{reason="more documents than messages"} 506
+fts_index_retractions_deferred_total 12
+fts_index_retractions_dropped_total 0
+fts_index_lock_retry_total 9
+`)
+	funcs := scriptFuncs(t, "survival-lib.sh", "pod_counters")
+	series := regexp.MustCompile(`(?m)^FTS_SERIES='[^']*'`).FindString(read(t, "survival-imap.sh"))
+	fake := `D='` + dir + `'; NS=sb
+kube() {
+  case "$*" in
+    "get pods -l app.kubernetes.io/component=backend -o name") printf 'pod/yarilo-backend-0\n' ;;
+    "get pod yarilo-backend-0"*) printf '8085\n' ;;
+    *) echo "unexpected kube $*" >&2; return 1 ;;
+  esac
+}
+kubectl() { cat "$D/b0-8085"; }
+` + series + "\n"
+	got := runFuncs(t, funcs, fake+`pod_counters backend "$FTS_SERIES"`)
+	want := `yarilo-backend-0/fts_index_reconciled_total{reason="deferred_retractions"} 3` + "\n" +
+		`yarilo-backend-0/fts_index_reconciled_total{reason="more_documents_than_messages"} 506` + "\n" +
+		"yarilo-backend-0/fts_index_retractions_deferred_total 12\nyarilo-backend-0/fts_index_retractions_dropped_total 0\n"
+	if got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// The reconcile lines are counted per pod, from the load start or over the
+// whole logs, with how many had an excess of one and the largest excess.
+func TestSurvivalIMAPCountsTheReconciles(t *testing.T) {
+	dir := t.TempDir()
+	deleted := filepath.Join(dir, "backend-deleted.log")
+	left := filepath.Join(dir, "backend.log")
+	line := func(pod, at string, docs, msgs int) string {
+		return `[pod/` + pod + `/yarilo-fts] {"time":"` + at + `","level":"INFO","msg":"fts: folder index holds documents of messages that are gone","service":"fts","job_id":1,"user":"u13@d00001.test","folder":"INBOX","documents":` +
+			strconv.Itoa(docs) + `,"messages":` + strconv.Itoa(msgs) + `,"checkpoint_uid":201}` + "\n"
+	}
+	write(t, deleted, line("yarilo-backend-1", "2026-12-31T00:10:34.089Z", 200, 199)+
+		line("yarilo-backend-1", "2026-12-31T00:22:29.9Z", 349, 143)+
+		line("yarilo-backend-1", "2026-12-31T00:22:31Z", 202, 201)+
+		`[pod/yarilo-backend-1/yarilo-fts] {"time":"2026-12-31T00:22:32Z","level":"INFO","msg":"fts: index job done"}`+"\n")
+	write(t, left, line("yarilo-backend-0", "2026-12-31T00:24:00Z", 10, 9))
+	funcs := scriptFuncs(t, "survival-lib.sh", "survival_reconciles")
+	for _, tc := range []struct {
+		name, args, want string
+	}{
+		{"whole logs", `"" ` + deleted + " " + left,
+			"1 2026-12-31T00:24:00Z 2026-12-31T00:24:00Z yarilo-backend-0 1 0 1\n" +
+				"3 2026-12-31T00:10:34Z 2026-12-31T00:22:31Z yarilo-backend-1 2 1 206\n"},
+		{"from the load start", "2026-12-31T00:22:30Z " + deleted + " " + left,
+			"1 2026-12-31T00:24:00Z 2026-12-31T00:24:00Z yarilo-backend-0 1 0 1\n" +
+				"1 2026-12-31T00:22:31Z 2026-12-31T00:22:31Z yarilo-backend-1 1 0 1\n"},
+		{"none", "2026-12-31T00:00:00Z " + filepath.Join(dir, "absent.log"), "none\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := runFuncs(t, funcs, "survival_reconciles "+tc.args); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// The names the script reads are the names yarilo-fts registers.
+func TestSurvivalIMAPReadsTheRetractionNamesOfTheCode(t *testing.T) {
+	code := read(t, "../../internal/ftsservice/retract.go")
+	for _, name := range []string{"fts_index_retractions_deferred_total", "fts_index_retractions_dropped_total", "fts_index_reconciled_total"} {
+		if !strings.Contains(code, `Name: "`+name+`"`) {
+			t.Errorf("internal/ftsservice/retract.go registers no %s", name)
+		}
+	}
+}
+
+// Each reconcile with an excess of one is matched with the next EXPUNGE notice
+// of the same user and folder; an earlier notice, another folder or another
+// user is not its follower, and a larger excess is not listed (#3103).
+func TestSurvivalIMAPFollowsAReconcileToItsExpunge(t *testing.T) {
+	dir := t.TempDir()
+	deleted := filepath.Join(dir, "backend-deleted.log")
+	left := filepath.Join(dir, "backend.log")
+	rec := func(pod, at, user string, docs, msgs int) string {
+		return `[pod/` + pod + `/yarilo-fts] {"time":"` + at + `","level":"INFO","msg":"fts: folder index holds documents of messages that are gone","service":"fts","job_id":1,"user":"` + user + `","folder":"INBOX","documents":` +
+			strconv.Itoa(docs) + `,"messages":` + strconv.Itoa(msgs) + `,"checkpoint_uid":201}` + "\n"
+	}
+	exp := func(pod, at, user, folder string) string {
+		return `[pod/` + pod + `/yarilo-fts] {"time":"` + at + `","level":"DEBUG","msg":"fts: expunge document","service":"fts","user":"` + user + `","folder":"` + folder + `","uid":7,"in_folder":false,"anywhere":false,"ok":true}` + "\n"
+	}
+	write(t, deleted, exp("yarilo-backend-1", "2026-12-31T00:10:33.900Z", "u13@d00001.test", "INBOX")+
+		rec("yarilo-backend-1", "2026-12-31T00:10:34.089Z", "u13@d00001.test", 200, 199)+
+		exp("yarilo-backend-1", "2026-12-31T00:10:34.100Z", "u13@d00001.test", "Archive")+
+		exp("yarilo-backend-1", "2026-12-31T00:10:34.120Z", "u5@d00001.test", "INBOX")+
+		exp("yarilo-backend-1", "2026-12-31T00:10:34.131Z", "u13@d00001.test", "INBOX")+
+		rec("yarilo-backend-1", "2026-12-31T00:10:35Z", "u5@d00001.test", 201, 200)+
+		rec("yarilo-backend-1", "2026-12-31T00:22:29.9Z", "u26@d00001.test", 349, 143))
+	write(t, left, exp("yarilo-backend-0", "2026-12-31T00:10:36.5Z", "u5@d00001.test", "INBOX"))
+	follow := runFuncs(t, scriptFuncs(t, "survival-lib.sh", "survival_reconcile_follow"), "survival_reconcile_follow "+deleted+" "+left)
+	want := "2026-12-31T00:10:34.089Z yarilo-backend-1 u13@d00001.test INBOX 42\n" +
+		"2026-12-31T00:10:35Z yarilo-backend-1 u5@d00001.test INBOX 1500\n"
+	if follow != want {
+		t.Fatalf("got\n%s\nwant\n%s", follow, want)
+	}
+	file := filepath.Join(dir, "follow.txt")
+	summary := scriptFuncs(t, "survival-lib.sh", "survival_follow_summary")
+	for _, tc := range []struct{ name, lines, want string }{
+		{"two followed", follow, "2 2 0 42 42 1500\n"},
+		{"one not followed", follow + "2026-12-31T00:11:00Z yarilo-backend-1 u3@d00001.test INBOX none\n", "3 2 1 42 42 1500\n"},
+		{"none followed", "2026-12-31T00:11:00Z yarilo-backend-1 u3@d00001.test INBOX none\n", "1 0 1 - - -\n"},
+		{"no reconcile", "none\n", "none\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write(t, file, tc.lines)
+			if got := runFuncs(t, summary, "survival_follow_summary "+file); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// The report prints the reconciles from the load start and over the whole
+// saved logs, which take in accept.sh before the run, and their followers.
+func TestSurvivalIMAPReportsTheReconciles(t *testing.T) {
+	script := read(t, "survival-imap.sh")
+	for _, call := range []string{
+		`survival_reconciles "$started" "$OUT/backend-deleted.log" "$OUT/backend.log"`,
+		`survival_reconciles "" "$OUT/backend-deleted.log" "$OUT/backend.log"`,
+		`survival_reconcile_follow "$OUT/backend-deleted.log" "$OUT/backend.log" > "$OUT/reconcile-follow.txt"`,
+		`survival_follow_summary "$OUT/reconcile-follow.txt"`,
+	} {
+		if !strings.Contains(script, "\n"+call+"\n") {
+			t.Errorf("survival-imap.sh does not run %s", call)
+		}
+	}
 }

@@ -4,9 +4,10 @@
 # IDLE on the same INBOX, the backend pod that serves them is deleted
 # SURV_RESTART_AT seconds in, and the run reports the rows, how many sessions
 # logged in again, imap-login's resume counters before and after, and its
-# resume log lines, yarilo-fts's deferred and dropped passes per backend pod,
-# the searches that stopped waiting for the index since the load start, the
-# index lock refusals by holder, and the SEARCH row. Next to the imap-login log
+# resume log lines, yarilo-fts's deferred and dropped passes, deferred and
+# dropped retractions and count-check reconciles by reason per backend pod, the
+# reconcile lines per pod, the searches that stopped waiting for the index since
+# the load start, the index lock refusals by holder, and the SEARCH row. Next to the imap-login log
 # it keeps the directors' log, the backend logs, the deleted pod's included, the
 # yarilo-locks log from the load start and the whole yarilo-fts log of each pod
 # left. It exits 1 when the job hung or left no summary, or not every IDLE
@@ -79,7 +80,7 @@ survival_imap_verdict() {
 }
 
 counters() { login_counters imap-login "$(survival_resume_series imap)"; }
-FTS_SERIES='^fts_index_(deferred|dropped)_total'
+FTS_SERIES='^fts_index_(deferred|dropped|retractions_deferred|retractions_dropped|reconciled)_total'
 fts_counters() { pod_counters backend "$FTS_SERIES"; }
 
 mkdir -p "$OUT"
@@ -192,6 +193,13 @@ echo "== fts counters of $pod just before its deletion: pod/series before at_del
 survival_counters "$OUT/fts-before.txt" "$OUT/fts-at-delete.txt" | grep "^$pod/" || echo none
 echo "== searches that stopped waiting for the index from $started: count first last reason (the deleted pod and the pods left)"
 survival_giving_up "$started" "$OUT/backend-deleted.log" "$OUT/backend.log"
+echo "== count-check reconciles of yarilo-fts from $started: count first last pod excess_1 excess_more max_excess (the deleted pod and the pods left)"
+survival_reconciles "$started" "$OUT/backend-deleted.log" "$OUT/backend.log"
+echo "== count-check reconciles in the whole saved logs: count first last pod excess_1 excess_more max_excess"
+survival_reconciles "" "$OUT/backend-deleted.log" "$OUT/backend.log"
+survival_reconcile_follow "$OUT/backend-deleted.log" "$OUT/backend.log" > "$OUT/reconcile-follow.txt"
+echo "== count-check reconciles with an excess of one in the whole saved logs, by the next EXPUNGE notice of the same user and folder (Debug lines; every line in $OUT/reconcile-follow.txt): count followed none min_ms median_ms max_ms"
+survival_follow_summary "$OUT/reconcile-follow.txt"
 echo "== index lock refusals from $started: count first last kind user folder holder site from held_for (the deleted pod and the pods left)"
 survival_lock_holders "$started" "$OUT/backend-deleted.log" "$OUT/backend.log"
 echo "== SEARCH row: operation count errors max_ms"
