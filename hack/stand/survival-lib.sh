@@ -162,6 +162,185 @@ survival_fts_lost() {
       END { for (w in n) print n[w], f[w] "Z", l[w] "Z", w }' | sort -k4
 }
 
+# survival_director_pods prints each director pod that is not being deleted:
+# name, Ready status, and the start of its container when it runs.
+survival_director_pods() {
+  kube get pods -l app.kubernetes.io/component=director -o go-template='{{range .items}}{{if not .metadata.deletionTimestamp}}{{.metadata.name}}{{$r := "False"}}{{range .status.conditions}}{{if eq .type "Ready"}}{{$r = .status}}{{end}}{{end}} {{$r}}{{range .status.containerStatuses}}{{if .state.running}} {{.state.running.startedAt}}{{end}}{{end}}{{"\n"}}{{end}}{{end}}'
+}
+
+# survival_place prints where director $1 has domain $2 and the users after it,
+# as domain=address,user=address,...; "?" when the director gave no answer. Both
+# reads are read-only: a user the director does not know stays so.
+survival_place() {
+  local d=$1 dom=$2 out; shift 2
+  # shellcheck disable=SC2016 # expanded by the pod's shell
+  out=$(kube exec "$d" -- sh -c 'yarctl -O json director domains list; for u; do echo "user $u"; yarctl -O json director map --user "$u"; done' sh "$@" 2>/dev/null) || true
+  awk -v dom="$dom" '
+    function val() { v = $0; sub(/^[^:]*: *"/, "", v); sub(/".*/, "", v); return v }
+    function host(a) { sub(/:[0-9]+$/, "", a); return a }
+    /^ *"domains":/ { ok = 1 }
+    /^user / { u = $2; order[++n] = u; next }
+    /"backend":/ { b = host(val()); if (u != "") at[u] = b }
+    /"domain":/ { name = val() }
+    /}/ { if (u == "" && name == dom) at[dom] = b; name = "" }
+    END {
+      if (!ok) { print "?"; exit }
+      r = dom "=" (at[dom] == "" ? "none" : at[dom])
+      for (i = 1; i <= n; i++) r = r "," order[i] "=" (at[order[i]] == "" ? "none" : at[order[i]])
+      print r
+    }' <<< "$out"
+}
+
+# survival_director_sample adds one sample to the files in $1: for each Ready
+# director "secs name place" in places.txt, and for one not Ready yet "secs name
+# logins" in lookups.txt. A director that is not Ready serves no login yet, so its
+# places are not compared.
+survival_director_sample() {
+  local dir=$1 secs=$2 dom=$3 name ready started n pids=(); shift 3
+  survival_director_pods > "$dir/director-pods.txt" || return 0
+  while read -r name ready started; do
+    if [ "$ready" = True ]; then
+      { place=$(survival_place "$name" "$dom" "$@"); printf '%s %s %s\n' "$secs" "$name" "$place" >> "$dir/places.txt"; } < /dev/null &
+      pids+=("$!")
+    elif [ -n "$started" ]; then
+      n=$(survival_lookups "$name" < /dev/null)
+      # Ready may have come while the number was read: only a pod still not Ready counts.
+      [ -z "$n" ] || ! grep -q "^$name False" <<< "$(survival_director_pods < /dev/null)" || printf '%s %s %s\n' "$secs" "$name" "$n" >> "$dir/lookups.txt"
+    fi
+  done < "$dir/director-pods.txt"
+  [ "${#pids[@]}" -eq 0 ] || wait "${pids[@]}"
+}
+
+# survival_lookups prints how many logins director $1 has answered, nothing
+# when its metrics cannot be read.
+survival_lookups() {
+  { kubectl --request-timeout=5s get --raw "/api/v1/namespaces/$NS/pods/$1:8080/proxy/metrics" 2>/dev/null || true; } |
+    awk '/^yarilo_director_lookup_seconds_count/ { n += $NF } /^yarilo_director_/ { ok = 1 } END { if (ok) print n + 0 }'
+}
+
+# survival_busiest prints the director that answered the most logins between
+# two files of "name logins", the first one when none answered any.
+survival_busiest() {
+  awk 'FILENAME == ARGV[1] { b[$1] = $2; next }
+    { d = $2 - b[$1]; if (best == "" || d > most) { best = $1; most = d } } END { print best }' "$1" "$2"
+}
+
+# survival_places_wrong judges places.txt ($1): deleted at second $2, $3
+# directors, $4 the new one. The last answer before the delete that has an
+# address for each name is what later ones are held against. Prints "count first
+# last what" per fault: samples in which the directors differ, samples with
+# another place, no full answer before the delete, no sample of all directors
+# after the new one came.
+survival_places_wrong() {
+  awk -v del="$2" -v want="$3" -v new="$4" '
+    function bad(w, s) { if (!(w in n)) { f[w] = s; order[++m] = w } n[w]++; l[w] = s }
+    function close_sample() {
+      if (cur == "") return
+      if (differ) bad("samples in which the directors differ", cur)
+      if (moved) bad("samples with a user or domain that moved", cur)
+      if (answers == want && has_new) full = 1
+      differ = moved = answers = has_new = 0; seen = ""
+    }
+    $1 != cur { close_sample(); cur = $1 }
+    $3 == "?" { next }
+    {
+      answers++; if ($2 == new) has_new = 1
+      if (seen != "" && $3 != seen) differ = 1
+      seen = $3
+      if (base != "" && $3 != base) moved = 1
+      if ($1 < del && $3 !~ /=none/) base = $3
+    }
+    END {
+      close_sample()
+      for (i = 1; i <= m; i++) printf "%d %ss %ss %s\n", n[order[i]], f[order[i]], l[order[i]], order[i]
+      if (base == "") print "1 - - missing answer of the directors before the delete"
+      if (!full) print "1 - - missing sample of all " want " directors after the new one came"
+    }' "$1"
+}
+
+# survival_director_faults reads the directors log lines from $1 (UTC) for a
+# domain $2 that moved and a wait for the join that ran out: "count first last
+# what" each, a line in two files once.
+survival_director_faults() {
+  local from=$1 dom=$2; shift 2
+  { cat "$@" 2>/dev/null || true; } | sed 's/^\[[^]]*\] //' |
+    { grep -E '"msg":"director: (domain moved, |no seed answered a join in join_ready_wait)' || true; } | awk '!seen[$0]++' |
+    awk -v from="${from:0:19}" -v dom="$dom" '
+      { match($0, /"time":"[^"]*/); t = substr($0, RSTART + 8, 19); if (t < from) next
+        if (index($0, "domain moved, ")) { if (!index($0, "\"domain\":\"" dom "\"")) next; w = "director notices that the domain moved" }
+        else w = "waits for the join that ran out"
+        if (!(w in n) || t < f[w]) f[w] = t
+        if (t > l[w]) l[w] = t
+        n[w]++ }
+      END { for (w in n) print n[w], f[w] "Z", l[w] "Z", w }' | sort -k4
+}
+
+# survival_director_join prints, from a director's log, when its join began,
+# when it joined, and the ms between: "none" for what the log does not have.
+survival_director_join() {
+  awk '
+    function ms(t) { return (substr(t, 12, 2) * 3600 + substr(t, 15, 2) * 60 + substr(t, 18, 6)) * 1000 }
+    function at() { match($0, /"time":"[^"]*/); return substr($0, RSTART + 8, RLENGTH - 8) }
+    /"msg":"director: ring join started"/ && a == "" { a = at() }
+    /"msg":"director: joined ring"/ && b == "" { b = at() }
+    END {
+      if (a != "" && b != "") { d = ms(b) - ms(a); if (d < 0) d += 86400000; d = sprintf("%.0f", d) } else d = "none"
+      print (a == "" ? "none" : a), (b == "" ? "none" : b), d
+    }' "$1"
+}
+
+# survival_sessions_dropped sorts the sessions the IMAP driver lost in a job log
+# by what ended them, as "count first last what": broken connections (a resumed
+# session that lost its command included), refused logins, commands the server
+# refused, and sessions the driver left because its own count did not match.
+survival_sessions_dropped() {
+  { grep -E '"msg":"imap( idle)?: (session dropped|stream ended)' "$1" || true; } | awk '
+    function field(k) { if (!match($0, "\"" k "\":\"")) return ""; v = substr($0, RSTART + RLENGTH); return v }
+    {
+      t = substr(field("time"), 1, 19)
+      c = field("command"); sub(/".*/, "", c)
+      e = field("err"); sub(/","at":".*/, "", e)
+      if (c == "connect" || c == "LOGIN" || e ~ /imap( idle)?: (login|dial|greeting)/) w = "logins refused"
+      else if (e ~ / reports [0-9]+ messages, this client added / || e ~ /EXISTS fell below the count/) w = "sessions left by the client over its own count"
+      else if (e ~ /Server restarted/) w = "sessions broken"
+      else if (e ~ /(: |: a[0-9]+ )(NO|BAD)( |$)/) w = "commands refused"
+      else w = "sessions broken"
+      if (!(w in n) || t < f[w]) f[w] = t
+      if (t > l[w]) l[w] = t
+      n[w]++
+    } END { for (w in n) print n[w], f[w] "Z", l[w] "Z", w }' | sort -k4
+}
+
+# survival_early_logins prints, from lookups.txt ($1), the samples in which the
+# new director $2 had answered a login while it was not Ready.
+survival_early_logins() {
+  awk -v new="$2" '$2 == new && $3 > 0 { if (!n++) f = $1; l = $1 }
+    END { if (n) printf "%d %ss %ss samples with logins answered by the new director before it was Ready\n", n, f, l }' "$1"
+}
+
+# survival_login_waits prints, for the logins of users u$2..u$3@$4 in an
+# imap-login log whose password was accepted from $5 up to $6 (UTC, empty for no
+# end): count, those not sent to a backend, the longest wait in ms, its time and user.
+survival_login_waits() {
+  awk -v lo="$2" -v hi="$3" -v dom="$4" -v from="${5:0:19}" -v to="${6:0:19}" '
+    function field(k) { if (!match($0, "\"" k "\":\"[^\"]*")) return ""; return substr($0, RSTART + length(k) + 4, RLENGTH - length(k) - 4) }
+    function ms(t) { return (substr(t, 12, 2) * 3600 + substr(t, 15, 2) * 60 + substr(t, 18, 6)) * 1000 }
+    /"msg":"login: auth"/ && /"result":"ok"/ {
+      u = field("user"); split(u, p, "@"); num = substr(p[1], 2) + 0
+      if (p[2] != dom || num < lo || num > hi) next
+      t = field("time"); s = substr(t, 1, 19)
+      if (s < from || (to != "" && s >= to)) next
+      n++; at[field("sid")] = t; who[field("sid")] = u; next
+    }
+    /"msg":"login: session routed"/ {
+      k = field("sid"); if (!(k in at)) next
+      d = ms(field("time")) - ms(at[k]); if (d < 0) d += 86400000
+      if (d >= max) { max = d; mt = at[k]; mu = who[k] }
+      delete at[k]
+    }
+    END { left = 0; for (k in at) left++; printf "%d %d %.0f %s %s\n", n, left, max, (mt == "" ? "none" : mt), (mu == "" ? "none" : mu) }' "$1"
+}
+
 # survival_lock_holders prints the index lock refusals in backend logs from the
 # load start ($1, UTC): EXPUNGE notices refused busy and passes dropped, per
 # kind, user, folder and holder, as count first last kind user folder holder

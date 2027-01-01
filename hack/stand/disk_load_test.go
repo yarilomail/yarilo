@@ -255,15 +255,15 @@ func TestTheSurvivalRunKeepsTheLogsOfItsCause(t *testing.T) {
 	src := string(raw)
 	for _, want := range []string{
 		`component=director --since=15m --tail=-1 --prefix`,
-		`kube logs "$pod" --all-containers=true --prefix --tail=-1 > "$OUT/backend-deleted.log"`,
-		`survival_follow "pod/$pod" "$OUT/backend-deleted.log"`,
+		`kube logs "$victim" --all-containers=true --prefix --tail=-1 > "$OUT/$SURV_TARGET-deleted.log"`,
+		`survival_follow "pod/$victim" "$OUT/$SURV_TARGET-deleted.log"`,
 	} {
 		if !strings.Contains(src, want) {
 			t.Errorf("survival-imap.sh has no %q", want)
 		}
 	}
-	read := strings.Index(src, `kube logs "$pod"`)
-	del := strings.Index(src, `kube delete pod "$pod"`)
+	read := strings.Index(src, `kube logs "$victim"`)
+	del := strings.Index(src, `kube delete pod "$victim"`)
 	if read < 0 || del < 0 || read > del {
 		t.Errorf("the forced delete's pod log is not read before the delete")
 	}
