@@ -59,6 +59,40 @@ func TestAFailedStoreIsAWriteError(t *testing.T) {
 	}
 }
 
+// The last commit of a pass, with its documents already in the shard: the shard
+// is gone from the disk, so neither the commit nor the rotate after it succeeds.
+func TestAFailedLastCommitIsAWriteError(t *testing.T) {
+	ui, _ := testEngine(t, Options{CommitLimit: 500, MinTermSize: 2, RotateCount: 5000, RotateTime: 1})
+	up, err := ui.BeginUpdate(inbox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for uid := uint32(1); uid <= 2; uid++ {
+		ok, kerr := up.SetBuildKey(fts.BuildKey{UID: uid, GUID: testGUID(uid), Type: fts.KeyBodyPart, ContentType: "text/plain"})
+		if kerr != nil || !ok {
+			t.Fatalf("key %d: %v, %v", uid, ok, kerr)
+		}
+		if berr := up.BuildMore([]byte("word")); berr != nil {
+			t.Fatal(berr)
+		}
+	}
+	// Only the first document is left, and it is stored.
+	if err := up.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	st := ui.(*userIndex).state()
+	if st.cur == nil || st.pending != 1 {
+		t.Fatalf("shard open %v, %d documents pending, want one", st.cur != nil, st.pending)
+	}
+	if err := os.RemoveAll(st.curPath); err != nil {
+		t.Fatal(err)
+	}
+	var w *fts.WriteError
+	if err := up.Commit(); !errors.As(err, &w) {
+		t.Errorf("answered %v, want a WriteError", err)
+	}
+}
+
 func blockShard(t *testing.T, dir string) {
 	t.Helper()
 	if err := os.RemoveAll(dir); err != nil {
