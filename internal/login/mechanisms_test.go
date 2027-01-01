@@ -44,7 +44,6 @@ func realService(t *testing.T, mechs []string) relayDialer {
 	t.Cleanup(cancel)
 	srv := protocol.NewServer([]protocol.Passdb{scramChain{}}, protocol.WithMechanisms(mechs))
 	go srv.Serve(ctx, ln) //nolint:errcheck
-	time.Sleep(30 * time.Millisecond)
 	return relayTo(t, addr)
 }
 
@@ -421,7 +420,20 @@ func TestTheGreetingFollowsALiveAuthService(t *testing.T) {
 			}
 
 			o.Stop()
-			time.Sleep(200 * time.Millisecond) // the client reads the close
+			waitFor := func(what string, cond func() bool) {
+				t.Helper()
+				deadline := time.Now().Add(6 * time.Second)
+				for !cond() {
+					if time.Now().After(deadline) {
+						t.Fatal(what)
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+			}
+			waitFor("the client did not read the close", func() bool {
+				cl, err := s.authClient()
+				return err != nil || len(cl.Mechanisms()) == 0
+			})
 			srv, cli := pipePair(t)
 			startSession(t, s, srv)
 			_ = cli.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
@@ -434,16 +446,10 @@ func TestTheGreetingFollowsALiveAuthService(t *testing.T) {
 			}
 
 			o.Start([]string{"PLAIN", "LOGIN"})
-			deadline := time.Now().Add(6 * time.Second)
-			for {
-				if cl, err := s.authClient(); err == nil && len(cl.Mechanisms()) > 0 {
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatal("the client did not reconnect")
-				}
-				time.Sleep(20 * time.Millisecond)
-			}
+			waitFor("the client did not reconnect", func() bool {
+				cl, err := s.authClient()
+				return err == nil && len(cl.Mechanisms()) > 0
+			})
 			if l := list(); !strings.Contains(l, "LOGIN") {
 				t.Fatalf("back with another list, the greeting says %q", l)
 			}

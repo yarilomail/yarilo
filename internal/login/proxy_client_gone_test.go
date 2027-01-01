@@ -118,9 +118,9 @@ func TestProxyDeliversInFlightDataBeforeClosing(t *testing.T) {
 	backendSide, backendEnd := tcpPair(t)
 
 	go func() {
-		buf := make([]byte, 64)
-		backendEnd.Read(buf) //nolint:errcheck
-		time.Sleep(200 * time.Millisecond)
+		// The reply goes once the proxy has passed on the client's close, so
+		// it is in flight after the grace has started.
+		_, _ = io.Copy(io.Discard, backendEnd)
 		backendEnd.Write([]byte("OK late\r\n")) //nolint:errcheck
 	}()
 

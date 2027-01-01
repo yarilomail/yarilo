@@ -2,8 +2,11 @@ package login
 
 import (
 	"context"
+	"errors"
 	"io"
+	"log/slog"
 	"net"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -135,7 +138,8 @@ func TestKickSession_NoMatchIsNoop(t *testing.T) {
 func TestKickSubscriberDispatchesEvent(t *testing.T) {
 	addr := startEmbeddedWarden(t)
 	s := &Server{
-		opts:     testOpts(Options{Protocol: ProtocolIMAP, WardenAddr: addr}),
+		opts: testOpts(Options{Protocol: ProtocolIMAP, WardenAddr: addr,
+			WardenClient: warden.PoolOptions{DialTimeout: time.Second, Attempts: 2, SessionTTL: time.Minute}}),
 		sessions: make(map[string][]*liveSession),
 	}
 	shutdownAtEnd(t, s)
@@ -147,11 +151,15 @@ func TestKickSubscriberDispatchesEvent(t *testing.T) {
 		backendConn: srvEnd,
 	}}
 
+	connected := waitLog(t, "login: kick subscriber connected")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	s.startKickSubscriber(ctx)
-	// Give the subscriber a moment to wire up before emitting.
-	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-connected: // logged once Subscribe returned, so the subscription is registered
+	case <-time.After(10 * time.Second):
+		t.Fatal("the kick subscriber never connected")
+	}
 
 	pub, err := warden.Dial(addr, nil, time.Second)
 	if err != nil {
@@ -164,8 +172,9 @@ func TestKickSubscriberDispatchesEvent(t *testing.T) {
 
 	cliEnd.SetReadDeadline(time.Now().Add(2 * time.Second))
 	buf := make([]byte, 1)
-	if _, err := cliEnd.Read(buf); err == nil {
-		t.Error("backendConn read returned no error after kick - subscriber did not fire")
+	// A deadline is not a kick: the read must end because the kick closed the pipe.
+	if _, err := cliEnd.Read(buf); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("backendConn read: %v; want it closed by the kick", err)
 	}
 }
 
@@ -231,4 +240,33 @@ func assertConnClosed(t *testing.T, c net.Conn, what string) {
 	if _, err := c.Read(buf); err == nil {
 		t.Errorf("%s: backendConn still open - kick not delivered", what)
 	}
+}
+
+// waitLog makes the default logger close the returned channel at the first
+// record with msg, and restores the logger when the test ends.
+func waitLog(t *testing.T, msg string) <-chan struct{} {
+	t.Helper()
+	// Not the default handler: wrapped and set as default it logs to itself.
+	h := &msgSignal{Handler: slog.NewTextHandler(io.Discard, nil), msg: msg, seen: make(chan struct{})}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(h))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return h.seen
+}
+
+type msgSignal struct {
+	slog.Handler
+	msg  string
+	once sync.Once
+	seen chan struct{}
+}
+
+// Enabled is true at every level: the record must reach Handle to be seen.
+func (h *msgSignal) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *msgSignal) Handle(_ context.Context, r slog.Record) error {
+	if r.Message == h.msg {
+		h.once.Do(func() { close(h.seen) })
+	}
+	return nil
 }

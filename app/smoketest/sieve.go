@@ -803,7 +803,13 @@ func testSieveDate(user, pass, to string) error {
 		"require [\"fileinto\",\"date\"];\n"+
 			"if date :zone \"+0000\" \"date\" \"year\" \"2026\" {\n"+
 			"  fileinto %q;\n}\n", folder)
-	if err := sieveInject(script, "sender@test.invalid", to, uniqueID(), "date test", "body"); err != nil {
+	if err := msieveSetActive(script); err != nil {
+		return fmt.Errorf("msieve: %w", err)
+	}
+	// A fixed Date, so the year the script asks for does not follow the clock.
+	raw := "Message-ID: <" + uniqueID() + ">\r\nDate: Wed, 05 Aug 2026 09:30:00 +0000\r\n" +
+		"From: <sender@test.invalid>\r\nTo: <" + to + ">\r\nSubject: date test\r\n\r\nbody\r\n"
+	if err := lmtpSendRaw("sender@test.invalid", to, raw); err != nil {
 		return err
 	}
 	return checkFolder(user, pass, folder)

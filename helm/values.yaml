@@ -12,7 +12,7 @@ hostname: ""
 ## the binary compares it against what it needs and says which settings it will
 ## be defaulting silently. The chart version cannot do this job: it does not
 ## move on develop (#1528).
-config_schema_version: 55
+config_schema_version: 56
 
 ## Size limit of the /tmp emptyDir in every pod; empty: none. Past it kubelet
 ## evicts the pod. storage.mail_temp_dir lives there, with its
@@ -245,6 +245,18 @@ backend_register:
   director_addr: ""
   ## Heartbeat interval in seconds. Must be positive.
   register_interval: 10
+  ## First pause (ms) before a reconnect to the director; each failed reconnect
+  ## doubles it up to reconnect_backoff_max_ms. Both positive, min not above max.
+  reconnect_backoff_min_ms: 1000
+  reconnect_backoff_max_ms: 30000
+  ## Timeout (ms) of one dial of the director. Must be positive.
+  dial_timeout_ms: 10000
+  ## A connection that lived longer than this many register_interval periods
+  ## sends the reconnect pause back to the minimum. Must be positive.
+  backoff_reset_intervals: 2
+  ## Wait (ms) after the sidecar's LEAVE on shutdown, so BACKEND-DOWN reaches
+  ## the director before the process exits. Must be positive.
+  leave_flush_ms: 300
   ## Routing pool tag = NFS shard; must match a director tag. NOT a protocol
   ## dimension (#788). Empty = default pool.
   tag: ""

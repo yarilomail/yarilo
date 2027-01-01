@@ -77,7 +77,6 @@ func startWarden(t *testing.T, max int) string {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go srv.Serve(ctx, ln) //nolint:errcheck
-	time.Sleep(20 * time.Millisecond)
 	return addr
 }
 

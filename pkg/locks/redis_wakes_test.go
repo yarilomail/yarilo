@@ -250,7 +250,7 @@ func TestAWaiterThatLeftHandsItsTurnOn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	joinAndVanish(t, rs[1].addr, wakeResource)
+	joinAndVanish(t, rs[1].addr, wakeResource, func() { inLine(t, mr, 1) })
 	inLine(t, mr, 0)
 
 	got := make(chan time.Duration, 1)

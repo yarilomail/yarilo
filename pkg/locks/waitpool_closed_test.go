@@ -2,6 +2,9 @@ package locks_test
 
 import (
 	"context"
+	"net"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,7 +16,19 @@ import (
 // back as reusable, and the next waiting call wrote into the closed connection
 // and failed with ErrUnavailable (yarilo#2922).
 func TestAContextEndingAfterTheAnswerDoesNotPoisonThePool(t *testing.T) {
-	l, cleanup := memoryFactoryOpts(t, locks.WithWaitPoolSize(1))
+	var last atomic.Pointer[closeSignalConn]
+	watch := func(d locks.Dialer) locks.Dialer {
+		return func(ctx context.Context) (net.Conn, error) {
+			c, err := d(ctx)
+			if err != nil {
+				return nil, err
+			}
+			w := &closeSignalConn{Conn: c, closed: make(chan struct{})}
+			last.Store(w)
+			return w, nil
+		}
+	}
+	l, cleanup := memoryFactoryWrap(t, watch, locks.WithWaitPoolSize(1))
 	defer cleanup()
 	client := l.(*locks.Client)
 	site := locks.WithSite(context.Background(), "wait-pool-row")
@@ -21,8 +36,12 @@ func TestAContextEndingAfterTheAnswerDoesNotPoisonThePool(t *testing.T) {
 	ctx, cancel := context.WithCancel(site)
 	locks.SetWaitAnswered(func() {
 		cancel()
-		// The close runs in the AfterFunc's own goroutine.
-		time.Sleep(100 * time.Millisecond)
+		// The close runs in the AfterFunc's own goroutine: wait for it on the
+		// waiting command's connection, the last one dialed.
+		select {
+		case <-last.Load().closed:
+		case <-time.After(10 * time.Second): // a safety net, not a bound the row checks
+		}
 	})
 	first, err := client.LockWaiting(ctx, "res-a", locks.Owner("u1@d.test", "first"), time.Minute, time.Second, false)
 	locks.SetWaitAnswered(func() {})
@@ -72,4 +91,16 @@ func TestAKeptWaitConnectionThatBrokeIsReplacedOnce(t *testing.T) {
 	if d := locks.Dials("wait") - before; d != 1 {
 		t.Errorf("%v new connections for the resend, want one", d)
 	}
+}
+
+// closeSignalConn closes closed when the connection is closed.
+type closeSignalConn struct {
+	net.Conn
+	once   sync.Once
+	closed chan struct{}
+}
+
+func (c *closeSignalConn) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return c.Conn.Close()
 }

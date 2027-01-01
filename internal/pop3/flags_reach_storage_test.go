@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	fileindex "github.com/yarilomail/yarilo/v2/internal/storage/index/file"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/maildir"
@@ -210,9 +209,8 @@ func runPOP3(t *testing.T, opts Options, cmds []string) map[string]string {
 			}
 		}
 	}
-	// The session applies everything on QUIT; give the server the moment it
-	// needs to finish writing before the row reads the directory.
-	time.Sleep(50 * time.Millisecond)
+	// The session applies everything on QUIT before its reply, which the
+	// loop above has read.
 	c.Close() //nolint:errcheck
 	return out
 }

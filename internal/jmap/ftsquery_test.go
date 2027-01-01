@@ -38,8 +38,9 @@ type stubFTS struct {
 	err error
 	// hold blocks each lookup until closed, so overlapping calls are observable.
 	hold chan struct{}
-	// delay per folder, to answer out of scope order.
-	delay map[string]time.Duration
+	// last answers after every other folder's lookup has returned.
+	last     string
+	returned chan struct{}
 
 	// statusUID is what the index reports as indexed; prepends counts the
 	// priority-index requests a lagging folder triggered. Zero means the index
@@ -78,13 +79,19 @@ func (s *stubFTS) Lookup(_ string, mbox fts.MailboxRef, q fts.Query) (fts.Result
 	s.mu.Lock()
 	s.asked = append(s.asked, mbox.Name)
 	s.queries = append(s.queries, q)
-	d := s.delay[mbox.Name]
+	last, returned, others := s.last, s.returned, len(s.byFolder)-1
 	s.mu.Unlock()
 	if s.hold != nil {
 		<-s.hold
 	}
-	if d > 0 {
-		time.Sleep(d)
+	if last != "" {
+		if mbox.Name == last {
+			for range others {
+				<-returned
+			}
+		} else {
+			defer func() { returned <- struct{}{} }()
+		}
 	}
 	if s.err != nil {
 		return fts.Result{}, s.err
@@ -368,7 +375,8 @@ func TestEmailQueryOrderIndependentOfAnswerOrder(t *testing.T) {
 	stub := &stubFTS{
 		statusUID: 1,
 		byFolder:  map[string]fts.Result{},
-		delay:     map[string]time.Duration{"INBOX": 40 * time.Millisecond},
+		last:      "INBOX",
+		returned:  make(chan struct{}, 8),
 	}
 	for name := range bodies {
 		stub.byFolder[name] = fts.Result{Definite: []uint32{1}}
@@ -377,7 +385,9 @@ func TestEmailQueryOrderIndependentOfAnswerOrder(t *testing.T) {
 
 	first := idsOf(t, emailQuery(t, s, `{"accountId":"`+testAccount+`","filter":{"text":"hello"},
 		"sort":[{"property":"size"},{"property":"receivedAt"}]}`))
-	stub.delay = map[string]time.Duration{"F01": 40 * time.Millisecond}
+	stub.mu.Lock()
+	stub.last, stub.returned = "F01", make(chan struct{}, 8)
+	stub.mu.Unlock()
 	second := idsOf(t, emailQuery(t, s, `{"accountId":"`+testAccount+`","filter":{"text":"hello"},
 		"sort":[{"property":"size"},{"property":"receivedAt"}]}`))
 
@@ -757,12 +767,6 @@ func TestFanOutStopsAtTheFirstRefusal(t *testing.T) {
 		statusUID: 1,
 		byFolder:  map[string]fts.Result{},
 		err:       errors.New("engine down"),
-		delay:     map[string]time.Duration{},
-	}
-	// Every lookup is slow, so a run that walks them all takes visibly longer
-	// than one that stops.
-	for name := range folderSet(folders, "needle") {
-		stub.delay[name] = 60 * time.Millisecond
 	}
 	s := searchServer(t, stub, 4, folders, folderSet(folders, "needle"))
 
@@ -771,9 +775,9 @@ func TestFanOutStopsAtTheFirstRefusal(t *testing.T) {
 	}
 
 	asked := len(stub.asked)
-	// Two at a time: without the early stop all eight are asked; with it only
-	// the wave in flight when the first failed.
-	if asked >= folders {
+	// Two at a time, and a failed lookup cancels before it frees its place:
+	// only the wave in flight when the first failed is asked.
+	if asked > 2 {
 		t.Errorf("asked %d of %d folders: the fan-out did not stop at the first refusal", asked, folders)
 	}
 }

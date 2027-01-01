@@ -548,18 +548,22 @@ func TestPublicFoldersUnderPasswordAreTheServerKeys(t *testing.T) {
 }
 
 // slowGrant holds a grant between its copies and its ACL write, the window a
-// first save must not fall into.
+// first save must not fall into, until release is closed.
 type slowGrant struct {
 	*KeyShares
-	synced chan struct{}
-	once   sync.Once
+	synced  chan struct{}
+	once    sync.Once
+	release chan struct{}
 }
 
 func (g *slowGrant) Sync(folder string, readers, require, renew []string) error {
 	err := g.KeyShares.Sync(folder, readers, require, renew)
 	if len(require) > 0 {
 		g.once.Do(func() { close(g.synced) })
-		time.Sleep(300 * time.Millisecond)
+		select {
+		case <-g.release:
+		case <-time.After(5 * time.Second): // a safety net, not a bound the row checks
+		}
 	}
 	return err
 }
@@ -573,7 +577,11 @@ func TestAFirstSaveInsideAGrantWaitsForIt(t *testing.T) {
 			s.withKey("bob")
 			alice, ao := s.open("alice", "alice")
 			st := s.acl(alice, ao)
-			slow := &slowGrant{KeyShares: ao.KeyShares(alice, s.roots), synced: make(chan struct{})}
+			slow := &slowGrant{KeyShares: ao.KeyShares(alice, s.roots), synced: make(chan struct{}), release: make(chan struct{})}
+			spy := &waitCounter{Locker: ao.cfg.Locker, reached: make(chan struct{})}
+			ao.cfg.Locker = spy
+			// The window stays open until the key maker waits for the thread lock.
+			go func() { <-spy.reached; close(slow.release) }()
 			st.SetKeyShares(slow)
 			if err := alice.Store().Create("Team"); err != nil {
 				t.Fatal(err)

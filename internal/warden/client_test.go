@@ -10,7 +10,6 @@ import (
 func TestClient_ConnectOK(t *testing.T) {
 	addr, cancel := startServer(t, 5)
 	defer cancel()
-	time.Sleep(20 * time.Millisecond)
 
 	c, err := warden.Dial(addr, nil, time.Second)
 	if err != nil {
@@ -26,7 +25,6 @@ func TestClient_ConnectOK(t *testing.T) {
 func TestClient_ConnectTooMany(t *testing.T) {
 	addr, cancel := startServer(t, 1)
 	defer cancel()
-	time.Sleep(20 * time.Millisecond)
 
 	c, err := warden.Dial(addr, nil, time.Second)
 	if err != nil {
@@ -46,7 +44,6 @@ func TestClient_ConnectTooMany(t *testing.T) {
 func TestClient_DisconnectReleasesSlot(t *testing.T) {
 	addr, cancel := startServer(t, 1)
 	defer cancel()
-	time.Sleep(20 * time.Millisecond)
 
 	c, err := warden.Dial(addr, nil, time.Second)
 	if err != nil {

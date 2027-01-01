@@ -122,8 +122,7 @@ func testSubscribe(t *testing.T, factory lockerFactory) {
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	// Give the server a moment to register the subscription before emitting.
-	time.Sleep(100 * time.Millisecond)
+	// The subscription is registered before its OK.
 	if err := l.Emit(ctx, "mbox:carol:INBOX", locks.EventDelivered, "msg-1"); err != nil {
 		t.Fatalf("emit: %v", err)
 	}
@@ -148,7 +147,6 @@ func testAccountSubscribe(t *testing.T, factory lockerFactory) {
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	time.Sleep(100 * time.Millisecond)
 	emits := []struct {
 		resource string
 		t        locks.EventType
@@ -379,6 +377,13 @@ func memoryFactory(t *testing.T) (locks.Locker, func()) {
 // pool rather than about locking.
 func memoryFactoryOpts(t *testing.T, opts ...locks.ClientOption) (locks.Locker, func()) {
 	t.Helper()
+	return memoryFactoryWrap(t, nil, opts...)
+}
+
+// memoryFactoryWrap is memoryFactoryOpts with the client's dialer passed
+// through wrap, so a row can watch the connections the client makes.
+func memoryFactoryWrap(t *testing.T, wrap func(locks.Dialer) locks.Dialer, opts ...locks.ClientOption) (locks.Locker, func()) {
+	t.Helper()
 	socket := shortSocketPath(t)
 	backend := locks.NewMemoryBackend(locks.WithSweepInterval(10 * time.Millisecond))
 	srv := locks.NewServer(backend, slog.New(slog.NewTextHandler(os.Stderr, nil)), newTestMetrics(t, "embedded"))
@@ -396,7 +401,11 @@ func memoryFactoryOpts(t *testing.T, opts ...locks.ClientOption) (locks.Locker, 
 	if !waitDial(t, "unix", socket) {
 		t.Fatal("server did not start")
 	}
-	client, err := locks.NewClient(context.Background(), locks.DialUnix(socket), opts...)
+	dial := locks.DialUnix(socket)
+	if wrap != nil {
+		dial = wrap(dial)
+	}
+	client, err := locks.NewClient(context.Background(), dial, opts...)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}

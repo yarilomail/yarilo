@@ -69,12 +69,16 @@ func main() {
 	tel.SetReady(false)
 
 	if client != nil {
-		// Graceful LEAVE: remove the pod from the ring immediately instead of
-		// waiting out the TTL, then give the BACKEND-DOWN a moment to flush.
-		client.Leave()
-		time.Sleep(300 * time.Millisecond)
+		leaveRing(client, time.Sleep)
 	}
 	cancel()
+}
+
+// leaveRing removes the pod from the ring at once instead of waiting out the
+// TTL, then waits backend_register.leave_flush_ms for BACKEND-DOWN to go out.
+func leaveRing(client *backendreg.Client, sleep func(time.Duration)) {
+	client.Leave()
+	sleep(client.LeaveFlush())
 }
 
 // buildClient builds the registration client, or nil when director_addr or
@@ -116,7 +120,12 @@ func buildClient(cfg *config.Config) *backendreg.Client {
 
 	slog.Info("backend-reg: registering pod with director",
 		"director", reg.DirectorAddr, "ip", ip, "tag", reg.Tag, "protocols", protos)
-	return backendreg.New(backendreg.Options{
+	return backendreg.New(clientOptions(reg, ip, healthy, tlsCfg))
+}
+
+// clientOptions turns the backend_register section into the client's options.
+func clientOptions(reg config.BackendRegisterConfig, ip string, healthy func() bool, tlsCfg *tls.Config) backendreg.Options {
+	return backendreg.Options{
 		DirectorAddr: reg.DirectorAddr,
 		SelfIP:       ip,
 		// Port is nominal: the ring entry identifies the POD, and each login
@@ -128,7 +137,13 @@ func buildClient(cfg *config.Config) *backendreg.Client {
 		Interval: time.Duration(reg.RegisterInterval) * time.Second,
 		Healthy:  healthy,
 		TLS:      tlsCfg,
-	})
+
+		ReconnectBackoffMin:   time.Duration(reg.ReconnectBackoffMinMs) * time.Millisecond,
+		ReconnectBackoffMax:   time.Duration(reg.ReconnectBackoffMaxMs) * time.Millisecond,
+		DialTimeout:           time.Duration(reg.DialTimeoutMs) * time.Millisecond,
+		BackoffResetIntervals: reg.BackoffResetIntervals,
+		LeaveFlush:            time.Duration(reg.LeaveFlushMs) * time.Millisecond,
+	}
 }
 
 func buildTLS(cfg *config.Config) (*tls.Config, error) {

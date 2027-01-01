@@ -98,7 +98,7 @@ func TestNoRenewalAfterStop(t *testing.T) {
 	}
 	r.Stop()
 	stopped.Store(true)
-	time.Sleep(100 * time.Millisecond)
+	r.tick() // a timer that fires after Stop
 	if beats.Load() < 3 {
 		t.Fatalf("%d renewals before Stop, want at least 3", beats.Load())
 	}

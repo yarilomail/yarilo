@@ -8,7 +8,6 @@ import (
 	"net"
 	"strings"
 	"testing"
-	"time"
 )
 
 // targetUserdbWithFields knows one target and answers with a mail location that
@@ -39,7 +38,6 @@ func masterServer(t *testing.T, enabled bool) (net.Conn, *bufio.Scanner) {
 	srvLn := listenLocal(t)
 	addr := srvLn.Addr().String()
 	go srv.Serve(ctx, srvLn) //nolint:errcheck
-	time.Sleep(20 * time.Millisecond)
 	conn, sc := dialAndHandshake(t, addr)
 	t.Cleanup(func() { conn.Close() }) //nolint:errcheck
 	return conn, sc

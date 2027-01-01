@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus/testutil"
 )
 
 // ---- #773: CIDR join filter ------------------------------------------------
@@ -37,6 +39,7 @@ func TestMembership_Join_CIDRFilter_RejectsOutsideNet(t *testing.T) {
 			// setting the filter here (post-Start) races with nothing.
 			srvA.membership.joinAllowedNets = []*net.IPNet{allowed}
 
+			before := testutil.ToFloat64(joinRejected)
 			srvB, _ := startRingNode(t, "shared-secret", []string{addrA}, 3)
 
 			if tt.wantJoin {
@@ -44,7 +47,7 @@ func TestMembership_Join_CIDRFilter_RejectsOutsideNet(t *testing.T) {
 					return len(srvB.membership.Members()) == 2
 				})
 			} else {
-				time.Sleep(500 * time.Millisecond)
+				waitJoinRejected(t, before)
 				if members := srvB.membership.Members(); len(members) != 1 {
 					t.Fatalf("JOIN from outside join_allowed_nets must be rejected, got members=%v", members)
 				}
@@ -207,8 +210,6 @@ func (c *joinCluster) addNode() *Server {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	c.t.Cleanup(func() { cancel(); ln.Close() })
-	go func() { _ = srv.listenOn(ctx, ln) }()
-
 	c.mu.Lock()
 	c.addrs = append(c.addrs, addr)
 	c.cancelOf[addr] = cancel
@@ -216,7 +217,8 @@ func (c *joinCluster) addNode() *Server {
 	c.srvOf[addr] = srv
 	c.mu.Unlock()
 
-	srv.StartMembership(ctx, []string{c.seedAddr})
+	srv.StartMembership(ctx, []string{c.seedAddr}) // before the accepts, as main starts it
+	go func() { _ = srv.listenOn(ctx, ln) }()
 	return srv
 }
 

@@ -69,7 +69,7 @@ func confirmInflight(t *testing.T, s *Server, ip string, sessOf map[string]strin
 			closed++
 		}
 	}
-	time.Sleep(grace + 20*time.Millisecond)
+	ageKillConfirms(s, grace)
 	s.sweepKills(grace)
 	return closed
 }

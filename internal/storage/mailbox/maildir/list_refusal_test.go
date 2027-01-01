@@ -16,7 +16,7 @@ func TestARefusedListLockNamesItsHolder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(50 * time.Millisecond)
+	// The refusal comes after the 200 ms wait, so the hold is at least that old.
 	_, err = other.holdList("INBOX", lockSiteSave)
 	if err == nil {
 		release()

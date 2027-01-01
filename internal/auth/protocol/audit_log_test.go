@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 )
 
 // captureSlog swaps the default slog logger to a buffer for the
@@ -18,14 +17,41 @@ import (
 // while the test reads the buffer from the test goroutine - a bare bytes.Buffer
 // races there.
 type syncBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
+	mu      sync.Mutex
+	buf     bytes.Buffer
+	written chan struct{}
 }
 
 func (b *syncBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.written != nil {
+		close(b.written)
+		b.written = nil
+	}
 	return b.buf.Write(p)
+}
+
+// waitFor returns once the buffer holds s: the server logs after it answers.
+func (b *syncBuffer) waitFor(t *testing.T, s string) {
+	t.Helper()
+	for {
+		b.mu.Lock()
+		if strings.Contains(b.buf.String(), s) {
+			b.mu.Unlock()
+			return
+		}
+		if b.written == nil {
+			b.written = make(chan struct{})
+		}
+		ch := b.written
+		b.mu.Unlock()
+		select {
+		case <-ch:
+		case <-t.Context().Done():
+			t.Fatalf("no %q logged: %s", s, b.String())
+		}
+	}
 }
 
 func (b *syncBuffer) String() string {
@@ -54,7 +80,6 @@ func TestWire_Audit_RegularLoginLogsEmptyMaster(t *testing.T) {
 	srvLn := listenLocal(t)
 	addr := srvLn.Addr().String()
 	go srv.Serve(ctx, srvLn) //nolint:errcheck
-	time.Sleep(20 * time.Millisecond)
 
 	conn, sc := dialAndHandshake(t, addr)
 	defer conn.Close()
@@ -63,8 +88,7 @@ func TestWire_Audit_RegularLoginLogsEmptyMaster(t *testing.T) {
 	if !sc.Scan() {
 		t.Fatalf("no reply: %v", sc.Err())
 	}
-	// Settle so the slog line lands.
-	time.Sleep(20 * time.Millisecond)
+	buf.waitFor(t, `msg="auth: ok"`)
 
 	out := buf.String()
 	if !strings.Contains(out, `msg="auth: ok"`) {
@@ -95,7 +119,6 @@ func TestWire_Audit_MasterFlowLogsMaster(t *testing.T) {
 	srvLn := listenLocal(t)
 	addr := srvLn.Addr().String()
 	go srv.Serve(ctx, srvLn) //nolint:errcheck
-	time.Sleep(20 * time.Millisecond)
 
 	conn, sc := dialAndHandshake(t, addr)
 	defer conn.Close()
@@ -104,7 +127,7 @@ func TestWire_Audit_MasterFlowLogsMaster(t *testing.T) {
 	if !sc.Scan() {
 		t.Fatalf("no reply: %v", sc.Err())
 	}
-	time.Sleep(20 * time.Millisecond)
+	buf.waitFor(t, `msg="auth: ok"`)
 
 	out := buf.String()
 	if !strings.Contains(out, `master_user=admin`) {
@@ -128,7 +151,6 @@ func TestWire_Audit_FailLogs(t *testing.T) {
 	srvLn := listenLocal(t)
 	addr := srvLn.Addr().String()
 	go srv.Serve(ctx, srvLn) //nolint:errcheck
-	time.Sleep(20 * time.Millisecond)
 
 	conn, sc := dialAndHandshake(t, addr)
 	defer conn.Close()
@@ -137,7 +159,7 @@ func TestWire_Audit_FailLogs(t *testing.T) {
 	if !sc.Scan() {
 		t.Fatalf("no reply: %v", sc.Err())
 	}
-	time.Sleep(20 * time.Millisecond)
+	buf.waitFor(t, `msg="auth: fail"`)
 
 	out := buf.String()
 	if !strings.Contains(out, `msg="auth: fail"`) {

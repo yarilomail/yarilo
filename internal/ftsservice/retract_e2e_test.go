@@ -20,22 +20,40 @@ import (
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
-// heldIndex makes the user's index lock look held while held is set: a waiting
-// lock waits wait and is refused, a try is refused at once.
-func heldIndex(svc *Service, held *atomic.Bool, wait time.Duration) {
+// heldLock is the user's index lock held by someone else until free: a
+// waiting lock waits for free and then reports busy, a try reports busy.
+type heldLock struct {
+	held  atomic.Bool
+	freed chan struct{}
+	once  sync.Once
+}
+
+func (h *heldLock) hold() { h.held.Store(true) }
+
+func (h *heldLock) free() {
+	h.held.Store(false)
+	h.once.Do(func() { close(h.freed) })
+}
+
+// heldIndex puts a heldLock in front of the service's index lock; the test
+// end frees it, so no pass stays parked on it.
+func heldIndex(t *testing.T, svc *Service) *heldLock {
+	h := &heldLock{freed: make(chan struct{})}
+	t.Cleanup(h.free)
 	svc.opts.LockMailbox = func(_, _ string, fn func() error) error {
-		if held.Load() {
-			time.Sleep(wait)
+		if h.held.Load() {
+			<-h.freed
 			return fmt.Errorf("test: %w", locks.ErrBusy)
 		}
 		return fn()
 	}
 	svc.opts.TryLockMailbox = func(_, _ string, fn func() error) error {
-		if held.Load() {
+		if h.held.Load() {
 			return fmt.Errorf("test: %w", locks.ErrBusy)
 		}
 		return fn()
 	}
+	return h
 }
 
 // removeMessage expunges a message from the store, body and record, as a
@@ -89,8 +107,7 @@ func docsOf(t *testing.T, svc *Service) uint64 {
 // notice held a connection for the wait and the STATUS found none free.
 func TestAHeldIndexDoesNotHoldThePool(t *testing.T) {
 	svc, box, uidx := newTestService(t)
-	var held atomic.Bool
-	heldIndex(svc, &held, 2*time.Second)
+	lock := heldIndex(t, svc)
 	guids := map[uint32][16]byte{}
 	for uid := uint32(1); uid <= 8; uid++ {
 		saveMessage(t, box, uidx, uid, fmt.Sprintf("gone%d", uid))
@@ -104,7 +121,7 @@ func TestAHeldIndexDoesNotHoldThePool(t *testing.T) {
 		removeMessage(t, box, uidx, testMbox.Name, uid)
 	}
 	before := testutil.ToFloat64(metricReconciled.WithLabelValues("deferred retractions"))
-	held.Store(true)
+	lock.hold()
 
 	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
@@ -115,25 +132,31 @@ func TestAHeldIndexDoesNotHoldThePool(t *testing.T) {
 	pool := ftsproto.NewPool(ln.Addr().String(), nil, 4, time.Second)
 	t.Cleanup(func() { pool.Close() }) //nolint:errcheck
 
+	// The lock stays held until every answer is in: an answer that waited
+	// for it would not come, or would find the pool taken.
 	var wg sync.WaitGroup
-	errs := make(chan error, 8)
+	errs := make(chan error, 9)
 	for uid := uint32(1); uid <= 8; uid++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			t0 := time.Now()
-			err := pool.Expunge(testUser, testMbox, uid, guids[uid])
-			if took := time.Since(t0); err == nil && took > 500*time.Millisecond {
-				err = fmt.Errorf("uid %d answered after %v", uid, took)
-			}
-			errs <- err
+			errs <- pool.Expunge(testUser, testMbox, uid, guids[uid])
 		}()
 	}
-	t0 := time.Now()
-	if _, err := pool.Status(testUser, testMbox); err != nil || time.Since(t0) > 500*time.Millisecond {
-		t.Errorf("STATUS with the notices: %v after %v, want an answer at once", err, time.Since(t0))
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if _, err := pool.Status(testUser, testMbox); err != nil {
+			errs <- fmt.Errorf("STATUS with the notices: %w", err)
+		}
+	}()
+	answered := make(chan struct{})
+	go func() { wg.Wait(); close(answered) }()
+	select {
+	case <-answered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the notices and the STATUS did not answer while the index was held")
 	}
-	wg.Wait()
 	close(errs)
 	for err := range errs {
 		if err != nil {
@@ -141,7 +164,7 @@ func TestAHeldIndexDoesNotHoldThePool(t *testing.T) {
 		}
 	}
 
-	held.Store(false)
+	lock.free()
 	deadline := time.Now().Add(10 * time.Second)
 	for docsOf(t, svc) != 0 && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
@@ -158,11 +181,9 @@ func TestAHeldIndexDoesNotHoldThePool(t *testing.T) {
 // count and the UID range, and at most one pass in the queue.
 func TestDeferredRetractionsMergeIntoOneEntry(t *testing.T) {
 	svc, box, uidx := newTestService(t)
-	var held atomic.Bool
-	heldIndex(svc, &held, 20*time.Millisecond)
-	t.Cleanup(func() { held.Store(false) })
+	lock := heldIndex(t, svc)
 	saveMessage(t, box, uidx, 1, "kept")
-	held.Store(true)
+	lock.hold()
 	for uid := uint32(1); uid <= 1000; uid++ {
 		if err := svc.Expunge(testUser, testMbox, uid, [16]byte{byte(uid), byte(uid >> 8), 1}); err != nil {
 			t.Fatalf("expunge %d: %v", uid, err)

@@ -17,12 +17,6 @@ import (
 	"github.com/yarilomail/yarilo/v2/pkg/lineio"
 )
 
-const (
-	reconnectBase = 1 * time.Second
-	reconnectMax  = 30 * time.Second
-	dialTimeout   = 10 * time.Second
-)
-
 // Options configures a Client.
 type Options struct {
 	// DirectorAddr is "host:port"; any director replica works, the
@@ -41,6 +35,17 @@ type Options struct {
 	Healthy func() bool
 	// TLS wraps the director connection when non-nil (internal mTLS).
 	TLS *tls.Config
+	// ReconnectBackoffMin is the first pause before a reconnect; each failed
+	// one doubles it up to ReconnectBackoffMax.
+	ReconnectBackoffMin time.Duration
+	ReconnectBackoffMax time.Duration
+	// DialTimeout bounds one dial of the director.
+	DialTimeout time.Duration
+	// BackoffResetIntervals: a connection that lived longer than this many
+	// Intervals sends the pause back to ReconnectBackoffMin.
+	BackoffResetIntervals int
+	// LeaveFlush is how long the sidecar waits after Leave for BACKEND-DOWN to go out.
+	LeaveFlush time.Duration
 }
 
 // Client maintains a registration connection to the director and sends a
@@ -73,7 +78,7 @@ func (c *Client) Run(ctx context.Context) {
 		slog.Info("backendreg: no director address configured, registration disabled")
 		return
 	}
-	backoff := reconnectBase
+	backoff := c.opts.ReconnectBackoffMin
 	for {
 		if ctx.Err() != nil {
 			return
@@ -82,25 +87,35 @@ func (c *Client) Run(ctx context.Context) {
 		if err := c.runOnce(ctx); err != nil && ctx.Err() == nil {
 			slog.Warn("backendreg: director connection lost, reconnecting", "err", err, "backoff", backoff)
 		}
-		// a long-lived connection was healthy: reset backoff so a later
-		// drop doesn't inherit a pegged reconnectMax delay
-		if time.Since(start) > 2*c.opts.Interval {
-			backoff = reconnectBase
-		}
+		backoff = c.afterConnection(backoff, time.Since(start))
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(backoff):
-			backoff *= 2
-			if backoff > reconnectMax {
-				backoff = reconnectMax
-			}
+			backoff = c.doubled(backoff)
 		}
 	}
 }
 
+// LeaveFlush is the wait after Leave that lets BACKEND-DOWN reach the director.
+func (c *Client) LeaveFlush() time.Duration { return c.opts.LeaveFlush }
+
+// afterConnection is the pause after a connection that lived that long: a
+// healthy one does not pass a pegged maximum on to the next drop.
+func (c *Client) afterConnection(backoff, lived time.Duration) time.Duration {
+	if lived > time.Duration(c.opts.BackoffResetIntervals)*c.opts.Interval {
+		return c.opts.ReconnectBackoffMin
+	}
+	return backoff
+}
+
+// doubled is the pause after one more failed reconnect.
+func (c *Client) doubled(backoff time.Duration) time.Duration {
+	return min(2*backoff, c.opts.ReconnectBackoffMax)
+}
+
 func (c *Client) runOnce(ctx context.Context) error {
-	dialer := &net.Dialer{Timeout: dialTimeout}
+	dialer := &net.Dialer{Timeout: c.opts.DialTimeout}
 	var conn net.Conn
 	var err error
 	if c.opts.TLS != nil {

@@ -15,7 +15,6 @@ func startServerWithRef(t *testing.T, max int) (*warden.Server, string, context.
 	srvLn := listenLocal(t)
 	addr := srvLn.Addr().String()
 	go srv.Serve(ctx, srvLn) //nolint:errcheck
-	time.Sleep(30 * time.Millisecond)
 	return srv, addr, cancel
 }
 
@@ -32,14 +31,12 @@ func TestServerSessionsRegisterAndRelease(t *testing.T) {
 	if err := c.Connect("s1", "alice@example.com", "1.1.1.1", "imap"); err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	time.Sleep(20 * time.Millisecond)
 	if got := len(srv.Sessions()); got != 1 {
 		t.Fatalf("sessions=%d want 1", got)
 	}
 	if err := c.Disconnect("s1", "alice@example.com", "1.1.1.1", "imap"); err != nil {
 		t.Fatalf("disconnect: %v", err)
 	}
-	time.Sleep(20 * time.Millisecond)
 	if got := len(srv.Sessions()); got != 0 {
 		t.Fatalf("sessions=%d want 0", got)
 	}

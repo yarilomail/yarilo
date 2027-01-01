@@ -71,7 +71,7 @@ func TestKickMetricsEmittedAndDelivered(t *testing.T) {
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	time.Sleep(50 * time.Millisecond)
+	// SUBSCRIBE is registered before its OK.
 
 	beforeE := testutil.ToFloat64(kickEmitted)
 	beforeD := testutil.ToFloat64(kickDelivered)
