@@ -120,6 +120,9 @@ type Membership struct {
 	// (dial + handshake) when a neighbor connection is lost (#768). It is
 	// Times.PeerProbeTimeout; tests shorten it here.
 	probeTimeout time.Duration
+	// joined closes after the first join answer is merged (#3140).
+	joined     chan struct{}
+	joinedOnce sync.Once
 
 	mu      sync.RWMutex
 	members []Member          // sorted, includes self once Start has run
@@ -214,6 +217,7 @@ func NewMembership(srv *Server, self Member, secret []byte, tlsCfg *tls.Config, 
 		seen:            newSeenSeqs(srv.opts.Limits.RingSeenWindow),
 		order:           newOrderGuard(srv.opts.Limits.RingSeenWindow),
 		removed:         make(map[Member]time.Time),
+		joined:          make(chan struct{}),
 		ringConns:       make(map[net.Conn]ringConnMeta),
 		backendHashMiss: make(map[net.Conn]int),
 		backendSyncAt:   make(map[net.Conn]time.Time),
@@ -638,6 +642,7 @@ func (m *Membership) joinVia(ctx context.Context, addr string) error {
 	// tombstone sets, and reconciles only when something actually changed,
 	// which also makes the steady-state poll a complete no-op locally.
 	m.mergeMembers(members, removed)
+	m.joinedOnce.Do(func() { close(m.joined) })
 	return nil
 }
 

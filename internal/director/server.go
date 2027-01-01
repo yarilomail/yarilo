@@ -488,6 +488,29 @@ func (s *Server) StartMembership(ctx context.Context, seeds []string) {
 	s.membership.Start(ctx, seeds)
 }
 
+// ReadyAfterJoin closes its channel when this director may take logins: after
+// its first join, or when wait ends (#3140). No seeds or no wait: at once.
+func (s *Server) ReadyAfterJoin(ctx context.Context, seeds []string, wait time.Duration) <-chan struct{} {
+	ready := make(chan struct{})
+	if len(seeds) == 0 || wait <= 0 {
+		close(ready)
+		return ready
+	}
+	go func() {
+		end := time.NewTimer(wait)
+		defer end.Stop()
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.membership.joined:
+		case <-end.C:
+			slog.Warn("director: no seed answered a join in join_ready_wait; ready without the ring's state", "wait", wait, "seeds", seeds)
+		}
+		close(ready)
+	}()
+	return ready
+}
+
 // GracefulLeave announces this director's exit to the ring (#770) - call
 // on SIGTERM, BEFORE cancelling the server ctx, then allow a brief flush.
 // See Membership.Leave.

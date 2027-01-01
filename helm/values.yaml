@@ -12,7 +12,7 @@ hostname: ""
 ## the binary compares it against what it needs and says which settings it will
 ## be defaulting silently. The chart version cannot do this job: it does not
 ## move on develop (#1528).
-config_schema_version: 57
+config_schema_version: 58
 
 ## Size limit of the /tmp emptyDir in every pod; empty: none. Past it kubelet
 ## evicts the pod. storage.mail_temp_dir lives there, with its
@@ -924,6 +924,13 @@ components:
     ## slower dead-member eviction on fresh joiners. Clamped up to
     ## seed_poll_interval. Must be positive.
     seed_poll_idle_interval: 2
+
+    ## The most seconds a director with peers waits for its first join before
+    ## it reports ready, so that no login is placed without the ring's state.
+    ## It reports ready at the first join, or at the end of this time when no
+    ## peer answers. The default covers one peer_dial_timeout and one
+    ## peer_reconnect_backoff_min. 0 = do not wait.
+    join_ready_wait: 15
 
     ## How long (seconds) a dead member's tombstone is kept and gossiped
     ## (#765) - bounds tombstone-set growth across many rollouts. Safe to

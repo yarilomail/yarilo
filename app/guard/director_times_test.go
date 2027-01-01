@@ -56,7 +56,7 @@ func TestTheChartDirectorKeysReachTheProcess(t *testing.T) {
 	for _, k := range keys {
 		fmt.Fprintf(&b, "    %s: %d\n", k.key, k.v)
 	}
-	b.WriteString("    leave_flush_ms: 502\n")
+	b.WriteString("    leave_flush_ms: 502\n    join_ready_wait: 17\n")
 	for _, k := range limitKeys {
 		fmt.Fprintf(&b, "    %s: %d\n", k.key, k.v)
 	}
@@ -85,6 +85,9 @@ func TestTheChartDirectorKeysReachTheProcess(t *testing.T) {
 	}
 	if got := cfg.DirectorService.LeaveFlushMs; got != 502 {
 		t.Errorf("leave_flush_ms renders to %d, want 502", got)
+	}
+	if got := cfg.DirectorService.JoinReadyWait; got != 17 {
+		t.Errorf("join_ready_wait renders to %d, want 17", got)
 	}
 }
 
