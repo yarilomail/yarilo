@@ -61,3 +61,25 @@ func TestTheBusyBackoffMinIsNotAboveItsMax(t *testing.T) {
 		})
 	}
 }
+
+// The first reconnect pause of the sidecar may equal its longest but not
+// exceed it (#3125).
+func TestTheReconnectBackoffMinIsNotAboveItsMax(t *testing.T) {
+	rows := []struct {
+		min, max string
+		refused  bool
+	}{
+		{"5000", "5000", false},
+		{"5001", "5000", true},
+		{"1", "2", false},
+	}
+	for _, r := range rows {
+		t.Run(r.min+"/"+r.max, func(t *testing.T) {
+			_, err := loadYAML(t, "backend_register:\n  reconnect_backoff_min_ms: "+r.min+"\n  reconnect_backoff_max_ms: "+r.max+"\n")
+			if refused := err != nil; refused != r.refused ||
+				(refused && !strings.Contains(err.Error(), "backend_register.reconnect_backoff_min_ms")) {
+				t.Errorf("min %s max %s: err %v, want refused %v naming the min key", r.min, r.max, err, r.refused)
+			}
+		})
+	}
+}

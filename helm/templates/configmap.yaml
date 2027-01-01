@@ -1492,6 +1492,10 @@ data:
     backend_register:
       director_addr: {{ $regAddr | quote }}
       register_interval: {{ $reg.register_interval }}
+      reconnect_backoff_min_ms: {{ $reg.reconnect_backoff_min_ms | int64 }}
+      reconnect_backoff_max_ms: {{ $reg.reconnect_backoff_max_ms | int64 }}
+      dial_timeout_ms: {{ $reg.dial_timeout_ms | int64 }}
+      backoff_reset_intervals: {{ $reg.backoff_reset_intervals | int64 }}
       tag: {{ $reg.tag | quote }}
       vhosts: {{ $reg.vhosts }}
       readiness_dir: {{ $reg.readiness_dir | quote }}

@@ -128,6 +128,11 @@ func buildClient(cfg *config.Config) *backendreg.Client {
 		Interval: time.Duration(reg.RegisterInterval) * time.Second,
 		Healthy:  healthy,
 		TLS:      tlsCfg,
+
+		ReconnectBackoffMin:   time.Duration(reg.ReconnectBackoffMinMs) * time.Millisecond,
+		ReconnectBackoffMax:   time.Duration(reg.ReconnectBackoffMaxMs) * time.Millisecond,
+		DialTimeout:           time.Duration(reg.DialTimeoutMs) * time.Millisecond,
+		BackoffResetIntervals: reg.BackoffResetIntervals,
 	})
 }
 

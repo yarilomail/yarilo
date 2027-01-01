@@ -2042,6 +2042,15 @@ type BackendRegisterConfig struct {
 	// Zero-valued ReadinessTouchInterval / ReadinessStaleAfter default to 5s /
 	// 15s in readyfile.Touch / readyfile.AllFresh respectively.
 	ReadinessProtocols []string `koanf:"readiness_protocols"`
+	// ReconnectBackoffMinMs is the first pause before a reconnect to the
+	// director; each failed one doubles it up to ReconnectBackoffMaxMs.
+	ReconnectBackoffMinMs int `koanf:"reconnect_backoff_min_ms"`
+	ReconnectBackoffMaxMs int `koanf:"reconnect_backoff_max_ms"`
+	// DialTimeoutMs bounds one dial of the director.
+	DialTimeoutMs int `koanf:"dial_timeout_ms"`
+	// BackoffResetIntervals: a connection that lived longer than this many
+	// register intervals sends the pause back to the minimum.
+	BackoffResetIntervals int `koanf:"backoff_reset_intervals"`
 }
 
 // DirectorServiceConfig configures the standalone yarilo-director process.
@@ -3867,6 +3876,10 @@ func Defaults() *Config {
 	c.BackendRegister.RegisterInterval = 10
 	c.BackendRegister.ReadinessTouchInterval = 5
 	c.BackendRegister.ReadinessStaleAfter = 15
+	c.BackendRegister.ReconnectBackoffMinMs = 1000
+	c.BackendRegister.ReconnectBackoffMaxMs = 30000
+	c.BackendRegister.DialTimeoutMs = 10000
+	c.BackendRegister.BackoffResetIntervals = 2
 	c.Telemetry.LivenessWatchdog.IntervalSeconds = 10
 	c.Telemetry.LivenessWatchdog.TimeoutSeconds = 5
 	c.Telemetry.LivenessWatchdog.FailureThreshold = 3
@@ -4882,7 +4895,7 @@ func (cfg *Config) SubmissionHostname() string {
 // rendered at. Raised in the same commit that starts reading a key the chart
 // did not render before, together with the entry in schemaAdditions below and
 // the bump in values.yaml.
-const minConfigSchema = 55
+const minConfigSchema = 56
 
 // schemaAdditions names what each schema version started rendering, so a
 // warning can say which settings are being defaulted rather than only that a
@@ -4906,6 +4919,8 @@ var schemaAdditions = map[int][]string{
 	54: {"locks_service.locks_service_wait_backstop_ms", "locks_service.locks_service_wake_ping_ms",
 		"locks_service.locks_service_wake_retry_ms"},
 	55: {"fts.fts_index_reconcile_after_ms"},
+	56: {"backend_register.reconnect_backoff_min_ms", "backend_register.reconnect_backoff_max_ms",
+		"backend_register.dial_timeout_ms", "backend_register.backoff_reset_intervals"},
 	2:  {"mailboxes", "lda_mailbox_autocreate", "lda_mailbox_autosubscribe"},
 	3:  {"quota_full_tempfail"},
 	4:  {"quota_status_success", "quota_status_toolarge", "quota_status_overquota"},

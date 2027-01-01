@@ -117,6 +117,9 @@ func checkLockTimes(c *Config) error {
 	case s.MdboxRebuildLockWait <= s.MdboxRebuildLockTTL:
 		return fmt.Errorf("config: storage.mdbox_rebuild_lock_wait %d must exceed storage.mdbox_rebuild_lock_ttl %d, so a waiter outlasts a rebuild that died",
 			s.MdboxRebuildLockWait, s.MdboxRebuildLockTTL)
+	case c.BackendRegister.ReconnectBackoffMinMs > c.BackendRegister.ReconnectBackoffMaxMs:
+		return fmt.Errorf("config: backend_register.reconnect_backoff_min_ms %d must not be above backend_register.reconnect_backoff_max_ms %d, the pause it doubles up to",
+			c.BackendRegister.ReconnectBackoffMinMs, c.BackendRegister.ReconnectBackoffMaxMs)
 	case c.LocksClient.BusyBackoffMinMs > c.LocksClient.BusyBackoffMaxMs:
 		return fmt.Errorf("config: locks_client.locks_client_busy_backoff_min_ms %d must not be above locks_client.locks_client_busy_backoff_max_ms %d, the pause it doubles up to",
 			c.LocksClient.BusyBackoffMinMs, c.LocksClient.BusyBackoffMaxMs)

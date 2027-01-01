@@ -78,6 +78,8 @@ func TestARequiredKeyHasNoOff(t *testing.T) {
 		// Must exceed fts_search_poll_interval_ms's default 250.
 		"fts.fts_search_stall_timeout_ms":                  251,
 		"auth_client.auth_client_reconnect_backoff_max_ms": 7000, "auth_client.auth_client_startup_backoff_max_ms": 7000,
+		// May not be below backend_register.reconnect_backoff_min_ms's default 1000.
+		"backend_register.reconnect_backoff_max_ms": 7000,
 		// Waits that must exceed storage.mail_lock_ttl's default 30.
 		"storage.mail_lock_wait": 31, "backend_api.index_rebuild_lock_wait": 31,
 		// Waits that must exceed their own lease's default.

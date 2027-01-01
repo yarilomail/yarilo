@@ -143,14 +143,14 @@ func TestClient_HandshakeAndHeartbeat(t *testing.T) {
 	md := newMockDirector(t)
 	defer md.close()
 
-	c := New(Options{
+	c := New(withDefaults(Options{
 		DirectorAddr: md.addr(),
 		SelfIP:       "10.0.0.7",
 		Port:         10143,
 		Tag:          "imap-a",
 		Vhosts:       100,
 		Interval:     50 * time.Millisecond,
-	})
+	}))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go c.Run(ctx)
@@ -199,7 +199,7 @@ func TestClient_UnhealthySkipsHeartbeat(t *testing.T) {
 	// The second health check comes after the first tick's send, if any.
 	var checks atomic.Int32
 	second := make(chan struct{})
-	c := New(Options{
+	c := New(withDefaults(Options{
 		DirectorAddr: md.addr(),
 		SelfIP:       "10.0.0.8",
 		Port:         10143,
@@ -210,7 +210,7 @@ func TestClient_UnhealthySkipsHeartbeat(t *testing.T) {
 			}
 			return false
 		},
-	})
+	}))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go c.Run(ctx)
@@ -234,12 +234,12 @@ func TestClient_LeaveSendsBackendDown(t *testing.T) {
 	md := newMockDirector(t)
 	defer md.close()
 
-	c := New(Options{
+	c := New(withDefaults(Options{
 		DirectorAddr: md.addr(),
 		SelfIP:       "10.0.0.9",
 		Port:         10143,
 		Interval:     50 * time.Millisecond,
-	})
+	}))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go c.Run(ctx)
@@ -268,12 +268,12 @@ func TestClient_DrainSendsBackendFlush(t *testing.T) {
 	md := newMockDirector(t)
 	defer md.close()
 
-	c := New(Options{
+	c := New(withDefaults(Options{
 		DirectorAddr: md.addr(),
 		SelfIP:       "10.0.0.10",
 		Port:         10143,
 		Interval:     50 * time.Millisecond,
-	})
+	}))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go c.Run(ctx)
@@ -297,12 +297,12 @@ func TestClient_ReconnectsAfterDrop(t *testing.T) {
 	md := newMockDirector(t)
 	defer md.close()
 
-	c := New(Options{
+	c := New(withDefaults(Options{
 		DirectorAddr: md.addr(),
 		SelfIP:       "10.0.0.11",
 		Port:         10143,
 		Interval:     40 * time.Millisecond,
-	})
+	}))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go c.Run(ctx)
@@ -318,7 +318,7 @@ func TestClient_ReconnectsAfterDrop(t *testing.T) {
 }
 
 func TestClient_NoDirectorAddrIsNoop(t *testing.T) {
-	c := New(Options{SelfIP: "10.0.0.12", Port: 10143})
+	c := New(withDefaults(Options{SelfIP: "10.0.0.12", Port: 10143}))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})
@@ -337,12 +337,12 @@ func TestClient_RepliesPongToPing(t *testing.T) {
 	defer md.close()
 	md.sendPing = true // mock sends one PING right after the handshake
 
-	c := New(Options{
+	c := New(withDefaults(Options{
 		DirectorAddr: md.addr(),
 		SelfIP:       "10.0.0.20",
 		Port:         10143,
 		Interval:     50 * time.Millisecond,
-	})
+	}))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go c.Run(ctx)
