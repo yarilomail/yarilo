@@ -55,10 +55,10 @@ mix_verdict() {
 # mix_clients_fit prints why a run has more clients than accounts in its
 # "domain:from:to" ranges, nothing when they fit.
 mix_clients_fit() {
-  local clients="$1" n=0 r dom from to
+  local clients="$1" n=0 r from to
   shift
   for r in "$@"; do
-    IFS=: read -r dom from to <<< "$r"
+    IFS=: read -r _ from to <<< "$r"
     n=$((n + to - from + 1))
   done
   [ "$clients" -le "$n" ] || printf '%s clients for the %s accounts of %s\n' "$clients" "$n" "$*"

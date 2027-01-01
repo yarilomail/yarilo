@@ -35,6 +35,7 @@ kube() { kubectl --kubeconfig="$KCFG" -n "$NS" --request-timeout=60s "$@"; }
 mkdir -p "$OUT"
 echo "== mix $LABEL: pop3 [$MIX_POP3_RANGES] fill=$MIX_FILL clients=$MIX_POP3_CLIENTS, managesieve [$MIX_SIEVE_RANGE] clients=$MIX_SIEVE_CLIENTS, ${MIX_SECS}s each"
 
+# shellcheck disable=SC2086 # each range is one argument
 why=$(mix_clients_fit "$MIX_POP3_CLIENTS" $MIX_POP3_RANGES; mix_clients_fit "$MIX_SIEVE_CLIENTS" $MIX_SIEVE_RANGE)
 [ -z "$why" ] || { echo "mix: $why"; exit 1; }
 
