@@ -93,7 +93,7 @@ const mixSieveSummary = `{
 
 func mixFuncs(t *testing.T) string {
 	t.Helper()
-	return scriptFuncs(t, "protocol-mix-lib.sh", "mix_rates", "mix_compare", "mix_verdict")
+	return scriptFuncs(t, "protocol-mix-lib.sh", "mix_rates", "mix_compare", "mix_verdict", "mix_clients_fit")
 }
 
 // The POP3 figures are PASS and RETR per second; the ManageSieve figure sums
@@ -192,5 +192,48 @@ func TestTheReleaseWindowRunsTheMixOnEveryArm(t *testing.T) {
 	cmp, back := strings.Index(s, `mix_compare "$W/mix.txt"`), strings.Index(s, `p "back to $TAG"`)
 	if cmp < 0 || back < 0 || cmp > back {
 		t.Errorf("the mix is not compared before the window goes back to the cut (compare at %d, back at %d)", cmp, back)
+	}
+}
+
+// A run with more clients than accounts has two clients of one user, which
+// write under one lock: the mix then measures the lock, not the protocol.
+func TestMixClientsFitTheAccounts(t *testing.T) {
+	for _, tc := range []struct {
+		name, args, want string
+	}{
+		{"one per account", "5 d.test:136:140", ""},
+		{"fewer than the accounts", "4 d.test:136:140", ""},
+		{"one over", "6 d.test:136:140", "6 clients for the 5 accounts of d.test:136:140\n"},
+		{"over several ranges", "16 a.test:31:35 b.test:81:85 c.test:131:135", "16 clients for the 15 accounts of a.test:31:35 b.test:81:85 c.test:131:135\n"},
+		{"several ranges that fit", "15 a.test:31:35 b.test:81:85 c.test:131:135", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := runFuncs(t, mixFuncs(t), "mix_clients_fit "+tc.args); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// The script's own clients fit its own accounts.
+func TestTheMixDefaultsHaveOneClientPerAccountAtMost(t *testing.T) {
+	raw, err := os.ReadFile("protocol-mix.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	def := func(name string) string {
+		m := regexp.MustCompile(name + `="\$\{YARILO_` + name + `:-([^}]*)\}"`).FindStringSubmatch(string(raw))
+		if m == nil {
+			t.Fatalf("protocol-mix.sh has no default for %s", name)
+		}
+		return m[1]
+	}
+	for _, p := range [][2]string{{"MIX_POP3_CLIENTS", "MIX_POP3_RANGES"}, {"MIX_SIEVE_CLIENTS", "MIX_SIEVE_RANGE"}} {
+		if got := runFuncs(t, mixFuncs(t), "mix_clients_fit "+def(p[0])+" "+def(p[1])); got != "" {
+			t.Errorf("%s: %s", p[0], got)
+		}
+	}
+	if !strings.Contains(string(raw), `mix_clients_fit "$MIX_SIEVE_CLIENTS" $MIX_SIEVE_RANGE`) || !strings.Contains(string(raw), `mix_clients_fit "$MIX_POP3_CLIENTS" $MIX_POP3_RANGES`) {
+		t.Error("protocol-mix.sh does not check its clients against its accounts before the run")
 	}
 }

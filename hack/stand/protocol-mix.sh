@@ -24,7 +24,8 @@ MIX_SIEVE_RANGE="${YARILO_MIX_SIEVE_RANGE:-d00003.test:136:140}"
 MIX_FILL="${YARILO_MIX_FILL:-40}"
 MIX_SECS="${YARILO_MIX_SECS:-180}"
 MIX_POP3_CLIENTS="${YARILO_MIX_POP3_CLIENTS:-15}"
-MIX_SIEVE_CLIENTS="${YARILO_MIX_SIEVE_CLIENTS:-8}"
+# One client per account: two clients of one user write its scripts under one lock.
+MIX_SIEVE_CLIENTS="${YARILO_MIX_SIEVE_CLIENTS:-5}"
 
 kube() { kubectl --kubeconfig="$KCFG" -n "$NS" --request-timeout=60s "$@"; }
 
@@ -33,6 +34,9 @@ kube() { kubectl --kubeconfig="$KCFG" -n "$NS" --request-timeout=60s "$@"; }
 
 mkdir -p "$OUT"
 echo "== mix $LABEL: pop3 [$MIX_POP3_RANGES] fill=$MIX_FILL clients=$MIX_POP3_CLIENTS, managesieve [$MIX_SIEVE_RANGE] clients=$MIX_SIEVE_CLIENTS, ${MIX_SECS}s each"
+
+why=$(mix_clients_fit "$MIX_POP3_CLIENTS" $MIX_POP3_RANGES; mix_clients_fit "$MIX_SIEVE_CLIENTS" $MIX_SIEVE_RANGE)
+[ -z "$why" ] || { echo "mix: $why"; exit 1; }
 
 users=""
 for r in $MIX_POP3_RANGES $MIX_SIEVE_RANGE; do
