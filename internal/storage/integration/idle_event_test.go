@@ -59,9 +59,8 @@ func TestEmitArrivesAtSubscriber(t *testing.T) {
 	if err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	// Give the server a brief moment to register the subscription before
-	// publishing. Without this the event may race the SUBSCRIBE registration.
-	time.Sleep(50 * time.Millisecond)
+	// The server registers the subscription before its OK, so an event
+	// emitted after Subscribe returns reaches it.
 
 	// Publisher ("pod B - LMTP delivery").
 	publisher, err := locks.NewClient(context.Background(), dial)
