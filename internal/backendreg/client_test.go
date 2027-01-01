@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -195,12 +196,20 @@ func TestClient_UnhealthySkipsHeartbeat(t *testing.T) {
 	md := newMockDirector(t)
 	defer md.close()
 
+	// The second health check comes after the first tick's send, if any.
+	var checks atomic.Int32
+	second := make(chan struct{})
 	c := New(Options{
 		DirectorAddr: md.addr(),
 		SelfIP:       "10.0.0.8",
 		Port:         10143,
 		Interval:     30 * time.Millisecond,
-		Healthy:      func() bool { return false },
+		Healthy: func() bool {
+			if checks.Add(1) == 2 {
+				close(second)
+			}
+			return false
+		},
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -208,8 +217,15 @@ func TestClient_UnhealthySkipsHeartbeat(t *testing.T) {
 
 	// ME handshake still lands, but no BACKEND-UP is sent
 	md.waitFor(t, func(ls []string) bool { return countPrefix(ls, "ME\t") >= 1 })
-	time.Sleep(150 * time.Millisecond)
-	if n := countPrefix(md.snapshot(), "BACKEND-UP\t"); n != 0 {
+	select {
+	case <-second:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the health was checked fewer than two times")
+	}
+	// BACKEND-DOWN goes on the same writer, after any heartbeat before it.
+	c.Leave()
+	ls := md.waitFor(t, func(ls []string) bool { return countPrefix(ls, "BACKEND-DOWN\t") >= 1 })
+	if n := countPrefix(ls, "BACKEND-UP\t"); n != 0 {
 		t.Fatalf("unhealthy backend sent %d heartbeats, want 0", n)
 	}
 }
