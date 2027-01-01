@@ -479,7 +479,7 @@ racing-new-connection window. Pass the ROOT context.
 lifecycle:
   preStop:
     exec:
-      command: ["/bin/sh", "-c", "sleep {{ .Values.gracefulShutdown.preStopSleepSeconds | default 5 }}"]
+      command: ["/bin/sh", "-c", "sleep {{ .Values.gracefulShutdown.preStopSleepSeconds }}"]
 {{- end -}}
 
 {{/*
