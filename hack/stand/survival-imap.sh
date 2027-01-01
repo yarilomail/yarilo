@@ -199,9 +199,10 @@ counters > "$OUT/counters-after.txt"
 echo "== imap-login counters: series before after"
 survival_counters "$OUT/counters-before.txt" "$OUT/counters-after.txt"
 fts_counters > "$OUT/fts-after.txt"
-echo "== fts counters: pod/series before after ($pod counts again from 0 after its restart)"
+if [ "$SURV_DELETE" = move ]; then note="no pod restarted"; else note="$pod counts again from 0 after its restart"; fi
+echo "== fts counters: pod/series before after ($note)"
 survival_counters "$OUT/fts-before.txt" "$OUT/fts-after.txt"
-echo "== fts counters of $pod just before its deletion: pod/series before at_delete"
+echo "== fts counters of $pod just before the $SURV_DELETE: pod/series before then"
 survival_counters "$OUT/fts-before.txt" "$OUT/fts-at-delete.txt" | grep "^$pod/" || echo none
 LOGS=("$OUT/backend-deleted.log" "$OUT/backend.log")
 if [ -n "${SURV_FTS_LOGS:-}" ]; then
@@ -212,19 +213,19 @@ if [ -n "${SURV_FTS_LOGS:-}" ]; then
   echo "== kept yarilo-fts logs: file bytes lines first_line last_line (pod $pod, $SURV_DELETE at $deleted)"
   fts_kept_logs "$SURV_FTS_LOGS"/fts-*.log
 fi
-echo "== searches that stopped waiting for the index from $started: count first last reason (the deleted pod and the pods left)"
+echo "== searches that stopped waiting for the index from $started: count first last reason (both pods)"
 survival_giving_up "$started" "${LOGS[@]}"
 survival_fts_lost "$started" "${LOGS[@]}" > "$OUT/fts-lost.txt"
-echo "== left out of the index from $started: count first last what (the deleted pod and the pods left)"
+echo "== left out of the index from $started: count first last what (both pods)"
 if [ -s "$OUT/fts-lost.txt" ]; then cat "$OUT/fts-lost.txt"; else echo none; fi
-echo "== count-check reconciles of yarilo-fts from $started: count first last pod excess_1 excess_more max_excess (the deleted pod and the pods left)"
+echo "== count-check reconciles of yarilo-fts from $started: count first last pod excess_1 excess_more max_excess (both pods)"
 survival_reconciles "$started" "${LOGS[@]}"
 echo "== count-check reconciles in the whole saved logs: count first last pod excess_1 excess_more max_excess"
 survival_reconciles "" "${LOGS[@]}"
 survival_reconcile_follow "${LOGS[@]}" > "$OUT/reconcile-follow.txt"
 echo "== count-check reconciles with an excess of one in the whole saved logs, by the nearest EXPUNGE notice of the same user and folder, before or after (Debug lines; each line, with the signed ms and removed or deferred, in $OUT/reconcile-follow.txt): count within_100ms within_1s within_10s farther none"
 survival_follow_summary "$OUT/reconcile-follow.txt"
-echo "== index lock refusals from $started: count first last kind user folder holder site from held_for (the deleted pod and the pods left)"
+echo "== index lock refusals from $started: count first last kind user folder holder site from held_for (both pods)"
 survival_lock_holders "$started" "${LOGS[@]}"
 echo "== SEARCH row: operation count errors max_ms"
 survival_search_rows "$OUT/rows.txt"
