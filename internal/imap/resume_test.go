@@ -24,6 +24,10 @@ import (
 type resumeStore struct {
 	t   *testing.T
 	dir string
+	// acl and namespaces, when set, go to every backend started on the store.
+	acl        bool
+	namespaces []imapserver.NamespaceSpec
+	index      []file.Option
 }
 
 func newResumeStore(t *testing.T) *resumeStore { return &resumeStore{t: t, dir: t.TempDir()} }
@@ -54,9 +58,11 @@ func (st *resumeStore) open(maxState int, wrap func(c net.Conn, home string) net
 	}
 	srv := imapserver.New(imapserver.Options{
 		Mailbox:            maildir.New(),
-		Index:              file.New(),
+		Index:              file.New(st.index...),
 		Resolver:           &mailbox.Resolver{Root: st.dir, HomeTemplate: "%d/%n"},
 		ResumeStateMaxSize: maxState,
+		ACLEnabled:         st.acl,
+		Namespaces:         st.namespaces,
 	})
 	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
@@ -157,6 +163,17 @@ func (st *resumeStore) expunge(uid int) {
 	v.through("d")
 	v.send("e EXPUNGE\r\n")
 	v.through("e")
+	v.conn.Close() //nolint:errcheck
+}
+
+// flag sets a flag on the message with uid through another plain session.
+func (st *resumeStore) flag(uid int, flag string) {
+	v := st.open(0, plainMux)
+	v.next()
+	v.send("s SELECT INBOX\r\n")
+	v.through("s")
+	v.send(fmt.Sprintf("f UID STORE %d +FLAGS (%s)\r\n", uid, flag))
+	v.through("f")
 	v.conn.Close() //nolint:errcheck
 }
 

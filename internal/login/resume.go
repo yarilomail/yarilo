@@ -155,6 +155,9 @@ type resumable struct {
 	swallow int
 	// dropping says the line being read is a swallowed continuation.
 	dropping bool
+	// refuseAfter holds, per tag sent to the new backend, the tags refused
+	// after it: each NO goes out after that tagged reply, in the client's order.
+	refuseAfter map[string][]string
 }
 
 // replyLexer follows the backend's stream as lines and literals, without
@@ -503,6 +506,25 @@ func (r *resumable) answered(line []byte) {
 	}
 }
 
+// refuseFollowing answers the commands refused after the one whose tagged
+// line just reached the client.
+func (r *resumable) refuseFollowing(line []byte) error {
+	tag, _, ok := bytes.Cut(line, []byte(" "))
+	if !ok || len(line) == 0 || line[0] == '*' || line[0] == '+' {
+		return nil
+	}
+	r.mu.Lock()
+	tags := r.refuseAfter[string(tag)]
+	delete(r.refuseAfter, string(tag))
+	r.mu.Unlock()
+	for _, t := range tags {
+		if err := r.refuse(t); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // pump carries the backend's frames to the client, and resumes the session
 // when the leg breaks. It returns when the session is over.
 func (r *resumable) pump() error {
@@ -755,6 +777,9 @@ func (r *resumable) forward(p []byte) error {
 			} else {
 				if !r.dropping {
 					r.answered(l.head)
+					if err := r.refuseFollowing(l.head); err != nil {
+						return err
+					}
 				}
 				l.lineStart = true
 				r.dropping = false
@@ -808,6 +833,15 @@ func (r *resumable) resume(cause error) bool {
 		return false
 	}
 	reason, cont := r.resumeCheck()
+	if reason == "" && r.selectInFlight() {
+		// A failed SELECT leaves no folder selected (RFC 9051 §6.3.2); a FETCH
+		// to continue needs the folder it cannot keep.
+		if cont != nil {
+			reason = dropRefused
+		} else if r.snap, reason = deselected(r.snap); reason != "" {
+			reason = dropRefused
+		}
+	}
 	if reason != "" {
 		r.giveUp(reason, cause)
 		return false
@@ -846,6 +880,31 @@ func (r *resumable) loggingOut() bool {
 		}
 	}
 	return false
+}
+
+// selectInFlight says a SELECT or EXAMINE had not been answered at the break.
+func (r *resumable) selectInFlight() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, c := range r.inflight {
+		if c.name == "SELECT" || c.name == "EXAMINE" {
+			return true
+		}
+	}
+	return false
+}
+
+// deselected is the snapshot b with no folder selected; the extensions and
+// NOTIFY stay, as a failed SELECT leaves them. A reason when b does not decode.
+func deselected(b []byte) ([]byte, string) {
+	st, err := loginproto.DecodeSnapshot(b)
+	if err != nil {
+		return nil, "refused"
+	}
+	if st.Selected == "" {
+		return b, ""
+	}
+	return (&loginproto.Snapshot{Seq: st.Seq, Enabled: st.Enabled, Notify: st.Notify}).Encode(), ""
 }
 
 // resumeCheck is why the session cannot be resumed, or the FETCH to continue.
@@ -1003,6 +1062,22 @@ func (r *resumable) replay(cont *loginproto.FetchCont) (string, time.Duration) {
 	syncTag := r.syncTag
 	r.mu.Unlock()
 	var refuse []*resumeCmd
+	// prev is the last tag sent to the new backend: a refusal goes out after
+	// its tagged reply, or at once when nothing sent is before it.
+	prev := ""
+	later := func(c *resumeCmd) bool {
+		if prev == "" {
+			return false
+		}
+		r.mu.Lock()
+		if r.refuseAfter == nil {
+			r.refuseAfter = make(map[string][]string)
+		}
+		r.refuseAfter[prev] = append(r.refuseAfter[prev], c.tag)
+		r.drop(c)
+		r.mu.Unlock()
+		return true
+	}
 	for i, c := range list {
 		if cont != nil && i == 0 {
 			// The backend runs it from where its reply broke.
@@ -1022,7 +1097,9 @@ func (r *resumable) replay(cont *loginproto.FetchCont) (string, time.Duration) {
 		switch {
 		case !complete && c.tag == syncTag:
 			r.signalSync(c.tag, false)
-			refuse = append(refuse, c)
+			if !later(c) {
+				refuse = append(refuse, c)
+			}
 		case !complete:
 		case c.name == "IDLE":
 			b := []byte(c.tag + " IDLE\r\n")
@@ -1031,11 +1108,15 @@ func (r *resumable) replay(cont *loginproto.FetchCont) (string, time.Duration) {
 			}
 			r.swallow++
 			conn.Write(b) //nolint:errcheck
+			prev = c.tag
 		case raw != nil && !refused:
 			r.swallow += syncLiterals(raw)
 			conn.Write(raw) //nolint:errcheck
+			prev = c.tag
 		default:
-			refuse = append(refuse, c)
+			if !later(c) {
+				refuse = append(refuse, c)
+			}
 		}
 	}
 	for _, c := range refuse {
@@ -1085,12 +1166,16 @@ func (r *resumable) replay(cont *loginproto.FetchCont) (string, time.Duration) {
 		r.mu.Unlock()
 		for _, c := range batch {
 			if !heldGoesOn(c) {
+				if later(c) {
+					continue
+				}
 				if err := r.refuse(c.tag); err != nil {
 					return clientEnded, waited
 				}
 				continue
 			}
 			conn.Write(c.raw) //nolint:errcheck
+			prev = c.tag
 		}
 	}
 }
