@@ -28,6 +28,8 @@ type fakeWarden struct {
 	// accepted hears every connection the warden takes, selected every SELECT.
 	accepted chan struct{}
 	selected chan struct{}
+	// ended closes at the test end; a blocked connection waits for it.
+	ended chan struct{}
 }
 
 func startFakeWarden(t *testing.T) *fakeWarden {
@@ -36,7 +38,7 @@ func startFakeWarden(t *testing.T) *fakeWarden {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &fakeWarden{ln: ln, accepted: make(chan struct{}, 64), selected: make(chan struct{}, 64)}
+	w := &fakeWarden{ln: ln, accepted: make(chan struct{}, 64), selected: make(chan struct{}, 64), ended: make(chan struct{})}
 	w.answer.Store(true)
 	go func() {
 		for {
@@ -47,7 +49,7 @@ func startFakeWarden(t *testing.T) *fakeWarden {
 			go w.serve(conn)
 		}
 	}()
-	t.Cleanup(func() { _ = ln.Close() })
+	t.Cleanup(func() { _ = ln.Close(); close(w.ended) })
 	return w
 }
 
@@ -69,8 +71,8 @@ func (w *fakeWarden) serve(conn net.Conn) {
 		if w.blocked.Load() {
 			// Accepted and never read: the socket buffer is the only thing
 			// between the writer and a stall.
-			time.Sleep(50 * time.Millisecond)
-			continue
+			<-w.ended
+			return
 		}
 		line, err := rd.ReadString('\n')
 		if err != nil {
