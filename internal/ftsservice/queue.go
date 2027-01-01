@@ -47,6 +47,8 @@ type entry struct {
 	el *list.Element
 	// queuedAt measures how long work waited, which is the queue's own health.
 	queuedAt time.Time
+	// ahead is true while the entry is queued among the priority ones.
+	ahead bool
 	// running is true between pop and done.
 	running bool
 	// requeue records a request that arrived while the pass was running. The
@@ -74,9 +76,10 @@ type entry struct {
 // new messages. It is recorded on the running entry and re-queued when the pass
 // finishes, so nothing is lost and nothing is duplicated.
 //
-// Ordering is FIFO with a priority front-insert - a search catch-up jumps ahead
-// of background autoindex. A front-insert for a mailbox already queued moves it
-// rather than adding a second entry.
+// Ordering is FIFO in two parts: a search catch-up goes ahead of background
+// autoindex and behind the catch-ups that asked before it, so a user who
+// searches often does not hold up one who asked once (#3104). A catch-up for a
+// mailbox already queued moves it rather than adding a second entry.
 type queue struct {
 	mu    sync.Mutex
 	cond  *sync.Cond
@@ -117,20 +120,33 @@ func (q *queue) push(j job, front bool) {
 			e.front = e.front || front
 			return
 		}
-		if front && e.el != nil {
-			q.order.MoveToFront(e.el)
+		if front && !e.ahead {
+			q.order.Remove(e.el)
+			q.place(e, true)
 		}
 		q.wake()
 		return
 	}
 	e := &entry{job: j, queuedAt: time.Now()}
-	if front {
-		e.el = q.order.PushFront(e)
-	} else {
-		e.el = q.order.PushBack(e)
-	}
+	q.place(e, front)
 	q.index[key] = e
 	q.wake()
+}
+
+// place puts e behind the last entry of its part of the order.
+func (q *queue) place(e *entry, ahead bool) {
+	e.ahead = ahead
+	if !ahead {
+		e.el = q.order.PushBack(e)
+		return
+	}
+	for el := q.order.Front(); el != nil; el = el.Next() {
+		if other, _ := el.Value.(*entry); !other.ahead {
+			e.el = q.order.InsertBefore(e, el)
+			return
+		}
+	}
+	e.el = q.order.PushBack(e)
 }
 
 // merge folds a new request into the pending one. The pass must cover the
@@ -248,12 +264,8 @@ func (q *queue) done(j job) {
 	e.requeue = false
 	e.queuedAt = time.Now()
 	metricQueueRequeued.Inc()
-	if e.front {
-		e.front = false
-		e.el = q.order.PushFront(e)
-	} else {
-		e.el = q.order.PushBack(e)
-	}
+	q.place(e, e.front)
+	e.front = false
 	q.wake()
 }
 
