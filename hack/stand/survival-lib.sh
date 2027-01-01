@@ -130,6 +130,38 @@ survival_giving_up() {
     } END { for (r in n) print n[r], f[r] "Z", l[r] "Z", r; if (!c) print "none" }' | sort -k4
 }
 
+# survival_move moves domain $2 off pod $3 to another live backend through
+# director $1, and prints the address it moved to, or why it did not.
+survival_move() {
+  local to reply
+  to=$(kube get pods -l app.kubernetes.io/component=backend -o wide --no-headers | awk -v p="$3" '$1 != p && $6 ~ /^[0-9]/ { print $6; exit }')
+  [ -n "$to" ] || { echo "no other backend than $3"; return 1; }
+  reply=$(kube exec "$1" -- yarctl -O json director domains move "$2" "$to" 2>&1) || true
+  grep -q '"moved": *"true"' <<< "$reply" || { echo "$2 did not move to $to: $(tr '\n' ' ' <<< "$reply")"; return 1; }
+  echo "$to"
+}
+
+# survival_fts_lost prints what yarilo-fts left out of the index in backend logs
+# from the load start ($1, UTC): the messages it skipped and the passes it gave
+# up, each as "count first last what"; nothing when it lost none (#3133).
+survival_fts_lost() {
+  local from=$1; shift
+  { cat "$@" 2>/dev/null || true; } | { grep -E '"msg":"fts: (message skipped, |index job dropped )' || true; } | awk '!seen[$0]++' |
+    awk -v from="${from:0:19}" '
+      function field(k,  v) { if (!match($0, "\"" k "\":(\"[^\"]*\"|[0-9]+)")) return ""
+        v = substr($0, RSTART + length(k) + 3, RLENGTH - length(k) - 3); gsub(/"/, "", v); return v }
+      { t = substr(field("time"), 1, 19); if (t < from) next
+        if (index($0, "\"fts: message skipped, ")) {
+          what = "messages skipped by indexing"; id = field("user") " " field("folder") " " field("uid")
+          if (id in had) next
+          had[id] = 1
+        } else what = "index passes dropped"
+        if (!(what in n) || t < f[what]) f[what] = t
+        if (t > l[what]) l[what] = t
+        n[what]++ }
+      END { for (w in n) print n[w], f[w] "Z", l[w] "Z", w }' | sort -k4
+}
+
 # survival_lock_holders prints the index lock refusals in backend logs from the
 # load start ($1, UTC): EXPUNGE notices refused busy and passes dropped, per
 # kind, user, folder and holder, as count first last kind user folder holder

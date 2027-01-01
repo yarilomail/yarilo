@@ -193,6 +193,12 @@ func AsWriteError(err error) error {
 	return &WriteError{Err: err}
 }
 
+// WriteReleaser is an index that keeps its write lock between updates and can
+// give it up while the index stays open; released is false when it held none.
+type WriteReleaser interface {
+	ReleaseWrite() (released bool, err error)
+}
+
 // Update is one indexing session for one mailbox. Keys and token/text data
 // arrive interleaved: SetBuildKey scopes the following BuildMore calls.
 type Update interface {

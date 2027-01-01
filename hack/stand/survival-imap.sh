@@ -2,7 +2,8 @@
 # Backend restart under IMAP load with IDLE clients (docs-internal#635): the
 # IMAP job runs on one store's accounts, the mix and SURV_IDLE sessions held in
 # IDLE on the same INBOX, the backend pod that serves them is deleted
-# SURV_RESTART_AT seconds in, and the run reports the rows, how many sessions
+# SURV_RESTART_AT seconds in (or, with SURV_DELETE=move, the accounts' domain
+# moves to the other live backend), and the run reports the rows, how many sessions
 # logged in again, imap-login's resume counters before and after, and its
 # resume log lines, yarilo-fts's deferred and dropped passes, deferred and
 # dropped retractions and count-check reconciles by reason per backend pod, the
@@ -12,8 +13,8 @@
 # yarilo-locks log from the load start and the whole yarilo-fts log of each pod
 # left. With SURV_FTS_LOGS, the directory of hack/stand/fts-follow.sh, the
 # analyses also read the yarilo-fts logs it kept from the session start
-# (#3116). It exits 1 when the job hung or left no summary, or not every IDLE
-# client opened.
+# (#3116). It exits 1 when the job hung or left no summary, not every IDLE
+# client opened, or yarilo-fts skipped a message or dropped an index pass.
 #
 # Usage:
 #   KUBECONFIG=~/.kube/sbox.yaml bash hack/stand/survival-imap.sh ~/windows/<name>
@@ -45,7 +46,8 @@ SURV_DELETE="${SURV_DELETE:-graceful}"
 case "$SURV_DELETE" in
   graceful) DELETE_ARGS=(--wait=false) ;;
   force) DELETE_ARGS=(--grace-period=0 --force --wait=false) ;;
-  *) echo "FAIL SURV_DELETE '$SURV_DELETE': graceful or force"; exit 1 ;;
+  move) ;; # no pod is deleted: the domain moves to the other backend (#3133)
+  *) echo "FAIL SURV_DELETE '$SURV_DELETE': graceful, force or move"; exit 1 ;;
 esac
 SURV_JOB_GRACE="${SURV_JOB_GRACE:-240}"
 # The load clients' own timeout, seconds: above login.backend_resume_window,
@@ -74,11 +76,12 @@ survival_imap_report() {
 
 # survival_imap_verdict prints why the run failed, nothing when it passed.
 survival_imap_verdict() {
-  local result="$1" idle="$2" rows="$3" opened
+  local result="$1" idle="$2" rows="$3" lost="$4" opened sep=""
   [ "$result" = hung ] && { printf 'job hung'; return; }
   [ -s "$rows" ] || { printf 'job %s without a summary' "$result"; return; }
   opened=$(awk '$1 == "IDLE" && $2 == "open" { print $3 - $4 }' "$rows")
-  [ "${opened:-0}" -ge "$idle" ] || printf '%s IDLE opens for %s IDLE clients' "${opened:-0}" "$idle"
+  [ "${opened:-0}" -ge "$idle" ] || { printf '%s IDLE opens for %s IDLE clients' "${opened:-0}" "$idle"; sep="; "; }
+  awk -v sep="$sep" '{ c = $1; $1 = $2 = $3 = ""; sub(/^ +/, ""); printf "%s%s %s", sep, c, $0; sep = "; " }' "$lost"
 }
 
 counters() { login_counters imap-login "$(survival_resume_series imap)"; }
@@ -136,23 +139,30 @@ for i in $(seq "$from" "$to"); do
   b=$(director_pin "$DIRECTOR" "u${i}@${dom}")
   echo "-- u${i}@${dom} on ${b:-not pinned} ($(pod_of "$b"))"
 done
-echo "-- restarting $user's pod $pod"
+echo "-- $SURV_DELETE: $user's pod $pod"
 left=$(( SURV_RESTART_AT - ($(date +%s) - start) ))
 [ "$left" -gt 0 ] && sleep "$left"
 deleted=$(date -u +%FT%TZ)
-echo "-- deleting $pod at $deleted, $(( $(date +%s) - start )) s in"
+[ "$SURV_DELETE" = move ] || echo "-- deleting $pod at $deleted, $(( $(date +%s) - start )) s in"
 # The deleted pod's log: its replacement has the same name, so the log is
 # read before a forced delete and followed through a graceful one until the
 # container ends.
 follower=
-if [ "$SURV_DELETE" = force ]; then
+if [ "$SURV_DELETE" = move ]; then
+  : > "$OUT/backend-deleted.log"
+elif [ "$SURV_DELETE" = force ]; then
   kube logs "$pod" --all-containers=true --prefix --tail=-1 > "$OUT/backend-deleted.log" 2>&1 || true
 else
   survival_follow "pod/$pod" "$OUT/backend-deleted.log"
   follower=$SURV_FOLLOWER
 fi
 pod_counters backend "$FTS_SERIES" | grep "^$pod/" > "$OUT/fts-at-delete.txt" || true
-kube delete pod "$pod" "${DELETE_ARGS[@]}" > /dev/null 2>&1
+if [ "$SURV_DELETE" = move ]; then
+  to=$(survival_move "$DIRECTOR" "$dom" "$pod") || { echo "FAIL $to"; kube delete job yarilo-survival-imap --ignore-not-found > /dev/null; exit 1; }
+  echo "-- moved $dom from $pod to $to at $deleted, both pods live"
+else
+  kube delete pod "$pod" "${DELETE_ARGS[@]}" > /dev/null 2>&1
+fi
 end=$(( start + SURV_DURATION ))
 while [ "$(date +%s)" -lt "$end" ]; do
   line="$(( $(date +%s) - start ))s"
@@ -175,7 +185,7 @@ kube logs -l app.kubernetes.io/component=director --since=15m --tail=-1 --prefix
 kube logs -l app.kubernetes.io/component=locks --since-time="$started" --tail=-1 --prefix --max-log-requests=10 > "$OUT/locks.log" 2>&1 || true
 # The whole yarilo-fts log of each pod left, past the 15 minutes above.
 for p in $(kube get pods -l app.kubernetes.io/component=backend -o name); do
-  [ "${p#pod/}" = "$pod" ] || kube logs "$p" -c yarilo-fts --tail=-1 > "$OUT/fts-${p#pod/}.log" 2>&1 || true
+  [ "${p#pod/}" = "$pod" ] && [ "$SURV_DELETE" != move ] || kube logs "$p" -c yarilo-fts --tail=-1 > "$OUT/fts-${p#pod/}.log" 2>&1 || true
 done
 [ -z "$follower" ] || survival_unfollow "$follower" 30
 grep -q . "$OUT/job.log" && survival_whole_log "$OUT/job.log" || { echo "FAIL the job log does not start with the driver's start line: the run is not valid"; exit 1; }
@@ -189,9 +199,10 @@ counters > "$OUT/counters-after.txt"
 echo "== imap-login counters: series before after"
 survival_counters "$OUT/counters-before.txt" "$OUT/counters-after.txt"
 fts_counters > "$OUT/fts-after.txt"
-echo "== fts counters: pod/series before after ($pod counts again from 0 after its restart)"
+if [ "$SURV_DELETE" = move ]; then note="no pod restarted"; else note="$pod counts again from 0 after its restart"; fi
+echo "== fts counters: pod/series before after ($note)"
 survival_counters "$OUT/fts-before.txt" "$OUT/fts-after.txt"
-echo "== fts counters of $pod just before its deletion: pod/series before at_delete"
+echo "== fts counters of $pod just before the $SURV_DELETE: pod/series before then"
 survival_counters "$OUT/fts-before.txt" "$OUT/fts-at-delete.txt" | grep "^$pod/" || echo none
 LOGS=("$OUT/backend-deleted.log" "$OUT/backend.log")
 if [ -n "${SURV_FTS_LOGS:-}" ]; then
@@ -199,27 +210,30 @@ if [ -n "${SURV_FTS_LOGS:-}" ]; then
 fi
 echo "== logs read by the analyses below: ${LOGS[*]}"
 if [ -n "${SURV_FTS_LOGS:-}" ]; then
-  echo "== kept yarilo-fts logs: file bytes lines first_line last_line (pod $pod deleted at $deleted)"
+  echo "== kept yarilo-fts logs: file bytes lines first_line last_line (pod $pod, $SURV_DELETE at $deleted)"
   fts_kept_logs "$SURV_FTS_LOGS"/fts-*.log
 fi
-echo "== searches that stopped waiting for the index from $started: count first last reason (the deleted pod and the pods left)"
+echo "== searches that stopped waiting for the index from $started: count first last reason (both pods)"
 survival_giving_up "$started" "${LOGS[@]}"
-echo "== count-check reconciles of yarilo-fts from $started: count first last pod excess_1 excess_more max_excess (the deleted pod and the pods left)"
+survival_fts_lost "$started" "${LOGS[@]}" > "$OUT/fts-lost.txt"
+echo "== left out of the index from $started: count first last what (both pods)"
+if [ -s "$OUT/fts-lost.txt" ]; then cat "$OUT/fts-lost.txt"; else echo none; fi
+echo "== count-check reconciles of yarilo-fts from $started: count first last pod excess_1 excess_more max_excess (both pods)"
 survival_reconciles "$started" "${LOGS[@]}"
 echo "== count-check reconciles in the whole saved logs: count first last pod excess_1 excess_more max_excess"
 survival_reconciles "" "${LOGS[@]}"
 survival_reconcile_follow "${LOGS[@]}" > "$OUT/reconcile-follow.txt"
 echo "== count-check reconciles with an excess of one in the whole saved logs, by the nearest EXPUNGE notice of the same user and folder, before or after (Debug lines; each line, with the signed ms and removed or deferred, in $OUT/reconcile-follow.txt): count within_100ms within_1s within_10s farther none"
 survival_follow_summary "$OUT/reconcile-follow.txt"
-echo "== index lock refusals from $started: count first last kind user folder holder site from held_for (the deleted pod and the pods left)"
+echo "== index lock refusals from $started: count first last kind user folder holder site from held_for (both pods)"
 survival_lock_holders "$started" "${LOGS[@]}"
 echo "== SEARCH row: operation count errors max_ms"
 survival_search_rows "$OUT/rows.txt"
-echo "== imap-login resume lines: time message user (the pod was deleted at $deleted)"
+echo "== imap-login resume lines: time message user ($SURV_DELETE at $deleted)"
 survival_resumes "$OUT/imap-login.log"
 echo "== $pod again: created $(kube get pod "$pod" -o jsonpath='{.metadata.creationTimestamp}' 2>/dev/null), Ready since $(kube get pod "$pod" -o jsonpath='{.status.conditions[?(@.type=="Ready")].lastTransitionTime}' 2>/dev/null)"
 echo "== directors' answers for $user (first change, last change)"
 awk '{ k = $0; sub(/^[0-9]+s /, "", k); if (k != prev) { print; prev = k } }' "$OUT/pins.txt" 2>/dev/null || true
-fail=$(survival_imap_verdict "$result" "$SURV_IDLE" "$OUT/rows.txt")
+fail=$(survival_imap_verdict "$result" "$SURV_IDLE" "$OUT/rows.txt" "$OUT/fts-lost.txt")
 echo "== verdict: ${fail:-ok}"
 [ -z "$fail" ] || exit 1

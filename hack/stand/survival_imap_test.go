@@ -42,17 +42,79 @@ func expand(s string) string {
 	return regexp.MustCompile(`\}(,?)\n`).ReplaceAllString(s, "\n    }$1\n")
 }
 
+const (
+	lostSkip = "7 2027-01-01T15:03:51Z 2027-01-01T15:03:51Z messages skipped by indexing\n"
+	lostPass = "1 2027-01-01T15:03:52Z 2027-01-01T15:03:52Z index passes dropped\n"
+)
+
+// A message is counted once however many logs and tries name it, a pass each
+// time it is dropped, and what came before the load start not at all.
+func TestSurvivalCountsWhatTheIndexLeftOut(t *testing.T) {
+	dir := t.TempDir()
+	skip := func(at, user, uid string) string {
+		return `[pod/b/yarilo-fts] {"time":"2027-01-01T` + at + `.1Z","level":"WARN","msg":"fts: message skipped, its content will not be searchable until a rescan","service":"fts","job_id":1,"user":"` +
+			user + `","folder":"INBOX","uid":` + uid + `,"reason":"other","err":"xapian: DatabaseLockError"}` + "\n"
+	}
+	drop := func(at, why string) string {
+		return `[pod/b/yarilo-fts] {"time":"2027-01-01T` + at + `.2Z","level":"WARN","msg":"fts: index job dropped after repeated ` + why + `","user":"u1@d.test","folder":"INBOX"}` + "\n"
+	}
+	other := `{"time":"2027-01-01T15:00:09.1Z","msg":"fts: index job deferred, mailbox is locked","user":"u1@d.test"}` + "\n"
+	one := skip("14:59:59", "u1@d.test", "1") + skip("15:00:01", "u1@d.test", "7") + skip("15:00:02", "u1@d.test", "7") + other
+	two := skip("15:00:01", "u1@d.test", "7") + skip("15:00:03", "u2@d.test", "7") +
+		drop("15:00:04", "lock contention") + drop("15:00:05", "write errors")
+	write(t, filepath.Join(dir, "one.log"), one)
+	write(t, filepath.Join(dir, "two.log"), two)
+	write(t, filepath.Join(dir, "clean.log"), other)
+	funcs := scriptFuncs(t, "survival-lib.sh", "survival_fts_lost")
+	for _, tc := range []struct{ name, files, want string }{
+		{"lost", "'" + dir + "/one.log' '" + dir + "/two.log'",
+			"2 2027-01-01T15:00:04Z 2027-01-01T15:00:05Z index passes dropped\n" +
+				"2 2027-01-01T15:00:01Z 2027-01-01T15:00:03Z messages skipped by indexing\n"},
+		{"nothing lost", "'" + dir + "/clean.log' '" + dir + "/absent.log'", ""},
+	} {
+		if got := runFuncs(t, funcs, "survival_fts_lost 2027-01-01T15:00:00Z "+tc.files); got != tc.want {
+			t.Errorf("%s: got\n%s\nwant\n%s", tc.name, got, tc.want)
+		}
+	}
+}
+
+// The domain goes to the backend that does not hold it; a move the director did
+// not make, or no second backend, fails the run.
+func TestSurvivalMovesTheDomainToTheOtherBackend(t *testing.T) {
+	const pods = "yarilo-backend-0 9/9 Running 0 1m 10.0.0.1 n\\nyarilo-backend-1 9/9 Running 0 1m 10.0.0.2 n\\n"
+	for _, tc := range []struct{ name, pods, moved, want string }{
+		{"moved", pods, "true", "10.0.0.2\nrc=0\n"},
+		{"already there", pods, "false", `one.test did not move to 10.0.0.2: {"to": "10.0.0.2", "moved": "false"} ` + "\nrc=1\n"},
+		{"one backend", "yarilo-backend-0 9/9 Running 0 1m 10.0.0.1 n\\n", "true", "no other backend than yarilo-backend-0\nrc=1\n"},
+	} {
+		fake := `kube() { case "$*" in
+  "get pods -l app.kubernetes.io/component=backend -o wide --no-headers") printf '` + tc.pods + `' ;;
+  "exec dir-0 -- yarctl -O json director domains move one.test 10.0.0.2") echo '{"to": "10.0.0.2", "moved": "` + tc.moved + `"}' ;;
+  *) echo "unexpected kube $*" ;; esac; }
+`
+		got := runFuncs(t, scriptFuncs(t, "survival-lib.sh", "survival_move"),
+			fake+`rc=0; survival_move dir-0 one.test yarilo-backend-0 || rc=$?; echo "rc=$rc"`)
+		if got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestSurvivalIMAPReportAndVerdict(t *testing.T) {
 	dir := t.TempDir()
 	for _, tc := range []struct {
 		name, opens, openErr, shrank, result, want string
 		summary                                    bool
+		lost                                       string
 	}{
-		{"passes", "11", "0", "0", "succeeded", "", true},
-		{"a failed open", "8", "1", "0", "succeeded", "7 IDLE opens for 8 IDLE clients", true},
-		{"failed on errors only", "11", "0", "1", "failed", "", true},
-		{"no summary", "11", "0", "0", "failed", "job failed without a summary", false},
-		{"hung", "11", "0", "0", "hung", "job hung", false},
+		{"passes", "11", "0", "0", "succeeded", "", true, ""},
+		{"a failed open", "8", "1", "0", "succeeded", "7 IDLE opens for 8 IDLE clients", true, ""},
+		{"failed on errors only", "11", "0", "1", "failed", "", true, ""},
+		{"no summary", "11", "0", "0", "failed", "job failed without a summary", false, ""},
+		{"hung", "11", "0", "0", "hung", "job hung", false, ""},
+		{"a skipped message", "11", "0", "0", "succeeded", "7 messages skipped by indexing", true, lostSkip},
+		{"both, and a failed open", "8", "1", "0", "succeeded",
+			"7 IDLE opens for 8 IDLE clients; 1 index passes dropped; 7 messages skipped by indexing", true, lostPass + lostSkip},
 	} {
 		log := filepath.Join(dir, tc.name+".log")
 		body := strings.NewReplacer("OPENS", tc.opens, "OPENERR", tc.openErr, "SHRANK", tc.shrank).Replace(imapSummary)
@@ -60,11 +122,12 @@ func TestSurvivalIMAPReportAndVerdict(t *testing.T) {
 		if !tc.summary {
 			body = body[:strings.Index(body, "\n")+1]
 		}
+		write(t, log+".lost", tc.lost)
 		if err := os.WriteFile(log, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		got := runFuncs(t, imapFuncs(t), `survival_rows '`+log+`' > '`+log+`.rows'
-printf '[%s]' "$(survival_imap_verdict `+tc.result+` 8 '`+log+`.rows')"`)
+printf '[%s]' "$(survival_imap_verdict `+tc.result+` 8 '`+log+`.rows' '`+log+`.lost')"`)
 		if got != "["+tc.want+"]" {
 			t.Errorf("%s: verdict %s, want [%s]", tc.name, got, tc.want)
 		}

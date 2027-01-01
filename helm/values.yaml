@@ -12,7 +12,7 @@ hostname: ""
 ## the binary compares it against what it needs and says which settings it will
 ## be defaulting silently. The chart version cannot do this job: it does not
 ## move on develop (#1528).
-config_schema_version: 56
+config_schema_version: 57
 
 ## Size limit of the /tmp emptyDir in every pod; empty: none. Past it kubelet
 ## evicts the pod. storage.mail_temp_dir lives there, with its
@@ -3607,12 +3607,16 @@ fts:
   ## An EXPUNGE whose notice is still on its way reads as an excess; a pass
   ## before this time leaves it. 0: the next pass reconciles.
   fts_index_reconcile_after_ms: 5000
-  ## Seconds an unused per-user index handle stays open. The handle owns a
-  ## writable index, which holds the on-disk write lock, so a user who moves to
-  ## another backend leaves the old one holding that lock until this expires --
-  ## and until then the new owner cannot index them at all.
-  ## Lower means a moved user is picked up sooner; higher avoids reopening the
-  ## index across gaps in a busy account's traffic. 0 never closes one.
+  ## Ms with no index write for a user before yarilo-fts gives up the write lock
+  ## of that user's index; the index stays open. A user who moved to another
+  ## backend is indexed there once this one lets go. Each new write after the
+  ## lock was given up opens the index for writing again. 0: the lock is held
+  ## until fts_handle_idle_timeout.
+  fts_index_write_idle_ms: 1000
+  ## Seconds an unused per-user index handle stays open. Its write lock goes
+  ## earlier, after fts_index_write_idle_ms. Lower frees memory and files
+  ## sooner; higher avoids opening the index again across gaps in a busy
+  ## account's traffic. 0 never closes one.
   fts_handle_idle_timeout: 300
   fts_search_timeout_secs: 30
   fts_search_strict: false
