@@ -138,6 +138,16 @@ release is not meant to read it (#2685); the report says so in one line.
 `progress.txt` holds a line a step; a failed arm leaves `snap-<arm>/` and
 stops the window.
 
+After `store-parallel.sh`, each arm runs `protocol-mix.sh` (docs-internal#652
+§8.3): the mix accounts are emptied, the POP3 accounts (u31-35, u81-85,
+u131-135, one range per storage type) get 40 messages each, then 180 s of
+full POP3 sessions and 180 s of held ManageSieve clients (u136-140). The rates
+go to `mix.txt`: POP3 logins and RETR per second, ManageSieve commands per
+second. A command error or a wrong answer fails the arm. Before the stand
+goes back to the cut, `mix-compare.txt` gives B against the lower A for each
+rate, with FAIL when B is more than 10 % under it. `YARILO_WINDOW_MIX=0`
+leaves the mix out.
+
 ### Overlays
 
 `YARILO_ARM_OVERLAY=<name>` lays `helm_values/values-sandbox-<name>.yaml` over the
