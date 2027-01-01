@@ -42,6 +42,7 @@ func (s *localStand) withFTS(t *testing.T) {
 		ReconcileAfter: time.Duration(config.Defaults().FTS.IndexReconcileAfterMs) * time.Millisecond,
 		// The default of fts_handle_idle_timeout.
 		HandleIdleTimeout: time.Duration(config.Defaults().FTS.HandleIdleTimeoutSecs) * time.Second,
+		WriteIdle:         time.Duration(config.Defaults().FTS.IndexWriteIdleMs) * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatal(err)

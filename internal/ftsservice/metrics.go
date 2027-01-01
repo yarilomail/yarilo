@@ -153,6 +153,10 @@ var (
 		Name: "fts_index_deferred_total",
 		Help: "FTS index passes requeued after losing a lock or a failed index write.",
 	})
+	metricWriteReleased = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "fts_index_write_released_total",
+		Help: "Write locks given up after fts_index_write_idle_ms with no write for the user.",
+	})
 	// metricIndexDropped: a pass abandoned after exhausting its retries. Every
 	// increment is mail that is not in the index and will not be until
 	// something else queues that mailbox. Expected zero.

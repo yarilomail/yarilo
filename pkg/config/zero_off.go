@@ -109,6 +109,7 @@ func offKeys(cfg *Config) []intKey {
 		{"fts.fts_flatcurve_rotate_time", &cfg.FTS.FlatcurveRotateTimeMsecs},
 		{"fts.fts_handle_idle_timeout", &cfg.FTS.HandleIdleTimeoutSecs},
 		{"fts.fts_index_reconcile_after_ms", &cfg.FTS.IndexReconcileAfterMs},
+		{"fts.fts_index_write_idle_ms", &cfg.FTS.IndexWriteIdleMs},
 		{"fts.fts_search_first_index_grace", &cfg.FTS.SearchFirstIndexGraceSecs},
 		{"fts.fts_autoindex_max_recent_msgs", &cfg.FTS.AutoindexMaxRecentMsgs},
 		{"fts.fts_detection_min_runes", &cfg.FTS.DetectionMinRunes},

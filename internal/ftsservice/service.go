@@ -62,6 +62,9 @@ type Options struct {
 	// HandleIdleTimeout bounds how long an unused per-user handle -- and the
 	// write lock its index holds -- is kept open (fts_handle_idle_timeout).
 	HandleIdleTimeout time.Duration
+	// WriteIdle is fts_index_write_idle_ms: a user's index with no write for this
+	// long gives up its write lock and stays open; 0 keeps the lock (#3133).
+	WriteIdle time.Duration
 	// PrefetchDepth is how many messages a pass reads ahead of the one it is
 	// indexing. Below two it reads one at a time, which is the sequential
 	// behaviour.
@@ -162,6 +165,11 @@ type userHandle struct {
 	// is why both go through closeHandle.
 	inUse    int
 	lastUsed time.Time
+
+	// writing counts the operations that may write now; wrote is when the last
+	// one ended, zero once the write lock is given up.
+	writing int
+	wrote   time.Time
 }
 
 // New builds the service and starts its workers.
@@ -172,6 +180,9 @@ func New(opts Options) (*Service, error) {
 	}
 	if opts.DBLockAttempts < 1 {
 		return nil, fmt.Errorf("ftsservice: DBLockAttempts %d: an index write needs at least one try", opts.DBLockAttempts)
+	}
+	if opts.WriteIdle < 0 {
+		return nil, fmt.Errorf("ftsservice: WriteIdle %v is negative", opts.WriteIdle)
 	}
 	if opts.ReconcileAfter < 0 {
 		return nil, fmt.Errorf("ftsservice: ReconcileAfter %v is negative", opts.ReconcileAfter)
@@ -221,6 +232,10 @@ func New(opts Options) (*Service, error) {
 	go s.lagSampler(ctx.Done(), lagSampleInterval)
 	s.wg.Add(1)
 	go s.idleSweeper(ctx)
+	if opts.WriteIdle > 0 {
+		s.wg.Add(1)
+		go s.writeSweeper(ctx)
+	}
 	return s, nil
 }
 
@@ -296,6 +311,71 @@ func (s *Service) release(h *userHandle) {
 	}
 	h.lastUsed = time.Now()
 	s.mu.Unlock()
+}
+
+// startWrite marks an operation that may open the index for writing; the
+// returned func ends it.
+func (s *Service) startWrite(h *userHandle) func() {
+	s.mu.Lock()
+	h.writing++
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		h.writing--
+		h.wrote = s.opts.Clock()
+		s.mu.Unlock()
+	}
+}
+
+// writeSweeper gives up the write locks of the users nobody writes for: one
+// who moved to another backend is indexed there only once this one lets go.
+func (s *Service) writeSweeper(ctx context.Context) {
+	defer s.wg.Done()
+	t := time.NewTicker(max(s.opts.WriteIdle/4, 1))
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			s.releaseIdleWrites()
+		}
+	}
+}
+
+func (s *Service) releaseIdleWrites() {
+	if s.opts.WriteIdle == 0 {
+		return
+	}
+	now := s.opts.Clock()
+	type due struct {
+		user string
+		h    *userHandle
+	}
+	var idle []due
+	s.mu.Lock()
+	for user, h := range s.users {
+		if h.writing == 0 && !h.wrote.IsZero() && now.Sub(h.wrote) >= s.opts.WriteIdle {
+			h.wrote = time.Time{}
+			h.inUse++ // the handle is not closed under this
+			idle = append(idle, due{user, h})
+		}
+	}
+	s.mu.Unlock()
+	for _, d := range idle {
+		if w, ok := d.h.ui.(fts.WriteReleaser); ok {
+			released, err := w.ReleaseWrite()
+			if err != nil {
+				slog.Warn("fts: closing an idle write shard failed", "user", d.user, "err", err)
+			} else if released {
+				metricWriteReleased.Inc()
+				slog.Debug("fts: closed idle write shard, released its write lock", "user", d.user)
+			}
+		}
+		s.mu.Lock()
+		d.h.inUse-- // not a use: lastUsed stays
+		s.mu.Unlock()
+	}
 }
 
 // handleIdleTimeout is how long a user handle may sit unused before it is
@@ -541,9 +621,11 @@ func (s *Service) Expunge(user string, mbox fts.MailboxRef, uid uint32, guid [16
 	}
 	// One try, in the request: a held index answers at once and the folder's
 	// next pass reconciles it, so a caller's connection never waits (#3092).
+	wrote := s.startWrite(h)
 	err = s.opts.tryLockIndex(user, func() error {
 		return h.ui.Expunge(mbox, guid, inFolder, anywhere)
 	})
+	wrote()
 	slog.Debug("fts: expunge document", "user", user, "folder", mbox.Name, "uid", uid,
 		"in_folder", inFolder, "anywhere", anywhere, "ok", err == nil)
 	if s.deferRetraction(user, mbox, uid, err) {
@@ -1205,6 +1287,7 @@ func (s *Service) runIndex(j job) error {
 	// must not race the read-modify-write of last_indexed_uid and clobber each
 	// other's progress. Different mailboxes/users are keyed separately and
 	// index in parallel.
+	defer s.startWrite(h)()
 	err = s.opts.lockIndex(j.user, func() error {
 		indexedCount, skippedCount = committed, committedSkips // lockIndex may run this again
 		last, storedUIDV, storedSum, cerr := h.ui.Checkpoint(j.mbox)

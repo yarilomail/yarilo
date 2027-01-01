@@ -1377,6 +1377,17 @@ func (u *userIndex) Refresh() error {
 	return u.box.commitCurrent()
 }
 
+// ReleaseWrite commits and closes the write shard, and Xapian's write lock goes
+// with it. The next write opens the shard again.
+func (u *userIndex) ReleaseWrite() (bool, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.box == nil || u.box.cur == nil {
+		return false, nil
+	}
+	return true, u.box.closeCurrent()
+}
+
 func (u *userIndex) Close() error {
 	u.mu.Lock()
 	defer u.mu.Unlock()

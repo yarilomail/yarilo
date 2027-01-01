@@ -131,6 +131,7 @@ func Run(cfg Config) (Report, error) {
 		ReconcileAfter: time.Duration(config.Defaults().FTS.IndexReconcileAfterMs) * time.Millisecond,
 		// The default of fts_handle_idle_timeout.
 		HandleIdleTimeout: time.Duration(config.Defaults().FTS.HandleIdleTimeoutSecs) * time.Second,
+		WriteIdle:         time.Duration(config.Defaults().FTS.IndexWriteIdleMs) * time.Millisecond,
 	})
 	if err != nil {
 		return Report{}, fmt.Errorf("ftsbench: service: %w", err)

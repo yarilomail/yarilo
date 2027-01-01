@@ -722,6 +722,7 @@ data:
       fts_index_db_lock_attempts: {{ $.Values.fts.fts_index_db_lock_attempts | int64 }}
       fts_index_db_lock_retry_delay_ms: {{ $.Values.fts.fts_index_db_lock_retry_delay_ms | int64 }}
       fts_index_reconcile_after_ms: {{ $.Values.fts.fts_index_reconcile_after_ms | int64 }}
+      fts_index_write_idle_ms: {{ $.Values.fts.fts_index_write_idle_ms | int64 }}
       fts_handle_idle_timeout: {{ $.Values.fts.fts_handle_idle_timeout | int64 }}
       language_tokenizer_generic_token_maxlen: {{ $.Values.fts.fts_language_tokenizer_generic_token_maxlen }}
       language_tokenizer_address_token_maxlen: {{ $.Values.fts.fts_language_tokenizer_address_token_maxlen }}

@@ -286,11 +286,13 @@ func busyRetryOptions(o ftsservice.Options, fc *config.FTSConfig) ftsservice.Opt
 
 // dbLockOptions sets the tries of an index write the search database refuses
 // as locked from fts_index_db_lock_attempts and _retry_delay_ms (#3095), and
-// the reconcile wait from fts_index_reconcile_after_ms (#3120).
+// the reconcile wait from fts_index_reconcile_after_ms (#3120), and when an
+// idle write lock is given up from fts_index_write_idle_ms (#3133).
 func dbLockOptions(o ftsservice.Options, fc *config.FTSConfig) ftsservice.Options {
 	o.DBLockAttempts = fc.IndexDBLockAttempts
 	o.DBLockRetryDelay = time.Duration(fc.IndexDBLockRetryDelayMs) * time.Millisecond
 	o.ReconcileAfter = time.Duration(fc.IndexReconcileAfterMs) * time.Millisecond
+	o.WriteIdle = time.Duration(fc.IndexWriteIdleMs) * time.Millisecond
 	return o
 }
 

@@ -529,6 +529,14 @@ runs on the image that is deployed: deploy with `stand_deploy` first. One run on
 one image; bash 5, so the runner. The IDLE clients need yarilo-loadtest 0.11.0
 or later (`-idle`).
 
+`SURV_DELETE=move` deletes no pod: the accounts' domain moves to the other live
+backend with `yarctl director domains move`. The old backend then keeps running
+with everything it held, which a deleted pod cannot show.
+
+The run fails when yarilo-fts left mail out of the index: `fts-lost.txt` counts
+the messages it skipped (each once) and the index passes it dropped since the
+load start, in the logs of both pods.
+
 | knob | default | what it changes |
 |:---|:---|:---|
 | `SURV_DELETE` | `graceful` | `graceful`: the pod gets SIGTERM and its grace; `force`: deleted with no grace |
