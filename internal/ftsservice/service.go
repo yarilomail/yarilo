@@ -735,6 +735,7 @@ func (s *Service) RescanUser(user string) ([]string, error) {
 	names := mailbox.SelectableNames(folders)
 	done := make([]string, 0, len(names))
 	err = s.opts.lockIndex(user, func() error {
+		done = done[:0] // lockIndex may run this again
 		live := make([]string, 0, len(names))
 		for _, name := range names {
 			mbox, rerr := h.mailboxRef(name)
@@ -1192,12 +1193,15 @@ func (s *Service) runIndex(j job) error {
 	}
 
 	indexedCount, skippedCount := 0, 0
+	// What the last commit covered: a try that ends without one wrote nothing.
+	committed, committedSkips := 0, 0
 	// Everything from the checkpoint read through the checkpoint write runs
 	// under the per-mailbox lock: concurrent index jobs for the SAME mailbox
 	// must not race the read-modify-write of last_indexed_uid and clobber each
 	// other's progress. Different mailboxes/users are keyed separately and
 	// index in parallel.
 	err = s.opts.lockIndex(j.user, func() error {
+		indexedCount, skippedCount = committed, committedSkips // lockIndex may run this again
 		last, storedUIDV, storedSum, cerr := h.ui.Checkpoint(j.mbox)
 		if cerr != nil {
 			return cerr
@@ -1298,6 +1302,16 @@ func (s *Service) runIndex(j job) error {
 				cancelFetch()
 				break
 			}
+			// Another process holds the index: the document lost is the one before
+			// m, which the engine writes at m's first key, so nothing since the
+			// last commit counts and the pass runs again (#3133).
+			if isDatabaseLocked(err) {
+				if rerr := upd.Rollback(); rerr != nil {
+					slog.Error("fts: rollback after a locked index also failed",
+						"job_id", j.id, "user", j.user, "folder", j.mbox.Name, "uid", m.UID, "err", rerr)
+				}
+				return err
+			}
 			// A read that failed because the message was expunged meanwhile is
 			// an expunge, not a hole or corruption (#2257); the box decides it.
 			gone := errors.Is(err, mailbox.ErrExpunged)
@@ -1354,10 +1368,11 @@ func (s *Service) runIndex(j job) error {
 				}); err != nil {
 					return err
 				}
+				committed, committedSkips = indexedCount, skippedCount
 				batch = 0
 			}
 		}
-		return s.commitPass(j.key(), func() error {
+		if err := s.commitPass(j.key(), func() error {
 			if err := upd.Commit(); err != nil {
 				return err
 			}
@@ -1368,11 +1383,15 @@ func (s *Service) runIndex(j job) error {
 				return h.ui.SetCheckpoint(j.mbox, indexed, curUIDV, checksum)
 			}
 			return nil
-		})
+		}); err != nil {
+			return err
+		}
+		committed, committedSkips = indexedCount, skippedCount
+		return nil
 	})
-	metricIndexMessages.Add(float64(indexedCount))
+	metricIndexMessages.Add(float64(committed))
 	slog.Debug("fts: index run done", "job_id", j.id, "user", j.user, "folder", j.mbox.Name,
-		"messages_in_folder", len(msgs), "indexed", indexedCount, "skipped", skippedCount,
+		"messages_in_folder", len(msgs), "indexed", committed, "skipped", committedSkips,
 		"dur_ms", time.Since(tStart).Milliseconds(), "err", err)
 	return err
 }

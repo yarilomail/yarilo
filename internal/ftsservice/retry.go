@@ -30,14 +30,14 @@ func (s *Service) retryDelay(attempt int) time.Duration {
 	return d
 }
 
-// deferJob requeues j when err is transient lock contention and the attempt
-// budget allows. It reports whether the job was rescheduled, so the caller can
+// deferJob requeues j when err is transient contention, on the mailbox lock or
+// on the search database's own (#3133), and the attempt budget allows. It reports whether the job was rescheduled, so the caller can
 // tell a deferred pass from a real failure.
 //
 // The requeue is scheduled rather than performed inline: pushing immediately
 // would spin the worker against a lock that is still held.
 func (s *Service) deferJob(j job, err error) bool {
-	if !errors.Is(err, locks.ErrBusy) {
+	if !errors.Is(err, locks.ErrBusy) && !isDatabaseLocked(err) {
 		return false
 	}
 	if j.attempt+1 >= s.opts.BusyRetries {
