@@ -814,6 +814,10 @@ func (s *Server) handleConn(conn net.Conn) {
 			if !dialer.isZero() {
 				if want, redirect := s.membership.checkRedirect(dialer); redirect {
 					_ = c.WriteLine(fmt.Sprintf("CONNECT\t%s\t%d", want.IP, want.Port))
+					// The dialer is still writing: a close now fails its write, and
+					// it never reads the CONNECT. It closes when it has.
+					_ = conn.SetReadDeadline(time.Now().Add(s.opts.Times.PeerDialTimeout))
+					_, _ = io.Copy(io.Discard, rd)
 					return
 				}
 			}

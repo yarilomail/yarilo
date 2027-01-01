@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -261,6 +262,61 @@ func TestClient_LeaveSendsBackendDown(t *testing.T) {
 	// still in flight before the removal (#2255).
 	if want := "BACKEND-DOWN\t10.0.0.9\t" + lastUp; down != want {
 		t.Fatalf("BACKEND-DOWN = %q, want %q", down, want)
+	}
+}
+
+// A pod that left sends no heartbeat, though its ticker still runs while the
+// BACKEND-DOWN goes out: a BACKEND-UP there puts it back in the ring (#3093).
+func TestClient_NoHeartbeatAfterLeave(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		reconnect bool
+	}{{"on the same connection", false}, {"on a new connection", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			md := newMockDirector(t)
+			defer md.close()
+			checks := make(chan struct{})
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var gate atomic.Bool
+			c := New(withDefaults(Options{
+				DirectorAddr: md.addr(), SelfIP: "10.0.0.9", Port: 10143, Interval: 5 * time.Millisecond,
+				ReconnectBackoffMin: time.Millisecond,
+				Healthy: func() bool {
+					if gate.Load() {
+						select {
+						case checks <- struct{}{}:
+						case <-ctx.Done():
+						}
+					}
+					return true
+				},
+			}))
+			go c.Run(ctx)
+			md.waitFor(t, func(ls []string) bool { return countPrefix(ls, "BACKEND-UP\t") >= 1 })
+			c.Leave()
+			md.waitFor(t, func(ls []string) bool { return countPrefix(ls, "BACKEND-DOWN\t") >= 1 })
+			if tc.reconnect {
+				md.dropConns()
+				md.waitFor(t, func(ls []string) bool { return countPrefix(ls, "ME\t") >= 2 })
+			}
+			gate.Store(true)
+			// A heartbeat starts with the health check: when the third one
+			// starts, the two before it are over.
+			for range 3 {
+				select {
+				case <-checks:
+				case <-time.After(10 * time.Second):
+					t.Fatal("the heartbeat ticker stopped")
+				}
+			}
+			c.Drain() // the same writer, after any heartbeat
+			ls := md.waitFor(t, func(ls []string) bool { return countPrefix(ls, "BACKEND-FLUSH\t") >= 1 })
+			down := slices.IndexFunc(ls, func(l string) bool { return strings.HasPrefix(l, "BACKEND-DOWN\t") })
+			if n := countPrefix(ls[down:], "BACKEND-UP\t"); n != 0 {
+				t.Errorf("%d heartbeats after the pod left: %q", n, ls[down:])
+			}
+		})
 	}
 }
 
