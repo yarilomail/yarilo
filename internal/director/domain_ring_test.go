@@ -61,6 +61,9 @@ func startDomainRing(t *testing.T) []*Server {
 		}
 		return true
 	})
+	// A placement sent before the links are up is lost: the exchange on connect
+	// carries no domains, and anti-entropy is off here.
+	waitRingLinked(t, nodes...)
 	return nodes
 }
 
