@@ -116,7 +116,12 @@ func buildClient(cfg *config.Config) *backendreg.Client {
 
 	slog.Info("backend-reg: registering pod with director",
 		"director", reg.DirectorAddr, "ip", ip, "tag", reg.Tag, "protocols", protos)
-	return backendreg.New(backendreg.Options{
+	return backendreg.New(clientOptions(reg, ip, healthy, tlsCfg))
+}
+
+// clientOptions turns the backend_register section into the client's options.
+func clientOptions(reg config.BackendRegisterConfig, ip string, healthy func() bool, tlsCfg *tls.Config) backendreg.Options {
+	return backendreg.Options{
 		DirectorAddr: reg.DirectorAddr,
 		SelfIP:       ip,
 		// Port is nominal: the ring entry identifies the POD, and each login
@@ -133,7 +138,7 @@ func buildClient(cfg *config.Config) *backendreg.Client {
 		ReconnectBackoffMax:   time.Duration(reg.ReconnectBackoffMaxMs) * time.Millisecond,
 		DialTimeout:           time.Duration(reg.DialTimeoutMs) * time.Millisecond,
 		BackoffResetIntervals: reg.BackoffResetIntervals,
-	})
+	}
 }
 
 func buildTLS(cfg *config.Config) (*tls.Config, error) {
