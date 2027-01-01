@@ -17,8 +17,8 @@ OUT="${2:?output directory}"
 NS="${YARILO_NS:-yarilo-sb}"
 KCFG="${KUBECONFIG:-$HOME/.kube/config}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-# One range per storage type for POP3 and one for ManageSieve, apart from the
-# accounts every other stand script uses.
+# One range per storage type for POP3 and one for ManageSieve, inside the arm's
+# u1-150: the mix runs after the arm took its numbers, and the next arm empties them.
 MIX_POP3_RANGES="${YARILO_MIX_POP3_RANGES:-d00001.test:31:35 d00002.test:81:85 d00003.test:131:135}"
 MIX_SIEVE_RANGE="${YARILO_MIX_SIEVE_RANGE:-d00003.test:136:140}"
 MIX_FILL="${YARILO_MIX_FILL:-40}"
