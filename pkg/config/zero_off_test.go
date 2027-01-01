@@ -68,6 +68,14 @@ func TestZeroTurnsTheSettingOff(t *testing.T) {
 	}
 }
 
+// The table above tests the keys it holds; this one must stay in it (#3140).
+func TestANegativeJoinReadyWaitIsRefused(t *testing.T) {
+	const key = "director_service.join_ready_wait"
+	if _, err := loadYAML(t, yamlAt(key, "-1")); err == nil || !strings.Contains(err.Error(), key) {
+		t.Errorf("-1 was not refused naming %s: %v", key, err)
+	}
+}
+
 // A required key: left out it keeps its positive default, 7 loads (or the
 // value probe names for a key bounded below 7), and an explicit 0 or a
 // negative value is refused by name.

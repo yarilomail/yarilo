@@ -63,6 +63,7 @@ func offKeys(cfg *Config) []intKey {
 		{"director_service.backend_unreachable_window", &d.BackendUnreachableWindow},
 		{"director_service.min_members", &d.MinMembers},
 		{"director_service.seed_poll_interval", &d.SeedPollInterval},
+		{"director_service.join_ready_wait", &d.JoinReadyWait},
 		{"director_service.user_kill_confirm_grace", &d.UserKillConfirmGrace},
 		{"director_service.director_domain_rebalance_percent", &d.DomainRebalancePercent},
 		{"director_service.director_domain_rebalance_cooldown", &d.DomainRebalanceCooldown},

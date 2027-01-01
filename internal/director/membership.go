@@ -120,6 +120,9 @@ type Membership struct {
 	// (dial + handshake) when a neighbor connection is lost (#768). It is
 	// Times.PeerProbeTimeout; tests shorten it here.
 	probeTimeout time.Duration
+	// joined closes after the first join answer is merged (#3140).
+	joined     chan struct{}
+	joinedOnce sync.Once
 
 	mu      sync.RWMutex
 	members []Member          // sorted, includes self once Start has run
@@ -214,6 +217,7 @@ func NewMembership(srv *Server, self Member, secret []byte, tlsCfg *tls.Config, 
 		seen:            newSeenSeqs(srv.opts.Limits.RingSeenWindow),
 		order:           newOrderGuard(srv.opts.Limits.RingSeenWindow),
 		removed:         make(map[Member]time.Time),
+		joined:          make(chan struct{}),
 		ringConns:       make(map[net.Conn]ringConnMeta),
 		backendHashMiss: make(map[net.Conn]int),
 		backendSyncAt:   make(map[net.Conn]time.Time),
@@ -624,8 +628,11 @@ func (m *Membership) joinVia(ctx context.Context, addr string) error {
 		if f[0] == "DONE" {
 			break
 		}
-		if f[0] == "USER" {
+		switch f[0] {
+		case "USER":
 			m.applyUserLine(f)
+		case "DOMAIN":
+			m.applyDomainLine(f)
 		}
 	}
 
@@ -635,6 +642,7 @@ func (m *Membership) joinVia(ctx context.Context, addr string) error {
 	// tombstone sets, and reconciles only when something actually changed,
 	// which also makes the steady-state poll a complete no-op locally.
 	m.mergeMembers(members, removed)
+	m.joinedOnce.Do(func() { close(m.joined) })
 	return nil
 }
 
@@ -888,6 +896,38 @@ func (m *Membership) sendUserSnapshot(conn net.Conn) {
 	}
 }
 
+// sendDomainSnapshot streams the live domain placements, each with the ms left
+// of its life, next to the USER lines: a joiner that knew none would place the
+// domains in use again (#3138). Empty outside the domain policy.
+func (m *Membership) sendDomainSnapshot(conn net.Conn) {
+	if m.srv == nil {
+		return
+	}
+	for _, e := range m.srv.domainDir.List() {
+		_, _ = fmt.Fprintf(conn, "DOMAIN\t%s\t%s\t%d\t%s\t%d\n", proto.TabEscape(e.Domain), e.Host,
+			e.AssignSeq, e.AssignBy, time.Until(e.ExpiresAt).Milliseconds())
+	}
+}
+
+// applyDomainLine merges one DOMAIN snapshot line; a malformed one is ignored.
+func (m *Membership) applyDomainLine(fields []string) {
+	if m.srv == nil || len(fields) < 6 {
+		return
+	}
+	seq, err := strconv.ParseUint(fields[3], 10, 64)
+	if err != nil {
+		return
+	}
+	left, err := strconv.ParseInt(fields[5], 10, 64)
+	if err != nil || m.srv.backendRemoved(hostIP(fields[2])) {
+		return // not a placement, or one on a backend that left (#2255)
+	}
+	domain := proto.TabUnescape(fields[1])
+	if from := m.srv.domainDir.MergeSnapshot(domain, fields[2], seq, fields[4], time.Duration(left)*time.Millisecond); from != "" {
+		m.srv.kickDomainSessions(domain, from)
+	}
+}
+
 // applyUserLine merges one received USER snapshot line into the local
 // userDir under the (AssignSeq, AssignBy) total order (#772). Malformed
 // lines are ignored.
@@ -1101,6 +1141,7 @@ func (m *Membership) handleJoin(conn net.Conn, fields []string) {
 		return
 	}
 	m.sendUserSnapshot(conn) // #772: userDir state, between DIRECTOR-LIST and DONE
+	m.sendDomainSnapshot(conn)
 	_ = writeLine(conn, "DONE")
 
 	if already {
@@ -1460,6 +1501,7 @@ func (m *Membership) connectRight(ctx context.Context, addr string) (redirect st
 		return "", fmt.Errorf("member snapshot send: %w", wErr)
 	}
 	m.sendUserSnapshot(conn) // #772: userDir snapshot on connect
+	m.sendDomainSnapshot(conn)
 
 	// Keepalive both ways (#768): we PING our right neighbor over this
 	// dial, it PINGs us back over it too (plus over whatever it dials);
@@ -1509,6 +1551,8 @@ func (m *Membership) connectRight(ctx context.Context, addr string) (redirect st
 			m.mergeMembers(parseMemberList(fields[1]), parseMemberList(removed))
 		case fields[0] == "USER":
 			m.applyUserLine(fields)
+		case fields[0] == "DOMAIN":
+			m.applyDomainLine(fields)
 		case strings.HasPrefix(fields[0], "BACKEND-") && m.handleBackendSyncLine(conn, rd, fields):
 			// #846 backend-set resync sub-protocol (per-connection request/response)
 		default:
@@ -2257,6 +2301,7 @@ func (m *Membership) serveRingConn(conn net.Conn, rd *bufio.Reader, dialer Membe
 	// dial - see the comment there for why this resync exists.
 	_, _ = fmt.Fprintf(conn, "DIRECTOR-LIST\t%s\t%s\n", formatMemberList(m.Members()), formatMemberList(m.removedList()))
 	m.sendUserSnapshot(conn) // #772: userDir snapshot on connect
+	m.sendDomainSnapshot(conn)
 
 	readWindow := m.ringPingInterval() + m.ringPingTimeout()
 	for {
@@ -2297,6 +2342,8 @@ func (m *Membership) serveRingConn(conn net.Conn, rd *bufio.Reader, dialer Membe
 			m.mergeMembers(parseMemberList(fields[1]), parseMemberList(removed))
 		case fields[0] == "USER":
 			m.applyUserLine(fields)
+		case fields[0] == "DOMAIN":
+			m.applyDomainLine(fields)
 		case strings.HasPrefix(fields[0], "BACKEND-") && m.handleBackendSyncLine(conn, rd, fields):
 			// #846 backend-set resync sub-protocol (per-connection request/response)
 		default:

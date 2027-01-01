@@ -222,15 +222,13 @@ func main() {
 		exitAPI(err)
 	}
 
-	// all configured ports are bound; report ready only now so Kubernetes
-	// never routes to a port that is not listening yet
-	tel.SetReady(true)
-
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
 
-	select {
-	case sig := <-sigCh:
+	// The ports are bound, so peers can join here; logins wait for the ring's state.
+	sig, err := untilStop(readyAfterJoin(ctx, srv.ReadyAfterJoin, cfg), tel.SetReady, sigCh, errCh)
+	switch {
+	case sig != nil:
 		slog.Info("received signal, shutting down", "signal", sig.String())
 		// leave the Service endpoints before draining
 		tel.SetReady(false)
@@ -245,14 +243,34 @@ func main() {
 		if !drain.Wait(&serving, grace) {
 			slog.Warn("director: connections still open when the grace period ran out", "grace", grace)
 		}
-	case err := <-errCh:
-		if err != nil {
-			slog.Error("director server error", "err", err)
-			os.Exit(1)
-		}
+	case err != nil:
+		slog.Error("director server error", "err", err)
+		os.Exit(1)
 	}
 
 	slog.Info("yarilo-director stopped")
+}
+
+// readyAfterJoin gives await the configured peers and join_ready_wait.
+func readyAfterJoin(ctx context.Context, await func(context.Context, []string, time.Duration) <-chan struct{}, cfg *config.Config) <-chan struct{} {
+	d := cfg.DirectorService
+	return await(ctx, d.Peers, time.Duration(d.JoinReadyWait)*time.Second)
+}
+
+// untilStop reports ready when ready closes, and returns on a signal or when
+// the server ends, before or after that.
+func untilStop(ready <-chan struct{}, setReady func(bool), sigCh <-chan os.Signal, errCh <-chan error) (os.Signal, error) {
+	for {
+		select {
+		case <-ready:
+			setReady(true)
+			ready = nil
+		case sig := <-sigCh:
+			return sig, nil
+		case err := <-errCh:
+			return nil, err
+		}
+	}
 }
 
 // resolveBackends resolves each headless-service hostname in MailServers to

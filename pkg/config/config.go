@@ -2110,6 +2110,9 @@ type DirectorServiceConfig struct {
 	// SeedPollInterval: seconds between seed re-polls after a join (#759), easing to
 	// seed_poll_idle_interval at min_members. 0 joins once, without polling.
 	SeedPollInterval int `koanf:"seed_poll_interval"`
+	// JoinReadyWait: most seconds a director with peers waits for its first join
+	// before it reports ready (#3140). 0 does not wait.
+	JoinReadyWait int `koanf:"join_ready_wait"`
 	// BackendExpire: seconds a lease-managed backend may miss heartbeats before it
 	// leaves the ring (#776). 0 never expires one.
 	BackendExpire int `koanf:"backend_expire"`
@@ -3797,6 +3800,7 @@ func Defaults() *Config {
 	c.DirectorService.PingInterval = 30
 	c.DirectorService.PingTimeout = 10
 	c.DirectorService.SeedPollIdleInterval = 2
+	c.DirectorService.JoinReadyWait = 15
 	c.DirectorService.UserExpire = 900
 	c.DirectorService.UserKillTimeout = 15
 	c.DirectorService.DomainExpire = 900
@@ -4902,7 +4906,7 @@ func (cfg *Config) SubmissionHostname() string {
 // rendered at. Raised in the same commit that starts reading a key the chart
 // did not render before, together with the entry in schemaAdditions below and
 // the bump in values.yaml.
-const minConfigSchema = 57
+const minConfigSchema = 58
 
 // schemaAdditions names what each schema version started rendering, so a
 // warning can say which settings are being defaulted rather than only that a
@@ -4929,6 +4933,7 @@ var schemaAdditions = map[int][]string{
 	56: {"backend_register.reconnect_backoff_min_ms", "backend_register.reconnect_backoff_max_ms",
 		"backend_register.dial_timeout_ms", "backend_register.backoff_reset_intervals", "backend_register.leave_flush_ms"},
 	57: {"fts.fts_index_write_idle_ms"},
+	58: {"director_service.join_ready_wait"},
 	2:  {"mailboxes", "lda_mailbox_autocreate", "lda_mailbox_autosubscribe"},
 	3:  {"quota_full_tempfail"},
 	4:  {"quota_status_success", "quota_status_toolarge", "quota_status_overquota"},
