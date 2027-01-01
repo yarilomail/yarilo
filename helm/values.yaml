@@ -254,6 +254,9 @@ backend_register:
   ## A connection that lived longer than this many register_interval periods
   ## sends the reconnect pause back to the minimum. Must be positive.
   backoff_reset_intervals: 2
+  ## Wait (ms) after the sidecar's LEAVE on shutdown, so BACKEND-DOWN reaches
+  ## the director before the process exits. Must be positive.
+  leave_flush_ms: 300
   ## Routing pool tag = NFS shard; must match a director tag. NOT a protocol
   ## dimension (#788). Empty = default pool.
   tag: ""

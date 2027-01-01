@@ -2051,6 +2051,8 @@ type BackendRegisterConfig struct {
 	// BackoffResetIntervals: a connection that lived longer than this many
 	// register intervals sends the pause back to the minimum.
 	BackoffResetIntervals int `koanf:"backoff_reset_intervals"`
+	// LeaveFlushMs: the sidecar's wait after its LEAVE for BACKEND-DOWN to go out.
+	LeaveFlushMs int `koanf:"leave_flush_ms"`
 }
 
 // DirectorServiceConfig configures the standalone yarilo-director process.
@@ -3880,6 +3882,7 @@ func Defaults() *Config {
 	c.BackendRegister.ReconnectBackoffMaxMs = 30000
 	c.BackendRegister.DialTimeoutMs = 10000
 	c.BackendRegister.BackoffResetIntervals = 2
+	c.BackendRegister.LeaveFlushMs = 300
 	c.Telemetry.LivenessWatchdog.IntervalSeconds = 10
 	c.Telemetry.LivenessWatchdog.TimeoutSeconds = 5
 	c.Telemetry.LivenessWatchdog.FailureThreshold = 3
@@ -4920,7 +4923,7 @@ var schemaAdditions = map[int][]string{
 		"locks_service.locks_service_wake_retry_ms"},
 	55: {"fts.fts_index_reconcile_after_ms"},
 	56: {"backend_register.reconnect_backoff_min_ms", "backend_register.reconnect_backoff_max_ms",
-		"backend_register.dial_timeout_ms", "backend_register.backoff_reset_intervals"},
+		"backend_register.dial_timeout_ms", "backend_register.backoff_reset_intervals", "backend_register.leave_flush_ms"},
 	2:  {"mailboxes", "lda_mailbox_autocreate", "lda_mailbox_autosubscribe"},
 	3:  {"quota_full_tempfail"},
 	4:  {"quota_status_success", "quota_status_toolarge", "quota_status_overquota"},

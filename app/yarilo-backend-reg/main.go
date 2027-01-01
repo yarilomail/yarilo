@@ -69,12 +69,16 @@ func main() {
 	tel.SetReady(false)
 
 	if client != nil {
-		// Graceful LEAVE: remove the pod from the ring immediately instead of
-		// waiting out the TTL, then give the BACKEND-DOWN a moment to flush.
-		client.Leave()
-		time.Sleep(300 * time.Millisecond)
+		leaveRing(client, time.Sleep)
 	}
 	cancel()
+}
+
+// leaveRing removes the pod from the ring at once instead of waiting out the
+// TTL, then waits backend_register.leave_flush_ms for BACKEND-DOWN to go out.
+func leaveRing(client *backendreg.Client, sleep func(time.Duration)) {
+	client.Leave()
+	sleep(client.LeaveFlush())
 }
 
 // buildClient builds the registration client, or nil when director_addr or
@@ -138,6 +142,7 @@ func clientOptions(reg config.BackendRegisterConfig, ip string, healthy func() b
 		ReconnectBackoffMax:   time.Duration(reg.ReconnectBackoffMaxMs) * time.Millisecond,
 		DialTimeout:           time.Duration(reg.DialTimeoutMs) * time.Millisecond,
 		BackoffResetIntervals: reg.BackoffResetIntervals,
+		LeaveFlush:            time.Duration(reg.LeaveFlushMs) * time.Millisecond,
 	}
 }
 

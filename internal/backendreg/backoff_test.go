@@ -22,6 +22,9 @@ func withDefaults(o Options) Options {
 	if o.BackoffResetIntervals == 0 {
 		o.BackoffResetIntervals = d.BackoffResetIntervals
 	}
+	if o.LeaveFlush == 0 {
+		o.LeaveFlush = time.Duration(d.LeaveFlushMs) * time.Millisecond
+	}
 	return o
 }
 

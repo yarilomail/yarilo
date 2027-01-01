@@ -44,6 +44,8 @@ type Options struct {
 	// BackoffResetIntervals: a connection that lived longer than this many
 	// Intervals sends the pause back to ReconnectBackoffMin.
 	BackoffResetIntervals int
+	// LeaveFlush is how long the sidecar waits after Leave for BACKEND-DOWN to go out.
+	LeaveFlush time.Duration
 }
 
 // Client maintains a registration connection to the director and sends a
@@ -94,6 +96,9 @@ func (c *Client) Run(ctx context.Context) {
 		}
 	}
 }
+
+// LeaveFlush is the wait after Leave that lets BACKEND-DOWN reach the director.
+func (c *Client) LeaveFlush() time.Duration { return c.opts.LeaveFlush }
 
 // afterConnection is the pause after a connection that lived that long: a
 // healthy one does not pass a pegged maximum on to the next drop.

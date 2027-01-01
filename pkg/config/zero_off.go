@@ -311,6 +311,7 @@ func requiredKeys(cfg *Config) []intKey {
 		{"backend_register.reconnect_backoff_max_ms", &cfg.BackendRegister.ReconnectBackoffMaxMs},
 		{"backend_register.dial_timeout_ms", &cfg.BackendRegister.DialTimeoutMs},
 		{"backend_register.backoff_reset_intervals", &cfg.BackendRegister.BackoffResetIntervals},
+		{"backend_register.leave_flush_ms", &cfg.BackendRegister.LeaveFlushMs},
 		{"telemetry.liveness_watchdog.liveness_watchdog_interval_seconds", &cfg.Telemetry.LivenessWatchdog.IntervalSeconds},
 		{"telemetry.liveness_watchdog.liveness_watchdog_timeout_seconds", &cfg.Telemetry.LivenessWatchdog.TimeoutSeconds},
 		{"telemetry.liveness_watchdog.liveness_watchdog_failure_threshold", &cfg.Telemetry.LivenessWatchdog.FailureThreshold},

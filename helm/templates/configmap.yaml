@@ -1496,6 +1496,7 @@ data:
       reconnect_backoff_max_ms: {{ $reg.reconnect_backoff_max_ms | int64 }}
       dial_timeout_ms: {{ $reg.dial_timeout_ms | int64 }}
       backoff_reset_intervals: {{ $reg.backoff_reset_intervals | int64 }}
+      leave_flush_ms: {{ $reg.leave_flush_ms | int64 }}
       tag: {{ $reg.tag | quote }}
       vhosts: {{ $reg.vhosts }}
       readiness_dir: {{ $reg.readiness_dir | quote }}
