@@ -1,6 +1,10 @@
 package director
 
 import (
+	"bufio"
+	"context"
+	"encoding/hex"
+	"fmt"
 	"io"
 	"net"
 	"slices"
@@ -56,6 +60,119 @@ func TestAJoiningDirectorLearnsTheDomainPlacements(t *testing.T) {
 			t.Errorf("%s was on %s, after a login through the joiner the directors hold %v", d, before[d], got)
 		}
 	}
+}
+
+// expectDomain reads rd up to the placement of domain, past everything else.
+func expectDomain(t *testing.T, rd *bufio.Reader, domain string) {
+	t.Helper()
+	for {
+		line, err := rd.ReadString('\n')
+		if err != nil {
+			t.Fatalf("no placement of %s before the end: %v", domain, err)
+		}
+		if strings.HasPrefix(line, "DOMAIN\t"+domain+"\t10.0.0.1:10143\t") {
+			return
+		}
+	}
+}
+
+const peerPlacement = "DOMAIN\tpeer.test\t10.0.0.2:10143\t7\t127.0.0.1:1\t60000\n"
+
+func waitPeerPlacement(t *testing.T, s *Server) {
+	t.Helper()
+	waitFor(t, 10*time.Second, func() bool {
+		e := s.domainDir.Get("peer.test")
+		return e != nil && e.Host == "10.0.0.2:10143"
+	})
+}
+
+// The answer to a JOIN alone carries the placements: the joiner has them
+// before any ring link is up, so before the first login it serves (#3138).
+func TestTheJoinAnswerCarriesTheDomainPlacements(t *testing.T) {
+	a, addrA := domainNode(t)
+	a.domainDir.Set("one.test", "10.0.0.1:10143")
+	// The joiner's port greets the seed's dial-back and closes, and it runs no
+	// membership: it has no ring link.
+	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close() //nolint:errcheck
+	go func() {
+		for {
+			c, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			io.WriteString(c, "DONE\n") //nolint:errcheck
+			c.Close()                   //nolint:errcheck
+		}
+	}()
+	joiner := NewWithOptions(testOptions(Options{RingSecret: []byte("domain-join"), AssignmentPolicy: policyDomain,
+		DomainExpire: time.Hour, LocalIP: "127.0.0.1", LocalPort: ln.Addr().(*net.TCPAddr).Port}))
+	if err := joiner.membership.joinVia(t.Context(), addrA); err != nil {
+		t.Fatal(err)
+	}
+	if e := joiner.domainDir.Get("one.test"); e == nil || e.Host != "10.0.0.1:10143" {
+		t.Errorf("after the JOIN the joiner holds %v, want one.test on 10.0.0.1", e)
+	}
+}
+
+// On a ring link each end sends its placements and takes the other's. The far
+// end is the row's, so no other path can bring them.
+func TestEachEndOfARingLinkExchangesTheDomainPlacements(t *testing.T) {
+	t.Run("the end that accepts", func(t *testing.T) {
+		s, addr := domainNode(t)
+		s.domainDir.Set("one.test", "10.0.0.1:10143")
+		conn, err := new(net.Dialer).DialContext(t.Context(), "tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()                                     //nolint:errcheck
+		_ = conn.SetDeadline(time.Now().Add(10 * time.Second)) // ends a hung row
+		rd := bufio.NewReader(conn)
+		nonce := ""
+		for line := ""; line != "DONE\n"; {
+			if line, err = rd.ReadString('\n'); err != nil {
+				t.Fatal(err)
+			}
+			if v, ok := strings.CutPrefix(line, "RING-NONCE\t"); ok {
+				nonce = strings.TrimSpace(v)
+			}
+		}
+		self := Member{IP: "127.0.0.1", Port: 1}
+		proof := hex.EncodeToString(peerProof([]byte("domain-join"), nonce, self))
+		if _, err := fmt.Fprintf(conn, "ME\t%s\t%d\t1\nPEER\t1\t%s\nDONE\n%s", self.IP, self.Port, proof, peerPlacement); err != nil {
+			t.Fatal(err)
+		}
+		expectDomain(t, rd, "one.test")
+		waitPeerPlacement(t, s)
+	})
+	t.Run("the end that dials", func(t *testing.T) {
+		s, _ := domainNode(t)
+		s.domainDir.Set("one.test", "10.0.0.1:10143")
+		ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close() //nolint:errcheck
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() { _, _ = s.membership.connectRight(ctx, ln.Addr().String()); close(done) }()
+		conn, err := ln.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = conn.SetDeadline(time.Now().Add(10 * time.Second)) // ends a hung row
+		if _, err := io.WriteString(conn, "RING-NONCE\tn\nDONE\n"+peerPlacement); err != nil {
+			t.Fatal(err)
+		}
+		expectDomain(t, bufio.NewReader(conn), "one.test")
+		waitPeerPlacement(t, s)
+		cancel()
+		conn.Close() //nolint:errcheck
+		<-done
+	})
 }
 
 // A snapshot line carries what is left of a placement's life, and a line for
