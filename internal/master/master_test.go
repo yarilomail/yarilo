@@ -791,7 +791,8 @@ func TestAStopBeforeRunStartsNothing(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("Run after Stop did not return")
 	}
-	time.Sleep(200 * time.Millisecond)
+	// Every component loop is counted, so none is left to start one.
+	r.sup.wg.Wait()
 	if n := len(r.startTimes("imap")); n != 0 {
 		t.Errorf("imap started %d times after the stop", n)
 	}
