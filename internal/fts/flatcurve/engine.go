@@ -478,10 +478,10 @@ func (u *userIndex) SetCheckpoint(mbox fts.MailboxRef, lastUID, uidValidity, sum
 	tmp := checkpointPath(st.dir, mbox) + ".tmp"
 	body := fmt.Sprintf("2 %d %d %d\n", uidValidity, lastUID, sum)
 	if err := os.WriteFile(tmp, []byte(body), 0o600); err != nil {
-		return fmt.Errorf("fts/flatcurve: checkpoint write: %w", err)
+		return fts.AsWriteError(fmt.Errorf("fts/flatcurve: checkpoint write: %w", err))
 	}
 	if err := os.Rename(tmp, checkpointPath(st.dir, mbox)); err != nil {
-		return fmt.Errorf("fts/flatcurve: checkpoint rename: %w", err)
+		return fts.AsWriteError(fmt.Errorf("fts/flatcurve: checkpoint rename: %w", err))
 	}
 	return nil
 }
@@ -529,7 +529,7 @@ func (up *update) SetBuildKey(k fts.BuildKey) (bool, error) {
 	defer up.ui.mu.Unlock()
 	if up.doc != nil && k.UID != up.uid {
 		if err := up.flushDocLocked(); err != nil {
-			return false, err
+			return false, fts.AsWriteError(err)
 		}
 	}
 	if up.doc == nil {
@@ -770,9 +770,9 @@ func (up *update) Commit() error {
 	up.ui.mu.Lock()
 	defer up.ui.mu.Unlock()
 	if err := up.flushDocLocked(); err != nil {
-		return err
+		return fts.AsWriteError(err)
 	}
-	return up.st.commitCurrent()
+	return fts.AsWriteError(up.st.commitCurrent())
 }
 
 func (up *update) Rollback() error {

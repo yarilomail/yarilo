@@ -19,7 +19,7 @@ import (
 // retractions with it: counted, and logged at Warn with the folder and the UID
 // range; a pass with none logs no such line.
 func TestDroppedRetractionsAreCountedAndLogged(t *testing.T) {
-	const dropped = "fts: deferred retractions dropped after repeated lock contention"
+	const dropped = "fts: deferred retractions dropped with their pass"
 	rows := []struct {
 		name string
 		uids []uint32

@@ -30,15 +30,24 @@ func (s *Service) retryDelay(attempt int) time.Duration {
 	return d
 }
 
-// deferJob requeues j when err is transient lock contention and the attempt
-// budget allows. It reports whether the job was rescheduled, so the caller can
-// tell a deferred pass from a real failure.
+// isContention says err is another holder's lock, the mailbox's or the search
+// database's own, rather than a failure.
+func isContention(err error) bool {
+	return errors.Is(err, locks.ErrBusy) || isDatabaseLocked(err)
+}
+
+// deferJob requeues j after contention or a failed index write (#3133) while
+// the attempt budget allows, and reports whether it did.
 //
 // The requeue is scheduled rather than performed inline: pushing immediately
 // would spin the worker against a lock that is still held.
 func (s *Service) deferJob(j job, err error) bool {
-	if !errors.Is(err, locks.ErrBusy) {
-		return false
+	why, dropped := "mailbox is locked", "fts: index job dropped after repeated lock contention"
+	if !isContention(err) {
+		if !isWriteError(err) {
+			return false
+		}
+		why, dropped = "the index could not be written", "fts: index job dropped after repeated write errors"
 	}
 	if j.attempt+1 >= s.opts.BusyRetries {
 		// Out of budget: this is now a real dropped pass, and it is counted as
@@ -46,15 +55,15 @@ func (s *Service) deferJob(j job, err error) bool {
 		// log volume.
 		metricIndexDropped.Inc()
 		s.dropRetractions(j, err)
-		slog.Warn("fts: index job dropped after repeated lock contention",
-			append([]any{"job_id", j.id, "user", j.user, "folder", j.mbox.Name, "attempts", j.attempt + 1}, holderAttrs(err)...)...)
+		slog.Warn(dropped,
+			append([]any{"job_id", j.id, "user", j.user, "folder", j.mbox.Name, "attempts", j.attempt + 1, "err", err}, holderAttrs(err)...)...)
 		return false
 	}
 	next := j
 	next.attempt = j.attempt + 1
 	delay := s.retryDelay(j.attempt)
 	metricIndexDeferred.Inc()
-	slog.Debug("fts: index job deferred, mailbox is locked",
+	slog.Debug("fts: index job deferred, "+why,
 		append([]any{"job_id", j.id, "user", j.user, "folder", j.mbox.Name,
 			"attempt", next.attempt, "retry_in", delay}, holderAttrs(err)...)...)
 	// A push into a closed queue is a no-op, so a timer that fires after
