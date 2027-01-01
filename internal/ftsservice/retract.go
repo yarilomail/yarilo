@@ -21,7 +21,7 @@ var (
 	})
 	metricRetractionsDropped = promauto.NewCounter(prometheus.CounterOpts{
 		Name: "fts_index_retractions_dropped_total",
-		Help: "Folders whose deferred EXPUNGE retractions were given up with their pass after repeated lock contention.",
+		Help: "Folders whose deferred EXPUNGE retractions were given up with their pass.",
 	})
 	metricReconcilePostponed = promauto.NewCounter(prometheus.CounterOpts{
 		Name: "fts_index_reconcile_postponed_total",
@@ -143,7 +143,7 @@ func (s *Service) dropRetractions(j job, err error) {
 		return
 	}
 	metricRetractionsDropped.Inc()
-	slog.Warn("fts: deferred retractions dropped after repeated lock contention",
+	slog.Warn("fts: deferred retractions dropped with their pass",
 		append([]any{"job_id", j.id, "user", j.user, "folder", j.mbox.Name,
 			"count", p.count, "min_uid", p.minUID, "max_uid", p.maxUID}, holderAttrs(err)...)...)
 }

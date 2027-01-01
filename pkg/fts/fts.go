@@ -178,11 +178,27 @@ type SplitOptimizer interface {
 	OptimizeUnderLock(mbox MailboxRef, withLock func(func() error) error) error
 }
 
+// WriteError is a write the index refused or failed: nothing since the last
+// Commit is stored, and the message being built is not its cause.
+type WriteError struct{ Err error }
+
+func (e *WriteError) Error() string { return e.Err.Error() }
+func (e *WriteError) Unwrap() error { return e.Err }
+
+// AsWriteError marks err as a WriteError; nil stays nil.
+func AsWriteError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &WriteError{Err: err}
+}
+
 // Update is one indexing session for one mailbox. Keys and token/text data
 // arrive interleaved: SetBuildKey scopes the following BuildMore calls.
 type Update interface {
 	// SetBuildKey starts a new part. Returning accept=false skips the part:
-	// the caller must not stream its data.
+	// the caller must not stream its data. An engine that stores the message
+	// before here answers a failure to store it with a WriteError, as Commit does.
 	SetBuildKey(k BuildKey) (accept bool, err error)
 	// BuildMore appends data for the current key. For Tokenized engines each
 	// call carries exactly one token; otherwise a chunk of valid UTF-8.

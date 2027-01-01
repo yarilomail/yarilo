@@ -1003,7 +1003,7 @@ func (s *Service) runPass(j job) {
 	// Lock contention is not a failure: the pass is rescheduled rather than
 	// lost, and counted separately so a busy mailbox does not read as a broken
 	// one (#1004).
-	if s.deferJob(j, err) {
+	if isContention(err) && s.deferJob(j, err) {
 		return
 	}
 	metricIndexErrors.Inc()
@@ -1019,6 +1019,11 @@ func (s *Service) runPass(j job) {
 		s.evict(j.user)
 		slog.Warn("fts: engine reported a broken index, evicted user handle for reopen",
 			"user", j.user, "folder", j.mbox.Name, "reason", reason)
+	}
+	// A failed write left the checkpoint where it was: the pass runs again, on
+	// the handle reopened above when the engine is broken.
+	if !isContention(err) && isWriteError(err) {
+		s.deferJob(j, err)
 	}
 }
 
@@ -1302,12 +1307,12 @@ func (s *Service) runIndex(j job) error {
 				cancelFetch()
 				break
 			}
-			// Another process holds the index: the document lost is the one before
-			// m, which the engine writes at m's first key, so nothing since the
-			// last commit counts and the pass runs again (#3133).
-			if isDatabaseLocked(err) {
+			// The index failed, not m: the document it could not write is the one
+			// before m, and the engine dropped all since the last commit. So none
+			// of them counts and the pass runs again (#3133).
+			if isWriteError(err) {
 				if rerr := upd.Rollback(); rerr != nil {
-					slog.Error("fts: rollback after a locked index also failed",
+					slog.Error("fts: rollback after a failed index write also failed",
 						"job_id", j.id, "user", j.user, "folder", j.mbox.Name, "uid", m.UID, "err", rerr)
 				}
 				return err
@@ -1538,6 +1543,11 @@ func (o *Options) tryLockIndex(user string, fn func() error) error {
 		return o.LockMailbox(user, "", fn)
 	}
 	return o.TryLockMailbox(user, "", fn)
+}
+
+func isWriteError(err error) bool {
+	var w *fts.WriteError
+	return errors.As(err, &w)
 }
 
 // isDatabaseLocked says the write was refused by the search database's own

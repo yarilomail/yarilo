@@ -151,14 +151,14 @@ var (
 	// signal that indexing is lagging behind delivery rather than failing.
 	metricIndexDeferred = promauto.NewCounter(prometheus.CounterOpts{
 		Name: "fts_index_deferred_total",
-		Help: "FTS index passes requeued after losing the mailbox lock.",
+		Help: "FTS index passes requeued after losing a lock or a failed index write.",
 	})
 	// metricIndexDropped: a pass abandoned after exhausting its retries. Every
 	// increment is mail that is not in the index and will not be until
 	// something else queues that mailbox. Expected zero.
 	metricIndexDropped = promauto.NewCounter(prometheus.CounterOpts{
 		Name: "fts_index_dropped_total",
-		Help: "FTS index passes given up on after repeated lock contention.",
+		Help: "FTS index passes given up on after repeated lock contention or write errors.",
 	})
 	// metricIndexExpungedMidJob: documents not written because the message
 	// went while the job was reading it (#2026).

@@ -27,6 +27,7 @@ type lockedEngine struct {
 	mu   sync.Mutex
 	fail func(uid uint32, commit bool) bool
 	hits int
+	err  string // the lock when empty
 }
 
 func (e *lockedEngine) refuse(uid uint32, commit bool) error {
@@ -36,7 +37,10 @@ func (e *lockedEngine) refuse(uid uint32, commit bool) error {
 		return nil
 	}
 	e.hits++
-	return errors.New("xapian: DatabaseLockError: Unable to get write lock on current.1: already locked")
+	if e.err != "" {
+		return fts.AsWriteError(errors.New(e.err))
+	}
+	return fts.AsWriteError(errors.New("xapian: DatabaseLockError: Unable to get write lock on current.1: already locked"))
 }
 
 func (e *lockedEngine) OpenUser(ctx context.Context, u fts.UserRef) (fts.UserIndex, error) {
@@ -92,32 +96,47 @@ func (u *lockedUpdate) Rollback() error {
 	return u.Update.Rollback()
 }
 
-// A write refused because another process holds the index loses no message:
-// every one is found once the lock is free, none is counted as skipped, and
-// each is counted as indexed once (#3133).
-func TestALockedIndexLosesNoMessage(t *testing.T) {
+// An index write that fails loses no message, whether another process holds the
+// index or the disk is full: each is found once a write succeeds, none is
+// counted as skipped, and each is counted as indexed once (#3133).
+func TestAFailedIndexWriteLosesNoMessage(t *testing.T) {
 	const n = 5 // a batch is two messages: commits after 2, 4 and at the end
+	const full = "xapian: DatabaseError: Error writing block: No space left on device"
+	key := func(at uint32) func(uint32, bool) bool {
+		return func(uid uint32, c bool) bool { return !c && uid == at }
+	}
+	commit := func(at uint32) func(uint32, bool) bool {
+		return func(uid uint32, c bool) bool { return c && uid == at }
+	}
 	for _, tc := range []struct {
 		name    string
+		err     string
 		at      func(uid uint32, commit bool) bool
 		refused int
 		defers  float64
+		errs    float64
 	}{
-		{"waited out within the pass", func(uid uint32, c bool) bool { return !c && uid == 2 }, 1, 0},
-		{"at the first write, longer than the pass waits", func(uid uint32, c bool) bool { return !c && uid == 2 }, 3, 1},
-		{"after a commit", func(uid uint32, c bool) bool { return !c && uid == 4 }, 3, 1},
-		{"at the last commit", func(uid uint32, c bool) bool { return c && uid == n }, 3, 1},
+		{"locked, waited out within the pass", "", key(2), 1, 0, 0},
+		{"locked at the first write, longer than the pass waits", "", key(2), 3, 1, 0},
+		{"locked after a commit", "", key(4), 3, 1, 0},
+		{"locked at the last commit", "", commit(n), 3, 1, 0},
+		{"disk full at a message", full, key(2), 1, 1, 1},
+		{"disk full after a commit", full, key(4), 2, 2, 2},
+		{"disk full at a batch commit", full, commit(2), 1, 1, 1},
+		{"disk full at the last commit", full, commit(n), 1, 1, 1},
+		{"engine handle closed", "xapian: DatabaseClosedError: Database has been closed", key(4), 1, 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc, box, uidx := newTestService(t)
 			svc.opts.DBLockRetryDelay, svc.opts.BusyRetryDelay = time.Millisecond, time.Millisecond
-			eng := &lockedEngine{Engine: svc.opts.Engine}
+			eng := &lockedEngine{Engine: svc.opts.Engine, err: tc.err}
 			eng.fail = func(uid uint32, c bool) bool { return eng.hits < tc.refused && tc.at(uid, c) }
 			svc.opts.Engine = eng
 			for uid := uint32(1); uid <= n; uid++ {
 				saveMessage(t, box, uidx, uid, fmt.Sprintf("marker%d", uid))
 			}
 			skipped := testutil.ToFloat64(metricIndexSkipped.WithLabelValues("other"))
+			errs := testutil.ToFloat64(metricIndexErrors)
 			deferred, indexed := testutil.ToFloat64(metricIndexDeferred), testutil.ToFloat64(metricIndexMessages)
 			if err := svc.Index(testUser, testMbox, n, 0); err != nil {
 				t.Fatal(err)
@@ -132,6 +151,9 @@ func TestALockedIndexLosesNoMessage(t *testing.T) {
 			}
 			if got := testutil.ToFloat64(metricIndexDeferred) - deferred; got != tc.defers {
 				t.Errorf("%v passes deferred, want %v", got, tc.defers)
+			}
+			if got := testutil.ToFloat64(metricIndexErrors) - errs; got != tc.errs {
+				t.Errorf("%v index errors, want %v", got, tc.errs)
 			}
 			if got := testutil.ToFloat64(metricIndexMessages) - indexed; got != n {
 				t.Errorf("%v messages counted as indexed, want %d", got, n)
@@ -242,5 +264,45 @@ func TestARescanRetriedOnALockNamesAFolderOnce(t *testing.T) {
 	slices.Sort(names)
 	if got := strings.Join(names, ","); got != "INBOX,Second" {
 		t.Errorf("rescanned %q, want each folder once", got)
+	}
+}
+
+// A pass whose writes keep failing is given up with its checkpoint where it
+// was, and the folder's next pass indexes every message.
+func TestAPassGivenUpOnWriteErrorsKeepsTheCheckpoint(t *testing.T) {
+	svc, box, uidx := newTestService(t)
+	svc.opts.BusyRetries, svc.opts.BusyRetryDelay = 2, time.Millisecond
+	broken := true
+	eng := &lockedEngine{Engine: svc.opts.Engine, err: "xapian: DatabaseError: No space left on device",
+		fail: func(uint32, bool) bool { return broken }}
+	svc.opts.Engine = eng
+	for uid := uint32(1); uid <= 3; uid++ {
+		saveMessage(t, box, uidx, uid, fmt.Sprintf("marker%d", uid))
+	}
+	before := testutil.ToFloat64(metricIndexDropped)
+	if err := svc.Index(testUser, testMbox, 3, 0); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(10 * time.Second); testutil.ToFloat64(metricIndexDropped) == before; {
+		if time.Now().After(end) {
+			t.Fatal("the pass was never given up")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if st, err := svc.Status(testUser, testMbox); err != nil || st.LastUID != 0 {
+		t.Errorf("checkpoint %d, %v after the pass was given up, want 0", st.LastUID, err)
+	}
+	eng.mu.Lock()
+	broken = false
+	eng.mu.Unlock()
+	if err := svc.Index(testUser, testMbox, 3, 0); err != nil {
+		t.Fatal(err)
+	}
+	waitIndexed(t, svc, 3)
+	for uid := uint32(1); uid <= 3; uid++ {
+		res, err := svc.Lookup(testUser, testMbox, lookupWord(fmt.Sprintf("marker%d", uid)))
+		if err != nil || len(res.Definite) != 1 || res.Definite[0] != uid {
+			t.Errorf("uid %d: found %v, %v", uid, res, err)
+		}
 	}
 }
