@@ -30,13 +30,13 @@ func TestADirectorIsReadyAfterItsFirstJoin(t *testing.T) {
 	b, _ := domainNode(t)
 
 	ready := b.ReadyAfterJoin(t.Context(), []string{dead, addrA}, time.Hour)
-	if _, err := b.membership.pollSeed(t.Context(), dead); err == nil {
+	if err := b.membership.pollSeed(t.Context(), dead); err == nil {
 		t.Fatal("the dead seed answered")
 	}
 	if closedNow(b.membership.joined) || closedNow(ready) {
 		t.Fatal("ready after a failed join")
 	}
-	if _, err := b.membership.pollSeed(t.Context(), addrA); err != nil {
+	if err := b.membership.pollSeed(t.Context(), addrA); err != nil {
 		t.Fatalf("join: %v", err)
 	}
 	waitFor(t, 10*time.Second, func() bool { return closedNow(ready) })
@@ -44,7 +44,7 @@ func TestADirectorIsReadyAfterItsFirstJoin(t *testing.T) {
 		t.Error("ready without the domain placements of the ring")
 	}
 	// The seeds are polled again for as long as the director runs.
-	if _, err := b.membership.pollSeed(t.Context(), addrA); err != nil {
+	if err := b.membership.pollSeed(t.Context(), addrA); err != nil {
 		t.Fatalf("second poll: %v", err)
 	}
 }

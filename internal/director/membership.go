@@ -26,8 +26,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -368,32 +370,20 @@ func (m *Membership) joinLoop(ctx context.Context, seeds []string) {
 	for {
 		selfDial := false
 		ok := false
-		for _, addr := range seeds {
-			if ctx.Err() != nil {
-				return
-			}
-			// Checked per seed, not once on entry: Leave can land in the
-			// middle of a cycle, and one more poll after it re-adds this
-			// member to a ring that has just been told to drop it (#1352).
-			if m.leaving.Load() {
-				return
-			}
-			polled, err := m.pollSeed(ctx, addr)
-			if err == nil && polled {
+		for i, err := range atOnce(seeds, func(addr string) error { return m.pollSeed(ctx, addr) }) {
+			if err == nil {
 				ok = true
-				if !joined {
-					joined = true
-					slog.Info("director: joined ring", "seed", addr, "members", m.Members())
-					m.reconcile()
-				}
-				break
+				continue
 			}
-			if errors.Is(err, errJoinSelfDial) {
-				selfDial = true
-			}
-			if err != nil {
-				slog.Debug("director: ring join attempt failed", "seed", addr, "err", err)
-			}
+			selfDial = selfDial || errors.Is(err, errJoinSelfDial)
+			slog.Debug("director: ring join attempt failed", "seed", seeds[i], "err", err)
+		}
+		if ctx.Err() != nil || m.leaving.Load() {
+			return
+		}
+		if ok && !joined {
+			joined = true
+			m.reconcile()
 		}
 		if ok && oneShot {
 			return
@@ -428,37 +418,53 @@ func (m *Membership) joinLoop(ctx context.Context, seeds []string) {
 // but a hostname - in k8s the headless -director-ring Service, whose DNS
 // answer is the complete list of ready pod IPs - is resolved explicitly
 // and EVERY resulting address except this node's own is polled this
-// cycle. Resolving ourselves matters twice over: it turns one poll into a
+// cycle, all at once: one that does not answer holds up no other (#3142).
+// Resolving ourselves matters twice over: it turns one poll into a
 // deterministic sweep of every peer (convergence in one cycle, no routing
 // luck), and it sidesteps Go's RFC 6724 destination ordering, which sorts
 // the address sharing the longest prefix with the source first - i.e. the
 // pod's OWN IP, which a naive sequential dial would then pick every
-// single time. Returns polled=false only when every candidate was self
-// (single-member DNS answer while alone), with err carrying the self-dial
-// classification when applicable.
-func (m *Membership) pollSeed(ctx context.Context, addr string) (polled bool, err error) {
+// single time. Returns nil when one address at least answered, and
+// errJoinSelfDial when every address was this node's own.
+func (m *Membership) pollSeed(ctx context.Context, addr string) error {
 	if m.leaving.Load() {
-		return false, errLeaving
+		return errLeaving
 	}
 	candidates := m.expandSeed(ctx, addr)
 	if len(candidates) == 0 {
-		return false, fmt.Errorf("%w: seed %s resolves only to this node", errJoinSelfDial, addr)
+		return fmt.Errorf("%w: seed %s resolves only to this node", errJoinSelfDial, addr)
 	}
-	var lastErr error
-	for _, cand := range candidates {
-		if ctx.Err() != nil {
-			return polled, lastErr
-		}
-		if vErr := m.joinVia(ctx, cand); vErr != nil {
-			lastErr = vErr
-			continue
-		}
-		polled = true
+	errs := atOnce(candidates, func(cand string) error { return m.joinVia(ctx, cand) })
+	if slices.Contains(errs, nil) {
+		return nil
 	}
-	if polled {
-		return true, nil
+	return errors.Join(errs...)
+}
+
+// atOnce calls do for every address at the same time and returns the answers
+// in the order of addrs, once the last one is in.
+func atOnce(addrs []string, do func(string) error) []error {
+	errs := make([]error, len(addrs))
+	var wg sync.WaitGroup
+	for i, addr := range addrs {
+		wg.Go(func() { errs[i] = do(addr) })
 	}
-	return false, lastErr
+	wg.Wait()
+	return errs
+}
+
+// stallReader gives each read its own time, so a peer that stops answering is
+// left and a long answer that keeps coming is not cut.
+type stallReader struct {
+	conn  net.Conn
+	stall time.Duration
+}
+
+func (r stallReader) Read(p []byte) (int, error) {
+	if err := r.conn.SetReadDeadline(time.Now().Add(r.stall)); err != nil {
+		return 0, err
+	}
+	return r.conn.Read(p)
 }
 
 // expandSeed turns a configured seed address into the list of candidate
@@ -549,11 +555,13 @@ func (m *Membership) joinVia(ctx context.Context, addr string) error {
 	// half-dead peer that accepts but never answers would otherwise hang
 	// the handshake reads indefinitely (#765 - liveness probes must fail
 	// fast, and a failed probe IS the signal).
+	src := io.Reader(stallReader{conn, m.srv.opts.Times.PeerDialTimeout})
 	if dl, hasDeadline := ctx.Deadline(); hasDeadline {
 		_ = conn.SetDeadline(dl)
+		src = conn
 	}
 
-	rd := bufio.NewReaderSize(conn, 4096)
+	rd := bufio.NewReaderSize(src, 4096)
 	if err := consumeServerHandshake(rd); err != nil {
 		return fmt.Errorf("director/join: handshake: %w", err)
 	}
@@ -642,7 +650,10 @@ func (m *Membership) joinVia(ctx context.Context, addr string) error {
 	// tombstone sets, and reconciles only when something actually changed,
 	// which also makes the steady-state poll a complete no-op locally.
 	m.mergeMembers(members, removed)
-	m.joinedOnce.Do(func() { close(m.joined) })
+	m.joinedOnce.Do(func() {
+		slog.Info("director: joined ring", "seed", addr, "members", m.Members())
+		close(m.joined)
+	})
 	return nil
 }
 
