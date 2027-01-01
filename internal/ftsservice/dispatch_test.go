@@ -2,6 +2,7 @@ package ftsservice
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -10,6 +11,37 @@ import (
 
 func jobFor(user, folder string) job {
 	return job{user: user, mbox: fts.MailboxRef{Name: folder}}
+}
+
+// parkSpy is the queue's condition lock; Wait unlocks it only after the
+// waiter is in the wake list, so the signal means a wake reaches it.
+type parkSpy struct {
+	*sync.Mutex
+	parked chan struct{}
+}
+
+func (p parkSpy) Unlock() {
+	p.Mutex.Unlock()
+	select {
+	case p.parked <- struct{}{}:
+	default:
+	}
+}
+
+// parkSignal reports each time a worker parks on q.
+func parkSignal(q *queue) <-chan struct{} {
+	parked := make(chan struct{}, 1)
+	q.cond = sync.NewCond(parkSpy{Mutex: &q.mu, parked: parked})
+	return parked
+}
+
+func waitParked(t *testing.T, parked <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-parked:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the worker never parked")
+	}
 }
 
 // The engine holds one mutex per user, so a second pass on the same user would
@@ -69,6 +101,7 @@ func TestDispatchWakesAParkedWorker(t *testing.T) {
 	q.push(jobFor("u1", "INBOX"), false)
 	q.push(jobFor("u1", "Sent"), false)
 	first, _ := q.pop(context.Background())
+	parked := parkSignal(q)
 
 	got := make(chan job, 1)
 	go func() {
@@ -78,8 +111,7 @@ func TestDispatchWakesAParkedWorker(t *testing.T) {
 		}
 	}()
 
-	// Give the goroutine time to park on the condition.
-	time.Sleep(50 * time.Millisecond)
+	waitParked(t, parked)
 	q.done(first)
 
 	select {
@@ -119,13 +151,14 @@ func TestDispatchCloseUnblocksAParkedWorker(t *testing.T) {
 	q.push(jobFor("u1", "INBOX"), false)
 	q.push(jobFor("u1", "Sent"), false)
 	q.pop(context.Background()) //nolint:errcheck // u1 now running
+	parked := parkSignal(q)
 
 	done := make(chan bool, 1)
 	go func() {
 		_, ok := q.pop(context.Background())
 		done <- ok
 	}()
-	time.Sleep(50 * time.Millisecond)
+	waitParked(t, parked)
 	q.close()
 
 	select {

@@ -7,6 +7,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -125,12 +126,14 @@ func TestFetcherRespectsTheByteCeiling(t *testing.T) {
 	h := &userHandle{box: box}
 	// Depth would allow 8 in flight; the ceiling allows 2.
 	f := newFetcher(h, "INBOX", prefetchOptions{Depth: 8, MaxBytes: 2 * size})
+	parked := make(chan struct{}, 1)
+	f.cond = sync.NewCond(parkSpy{Mutex: &f.mu, parked: parked})
 
 	src := f.run(context.Background(), metas(8, size))
-	// Let the producer run ahead as far as it can before consuming anything.
-	time.Sleep(150 * time.Millisecond)
-	if opened := box.opened.Load(); opened > 3 {
-		t.Errorf("opened %d messages with a 2-message ceiling - the window is not bounding anything", opened)
+	// The producer parks when the window is full, before it opens the third.
+	waitParked(t, parked)
+	if opened := box.opened.Load(); opened != 2 {
+		t.Errorf("opened %d messages with a 2-message ceiling, want 2", opened)
 	}
 	for item := range src {
 		f.release(int64(item.meta.Size))
