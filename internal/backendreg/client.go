@@ -57,6 +57,9 @@ type Client struct {
 
 	wrMu sync.Mutex
 	wr   *bufio.Writer
+	// left is set by Leave: a heartbeat after it would put the pod back in
+	// the ring (#3093).
+	left bool
 }
 
 func New(opts Options) *Client {
@@ -196,16 +199,24 @@ func (c *Client) heartbeat() {
 		slog.Warn("backendreg: unhealthy, skipping heartbeat (director will expire the lease)")
 		return
 	}
-	seq := c.seq.Add(1)
-	c.send(fmt.Sprintf("BACKEND-UP\t%s\t%d\t%s\t%d\t%d",
-		c.opts.SelfIP, c.opts.Port, c.opts.Tag, c.opts.Vhosts, seq))
+	c.wrMu.Lock()
+	defer c.wrMu.Unlock()
+	if c.left {
+		return
+	}
+	c.sendLocked(fmt.Sprintf("BACKEND-UP\t%s\t%d\t%s\t%d\t%d",
+		c.opts.SelfIP, c.opts.Port, c.opts.Tag, c.opts.Vhosts, c.seq.Add(1)))
 }
 
 // Leave sends BACKEND-DOWN so the director removes this backend
 // immediately (remove + rehash) instead of waiting out the TTL. The last seq
-// tells every director which heartbeats came before the removal (#2255).
+// tells every director which heartbeats came before the removal (#2255). No
+// heartbeat follows it, on this connection or a later one.
 func (c *Client) Leave() {
-	c.send(fmt.Sprintf("BACKEND-DOWN\t%s\t%d", c.opts.SelfIP, c.seq.Load()))
+	c.wrMu.Lock()
+	defer c.wrMu.Unlock()
+	c.left = true
+	c.sendLocked(fmt.Sprintf("BACKEND-DOWN\t%s\t%d", c.opts.SelfIP, c.seq.Load()))
 }
 
 // Drain sends BACKEND-FLUSH: the backend stays in the ring, new lookups
@@ -217,6 +228,10 @@ func (c *Client) Drain() {
 func (c *Client) send(line string) {
 	c.wrMu.Lock()
 	defer c.wrMu.Unlock()
+	c.sendLocked(line)
+}
+
+func (c *Client) sendLocked(line string) {
 	if c.wr == nil {
 		return
 	}
