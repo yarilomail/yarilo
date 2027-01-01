@@ -15,9 +15,12 @@ import (
 type stubAuth struct {
 	ln      net.Listener
 	accepts atomic.Int64
-	// delay is applied before each reply so concurrent requests genuinely
-	// overlap on the connection.
-	delay time.Duration
+	// holdFor holds every reply until that many requests were read, over all
+	// connections, so the requests truly overlap.
+	holdFor int64
+	read    atomic.Int64
+	held    chan struct{}
+	once    sync.Once
 	// replyOutOfOrder answers each batch in reverse arrival order to check
 	// that replies are routed by id, not arrival sequence.
 	replyOutOfOrder bool
@@ -26,13 +29,16 @@ type stubAuth struct {
 	closed bool
 }
 
-func newStubAuth(t *testing.T, delay time.Duration, outOfOrder bool) *stubAuth {
+func newStubAuth(t *testing.T, holdFor int64, outOfOrder bool) *stubAuth {
 	t.Helper()
 	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	s := &stubAuth{ln: ln, delay: delay, replyOutOfOrder: outOfOrder}
+	s := &stubAuth{ln: ln, holdFor: holdFor, held: make(chan struct{}), replyOutOfOrder: outOfOrder}
+	if holdFor == 0 {
+		close(s.held)
+	}
 	go s.serve()
 	t.Cleanup(func() { s.stop() })
 	return s
@@ -127,9 +133,13 @@ func (s *stubAuth) handle(c net.Conn) {
 			continue
 		}
 
+		if s.read.Add(1) == s.holdFor {
+			s.once.Do(func() { close(s.held) })
+		}
 		go func(r string) {
-			if s.delay > 0 {
-				time.Sleep(s.delay)
+			select {
+			case <-s.held:
+			case <-time.After(10 * time.Second):
 			}
 			wmu.Lock()
 			fmt.Fprintln(c, r)
@@ -143,7 +153,7 @@ func (s *stubAuth) handle(c net.Conn) {
 func TestConcurrentRequestsShareOneConnection(t *testing.T) {
 	const concurrency = 200
 
-	srv := newStubAuth(t, 20*time.Millisecond, false)
+	srv := newStubAuth(t, concurrency, false)
 	c, err := Dial(srv.addr(), nil, testOptions)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
@@ -167,6 +177,11 @@ func TestConcurrentRequestsShareOneConnection(t *testing.T) {
 				errs <- fmt.Errorf("reply mismatch: got %q want %q", res.Username, user)
 			}
 		}(i)
+	}
+	select {
+	case <-srv.held:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("%d of %d requests reached the server before a reply: they do not overlap", srv.read.Load(), concurrency)
 	}
 	wg.Wait()
 	close(errs)

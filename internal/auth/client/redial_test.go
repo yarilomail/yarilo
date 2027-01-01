@@ -131,9 +131,13 @@ func TestRedialRecoversFromAnOutageLongerThanTheBudget(t *testing.T) {
 		t.Fatal("client never recovered after auth returned - redial gave up (zombie)")
 	}
 
-	// No busy-spin pileup: goroutine count settles back near the baseline.
-	time.Sleep(200 * time.Millisecond)
-	if got := runtime.NumGoroutine(); got > baseline+10 {
-		t.Fatalf("goroutine pileup: %d goroutines, baseline was %d", got, baseline)
+	// No busy-spin pileup: the outage's goroutines end, back near the baseline.
+	settled := time.Now().Add(10 * time.Second)
+	for runtime.NumGoroutine() > baseline+10 {
+		if time.Now().After(settled) {
+			t.Fatalf("goroutine pileup: %d goroutines, baseline was %d", runtime.NumGoroutine(), baseline)
+		}
+		runtime.Gosched()
+		time.Sleep(time.Millisecond)
 	}
 }
