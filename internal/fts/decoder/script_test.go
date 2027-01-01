@@ -47,13 +47,12 @@ func readFull(r *bufio.Reader, buf []byte) (int, error) {
 // and this double, must handle both).
 type scriptServer struct {
 	// typesMode controls the TYPES response: "list" sends types (possibly
-	// empty), "error" sends an ERROR line, "hang" sleeps past the caller's
-	// deadline before responding, "close" closes the connection immediately
-	// without responding (an old v1 script that never recognized TYPES at
-	// all wouldn't reply either way). Empty defaults to "close".
+	// empty), "error" sends an ERROR line, "hang" never responds and waits
+	// for the caller to give up and close, "close" closes the connection
+	// immediately without responding (an old v1 script that never recognized
+	// TYPES at all wouldn't reply either way). Empty defaults to "close".
 	typesMode  string
 	types      []string
-	hangFor    time.Duration
 	typesCalls atomic.Int32
 
 	decode      func(contentType, filename string, body []byte) (respFields []string, extraText []byte)
@@ -97,7 +96,7 @@ func (s *scriptServer) handle(conn net.Conn) {
 		case "error":
 			_ = writeLine(conn, scriptRespError, "types not supported")
 		case "hang":
-			time.Sleep(s.hangFor)
+			_, _ = io.Copy(io.Discard, r)
 		case "list":
 			for _, line := range s.types {
 				_, _ = io.WriteString(conn, line+"\n")
@@ -323,16 +322,31 @@ func TestScriptDecoderTypesFallbackOnConnectionClose(t *testing.T) {
 // forever - the dedicated fetch times out and falls back to asking.
 func TestScriptDecoderTypesFallbackOnTimeout(t *testing.T) {
 	sock := shortSocketPath(t)
-	srv := &scriptServer{typesMode: "hang", hangFor: time.Second, decode: okDecodeFn("asked anyway")}
+	srv := &scriptServer{typesMode: "hang", decode: okDecodeFn("asked anyway")}
 	ln := srv.listen(t, "unix", sock)
 	defer ln.Close()
 
 	d := newScriptDecoder("unix://"+sock, 100*time.Millisecond, 0)
-	text, ok, err := d.Decode(context.Background(), "application/x-anything", "", strings.NewReader("bytes"))
-	if err != nil {
-		t.Fatalf("Decode: %v", err)
+	type result struct {
+		text []byte
+		ok   bool
+		err  error
 	}
-	if !ok || string(text) != "asked anyway" {
-		t.Fatalf("text=%q ok=%v, want a fallback DECODE call after the TYPES timeout", text, ok)
+	got := make(chan result, 1)
+	go func() {
+		text, ok, err := d.Decode(context.Background(), "application/x-anything", "", strings.NewReader("bytes"))
+		got <- result{text, ok, err}
+	}()
+	var res result
+	select {
+	case res = <-got:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Decode waits on a TYPES answer that never comes")
+	}
+	if res.err != nil {
+		t.Fatalf("Decode: %v", res.err)
+	}
+	if !res.ok || string(res.text) != "asked anyway" {
+		t.Fatalf("text=%q ok=%v, want a fallback DECODE call after the TYPES timeout", res.text, res.ok)
 	}
 }
