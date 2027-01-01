@@ -44,8 +44,8 @@ func startDomainRing(t *testing.T) []*Server {
 		srv.domainDir.self = srv.membership.self.String()
 		ctx, cancel := context.WithCancel(context.Background())
 		t.Cleanup(func() { cancel(); ln.Close() })
+		srv.StartMembership(ctx, seeds) // before the accepts, as main starts it
 		go func() { _ = srv.listenOn(ctx, ln) }()
-		srv.StartMembership(ctx, seeds)
 		srv.StartSessionRefresh(ctx)
 		for _, ip := range []string{"10.0.0.1", "10.0.0.2"} {
 			srv.ring.AddBackend(&ring.Backend{IP: ip, Port: 10143, Up: true, Vhosts: 100})

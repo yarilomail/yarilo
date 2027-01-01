@@ -89,8 +89,6 @@ func n5Cluster(t *testing.T, n int) (srvs []*Server, addrsOf []string, kill func
 			cancel()
 			ln.Close()
 		})
-		go func() { _ = srv.listenOn(ctx, ln) }()
-
 		mu.Lock()
 		addrs = append(addrs, addr)
 		cancelOf[addr] = cancel
@@ -98,7 +96,10 @@ func n5Cluster(t *testing.T, n int) (srvs []*Server, addrsOf []string, kill func
 		mu.Unlock()
 
 		theSrv := srv
-		starts = append(starts, func() { theSrv.StartMembership(ctx, []string{seedAddr}) })
+		starts = append(starts, func() {
+			theSrv.StartMembership(ctx, []string{seedAddr}) // before the accepts, as main starts it
+			go func() { _ = theSrv.listenOn(ctx, ln) }()
+		})
 		srvs = append(srvs, srv)
 		addrsOf = append(addrsOf, addr)
 	}

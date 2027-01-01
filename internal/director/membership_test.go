@@ -35,13 +35,23 @@ func startRingNode(t *testing.T, secret string, seeds []string, minMembers int) 
 
 func startRingNodeAE(t *testing.T, secret string, seeds []string, minMembers int, antiEntropy time.Duration) (*Server, string) {
 	t.Helper()
-	srv := NewWithOptions(testOptions(Options{
+	return startRingNodeWith(t, secret, seeds, minMembers, antiEntropy, nil)
+}
+
+// startRingNodeWith is startRingNodeAE with its options changed by mutate first.
+func startRingNodeWith(t *testing.T, secret string, seeds []string, minMembers int, antiEntropy time.Duration, mutate func(*Options)) (*Server, string) {
+	t.Helper()
+	opts := testOptions(Options{
 		PingInterval:        24 * time.Hour, // disable client-facing PING during tests
 		RingSecret:          []byte(secret),
 		MinMembers:          minMembers,
 		AntiEntropyInterval: antiEntropy,
 		SeedPollInterval:    -1, // one-shot join - periodic seed re-poll would mask direct-path regressions, same as anti-entropy
-	}))
+	})
+	if mutate != nil {
+		mutate(&opts)
+	}
+	srv := NewWithOptions(opts)
 	ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
@@ -61,8 +71,8 @@ func startRingNodeAE(t *testing.T, secret string, seeds []string, minMembers int
 		cancel()
 		ln.Close()
 	})
+	srv.StartMembership(ctx, seeds) // before the accepts, as main starts it
 	go func() { _ = srv.listenOn(ctx, ln) }()
-	srv.StartMembership(ctx, seeds)
 	return srv, addr
 }
 
@@ -120,8 +130,8 @@ func startKillableRingNode(t *testing.T, secret string, seeds []string, minMembe
 		srv.membership.rightMu.Unlock()
 	}
 	t.Cleanup(kill)
+	srv.StartMembership(ctx, seeds) // before the accepts, as main starts it
 	go func() { _ = srv.listenOn(ctx, ln) }()
-	srv.StartMembership(ctx, seeds)
 	return srv, addr, kill
 }
 
@@ -331,8 +341,8 @@ func startPollingRingNode(t *testing.T, secret string, seeds []string, minMember
 		cancel()
 		ln.Close()
 	})
+	srv.StartMembership(ctx, seeds) // before the accepts, as main starts it
 	go func() { _ = srv.listenOn(ctx, ln) }()
-	srv.StartMembership(ctx, seeds)
 	return srv, addr
 }
 
@@ -990,13 +1000,14 @@ func TestMembership_Formation_ViaLoadBalancedSeed(t *testing.T) {
 			cancel()
 			ln.Close()
 		})
-		go func() { _ = srv.listenOn(ctx, ln) }()
-
 		mu.Lock()
 		addrs = append(addrs, addr)
 		mu.Unlock()
 
-		starts = append(starts, func() { srv.StartMembership(ctx, []string{seedAddr}) })
+		starts = append(starts, func() {
+			srv.StartMembership(ctx, []string{seedAddr}) // before the accepts, as main starts it
+			go func() { _ = srv.listenOn(ctx, ln) }()
+		})
 		srvs = append(srvs, srv)
 	}
 
@@ -1080,13 +1091,14 @@ func TestMembership_Formation_ViaHeadlessDNSSeed(t *testing.T) {
 			cancel()
 			ln.Close()
 		})
-		go func() { _ = srv.listenOn(ctx, ln) }()
-
 		mu.Lock()
 		addrs = append(addrs, addr)
 		mu.Unlock()
 
-		starts = append(starts, func() { srv.StartMembership(ctx, []string{"ring.test:9102"}) })
+		starts = append(starts, func() {
+			srv.StartMembership(ctx, []string{"ring.test:9102"}) // before the accepts, as main starts it
+			go func() { _ = srv.listenOn(ctx, ln) }()
+		})
 		srvs = append(srvs, srv)
 	}
 

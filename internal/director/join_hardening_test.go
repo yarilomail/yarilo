@@ -210,8 +210,6 @@ func (c *joinCluster) addNode() *Server {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	c.t.Cleanup(func() { cancel(); ln.Close() })
-	go func() { _ = srv.listenOn(ctx, ln) }()
-
 	c.mu.Lock()
 	c.addrs = append(c.addrs, addr)
 	c.cancelOf[addr] = cancel
@@ -219,7 +217,8 @@ func (c *joinCluster) addNode() *Server {
 	c.srvOf[addr] = srv
 	c.mu.Unlock()
 
-	srv.StartMembership(ctx, []string{c.seedAddr})
+	srv.StartMembership(ctx, []string{c.seedAddr}) // before the accepts, as main starts it
+	go func() { _ = srv.listenOn(ctx, ln) }()
 	return srv
 }
 
