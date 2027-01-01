@@ -181,10 +181,30 @@ func TestABackendConnectionLostInsideATransactionIs451(t *testing.T) {
 		}
 	}
 	mta.quit(t)
-	time.Sleep(50 * time.Millisecond)
+	// A redial would come before the 451s; a probe greeted after it means the
+	// backend has counted every connection before the probe.
+	greetedProbe(t, backendAddr)
 	fb.mu.Lock()
 	defer fb.mu.Unlock()
-	if fb.conns != 1 || len(fb.delivered) != 0 {
-		t.Errorf("connections %d, delivered %v; want 1 and none", fb.conns, fb.delivered)
+	if fb.conns != 2 || len(fb.delivered) != 0 {
+		t.Errorf("connections %d besides the probe, delivered %v; want 1 and none", fb.conns-1, fb.delivered)
+	}
+}
+
+// greetedProbe dials the flaky backend and waits for its greeting: it
+// accepts one at a time, so every earlier connection is counted.
+func greetedProbe(t *testing.T, addr string) {
+	t.Helper()
+	c, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(t.Context(), "tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+	if _, err := fmt.Fprint(c, "PROBE\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := bufio.NewReader(c).ReadString('\n'); err != nil || !strings.HasPrefix(line, "220") {
+		t.Fatalf("probe greeting %q, %v", line, err)
 	}
 }
