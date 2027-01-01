@@ -93,7 +93,15 @@ esac
 		done <- runMetrics(t, `run_metrics_sample "$OUTF" "$STOP"`,
 			"PATH="+bin+":"+os.Getenv("PATH"), "NS=ns", "RUN_METRICS_EVERY=0.2", "OUTF="+out, "STOP="+stop)
 	}()
-	time.Sleep(700 * time.Millisecond)
+	// Two samples written: the sampler has looped past its first pause.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if b, _ := os.ReadFile(out); strings.Count(string(b), "\n") >= 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the sampler did not write two samples")
+		}
+	}
 	if err := os.WriteFile(stop, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
