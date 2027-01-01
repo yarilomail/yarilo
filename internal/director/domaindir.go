@@ -165,6 +165,42 @@ func (d *DomainDir) Merge(domain, host string, seq uint64, by, from string) (mov
 	return old
 }
 
+// MergeSnapshot applies a placement from a peer's snapshot, under the order of
+// Merge, for what is left of its life there. The placement we hold already is
+// not renewed: a seed poll brings it every few seconds, and a domain nobody
+// uses must still be forgotten (#3138). It returns the host the domain left.
+func (d *DomainDir) MergeSnapshot(domain, host string, seq uint64, by string, left time.Duration) (movedFrom string) {
+	d.observe(seq)
+	if left <= 0 {
+		return ""
+	}
+	domain = strings.ToLower(domain)
+	// No spreadAt: the first use here spreads it again, since the peers may have
+	// heard it last almost one expiry ago.
+	incoming := &DomainEntry{Domain: domain, Host: host, AssignSeq: seq, AssignBy: by,
+		ExpiresAt: time.Now().Add(min(left, d.expire))}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	cur := d.byName[domain]
+	if cur != nil && time.Now().After(cur.ExpiresAt) {
+		d.dropLocked(domain, cur, "expired")
+		cur = nil
+	}
+	if cur != nil {
+		if !incoming.newer(cur) {
+			return ""
+		}
+		d.releaseLocked(cur.Host)
+		if cur.Host != host {
+			movedFrom = cur.Host
+		}
+	}
+	d.byName[domain] = incoming
+	d.creditLocked(host)
+	slog.Debug("director: domain placement taken from a snapshot", "domain", domain, "backend", host, "seq", seq)
+	return movedFrom
+}
+
 // Touch extends a domain's life without changing where it sits: a domain with
 // traffic is not forgotten, so affinity outlives the gap between two logins.
 func (d *DomainDir) Touch(domain string) bool {
