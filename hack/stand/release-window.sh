@@ -68,6 +68,13 @@ store() {
   p "arm $1 store-parallel"
   bash "$HERE/store-parallel.sh" "$1" "$W" > "$W/store-$1.out" 2>&1 || { p "arm $1 store FAILED"; snap "store-$1"; }
 }
+# The POP3 and ManageSieve mix after each arm (docs-internal#652); 0 leaves it out.
+MIX="${YARILO_WINDOW_MIX:-1}"
+mix() {
+  [ "$MIX" = 1 ] || return 0
+  p "arm $1 protocol-mix"
+  bash "$HERE/protocol-mix.sh" "$1" "$W" > "$W/mix-$1.out" 2>&1 || { p "arm $1 mix FAILED"; snap "mix-$1"; }
+}
 . "$HERE/deploy.sh"
 
 # reset_store empties every account of the test domains and the public
@@ -91,9 +98,13 @@ M0=$(master)
 p "start cut=$TAG release=$REL tooling=$(git -C "$REPO" rev-parse --short HEAD) $A at $(git -C "$A" describe --tags) valkey master=$M0"
 
 reset_store
-run_arm A1 "$REL" "$A"; store A1
-run_arm B "$TAG" "$REPO"; store B
-run_arm A2 "$REL" "$A"; store A2
+run_arm A1 "$REL" "$A"; store A1; mix A1
+run_arm B "$TAG" "$REPO"; store B; mix B
+run_arm A2 "$REL" "$A"; store A2; mix A2
+if [ "$MIX" = 1 ]; then
+  (. "$HERE/protocol-mix-lib.sh" && mix_compare "$W/mix.txt") > "$W/mix-compare.txt"
+  while read -r l; do p "mix $l"; done < "$W/mix-compare.txt"
+fi
 p "rollback: not run; the last release is not meant to read a store the cut wrote (#2685)"
 p "back to $TAG"
 back_rc=0
