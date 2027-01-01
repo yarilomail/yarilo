@@ -559,10 +559,13 @@ KUBECONFIG=~/.kube/sbox.yaml SURV_TARGET=director SURV_DELETE=force bash hack/st
 ```
 
 The director that answered the most logins since the load start is deleted, so
-it is one the login pod uses. No backend is touched: no session may break. Each
-second, every Ready director is asked where it has the domain and the accounts
-(`places.txt`); these reads pin nobody. Until the new director is Ready, the
-logins it answered are read instead (`lookups.txt`).
+it is one the login pod uses. No backend is touched: no session may break.
+Every Ready director is asked where it has the domain and the accounts, then
+the script sleeps 1 s (`places.txt`); these reads pin nobody. On the stand the
+samples are about 1.5 s apart, with a gap of 3 to 4 s around the delete. A
+domain that moves and comes back in that gap is in no sample; the `domain
+moved` lines of the directors' logs show it. Until the new director is Ready,
+the logins it answered are read instead (`lookups.txt`).
 
 It prints the sessions the clients lost by what ended them, the logins before
 and after the delete with the longest wait from the accepted password to the
