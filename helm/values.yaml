@@ -770,7 +770,8 @@ components:
     peer_reconnect_first_wait_ms: 500
     ## Time given to the leave announcement before the drain on shutdown.
     leave_flush_ms: 500
-    ## Dial to a ring peer, and to the director from a login process.
+    ## Dial to a ring peer, and to the director from a login process. Also how
+    ## long a joining director waits for a peer that stops answering.
     peer_dial_timeout: 10
     ## The whole dial-back exchange that checks a joining peer.
     dial_back_timeout: 3

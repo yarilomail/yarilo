@@ -2202,7 +2202,7 @@ type DirectorServiceConfig struct {
 	PeerReconnectBackoffMax  int `koanf:"peer_reconnect_backoff_max"`   // the wait doubles up to this; not below peer_reconnect_backoff_min
 	PeerReconnectFirstWaitMs int `koanf:"peer_reconnect_first_wait_ms"` // wait after a seed answered with this director itself
 	LeaveFlushMs             int `koanf:"leave_flush_ms"`               // time given to the leave announcement before the drain on shutdown
-	PeerDialTimeout          int `koanf:"peer_dial_timeout"`            // dial to a ring peer, and to the director from a login process
+	PeerDialTimeout          int `koanf:"peer_dial_timeout"`            // dial to a ring peer (and its silence in a join), and to the director from a login process
 	DialBackTimeout          int `koanf:"dial_back_timeout"`            // the whole dial-back exchange that checks a joining peer
 	PeerFetchTimeout         int `koanf:"peer_fetch_timeout"`           // admin API read of a peer's ring status
 	PeerReadDeadline         int `koanf:"peer_read_deadline"`           // reading a joining peer's answer to the challenge
