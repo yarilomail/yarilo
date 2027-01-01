@@ -509,14 +509,15 @@ func (r *resumable) answered(line []byte) {
 // refuseFollowing answers the commands refused after the one whose tagged
 // line just reached the client.
 func (r *resumable) refuseFollowing(line []byte) error {
-	tag, _, ok := bytes.Cut(line, []byte(" "))
-	if !ok || len(line) == 0 || line[0] == '*' || line[0] == '+' {
+	if len(r.refuseAfter) == 0 {
 		return nil
 	}
-	r.mu.Lock()
+	tag, _, ok := bytes.Cut(line, []byte(" "))
+	if !ok || line[0] == '*' || line[0] == '+' {
+		return nil
+	}
 	tags := r.refuseAfter[string(tag)]
 	delete(r.refuseAfter, string(tag))
-	r.mu.Unlock()
 	for _, t := range tags {
 		if err := r.refuse(t); err != nil {
 			return err
@@ -1069,11 +1070,11 @@ func (r *resumable) replay(cont *loginproto.FetchCont) (string, time.Duration) {
 		if prev == "" {
 			return false
 		}
-		r.mu.Lock()
 		if r.refuseAfter == nil {
 			r.refuseAfter = make(map[string][]string)
 		}
 		r.refuseAfter[prev] = append(r.refuseAfter[prev], c.tag)
+		r.mu.Lock()
 		r.drop(c)
 		r.mu.Unlock()
 		return true
