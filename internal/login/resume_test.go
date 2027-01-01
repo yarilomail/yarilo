@@ -402,7 +402,7 @@ func TestAFetchCutInALiteralIsContinued(t *testing.T) {
 }
 
 // IDLE in flight is started again on the next backend, its "+" kept from the
-// client, which goes on with DONE as if nothing broke.
+// client; the new backend's EXPUNGE and EXISTS reach it, and DONE ends it.
 func TestIdleIsStartedAgainUnseen(t *testing.T) {
 	auth := &resumeAuth{ticket: "tkt1"}
 	idleA := func(t *testing.T, pre loginproto.Preamble, c net.Conn, rd *bufio.Reader) {
@@ -415,7 +415,8 @@ func TestIdleIsStartedAgainUnseen(t *testing.T) {
 				t.Errorf("backend B got %q, want IDLE again", l)
 			}
 			data(t, c, "+ idling\r\n")
-			data(t, c, "* 4 EXISTS\r\n")
+			data(t, c, "* 2 EXPUNGE\r\n")
+			data(t, c, "* 3 EXISTS\r\n")
 			if l := readCmd(t, rd); l != "DONE" {
 				t.Errorf("backend B got %q, want DONE", l)
 			}
@@ -427,8 +428,10 @@ func TestIdleIsStartedAgainUnseen(t *testing.T) {
 	if l := c.readLine(); l != "+ idling\r\n" {
 		t.Fatalf("IDLE answered %q", l)
 	}
-	if l := c.readLine(); l != "* 4 EXISTS\r\n" {
-		t.Fatalf("after the break the client read %q, want the new EXISTS and no second +", l)
+	for _, want := range []string{"* 2 EXPUNGE\r\n", "* 3 EXISTS\r\n"} {
+		if l := c.readLine(); l != want {
+			t.Fatalf("after the break the client read %q, want %q and no second +", l, want)
+		}
 	}
 	c.send("DONE")
 	if r := c.readReply("i1"); r != "i1 OK IDLE terminated\r\n" {
@@ -448,6 +451,9 @@ func TestWhatCannotBeResumedEndsWithBye(t *testing.T) {
 		{"backend of an older release", dropNotResumable, "tkt1", false, true, nil},
 		{"ticket refused", dropCredential, "tkt1", true, false, nil},
 		{"mid-line, no LIT", dropMidLine, "tkt1", false, false, func(t *testing.T, c net.Conn) { data(t, c, "* 1 FET") }},
+		{"key from the password", dropPassword, "tkt1", false, false, func(t *testing.T, c net.Conn) {
+			ctl(t, c, loginproto.ControlNoSnap+" "+loginproto.NoSnapPassword)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			auth := &resumeAuth{ticket: tc.ticket}
