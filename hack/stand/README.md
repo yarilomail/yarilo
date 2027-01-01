@@ -539,16 +539,46 @@ load start, in the logs of both pods.
 
 | knob | default | what it changes |
 |:---|:---|:---|
+| `SURV_TARGET` | `backend` | `backend`, or `director`: a director pod is deleted and the backends stay |
 | `SURV_DELETE` | `graceful` | `graceful`: the pod gets SIGTERM and its grace; `force`: deleted with no grace |
 | `SURV_RESTART_AT` | 30 | seconds into the run the pod is deleted |
 | `SURV_RANGE` | `d00001.test:26:30` | the store and accounts, apart from accept.sh's IMAP and JMAP ranges |
 | `SURV_CLIENTS` | 8 | mix sessions |
-| `SURV_MIX` | `append=20,fetch=30,fetch2=10,store=15,search=5,expunge=5,noop=5,list=5,status=5,select=5,logout=0` | the mix; no LOGOUT, so a session that logs in again is the server's doing |
+| `SURV_MIX` | `append=20,fetch=30,fetch2=10,store=15,search=5,expunge=5,noop=5,list=5,status=5,select=5,logout=0` | the mix; no LOGOUT, so a session that logs in again is the server's doing. With `SURV_TARGET=director` the default is `logout=2` |
 | `SURV_FILL` | 100 | messages each mix session keeps INBOX near |
 | `SURV_DURATION` | 180 | seconds of load |
 | `SURV_IDLE` | 8 | sessions held in IDLE |
 | `SURV_IDLE_REFRESH` | `20s` | how often an IDLE session ends its IDLE with DONE and starts another |
 | `SURV_FTS_LOGS` | none | the directory of `fts-follow.sh`: the analyses also read the yarilo-fts logs it kept |
+| `SURV_CLIENT_TIMEOUT` | 150 | the load clients' own timeout, seconds; the run refuses a value not above `login.backend_resume_window` read from ConfigMap `yarilo` |
+
+### A director replaced under the load
+
+```
+KUBECONFIG=~/.kube/sbox.yaml SURV_TARGET=director SURV_DELETE=force bash hack/stand/survival-imap.sh ~/windows/<name>
+```
+
+The director that answered the most logins since the load start is deleted, so
+it is one the login pod uses. No backend is touched: no session may break. Each
+second, every Ready director is asked where it has the domain and the accounts
+(`places.txt`); these reads pin nobody. Until the new director is Ready, the
+logins it answered are read instead (`lookups.txt`).
+
+It prints the sessions the clients lost by what ended them, the logins before
+and after the delete with the longest wait from the accepted password to the
+backend, the new director's start, join and Ready times, and each change in the
+directors' answers. Besides the reasons above, the run fails (`faults.txt`) on:
+
+- a broken session, a refused login, or a login that was not sent to a backend;
+- directors that differ in one sample, or an address other than before the
+  delete; a `domain moved` line of a director for the domain;
+- no sample of all directors after the new one came;
+- a login the new director answered before it was Ready;
+- a new director that did not join, or `no seed answered a join in join_ready_wait`;
+- an imap-login log that starts after the delete: the logins cannot be judged.
+
+Commands a live server refused and sessions the client left because its own
+message count did not match are printed and do not fail the run.
 
 ### yarilo-fts logs of a whole session
 
@@ -567,7 +597,6 @@ that a deploy or a delete brings is followed too. Start it before accept.sh and
 stop it after the last scenario. Give the directory to survival-imap.sh as
 `SURV_FTS_LOGS`. A line that is both in a kept file and in the scenario's own
 capture counts once. On debug, a pod's file is about 1 GB for 20 minutes.
-| `SURV_CLIENT_TIMEOUT` | 150 | the load clients' own timeout, seconds; the run refuses a value not above `login.backend_resume_window` read from ConfigMap `yarilo` |
 
 It prints the job's rows (count, errors, max ms), then how many mix and IDLE
 sessions logged in again, how many IDLE sessions the server ended, the IDLE
