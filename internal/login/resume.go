@@ -834,10 +834,10 @@ func (r *resumable) resume(cause error) bool {
 		return false
 	}
 	reason, cont := r.resumeCheck()
-	if reason == "" && r.selectInFlight() {
-		// A failed SELECT leaves no folder selected (RFC 9051 §6.3.2); a FETCH
-		// to continue needs the folder it cannot keep.
-		if cont != nil {
+	if inFlight, first := r.selectInFlight(); reason == "" && inFlight {
+		// A failed SELECT leaves no folder selected (RFC 9051 §6.3.2); a command
+		// before it needs the folder, which the next backend could not then drop.
+		if cont != nil || !first {
 			reason = dropRefused
 		} else if r.snap, reason = deselected(r.snap); reason != "" {
 			reason = dropRefused
@@ -883,16 +883,17 @@ func (r *resumable) loggingOut() bool {
 	return false
 }
 
-// selectInFlight says a SELECT or EXAMINE had not been answered at the break.
-func (r *resumable) selectInFlight() bool {
+// selectInFlight says a SELECT or EXAMINE had not been answered at the break,
+// and first says nothing before it waits for its reply.
+func (r *resumable) selectInFlight() (inFlight, first bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, c := range r.inflight {
+	for i, c := range r.inflight {
 		if c.name == "SELECT" || c.name == "EXAMINE" {
-			return true
+			return true, i == 0
 		}
 	}
-	return false
+	return false, false
 }
 
 // deselected is the snapshot b with no folder selected; the extensions and
@@ -1081,7 +1082,9 @@ func (r *resumable) replay(cont *loginproto.FetchCont) (string, time.Duration) {
 	}
 	for i, c := range list {
 		if cont != nil && i == 0 {
-			// The backend runs it from where its reply broke.
+			// The backend runs it from where its reply broke; a refusal behind
+			// it waits for its tagged line, not inside its literal.
+			prev = c.tag
 			continue
 		}
 		// One step under r.mu: a command not complete is held at once, and

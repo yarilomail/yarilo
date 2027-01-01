@@ -194,3 +194,57 @@ func TestACompressedSessionStaysCompressedAcrossAResume(t *testing.T) {
 	}
 	<-pres
 }
+
+// A SELECT behind another command in flight: the command before it needs the
+// folder and the client has none after the SELECT, so no next backend can
+// stand for both and the session ends with refused.
+func TestASelectBehindACommandInFlightIsNotResumed(t *testing.T) {
+	auth := &resumeAuth{ticket: "tkt1"}
+	backendA := func(t *testing.T, pre loginproto.Preamble, c net.Conn, rd *bufio.Reader) {
+		selectThenBreak(nil)(t, pre, c, rd) // reads f1
+		readCmd(t, rd)                      // s2, then the leg breaks
+	}
+	backend, _ := scriptedBackends(t, backendA, func(t *testing.T, pre loginproto.Preamble, c net.Conn, rd *bufio.Reader) {
+		t.Error("a second leg was opened")
+	})
+	before := dropped(dropRefused)
+	c := selected(t, resumeServer(t, backend, auth.start(t), 2*time.Second))
+	c.send("f1 FETCH 1 (UID)\r\ns2 SELECT Other")
+	rest, _ := io.ReadAll(c.rd)
+	if !strings.Contains(string(rest), "* BYE [UNAVAILABLE]") {
+		t.Fatalf("client read %q, want BYE", rest)
+	}
+	if got := dropped(dropRefused); got != before+1 {
+		t.Fatalf("dropped{refused} %v → %v", before, got)
+	}
+}
+
+// A refusal behind a FETCH continued from the middle of its literal goes out
+// after the FETCH's tagged line, never inside its body.
+func TestARefusalBehindAContinuedFetchWaitsForItsEnd(t *testing.T) {
+	auth := &resumeAuth{ticket: "tkt1"}
+	head := "* 2 FETCH (UID 7 BODY[] {10}\r\nhello"
+	backendA := func(t *testing.T, pre loginproto.Preamble, c net.Conn, rd *bufio.Reader) {
+		selectThenBreak(nil)(t, pre, c, rd) // reads f1
+		readCmd(t, rd)                      // w1
+		ctl(t, c, loginproto.ControlFetchMsg+" 7")
+		data(t, c, head) // then the leg breaks in the literal
+	}
+	backendB := func(t *testing.T, pre loginproto.Preamble, c net.Conn, rd *bufio.Reader) {
+		if pre.Cont == nil || pre.Cont.UID != 7 {
+			t.Errorf("CONT %+v", pre.Cont)
+		}
+		greetResumable(t, c)
+		data(t, c, "world)\r\n")
+		legAnswer(t, c, "f1", "FETCH completed")
+		io.Copy(io.Discard, rd) //nolint:errcheck
+	}
+	backend, _ := scriptedBackends(t, backendA, backendB)
+	c := selected(t, resumeServer(t, backend, auth.start(t), 2*time.Second))
+	c.send("f1 FETCH 2 (UID BODY.PEEK[])\r\nw1 STORE 1 +FLAGS (\\Seen)")
+	got := c.readReply("w1")
+	want := head + "world)\r\nf1 OK FETCH completed\r\nw1 NO [UNAVAILABLE] Server restarted, command not completed\r\n"
+	if got != want {
+		t.Fatalf("client read\n%q\nwant\n%q", got, want)
+	}
+}
