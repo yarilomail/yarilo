@@ -3454,7 +3454,7 @@ func Defaults() *Config {
 			// The layout's own directories. A sandbox count over 996 maildir
 			// and 2338 dbox folders found no user folder colliding with one,
 			// so the default costs nothing there.
-			MailboxListReservedSegments: []string{"cur", "new", "tmp", "dbox-Mails", "fts-flatcurve"},
+			MailboxListReservedSegments: []string{"cur", "new", "tmp", "dbox-Mails", "fts-flatcurve", "yarilo-trash"},
 			NFSPaths:                    []string{},
 			MailCrypt: MailCryptConfig{
 				Write:               "off",

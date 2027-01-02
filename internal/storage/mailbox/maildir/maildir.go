@@ -1116,7 +1116,21 @@ func (u *userMailbox) deleteOnDiskHeld(folder string) error {
 	if err := mailbox.GuardDestructivePath(u.mailPath, path, u.inboxPath); err != nil {
 		return err
 	}
-	return os.RemoveAll(path)
+	// Ours too would be kept as a silly-renamed file on NFS (#3152).
+	u.folderCacheFor(folder).invalidateUIDs("deleted")
+	// The lock must still be ours before the write shows (#2835).
+	if err := locks.Check(); err != nil {
+		return err
+	}
+	defer mailbox.EmptyTrash(u.mailPath)
+	if ctl := u.controlFolderPath(folder); ctl != path {
+		// The uid list first: a folder made again must not find the old one.
+		defer mailbox.EmptyTrash(u.controlDir)
+		if err := mailbox.MoveToTrash(u.controlDir, ctl); err != nil {
+			return err
+		}
+	}
+	return mailbox.MoveToTrash(u.mailPath, path)
 }
 
 // DeleteSection runs fn under the holds a save takes on folder, the list

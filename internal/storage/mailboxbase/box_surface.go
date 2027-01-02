@@ -101,9 +101,18 @@ func (b *Box) CreateFolder(name string, uidValidity uint32) {
 	}
 }
 
-// Delete removes the folder and then its index state: the folder is gone once
-// the store says so, and an index left behind is logged, not returned.
+// Delete removes the folder's index state and then the folder, under the
+// store's hold; a store without one goes first, and an index left behind is
+// logged, not returned.
 func (b *Box) Delete(name string) error {
+	if sec, ok := mailbox.Driver(b.store).(mailbox.DeleteSectioner); ok {
+		return sec.DeleteSection(name, func(remove func() error) error {
+			if err := b.index.DeleteFolder(name); err != nil {
+				return err
+			}
+			return remove()
+		})
+	}
 	if err := b.store.Delete(name); err != nil {
 		return err
 	}
