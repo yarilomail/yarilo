@@ -39,12 +39,12 @@ memory() {
 }
 
 # watchers copies the watcher into every pod and checks it arrived: exec
-# without -i passes no stdin, and an empty watcher measures nothing.
+# without -i passes no stdin, and exec can drop the end of it and answer 0.
 watchers() {
-  local p
+  local p got
   for p in $PODS; do
-    kube exec -i "$p" -c yarilo-lmtp -- sh -c 'cat > /tmp/thread-merge-watch.sh' < "$HERE/thread-merge-watch.sh"
-    [ "$(kube exec "$p" -c yarilo-lmtp -- stat -c %s /tmp/thread-merge-watch.sh)" -gt 0 ] || { log "watcher not copied to $p"; exit 1; }
+    got=$(kube exec -i "$p" -c yarilo-lmtp -- sh -c 'cat > /tmp/thread-merge-watch.sh && wc -c < /tmp/thread-merge-watch.sh' < "$HERE/thread-merge-watch.sh")
+    [ "$((got))" = "$(($(wc -c < "$HERE/thread-merge-watch.sh")))" ] || { log "watcher not copied whole to $p"; exit 1; }
   done
 }
 

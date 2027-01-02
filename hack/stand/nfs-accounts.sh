@@ -37,7 +37,7 @@ ON DUPLICATE KEY UPDATE active = 1;
 INSERT INTO mailbox (username, password, mbtype, home, maildir, quota_bytes, local_part, domain, active, mpath)
 SELECT CONCAT(m.local_part, '@$to'), m.password, m.mbtype, '$ROOT/', m.maildir, m.quota_bytes, m.local_part, '$to', 1,
        CONCAT('$to/', m.local_part, '@$to')
-FROM mailbox m WHERE m.domain = '$from' AND m.active = 1 AND m.username REGEXP '^u[0-9]+@'
+FROM mailbox m WHERE m.domain = '$from' AND m.active = 1 AND m.username REGEXP '^u([1-9]|[1-9][0-9]|1[0-4][0-9]|150)@'
 ON DUPLICATE KEY UPDATE password = VALUES(password), mbtype = VALUES(mbtype), home = VALUES(home),
   maildir = VALUES(maildir), quota_bytes = VALUES(quota_bytes), active = 1, mpath = VALUES(mpath);
 SQL

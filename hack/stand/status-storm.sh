@@ -43,8 +43,10 @@ kube exec "$first" -c yarilo-imap -- sh -c "
   done && ls | wc -l" | sed 's/^/files on disk: /' | tee "$OUT/folder.txt"
 # The request lands in the pod once, through stdin: a password inside the
 # shell string would break on its first quote.
-printf 'a LOGIN %s %s\r\nb STATUS INBOX (MESSAGES UNSEEN)\r\nc LOGOUT\r\n' "$ACCOUNT" "$PASSWORD" |
-  kube exec -i "$first" -c yarilo-imap -- sh -c 'cat > /tmp/storm.req'
+# The pod counts what it got: exec can drop the end of its input and answer 0.
+request() { printf 'a LOGIN %s %s\r\nb STATUS INBOX (MESSAGES UNSEEN)\r\nc LOGOUT\r\n' "$ACCOUNT" "$PASSWORD"; }
+got=$(request | kube exec -i "$first" -c yarilo-imap -- sh -c 'cat > /tmp/storm.req && wc -c < /tmp/storm.req')
+[ "$((got))" = "$(($(request | wc -c)))" ] || { echo "status-storm: the request did not arrive whole" >&2; exit 1; }
 # Each session keeps its side open until LOGOUT is answered, or 30 s: closed
 # early, the login proxy gives the backend 5 s (docs-internal#390).
 storm() {
