@@ -1,7 +1,9 @@
 package dboxv2
 
 import (
+	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,32 +24,62 @@ func newTestUser(t *testing.T) (*Backend, mailbox.UserMailbox, string) {
 	return be, mb, home
 }
 
-func TestInitCreatesLayout(t *testing.T) {
-	_, _, home := newTestUser(t)
-	for _, p := range []string{
-		filepath.Join(home, "sdbox", "control"),
-		filepath.Join(home, "sdbox", "control", "yarilo-uidvalidity"),
-		filepath.Join(home, "sdbox", "mailboxes", "INBOX", "dbox-Mails"),
+// The account's UIDVALIDITY counter is the allocator's: Init writes none of its
+// own, and a store that has one from before keeps working with it (#3149).
+func TestInitWritesNoCounter(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		old  map[string]string // files of control/, by name
+	}{
+		{"a new account", nil},
+		{"a counter from before", map[string]string{"yarilo-uidvalidity": "5f00aa11"}},
+		{"a counter under the other name", map[string]string{"dovecot-uidvalidity": "5f00aa11\n"}},
+		{"a counter that does not parse", map[string]string{"yarilo-uidvalidity": "not hex\n"}},
 	} {
-		if _, err := os.Stat(p); err != nil {
-			t.Errorf("missing %s: %v", p, err)
-		}
-	}
-}
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			control := filepath.Join(home, "sdbox", "control")
+			for name, body := range tc.old {
+				if err := os.MkdirAll(control, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(control, name), []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mb := New().OpenUser(&mailbox.UserInfo{Username: "alice@example.com", Home: home})
+			if err := mb.Init(); err != nil {
+				t.Fatalf("init: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(home, "sdbox", "mailboxes", "INBOX", "dbox-Mails")); err != nil {
+				t.Errorf("INBOX: %v", err)
+			}
+			name, _ := saveNamed(t, mb, "INBOX", "Subject: c\r\n\r\nc\r\n", 1, [16]byte{})
+			rc, err := mb.Fetch("INBOX", name, false)
+			if err != nil {
+				t.Fatalf("fetch: %v", err)
+			}
+			rc.Close() //nolint:errcheck
 
-func TestUIDValidityStable(t *testing.T) {
-	_, mb, _ := newTestUser(t)
-	u := mb.(*userMailbox)
-	v1, err := u.UIDValidity()
-	if err != nil {
-		t.Fatalf("UIDValidity: %v", err)
-	}
-	v2, err := u.UIDValidity()
-	if err != nil {
-		t.Fatalf("UIDValidity #2: %v", err)
-	}
-	if v1 != v2 || v1 == 0 {
-		t.Errorf("uidvalidity drift: %d → %d", v1, v2)
+			got := map[string]string{}
+			entries, err := os.ReadDir(control)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+			for _, e := range entries {
+				b, err := os.ReadFile(filepath.Join(control, e.Name()))
+				if err != nil {
+					t.Fatal(err)
+				}
+				got[e.Name()] = string(b)
+			}
+			if !maps.Equal(got, tc.old) {
+				t.Errorf("control/ holds %q, want %q", got, tc.old)
+			}
+			if _, err := os.Stat(control); len(tc.old) == 0 && !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("control/ of a new account: %v, want none", err)
+			}
+		})
 	}
 }
 

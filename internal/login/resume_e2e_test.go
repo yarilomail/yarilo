@@ -63,27 +63,72 @@ func (allLive) Live(string, string) (bool, error) { return true, nil }
 // connection it accepted, as the pod's end does.
 type podListener struct {
 	net.Listener
-	mu    sync.Mutex
-	conns []net.Conn
+	mu       sync.Mutex
+	ended    bool
+	conns    []*podConn
+	sessions sync.WaitGroup
+	finished chan struct{} // closed by finish
 }
 
+func newPodListener(ln net.Listener) *podListener {
+	return &podListener{Listener: ln, finished: make(chan struct{})}
+}
+
+// podConn's Close is the server's, which comes after the session's last write.
+type podConn struct {
+	net.Conn
+	done func()
+}
+
+func (c *podConn) Close() error {
+	defer c.done()
+	return c.Conn.Close()
+}
+
+// Accept reports the listener's end only after finish: a server that left its
+// accept loop drops the connections still in their handshake, unclosed.
 func (l *podListener) Accept() (net.Conn, error) {
-	c, err := l.Listener.Accept()
-	if err == nil {
-		l.mu.Lock()
-		l.conns = append(l.conns, c)
-		l.mu.Unlock()
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			<-l.finished
+			return nil, err
+		}
+		if pc := l.track(c); pc != nil {
+			return pc, nil
+		}
 	}
-	return c, err
+}
+
+// track counts c as a session, or closes it when the pod has ended.
+func (l *podListener) track(c net.Conn) net.Conn {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.ended {
+		c.Close() //nolint:errcheck
+		return nil
+	}
+	l.sessions.Add(1)
+	pc := &podConn{Conn: c, done: sync.OnceFunc(l.sessions.Done)}
+	l.conns = append(l.conns, pc)
+	return pc
 }
 
 func (l *podListener) end() {
 	l.Listener.Close() //nolint:errcheck
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.ended = true
 	for _, c := range l.conns {
-		c.Close() //nolint:errcheck
+		c.Conn.Close() //nolint:errcheck
 	}
+}
+
+// finish ends the pod and returns when its sessions write nothing more.
+func (l *podListener) finish() {
+	l.end()
+	l.sessions.Wait()
+	close(l.finished)
 }
 
 type e2eStack struct {
@@ -135,6 +180,55 @@ func (h *streamHold) cut(p []byte) (int, bool) {
 	return i + len(h.marker), true
 }
 
+// The stack's directory goes only after the sessions are done with it: a
+// session still writing made its removal fail.
+func TestAPodFinishesAfterItsSessions(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		endedFirst bool
+	}{
+		{"a running pod", false},
+		{"a pod that ended in the test", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ln, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			pod := newPodListener(ln)
+			accepted, severed, lastWrite := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			var wrote atomic.Bool
+			go func() {
+				c, err := pod.Accept()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				close(accepted)
+				io.Copy(io.Discard, c) //nolint:errcheck
+				close(severed)
+				<-lastWrite
+				wrote.Store(true)
+				c.Close() //nolint:errcheck
+			}()
+			cli, err := new(net.Dialer).DialContext(t.Context(), "tcp", ln.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cli.Close() //nolint:errcheck
+			<-accepted
+			if tc.endedFirst {
+				pod.end()
+			}
+			go func() { <-severed; close(lastWrite) }()
+			pod.finish()
+			if !wrote.Load() {
+				t.Error("the pod finished before its session's last write")
+			}
+		})
+	}
+}
+
 // newE2EStack runs yarilo-auth with resume tickets, a director with two
 // backends, two IMAP backends on one store, and a login pod: the real servers
 // of each part, in this process (#3043).
@@ -181,6 +275,12 @@ func newE2EStackFor(t *testing.T, p Protocol, survival, tickets bool, mods ...fu
 		PingInterval: 24 * time.Hour, PingTimeout: 10 * time.Second, UserExpire: 15 * time.Minute, DomainExpire: 15 * time.Minute,
 		DomainRebalanceInterval: time.Minute, UserKillTimeout: 15 * time.Second})
 	st := &e2eStack{t: t, root: root, pods: map[string]*podListener{}, frozen: map[string]*atomic.Bool{}}
+	// Registered after root's own cleanup, so it runs before the removal.
+	t.Cleanup(func() {
+		for _, pod := range st.pods {
+			pod.finish()
+		}
+	})
 	// The director keys a backend by its IP, and a host has one loopback
 	// address: the pods take names in the ring, and the login's dial goes
 	// from the name to the pod's port.
@@ -202,7 +302,7 @@ func newE2EStackFor(t *testing.T, p Protocol, survival, tickets bool, mods ...fu
 		return &freezeConn{Conn: c, frozen: st.frozen[ip], closed: make(chan struct{}), hold: st.hold}, nil
 	}
 	for _, ip := range []string{"10.255.0.1", "10.255.0.2"} {
-		pod := &podListener{Listener: listen("127.0.0.1:0")}
+		pod := newPodListener(listen("127.0.0.1:0"))
 		st.frozen[ip] = new(atomic.Bool)
 		podAt[ip] = pod.Addr().String()
 		st.pods[ip] = pod
