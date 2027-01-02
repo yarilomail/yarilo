@@ -58,10 +58,14 @@ func TestSurvivalCountsWhatTheIndexLeftOut(t *testing.T) {
 	drop := func(at, why string) string {
 		return `[pod/b/yarilo-fts] {"time":"2027-01-01T` + at + `.2Z","level":"WARN","msg":"fts: index job dropped after repeated ` + why + `","user":"u1@d.test","folder":"INBOX"}` + "\n"
 	}
+	newUID := func(at, user string) string {
+		return `[pod/b/yarilo-imap] {"time":"2027-01-01T` + at + `.3Z","level":"WARN","msg":"maildir: a listed file still has no record under its uid, left by an expunge whose file stayed or by a reconcile that stopped before its records; it takes a new uid","user":"` + user + `","folder":"INBOX","was_uid":7}` + "\n"
+	}
 	other := `{"time":"2027-01-01T15:00:09.1Z","msg":"fts: index job deferred, mailbox is locked","user":"u1@d.test"}` + "\n"
 	one := skip("14:59:59", "u1@d.test", "1") + skip("15:00:01", "u1@d.test", "7") + skip("15:00:02", "u1@d.test", "7") + other
 	two := skip("15:00:01", "u1@d.test", "7") + skip("15:00:03", "u2@d.test", "7") +
-		drop("15:00:04", "lock contention") + drop("15:00:05", "write errors")
+		drop("15:00:04", "lock contention") + drop("15:00:05", "write errors") +
+		newUID("14:59:58", "u1@d.test") + newUID("15:00:06", "u1@d.test") + newUID("15:00:07", "u2@d.test")
 	write(t, filepath.Join(dir, "one.log"), one)
 	write(t, filepath.Join(dir, "two.log"), two)
 	write(t, filepath.Join(dir, "clean.log"), other)
@@ -69,6 +73,7 @@ func TestSurvivalCountsWhatTheIndexLeftOut(t *testing.T) {
 	for _, tc := range []struct{ name, files, want string }{
 		{"lost", "'" + dir + "/one.log' '" + dir + "/two.log'",
 			"2 2027-01-01T15:00:04Z 2027-01-01T15:00:05Z index passes dropped\n" +
+				"2 2027-01-01T15:00:06Z 2027-01-01T15:00:07Z messages given a new UID\n" +
 				"2 2027-01-01T15:00:01Z 2027-01-01T15:00:03Z messages skipped by indexing\n"},
 		{"nothing lost", "'" + dir + "/clean.log' '" + dir + "/absent.log'", ""},
 	} {

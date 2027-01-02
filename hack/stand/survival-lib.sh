@@ -141,12 +141,13 @@ survival_move() {
   echo "$to"
 }
 
-# survival_fts_lost prints what yarilo-fts left out of the index in backend logs
-# from the load start ($1, UTC): the messages it skipped and the passes it gave
-# up, each as "count first last what"; nothing when it lost none (#3133).
+# survival_fts_lost prints what backend logs from the load start ($1, UTC) say
+# was lost: the messages yarilo-fts skipped, the passes it gave up (#3133) and
+# the messages that got a new UID in their folder (#3153), each as "count first
+# last what"; nothing when there is none.
 survival_fts_lost() {
   local from=$1; shift
-  { cat "$@" 2>/dev/null || true; } | { grep -E '"msg":"fts: (message skipped, |index job dropped )' || true; } | awk '!seen[$0]++' |
+  { cat "$@" 2>/dev/null || true; } | { grep -E '"msg":"(fts: (message skipped, |index job dropped )|maildir: a listed file still has no record under its uid, )' || true; } | awk '!seen[$0]++' |
     awk -v from="${from:0:19}" '
       function field(k,  v) { if (!match($0, "\"" k "\":(\"[^\"]*\"|[0-9]+)")) return ""
         v = substr($0, RSTART + length(k) + 3, RLENGTH - length(k) - 3); gsub(/"/, "", v); return v }
@@ -155,7 +156,8 @@ survival_fts_lost() {
           what = "messages skipped by indexing"; id = field("user") " " field("folder") " " field("uid")
           if (id in had) next
           had[id] = 1
-        } else what = "index passes dropped"
+        } else if (index($0, "\"maildir: ")) what = "messages given a new UID"
+        else what = "index passes dropped"
         if (!(what in n) || t < f[what]) f[what] = t
         if (t > l[what]) l[what] = t
         n[what]++ }

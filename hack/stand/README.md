@@ -593,9 +593,10 @@ or later (`-idle`).
 backend with `yarctl director domains move`. The old backend then keeps running
 with everything it held, which a deleted pod cannot show.
 
-The run fails when yarilo-fts left mail out of the index: `fts-lost.txt` counts
-the messages it skipped (each once) and the index passes it dropped since the
-load start, in the logs of both pods.
+The run fails when yarilo-fts left mail out of the index or a message took a
+new UID: `fts-lost.txt` counts the messages it skipped (each once), the index
+passes it dropped and the messages given a new UID in their folder (#3153)
+since the load start, in the logs of both pods.
 
 | knob | default | what it changes |
 |:---|:---|:---|
