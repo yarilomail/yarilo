@@ -34,15 +34,11 @@ import (
 // Directory layout constants pinned by the wire spec; changing them breaks the
 // on-disk format the rest of the storage layer depends on.
 const (
-	sdboxRoot         = "sdbox"
-	mailboxesDir      = "mailboxes"
-	dboxMailsDir      = "dbox-Mails"
-	controlDir        = "control"
-	uidvalidityFile   = "yarilo-uidvalidity"
-	legacyUIDValidity = "dovecot-uidvalidity"
-	temporaryPrefix   = ".temp."
-	sdboxMailPrefix   = "u."
-	uidvalidityFormat = "%08x" // 8 hex digits, lowercase
+	sdboxRoot       = "sdbox"
+	mailboxesDir    = "mailboxes"
+	dboxMailsDir    = "dbox-Mails"
+	temporaryPrefix = ".temp."
+	sdboxMailPrefix = "u."
 )
 
 // Backend is the sdbox MailboxBackend factory; per-user state lives in
@@ -205,94 +201,12 @@ func (u *userMailbox) withMailboxLockSite(folder, site string, fn func() error) 
 
 // ---- Init / Create / Delete / Rename --------------------------
 
-// Init materialises the per-user tree (control/, mailboxes/INBOX/dbox-Mails/)
-// and seeds yarilo-uidvalidity if absent.
+// Init materialises the per-user tree (mailboxes/INBOX/dbox-Mails/).
 func (u *userMailbox) Init() error {
-	if err := os.MkdirAll(u.controlPath(), 0o700); err != nil {
-		return fmt.Errorf("sdbox/init: control: %w", err)
-	}
 	if err := u.ensureFolder(u.folderPath("INBOX")); err != nil {
 		return fmt.Errorf("sdbox/init: INBOX: %w", err)
 	}
-	if err := u.ensureUIDValidity(); err != nil {
-		return err
-	}
 	return nil
-}
-
-// uidValidityBeforeLink is a test's seam between the temp write and the link.
-var uidValidityBeforeLink = func(string) {}
-
-// ensureUIDValidity creates control/yarilo-uidvalidity with the current unix
-// timestamp on first run. A legacy uidvalidity file (legacyUIDValidity) is
-// renamed in place rather than reseeded -- the stamp must never decrease
-// across migration.
-func (u *userMailbox) ensureUIDValidity() error {
-	path := u.uidValidityPath()
-	if _, err := os.Stat(path); err == nil {
-		return nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("sdbox/uidvalidity: stat: %w", err)
-	}
-	legacy := filepath.Join(u.controlPath(), legacyUIDValidity)
-	if _, err := os.Stat(legacy); err == nil {
-		// The lock must still be ours before the write shows (#2835).
-		if err := locks.Check(); err != nil {
-			return err
-		}
-		if rerr := os.Rename(legacy, path); rerr != nil {
-			// A second first Init renamed it a moment before.
-			if _, serr := os.Stat(path); errors.Is(rerr, os.ErrNotExist) && serr == nil {
-				return nil
-			}
-			return fmt.Errorf("sdbox/uidvalidity: legacy rename: %w", rerr)
-		}
-		return nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("sdbox/uidvalidity: legacy stat: %w", err)
-	}
-	// Each writer its own temp file, and a link that never replaces: two first
-	// Inits at once keep the first value, which one of them may have handed out.
-	f, err := os.CreateTemp(u.controlPath(), uidvalidityFile+".tmp-*")
-	if err != nil {
-		return fmt.Errorf("sdbox/uidvalidity: write tmp: %w", err)
-	}
-	tmp := f.Name()
-	defer os.Remove(tmp) //nolint:errcheck
-	body := fmt.Sprintf(uidvalidityFormat, uint32(time.Now().Unix()))
-	_, werr := f.WriteString(body)
-	if cerr := f.Close(); werr == nil {
-		werr = cerr
-	}
-	if werr != nil {
-		return fmt.Errorf("sdbox/uidvalidity: write tmp: %w", werr)
-	}
-	// The lock must still be ours before the write shows (#2835).
-	if err := locks.Check(); err != nil {
-		return err
-	}
-	uidValidityBeforeLink(tmp)
-	if err := os.Link(tmp, path); err != nil && !errors.Is(err, os.ErrExist) {
-		return fmt.Errorf("sdbox/uidvalidity: link: %w", err)
-	}
-	return nil
-}
-
-// UIDValidity returns the per-user uidvalidity stamp, lazy-initialising the
-// control file as needed. Used to seed a folder's index at create time.
-func (u *userMailbox) UIDValidity() (uint32, error) {
-	if err := u.ensureUIDValidity(); err != nil {
-		return 0, err
-	}
-	body, err := os.ReadFile(u.uidValidityPath())
-	if err != nil {
-		return 0, fmt.Errorf("sdbox/uidvalidity: read: %w", err)
-	}
-	var v uint32
-	if _, err := fmt.Sscanf(strings.TrimSpace(string(body)), "%x", &v); err != nil {
-		return 0, fmt.Errorf("sdbox/uidvalidity: parse %q: %w", body, err)
-	}
-	return v, nil
 }
 
 func (u *userMailbox) createOnDisk(folder string) error {
@@ -1033,11 +947,7 @@ func (u *userMailbox) Close() error { return nil }
 
 // ---- helpers -------------------------------------------------
 
-func (u *userMailbox) sdboxRoot() string   { return u.home }
-func (u *userMailbox) controlPath() string { return filepath.Join(u.sdboxRoot(), controlDir) }
-func (u *userMailbox) uidValidityPath() string {
-	return filepath.Join(u.controlPath(), uidvalidityFile)
-}
+func (u *userMailbox) sdboxRoot() string { return u.home }
 func (u *userMailbox) mailboxesRoot() string {
 	return filepath.Join(u.sdboxRoot(), mailboxesDir)
 }

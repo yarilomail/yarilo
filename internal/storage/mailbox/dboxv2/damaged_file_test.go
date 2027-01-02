@@ -46,42 +46,6 @@ func TestADamagedMessageFileIsCorruption(t *testing.T) {
 	}
 }
 
-// A store whose UIDVALIDITY sits under the reference's file name keeps that
-// value: a new one would make every client refetch the whole account.
-func TestAUIDValidityUnderTheReferenceNameIsKept(t *testing.T) {
-	home := t.TempDir()
-	control := filepath.Join(home, "sdbox", "control")
-	if err := os.MkdirAll(control, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(control, legacyUIDValidity), []byte("5f00aa11\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	mb := New().OpenUser(&mailbox.UserInfo{Username: "alice@example.com", Home: home})
-	if err := mb.Init(); err != nil {
-		t.Fatal(err)
-	}
-	v, err := mb.(*userMailbox).UIDValidity()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if v != 0x5f00aa11 {
-		t.Errorf("uidvalidity %x, want the store's 5f00aa11", v)
-	}
-}
-
-// A UIDVALIDITY file that does not parse is an error, not a fresh value.
-func TestAnUnreadableUIDValidityIsAnError(t *testing.T) {
-	_, mb, _ := newTestUser(t)
-	u := mb.(*userMailbox)
-	if err := os.WriteFile(u.uidValidityPath(), []byte("not hex\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if v, err := u.UIDValidity(); err == nil {
-		t.Errorf("read uidvalidity %x from garbage", v)
-	}
-}
-
 // Uid 0 names no message: a copy or a naming under it is refused, and a folder
 // that is not there scans and lists as empty.
 func TestUIDZeroIsRefusedAndAMissingFolderIsEmpty(t *testing.T) {
