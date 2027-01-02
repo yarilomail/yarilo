@@ -1,5 +1,5 @@
 {{- $p := .Values.storage.persistence }}
-{{- if $p }}
+{{- if $p.enabled }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
