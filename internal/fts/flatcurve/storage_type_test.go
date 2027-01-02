@@ -12,7 +12,7 @@ import (
 // fsync changes durability on crash, never the result.
 func TestOptimizeUnderNFSStorageTypeStillMerges(t *testing.T) {
 	ui, _ := testEngine(t, testOpts(Options{RotateCount: 1, OptimizeLimit: 0,
-		Store: ftsstore.NewPosix(Layout(), ftsstore.StorageTypeNFS)}))
+		Store: ftsstore.NewPosix(Layout(), func(string) bool { return true })}))
 	for uid := uint32(1); uid <= 6; uid++ {
 		indexDoc(t, ui, uid, nil, []string{"needle"})
 	}

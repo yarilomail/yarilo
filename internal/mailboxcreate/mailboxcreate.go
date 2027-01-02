@@ -93,7 +93,15 @@ func createOne(t Target, rel string, mb mailbox.AutoMailbox) bool {
 }
 
 func createOneErr(t Target, rel string, mb mailbox.AutoMailbox) error {
-	if err := folder(t.Store.ListFolders, t.Store.Create, t.Box, rel, t.Limit); err != nil {
+	create := func(rel string) error {
+		if c, ok := t.Box.(interface{ ClearDeleted(string) error }); ok {
+			if err := c.ClearDeleted(rel); err != nil {
+				return err
+			}
+		}
+		return t.Store.Create(rel)
+	}
+	if err := folder(t.Store.ListFolders, create, t.Box, rel, t.Limit); err != nil {
 		slog.Warn("mailboxcreate: configured mailbox not created", "user", t.Store.Username(), "folder", rel, "err", err)
 		return err
 	}

@@ -12,25 +12,18 @@ import (
 	"github.com/yarilomail/yarilo/v2/pkg/fts"
 )
 
-// StorageTypeNFS is the declared medium whose metadata operations are committed
-// by the protocol before the reply. Anything else is treated as a local
-// filesystem, which is the safe direction: the extra fsync costs time, skipping
-// one that was needed costs a wedged shard after a crash.
-const StorageTypeNFS = "nfs"
-
 // Posix keeps indexes as directories on a filesystem. It is the first
 // implementation and the default one; fts_index_root names it as "posix".
 type Posix struct {
 	layout fts.Layout
-	// storageType is what the operator declared the filesystem to be
-	// (fts_storage_type). Whether a directory fsync buys anything is a
-	// property of the medium, which is why the engine no longer asks.
-	storageType string
+	// onNFS says whether an index directory is under storage.nfs_paths.
+	onNFS func(dir string) bool
 }
 
-// NewPosix returns a filesystem store for an engine's layout.
-func NewPosix(layout fts.Layout, storageType string) *Posix {
-	return &Posix{layout: layout, storageType: strings.ToLower(strings.TrimSpace(storageType))}
+// NewPosix returns a filesystem store for an engine's layout; a nil onNFS is
+// a store with nothing on NFS.
+func NewPosix(layout fts.Layout, onNFS func(dir string) bool) *Posix {
+	return &Posix{layout: layout, onNFS: onNFS}
 }
 
 // dirSyncUseful reports whether fsyncing an index directory buys anything.
@@ -38,7 +31,7 @@ func NewPosix(layout fts.Layout, storageType string) *Posix {
 // a crash. NFS: no - the protocol commits metadata operations before the reply,
 // and there is no commit-a-directory call to make, so the fsync is a no-op the
 // kernel answers 0 to (#1176).
-func (p *Posix) dirSyncUseful() bool { return p.storageType != StorageTypeNFS }
+func (p *Posix) dirSyncUseful(dir string) bool { return p.onNFS == nil || !p.onNFS(dir) }
 
 func (p *Posix) Locate(user fts.UserRef) string {
 	return p.layout.Dir(user.IndexRoot, user)
@@ -96,7 +89,7 @@ func (p *Posix) Create(dir string) error {
 // are durable - needed because the glass DB is opened with DB_NO_SYNC. On a
 // medium that commits metadata by protocol the call is skipped, not issued.
 func (p *Posix) Sync(dir string) error {
-	if !p.dirSyncUseful() {
+	if !p.dirSyncUseful(dir) {
 		return nil
 	}
 	f, err := os.Open(dir)

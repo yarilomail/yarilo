@@ -58,7 +58,7 @@ type NameRules struct {
 func DefaultNameRules() NameRules {
 	return NameRules{
 		ValidateFSNames:  true,
-		ReservedSegments: []string{"cur", "new", "tmp", dboxMailsSubdir, FTSIndexDir},
+		ReservedSegments: []string{"cur", "new", "tmp", dboxMailsSubdir, FTSIndexDir, TrashDir},
 		// Off by default: see RefuseLayoutSeparator. A deployment turns it on
 		// after checking that no mailbox carries a name with the layout
 		// separator in it.
@@ -180,7 +180,7 @@ func layoutOwnedNames(layoutSep string) []string {
 	if layoutSep == "." {
 		return nil // maildir++: the leading dot keeps folders apart
 	}
-	return []string{dboxMailsSubdir, FTSIndexDir}
+	return []string{dboxMailsSubdir, FTSIndexDir, TrashDir}
 }
 
 // intersectOwned keeps the configured names the layout actually owns. A name an

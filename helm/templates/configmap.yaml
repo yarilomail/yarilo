@@ -765,7 +765,7 @@ data:
       fts_detection_sample_bytes: {{ $.Values.fts.fts_detection_sample_bytes | quote }}
       fts_index_root: {{ $.Values.fts.fts_index_root | quote }}
       {{- if hasKey $.Values.fts "fts_storage_type" }}
-      fts_storage_type: {{ $.Values.fts.fts_storage_type | quote }}
+      {{- fail "fts.fts_storage_type was removed: list the path of the NFS mount in storage.nfs_paths, or delete the key if the search index is on a local disk" }}
       {{- end }}
       fts_autoindex_exclude: {{ $.Values.fts.fts_autoindex_exclude | default list | toJson }}
       fts_flatcurve_substring_search: {{ $.Values.fts.fts_flatcurve_substring_search }}
@@ -1032,6 +1032,7 @@ data:
       {{- if hasKey $storage "mailbox_list_storage_escape_char" }}
       mailbox_list_storage_escape_char: {{ $storage.mailbox_list_storage_escape_char | quote }}
       {{- end }}
+      nfs_paths: {{ toJson $storage.nfs_paths }}
       {{- if hasKey $storage "mailbox_list_reserved_segments" }}
       mailbox_list_reserved_segments: {{ toJson $storage.mailbox_list_reserved_segments }}
       {{- end }}
