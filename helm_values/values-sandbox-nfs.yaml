@@ -1,0 +1,17 @@
+## Until 2027-01-09, when the NFS server goes: every pod below needs it to
+## start, so the stand is back on values-sandbox.yaml alone before that day.
+##
+## On top of values-sandbox.yaml: a second mail volume on NFS at /var/mail/nfs
+## for d00004.test to d00006.test (hack/stand/nfs-accounts.sh). The claim is
+## helm_values/nfs-mail-sandbox.yaml, applied first. The lock method stays the
+## default, flock; values-sandbox-nfs-fcntl.yaml on top is the other run.
+fts:
+  fts_storage_type: nfs
+
+extraVolumes:
+  - name: mail-nfs
+    persistentVolumeClaim:
+      claimName: yarilo-mail-nfs
+extraVolumeMounts:
+  - name: mail-nfs
+    mountPath: /var/mail/nfs

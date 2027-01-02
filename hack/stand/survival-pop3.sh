@@ -29,6 +29,8 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # The store and accounts, apart from every other stand script's accounts;
 # they are emptied and filled at the start.
 SURV_RANGE="${SURV_RANGE:-d00002.test:76:80}"
+# Where the homes of the range are: /var/mail/nfs for the accounts on NFS.
+SURV_HOME_ROOT="${SURV_HOME_ROOT:-/var/mail/vhosts}"
 SURV_FILL="${SURV_FILL:-40}"
 # A held session keeps its maildrop locked: one client per account at most.
 SURV_CLIENTS="${SURV_CLIENTS:-5}"
@@ -149,7 +151,7 @@ DIRECTOR=${DIRECTORS%% *}
 # run are the sessions' own.
 for p in $(kube get pods -l app.kubernetes.io/component=backend -o name | cut -d/ -f2); do
   kube exec "$p" -c yarilo-imap -- sh -c \
-    "for n in \$(seq $from $to); do rm -rf \"/var/mail/vhosts/$dom/u\${n}@$dom\"; done" > /dev/null
+    "for n in \$(seq $from $to); do rm -rf \"$SURV_HOME_ROOT/$dom/u\${n}@$dom\"; done" > /dev/null
 done
 YARILO_NS="$NS" YARILO_FILL_DOMAIN="$dom" bash "$REPO/hack/stand/fill-mailboxes.sh" "$from" "$to" "$SURV_FILL" > "$OUT/fill.txt" 2>&1 ||
   { echo "FAIL the fill of $SURV_RANGE did not take ($OUT/fill.txt)"; exit 1; }

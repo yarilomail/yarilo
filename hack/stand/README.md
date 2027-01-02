@@ -310,9 +310,14 @@ CRYPT_ONLY=load CRYPT_TYPES=maildir CRYPT_LOAD_ROUNDS=5 bash hack/stand/crypt-sc
 KUBECONFIG=~/.kube/sbox.yaml bash hack/stand/accept.sh <image-tag> <out-dir>
 ```
 
-`ACCEPT_VALUES=<file>` adds one values file on top of `values-sandbox.yaml`,
-for a run that compares one stand setting with another. The tooling line of
-the run names it.
+`ACCEPT_VALUES="<file> <file>"` adds values files, in that order, on top of
+`values-sandbox.yaml`, for a run that compares one stand setting with another.
+The tooling line of the run names them.
+
+`MDBOX_DOMAIN`, `MAILDIR_DOMAIN` and `SDBOX_DOMAIN` (`d00001.test` to
+`d00003.test`) are the domains the run loads, `ACCEPT_HOME_ROOT`
+(`/var/mail/vhosts`) the directory above them. The rows with an account of
+their own stay on `d00001.test`.
 
 `ACCEPT_CHART=<checkout>` deploys that checkout's `helm/` and
 `helm_values/` instead of this one's, as `YARILO_ARM_CHART` does for an arm:
@@ -371,6 +376,51 @@ container's log in `<out-dir>/logs/`: a count alone explains nothing once the
 pods are replaced (#2183).
 
 The runner's disk is pruned by the `Prune runner disk` job of `ci-develop.yml` after every develop build: images, containers and build cache older than 48 h go, and the build cache is capped at 10 GB. The same job drops Go build cache entries unused for 48 h (`go/pkg/mod` is left alone). That cache is shared with the seconddns runners on the host, so their first build after a prune is a little longer.
+
+## Mail on NFS
+
+Until 2027-01-09 the stand can have a second mail volume, on an NFS server, at
+`/var/mail/nfs`. The accounts of `d00004.test` (mdbox), `d00005.test` (maildir)
+and `d00006.test` (sdbox) are there; the other domains stay on ext4.
+
+```sh
+NFS_SERVER=<ip> NFS_EXPORT=<path> bash hack/stand/nfs-probe.sh ~/windows/<name>   # makes the directory too
+kubectl apply -f helm_values/nfs-mail-sandbox.yaml
+bash hack/stand/nfs-accounts.sh add
+ACCEPT_VALUES=helm_values/values-sandbox-nfs.yaml ACCEPT_HOME_ROOT=/var/mail/nfs \
+  MDBOX_DOMAIN=d00004.test MAILDIR_DOMAIN=d00005.test SDBOX_DOMAIN=d00006.test JMAP_MIN_SHARE=0 \
+  JMAP_RANGES="d00004.test:21:25 d00005.test:71:75 d00006.test:121:125" \
+  JMAP_BASELINE="d00004.test=1 d00005.test=1 d00006.test=1" \
+  bash hack/stand/accept.sh <image-tag> ~/windows/<name>
+```
+
+`values-sandbox-nfs.yaml` keeps the default lock method, `flock`;
+`values-sandbox-nfs-fcntl.yaml` after it is the run with `fcntl`. Both settings
+count for the ext4 domains too. Every pod needs the NFS server to start: go back
+to `values-sandbox.yaml` alone before the server goes away.
+
+Both backends run on one node, so the volume is mounted with `nosharecache`:
+without it they are one NFS client and nothing stale can show. accept.sh stops
+when two backends have one superblock. For the lock service the node stays one
+host: a lock lost with a whole client host is not tested here.
+
+The JMAP floor is off: what these runs check is that the mail is right, not how
+fast it comes.
+
+### The mail against the disk
+
+```sh
+CGO_ENABLED=0 GOOS=linux go build -o ~/bin/storecheck ./hack/stand/storecheck
+STORE_CHECK_DIRS="/var/mail/nfs/d00004.test /var/mail/nfs/d00005.test /var/mail/nfs/d00006.test" \
+  bash hack/stand/store-check.sh ~/windows/<name>
+```
+
+Run it after a scenario, when nothing writes the accounts. It reads only, and
+fails on: a message in the index without its file, or a file in no index
+(maildir, sdbox); a `.nfsXXXX` file left; UIDs, flags, sizes, GUIDs or folders
+that differ between the two backends; a message that is not read whole by IMAP,
+or whose size is not the one in the index. Run it on one ext4 domain too: a
+fault on both is not one of NFS.
 
 ## The FreeBSD acceptance run
 

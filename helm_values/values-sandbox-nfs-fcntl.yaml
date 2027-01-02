@@ -1,0 +1,8 @@
+## Until 2027-01-09. The second run of the stand with NFS, on top of
+## values-sandbox-nfs.yaml: every lock on a mail volume by fcntl.
+storage:
+  storage_lock_method: fcntl
+dicts:
+  metadata:
+    settings:
+      lock_method: fcntl

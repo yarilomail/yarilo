@@ -1,0 +1,37 @@
+# The NFS volume of values-sandbox-nfs.yaml, until 2027-01-09. By hand:
+#   kubectl apply -f helm_values/nfs-mail-sandbox.yaml
+# The directory is made by hack/stand/nfs-probe.sh. Retain: deleting the claim
+# leaves the mail on the server.
+#
+# nosharecache: both backends run on one node, and without it the kernel gives
+# their mounts one attribute cache, so nothing stale can ever be seen.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: yarilo-mail-nfs
+spec:
+  capacity:
+    storage: 100Gi
+  accessModes: [ReadWriteMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  mountOptions: [vers=3, hard, nosharecache]
+  claimRef:
+    namespace: yarilo-sb
+    name: yarilo-mail-nfs
+  nfs:
+    server: 10.50.80.16
+    path: /rpool/nfs-share/yarilo-stand/mail
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: yarilo-mail-nfs
+  namespace: yarilo-sb
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: ""
+  volumeName: yarilo-mail-nfs
+  resources:
+    requests:
+      storage: 100Gi

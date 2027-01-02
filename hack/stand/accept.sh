@@ -7,9 +7,9 @@
 # Usage:
 #   KUBECONFIG=~/.kube/sbox.yaml bash hack/stand/accept.sh <image-tag> <out-dir>
 #
-# ACCEPT_VALUES names a values file applied on top of values-sandbox.yaml, for
-# a run that measures one stand setting against another; it is printed with
-# the tooling line so the run says what it ran on.
+# ACCEPT_VALUES names the values files, apart by a space, applied in that order
+# on top of values-sandbox.yaml, for a run that measures one stand setting
+# against another; printed with the tooling line so the run says what it ran on.
 #
 # Runs on the runner, like a window. Exits 1 when any criterion fails, 2 without
 # kubectl in PATH; a SKIP (a criterion that cannot run yet) is counted apart
@@ -158,7 +158,7 @@ index_messages() {
 # disk_messages counts a user's INBOX message files: sdbox u.*, maildir cur/ and new/.
 disk_messages() {
   local user="$1" type="$2" dom="${1#*@}" home
-  home="/var/mail/vhosts/$dom/$user"
+  home="$(domain_dir "$dom")/$user"
   case "$type" in
     sdbox) kube exec yarilo-backend-0 -c yarilo-imap -- sh -c "ls $home/sdbox/mailboxes/INBOX/dbox-Mails 2>/dev/null | grep -c '^u\.' || true" ;;
     maildir) kube exec yarilo-backend-0 -c yarilo-imap -- sh -c "ls $home/Maildir/cur $home/Maildir/new 2>/dev/null | grep -vc -e '^\$' -e ':\$' || true" ;;
@@ -167,7 +167,21 @@ disk_messages() {
 
 # The imaptest accounts of each type, wiped and filled at the start: runs that
 # start from whatever the last one left are not comparable (#2661).
-IMAPTEST_RANGES="d00001.test:3:20 d00002.test:53:70 d00003.test:103:120"
+# The domain of each type; MDBOX_DOMAIN and the others are named as in
+# hack/db/seed-sandbox.sh. Rows with an account of their own (policyd, spam,
+# the delivery rules) stay on d00001.test.
+MDBOX_DOMAIN="${MDBOX_DOMAIN:-d00001.test}"
+MAILDIR_DOMAIN="${MAILDIR_DOMAIN:-d00002.test}"
+SDBOX_DOMAIN="${SDBOX_DOMAIN:-d00003.test}"
+# Where the homes of these three are; any other domain is in /var/mail/vhosts.
+ACCEPT_HOME_ROOT="${ACCEPT_HOME_ROOT:-/var/mail/vhosts}"
+domain_dir() {
+  case " $MDBOX_DOMAIN $MAILDIR_DOMAIN $SDBOX_DOMAIN " in
+    *" $1 "*) echo "$ACCEPT_HOME_ROOT/$1" ;;
+    *) echo "/var/mail/vhosts/$1" ;;
+  esac
+}
+IMAPTEST_RANGES="$MDBOX_DOMAIN:3:20 $MAILDIR_DOMAIN:53:70 $SDBOX_DOMAIN:103:120"
 ACCEPT_FILL="${ACCEPT_FILL:-200}"
 
 # JMAP load, one type at a time (docs-internal#537): five accounts per store
@@ -177,7 +191,7 @@ ACCEPT_FILL="${ACCEPT_FILL:-200}"
 # one store spread 15 %, at 90 s every store within 5 % (docs-internal#537).
 # JMAP_JOB_GRACE is how long past it the job may take to end before the run
 # calls it hung.
-JMAP_RANGES="${JMAP_RANGES:-d00001.test:21:25 d00002.test:71:75 d00003.test:121:125}"
+JMAP_RANGES="${JMAP_RANGES:-$MDBOX_DOMAIN:21:25 $MAILDIR_DOMAIN:71:75 $SDBOX_DOMAIN:121:125}"
 JMAP_FILL="${JMAP_FILL:-200}"
 JMAP_CLIENTS="${JMAP_CLIENTS:-8}"
 JMAP_MIX="${JMAP_MIX:-read=40,changes=25,flag=15,move=10,import=5,destroy=5}"
@@ -186,8 +200,27 @@ JMAP_MAX_ERRORS_IN_ROW="${JMAP_MAX_ERRORS_IN_ROW:-10}"
 JMAP_JOB_GRACE="${JMAP_JOB_GRACE:-180}"
 # The operations each store's JMAP row must reach: JMAP_MIN_SHARE percent of
 # the mean of the three baseline runs in JMAP_BASELINE (docs-internal#540).
-JMAP_BASELINE="${JMAP_BASELINE:-d00001.test=3033 d00002.test=3072 d00003.test=3006}"
+JMAP_BASELINE="${JMAP_BASELINE:-$MDBOX_DOMAIN=3033 $MAILDIR_DOMAIN=3072 $SDBOX_DOMAIN=3006}"
 JMAP_MIN_SHARE="${JMAP_MIN_SHARE:-90}"
+
+# nfs_superblocks prints "<pod> <device> <mountpoint>" for each NFS mount of a
+# backend.
+nfs_superblocks() {
+  local pod
+  for pod in $(kube get pods -l app.kubernetes.io/component=backend -o name | cut -d/ -f2); do
+    kube exec "$pod" -c yarilo-imap -- cat /proc/self/mountinfo | awk -v p="$pod" '/ - nfs4? / { print p, $3, $5 }'
+  done
+}
+
+# nfs_clients_judge reads that: ok when two backends or more have the mount and
+# no device is in two of them.
+nfs_clients_judge() {
+  awk '{ pods[$1] = 1; if (($2 in owner) && owner[$2] != $1) same = $2; owner[$2] = $1; all = all " " $1 "=" $2 }
+    END { n = 0; for (p in pods) n++
+      if (same != "") print "fail superblock " same " is in two backends:" all
+      else if (n < 2) print "fail " n " backend has the mount:" all
+      else print "ok" all }'
+}
 
 # store_sizes prints "<domain> files=<n> du_kb=<k>" for each type's domain: the
 # size the run's numbers belong to, at its start and at its end.
@@ -196,7 +229,7 @@ store_sizes() {
   for spec in $IMAPTEST_RANGES; do
     dom=${spec%%:*}
     kube exec yarilo-backend-0 -c yarilo-imap -- sh -c \
-      "d=/var/mail/vhosts/$dom; echo \"$dom files=\$(find \$d -type f 2>/dev/null | wc -l) du_kb=\$(du -sk \$d 2>/dev/null | cut -f1)\"" 2>/dev/null ||
+      "d=$(domain_dir "$dom"); echo \"$dom files=\$(find \$d -type f 2>/dev/null | wc -l) du_kb=\$(du -sk \$d 2>/dev/null | cut -f1)\"" 2>/dev/null ||
       echo "$dom unreadable"
   done
 }
@@ -209,11 +242,11 @@ fill_ranges() {
     IFS=: read -r dom from to <<< "$spec"
     for pod in $(kube get pods -l app.kubernetes.io/component=backend -o name | cut -d/ -f2); do
       kube exec "$pod" -c yarilo-imap -- sh -c \
-        "for n in \$(seq $from $to); do rm -rf \"/var/mail/vhosts/$dom/u\${n}@$dom\"; done" > /dev/null
+        "for n in \$(seq $from $to); do rm -rf \"$(domain_dir "$dom")/u\${n}@$dom\"; done" > /dev/null
     done
     # As an arm checks its wipe: a start from more than nothing is not the fill.
     left=$(kube exec yarilo-backend-0 -c yarilo-imap -- sh -c \
-      "f=0; for n in \$(seq $from $to); do f=\$((f+\$(find \"/var/mail/vhosts/$dom/u\${n}@$dom\" -type f 2>/dev/null | wc -l))); done; echo \$f" 2>/dev/null)
+      "f=0; for n in \$(seq $from $to); do f=\$((f+\$(find \"$(domain_dir "$dom")/u\${n}@$dom\" -type f 2>/dev/null | wc -l))); done; echo \$f" 2>/dev/null)
     [ "$left" = 0 ] || { echo "accept: the wipe of $dom $from-$to left ${left:-an unreadable count of} files" >&2; exit 1; }
     YARILO_NS="$NS" YARILO_FILL_DOMAIN="$dom" \
       bash "$REPO/hack/stand/fill-mailboxes.sh" "$from" "$to" "$2" >> "$3" 2>&1 ||
@@ -258,7 +291,7 @@ aged_target() {
 
 aged_prepare() {
   local user="$1" type="$2" dom="${1#*@}" home dir n pattern pod
-  home="/var/mail/vhosts/$dom/$user"
+  home="$(domain_dir "$dom")/$user"
   case "$type" in
     sdbox) dir="$home/sdbox/mailboxes/INBOX/dbox-Mails"; pattern='u.*' ;;
     maildir) dir="$home/Maildir/cur"; pattern='*' ;;
@@ -285,7 +318,7 @@ aged_prepare() {
 uid_pairs() {
   local n user uv out van pres
   for n in $(seq 53 70); do
-    user="u$n@d00002.test"
+    user="u$n@$MAILDIR_DOMAIN"
     uv=$(imap_session "a LOGIN $user $PASSWORD\r\nb SELECT INBOX\r\nc LOGOUT\r\n" | sed -n 's/.*UIDVALIDITY \([0-9]*\).*/\1/p' | head -1)
     [ -n "$uv" ] || { echo "$user no-uidvalidity"; continue; }
     out=$(imap_session "a LOGIN $user $PASSWORD\r\nb ENABLE QRESYNC\r\nc SELECT INBOX (QRESYNC ($uv 1))\r\nd UID SEARCH ALL\r\ne LOGOUT\r\n")
@@ -384,7 +417,7 @@ watch_stopped_naming() {
             base=$(echo "$line" | sed -n 's/.*"base":"\([^"]*\)".*/\1/p')
             grep -qxF "$user $folder" "$seen" && continue
             echo "$user $folder" >> "$seen"
-            dom=${user#*@}; home="/var/mail/vhosts/$dom/$user"
+            dom=${user#*@}; home="$(domain_dir "$dom")/$user"
             md="Maildir"; ix="index"
             [ "$folder" = INBOX ] || { md="Maildir/.$folder"; ix="index/.$folder"; }
             d="$OUT/evidence/$user.${folder//\//_}"; mkdir -p "$d"
@@ -619,7 +652,7 @@ accept_chart() {
 echo "-- tooling: $(git -C "$REPO" log --oneline -1) tag=$TAG${ACCEPT_VALUES:+ values+=$ACCEPT_VALUES}"
 accept_chart || exit 1
 VALUES=(-f "$CHART/helm_values/values-sandbox.yaml")
-[ -n "${ACCEPT_VALUES:-}" ] && VALUES+=(-f "$ACCEPT_VALUES")
+for v in ${ACCEPT_VALUES:-}; do VALUES+=(-f "$v"); done
 echo "-- jmap: $JMAP_RANGES fill=$JMAP_FILL clients=$JMAP_CLIENTS mix=$JMAP_MIX duration=${JMAP_DURATION}s max-errors-in-row=$JMAP_MAX_ERRORS_IN_ROW grace=${JMAP_JOB_GRACE}s baseline=$JMAP_BASELINE min-share=${JMAP_MIN_SHARE}%"
 
 echo "== deploy $(date -u +%FT%TZ)"
@@ -629,6 +662,13 @@ settle >> "$OUT/deploy.txt" 2>&1
 START=$(date -u +%FT%TZ)
 pod_state > "$OUT/pods-start.txt"
 echo "-- pods settled; the run's window starts $START"
+# One superblock in both backends is one NFS client, and nothing stale shows.
+nfs_superblocks > "$OUT/nfs-mounts.txt"
+if [ -s "$OUT/nfs-mounts.txt" ]; then
+  nfs_judged=$(nfs_clients_judge < "$OUT/nfs-mounts.txt")
+  verdict "each backend is an NFS client of its own" "${nfs_judged%% *}" "${nfs_judged#* }"
+  [ "${nfs_judged%% *}" = ok ] || { echo "accept: the run would prove nothing about NFS; stopped" >&2; exit 1; }
+fi
 
 # Mail an earlier encrypted run left in the smoketest INBOXes and this
 # deployment cannot read fails the smoketest for a reason that is not this
@@ -669,8 +709,8 @@ fill_start
 store_sizes | tee "$OUT/store-start.txt"
 
 echo "== aged mailboxes before"
-SDBOX_AGED=$(aged_prepare u149@d00003.test sdbox)
-MAILDIR_AGED=$(aged_prepare u98@d00002.test maildir)
+SDBOX_AGED=$(aged_prepare u149@$SDBOX_DOMAIN sdbox)
+MAILDIR_AGED=$(aged_prepare u98@$MAILDIR_DOMAIN maildir)
 echo "sdbox: $SDBOX_AGED; maildir: $MAILDIR_AGED" | tee "$OUT/aged-before.txt"
 
 uid_pairs | sort > "$OUT/uid-pairs-before.txt"
@@ -696,7 +736,7 @@ welcome_gone() {
   welcome_flush "$u"
   db_sql "DELETE FROM mailbox WHERE username='$u'" > /dev/null
   for pod in $(kube get pods -l app.kubernetes.io/component=backend -o name | cut -d/ -f2); do
-    kube exec "$pod" -c yarilo-imap -- rm -rf "/var/mail/vhosts/${1#*@}/$u" || return 1
+    kube exec "$pod" -c yarilo-imap -- rm -rf "$(domain_dir "${1#*@}")/$u" || return 1
   done
 }
 welcome_fresh() {
@@ -724,7 +764,7 @@ welcome_flush() {
 }
 
 echo "== smoketest"
-for user in u1@d00001.test u51@d00002.test u101@d00003.test; do
+for user in u1@$MDBOX_DOMAIN u51@$MAILDIR_DOMAIN u101@$SDBOX_DOMAIN; do
   if ! welcome_fresh "$user" 2> "$OUT/welcome-fresh-$user.err"; then
     verdict "smoketest $user" fail "no new welcome user: $(tr '\n' ' ' < "$OUT/welcome-fresh-$user.err" | cut -c1-300)"
     continue
@@ -741,7 +781,7 @@ for user in u1@d00001.test u51@d00002.test u101@d00003.test; do
   welcome_gone "$user" 2>> "$OUT/welcome-fresh-$user.err" || verdict "welcome user removed after $user" fail "$(tr '\n' ' ' < "$OUT/welcome-fresh-$user.err" | cut -c1-300)"
 done
 
-for spec in u51@d00002.test:maildir u101@d00003.test:sdbox; do
+for spec in u51@$MAILDIR_DOMAIN:maildir u101@$SDBOX_DOMAIN:sdbox; do
   user=${spec%%:*}
   disk=$(disk_messages "$user" "${spec##*:}")
   index=$(index_messages "$user")
@@ -762,13 +802,13 @@ CROSS_START=$(date -u +%FT%TZ)
 if [ -z "$MAIL_HOST" ] || [ -z "$MASTER_USER" ] || [ -z "$MASTER_PW" ] || [ -z "$SUBMISSION_IP" ] || [ -z "$JMAP_IP" ]; then
   verdict "mail between mailboxes reaches the relay as its sender" fail "host '$MAIL_HOST', master user '$MASTER_USER', master password $([ -n "$MASTER_PW" ] && echo set || echo missing), submission '$SUBMISSION_IP' (yarilo-submission-login), jmap '$JMAP_IP' (yarilo-jmap-login)"
 else
-  for spec in u1@d00001.test:u51@d00002.test:u101@d00003.test u51@d00002.test:u101@d00003.test:u1@d00001.test u101@d00003.test:u1@d00001.test:u51@d00002.test; do
+  for spec in u1@$MDBOX_DOMAIN:u51@$MAILDIR_DOMAIN:u101@$SDBOX_DOMAIN u51@$MAILDIR_DOMAIN:u101@$SDBOX_DOMAIN:u1@$MDBOX_DOMAIN u101@$SDBOX_DOMAIN:u1@$MDBOX_DOMAIN:u51@$MAILDIR_DOMAIN; do
     IFS=: read -r from to bcc <<< "$spec"
     cross_check "own password" smtp "$from" "$PASSWORD" "$from" "$to" ""
     cross_check "own password" jmap "$from" "$PASSWORD" "$from" "$to" "$bcc"
   done
-  cross_check "as $MASTER_USER" smtp "u1@d00001.test*$MASTER_USER" "$MASTER_PW" u1@d00001.test u51@d00002.test ""
-  cross_check "as $MASTER_USER" jmap "u1@d00001.test*$MASTER_USER" "$MASTER_PW" u1@d00001.test u51@d00002.test u101@d00003.test
+  cross_check "as $MASTER_USER" smtp "u1@$MDBOX_DOMAIN*$MASTER_USER" "$MASTER_PW" u1@$MDBOX_DOMAIN u51@$MAILDIR_DOMAIN ""
+  cross_check "as $MASTER_USER" jmap "u1@$MDBOX_DOMAIN*$MASTER_USER" "$MASTER_PW" u1@$MDBOX_DOMAIN u51@$MAILDIR_DOMAIN u101@$SDBOX_DOMAIN
   sleep 5
   kubectl -n "$RELAY_NS" --request-timeout=60s logs -l "$RELAY_SELECTOR" --since-time="$CROSS_START" --tail=-1 2>/dev/null |
     grep -a 'sasl_username=' > "$OUT/lines/relay-sasl.txt" || true
@@ -928,7 +968,7 @@ else
 fi
 
 echo "== imaptest, one type at a time"
-for spec in d00001.test:3-20 d00002.test:53-70 d00003.test:103-120; do
+for spec in $MDBOX_DOMAIN:3-20 $MAILDIR_DOMAIN:53-70 $SDBOX_DOMAIN:103-120; do
   dom=${spec%%:*}
   kube delete job imaptest --ignore-not-found > /dev/null
   sed -e "s/u%d@d00001\.test/u%d@$dom/" -e "s/users=1-20/users=${spec##*:}/" "$REPO/hack/imaptest/job.yaml" | kube apply -f - > /dev/null
@@ -1115,17 +1155,17 @@ else
   # The move names its source in the reply; a no-op means the domain already
   # sits on the backend asked for, so the other one is the move.
   first=$(echo "$UP" | sed -n 1p); second=$(echo "$UP" | sed -n 2p)
-  reply=$(move_domain d00001.test "$second")
-  case "$reply" in *" false") reply=$(move_domain d00001.test "$first") ;; esac
+  reply=$(move_domain $MDBOX_DOMAIN "$second")
+  case "$reply" in *" false") reply=$(move_domain $MDBOX_DOMAIN "$first") ;; esac
   echo "move: $reply" >> "$OUT/rebalance.txt"
   set -- $reply
   if [ "${3:-}" != true ]; then
-    verdict "explicit domain rebalance" fail "d00001.test did not move: $reply"
+    verdict "explicit domain rebalance" fail "$MDBOX_DOMAIN did not move: $reply"
   else
-    login_lands "explicit domain rebalance" u1@d00001.test "$2"
-    back=$(move_domain d00001.test "$1")
+    login_lands "explicit domain rebalance" u1@$MDBOX_DOMAIN "$2"
+    back=$(move_domain $MDBOX_DOMAIN "$1")
     echo "back: $back" >> "$OUT/rebalance.txt"
-    login_lands "domain moved back" u1@d00001.test "$1"
+    login_lands "domain moved back" u1@$MDBOX_DOMAIN "$1"
   fi
 fi
 
@@ -1202,7 +1242,7 @@ fi
 # A run that wrote encrypted mail leaves the smoketest accounts in plaintext
 # while its key is still mounted, so the next run, without it, reads them;
 # the disk, not the server, says whether a sealed file is left.
-if [ -n "${ACCEPT_VALUES:-}" ] && grep -qE '^[[:space:]]*write:[[:space:]]*"?age' "$ACCEPT_VALUES"; then
+if [ -n "${ACCEPT_VALUES:-}" ] && grep -qE '^[[:space:]]*write:[[:space:]]*"?age' $ACCEPT_VALUES; then
   if smoke_unseal > "$OUT/smoke-unseal.txt" 2>&1; then
     verdict "smoketest accounts left in plaintext" ok "sealed files on disk $(grep -E '^-- sealed|@' "$OUT/smoke-unseal.txt" | grep -v reencrypt | tr '\n' ' ')"
   else
