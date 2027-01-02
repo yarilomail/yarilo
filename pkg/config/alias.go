@@ -545,6 +545,11 @@ func removedKeys() []retiredKey {
 			key:  "auth_service.sasl_listen",
 			note: "Postfix authenticates through yarilo-sasl-login (sasl_login.listen, default 127.0.0.1:12345), which relays to auth",
 		},
+		{
+			key: "fts.fts_storage_type",
+			note: "the search index is on NFS when its directory is under a prefix of storage.nfs_paths; " +
+				"list the path of the NFS mount there, or delete the key if the index is on a local disk (#3152)",
+		},
 		{key: "services.imaps", note: "the login proxy's implicit-TLS listener is services.imaps_login; backends have no TLS listener (#2415)"},
 		{key: "services.pop3s", note: "the login proxy's implicit-TLS listener is services.pop3s_login; backends have no TLS listener (#2415)"},
 		{key: "services.submissions", note: "the login proxy's implicit-TLS listener is services.submissions_login; backends have no TLS listener (#2415)"},

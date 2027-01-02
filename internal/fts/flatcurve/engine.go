@@ -72,7 +72,7 @@ type Options struct {
 
 func (o Options) withDefaults() Options {
 	if o.Store == nil {
-		o.Store = ftsstore.NewPosix(Layout(), "")
+		o.Store = ftsstore.NewPosix(Layout(), nil)
 	}
 	return o
 }
