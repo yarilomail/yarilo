@@ -399,6 +399,15 @@ ACCEPT_VALUES=helm_values/values-sandbox-nfs.yaml ACCEPT_HOME_ROOT=/var/mail/nfs
 count for the ext4 domains too. Every pod needs the NFS server to start: go back
 to `values-sandbox.yaml` alone before the server goes away.
 
+`values-sandbox-nfs-debug.yaml` last puts yarilo-imap, yarilo-lmtp and
+yarilo-fts on debug, for a run that looks for a cause. Never an arm of a
+comparison. Keep the logs with
+`SURV_FOLLOW="yarilo-imap yarilo-lmtp yarilo-fts" bash hack/stand/fts-follow.sh start <dir>`:
+on debug the kubelet rotates them away.
+
+`nfs-holders.sh <seconds> <out-file>`, run beside a scenario, names the pod and
+container that hold each `.nfsXXXX` file.
+
 Both backends run on one node, so the volume is mounted with `nosharecache`:
 without it they are one NFS client and nothing stale can show. accept.sh stops
 when two backends have one superblock. For the lock service the node stays one
@@ -417,7 +426,8 @@ STORE_CHECK_DIRS="/var/mail/nfs/d00004.test /var/mail/nfs/d00005.test /var/mail/
 
 Run it after a scenario, when nothing writes the accounts. It reads only, and
 fails on: a message in the index without its file, or a file in no index
-(maildir, sdbox); a `.nfsXXXX` file left; UIDs, flags, sizes, GUIDs or folders
+(maildir, sdbox); a deleted folder that left its line in `yarilo.folders` or its
+index directory; a `.nfsXXXX` file left; UIDs, flags, sizes, GUIDs or folders
 that differ between the two backends; a message that is not read whole by IMAP,
 or whose size is not the one in the index. Run it on one ext4 domain too: a
 fault on both is not one of NFS.

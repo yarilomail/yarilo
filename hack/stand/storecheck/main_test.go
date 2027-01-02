@@ -75,6 +75,43 @@ func TestTheScanComparesTheIndexWithTheFiles(t *testing.T) {
 	}
 }
 
+// A folder deleted while its index was open elsewhere kept its record and its
+// index directory on NFS, and no client-side check saw it (#3152).
+func TestTheScanFindsWhatADeletedFolderLeft(t *testing.T) {
+	dump := `{"uid_validity":7,"next_uid":1,"records":[]}`
+	const inbox = "index/mailboxes/INBOX/dbox-Mails/yarilo.index"
+	for _, tc := range []struct {
+		name, format, record string
+		files                []string
+		want                 []string
+	}{
+		{"all gone", "mdbox", "+ 7 1 INBOX\n+ 8 2 Old box\n- Old box\n", []string{"mdbox/mailboxes/INBOX/dbox-Mails/x", inbox}, nil},
+		{"made again and listed", "mdbox", "+ 7 1 INBOX\n- INBOX\n+ 9 3 INBOX\n", []string{"mdbox/mailboxes/INBOX/dbox-Mails/x", inbox}, nil},
+		{"still recorded", "mdbox", "+ 7 1 INBOX\n+ 8 2 Old box\n", nil, []string{"folder Old box is in yarilo.folders"}},
+		{"maildir still recorded", "Maildir", "+ 7 1 INBOX\n+ 8 2 Old\n", nil, []string{"folder Old is in yarilo.folders"}},
+		{"index left", "sdbox", "+ 7 1 INBOX\n", []string{"sdbox/mailboxes/INBOX/dbox-Mails/x", inbox, "index/mailboxes/A/B/dbox-Mails/x"},
+			[]string{"folder A/B has an index directory"}},
+		{"index inside the store root", "sdbox", "", []string{"sdbox/index/mailboxes/Old/dbox-Mails/x"}, []string{"folder Old has an index directory"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, api := account(t, tc.format, tc.files, dump)
+			if err := os.WriteFile(filepath.Join(dir, user, "yarilo.folders"), []byte(tc.record), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var b strings.Builder
+			n, err := scan([]string{dir}, api, &b)
+			if err != nil || n != len(tc.want) {
+				t.Errorf("%d faults, err %v, want %d:\n%s", n, err, len(tc.want), b.String())
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(b.String(), w) {
+					t.Errorf("no %q in\n%s", w, b.String())
+				}
+			}
+		})
+	}
+}
+
 func TestTwoBackendsAreCompared(t *testing.T) {
 	one := folder{User: user, Name: "INBOX", Valid: 1, Next: 3, Records: []record{{UID: 1, Flags: []string{"a", "b"}, VSize: 5, GUID: "g"}}}
 	change := func(f func(*folder)) []folder {

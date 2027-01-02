@@ -1,0 +1,8 @@
+## Until 2027-01-09. On top of values-sandbox-nfs.yaml, for a run that looks for
+## the cause of #3152 to #3155: who wrote each row of a maildir uid list, which
+## index a pod read, why a search index pass failed. Never an arm of a
+## comparison: debug volume changes timing.
+logLevelOverrides:
+  yarilo-imap: debug
+  yarilo-lmtp: debug
+  yarilo-fts: debug

@@ -16,7 +16,7 @@ set -u
 OUT="${1:?output directory}"
 SERVER="${NFS_SERVER:?address of the NFS server}"
 EXPORT="${NFS_EXPORT:?exported path}"
-SUB="${NFS_SUBDIR:-yarilo-stand}"
+SUB="${NFS_SUBDIR:-vhosts}"
 NS=nfs-probe
 BIN="${NFSPROBE:-$(command -v nfsprobe)}"
 [ -x "$BIN" ] || { echo "nfs-probe: no nfsprobe; build it as the usage says" >&2; exit 1; }

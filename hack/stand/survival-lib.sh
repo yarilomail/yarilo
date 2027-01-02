@@ -429,18 +429,22 @@ survival_follow() {
   SURV_FOLLOWER=$!
 }
 
-# fts_follow_scan follows the yarilo-fts log of each running backend container
-# that has no follower yet: one file per pod, uid and restart, each line
-# prefixed as kube logs --prefix does. A rotated log file is past kube logs'
-# reach (#3116); a stream taken from the container's start keeps every line.
+# fts_follow_scan follows the log of each running backend container of
+# SURV_FOLLOW (yarilo-fts alone by default) that has no follower yet: one file
+# per container, pod, uid and restart, each line prefixed as kube logs --prefix
+# does. A rotated log file is past kube logs' reach (#3116); a stream taken from
+# the container's start keeps every line.
 fts_follow_scan() {
-  local dir=$1 name uid restarts running
-  while read -r name uid restarts running; do
-    [ -n "$name" ] && [ -n "$running" ] || continue
-    [ -e "$dir/fts-$name-${uid:0:8}-$restarts.log" ] && continue
-    kubectl -n "$NS" logs -f "pod/$name" -c yarilo-fts --prefix --tail=-1 > "$dir/fts-$name-${uid:0:8}-$restarts.log" 2>&1 &
-    echo "$!" >> "$dir/followers.pids"
-  done < <(kube get pods -l app.kubernetes.io/component=backend -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.uid} {range .status.containerStatuses[?(@.name=="yarilo-fts")]}{.restartCount} {.state.running.startedAt}{end}{"\n"}{end}' 2>/dev/null || true)
+  local dir=$1 c out name uid restarts running
+  for c in ${SURV_FOLLOW:-yarilo-fts}; do
+    while read -r name uid restarts running; do
+      [ -n "$name" ] && [ -n "$running" ] || continue
+      out="$dir/${c#yarilo-}-$name-${uid:0:8}-$restarts.log"
+      [ -e "$out" ] && continue
+      kubectl -n "$NS" logs -f "pod/$name" -c "$c" --prefix --tail=-1 > "$out" 2>&1 &
+      echo "$!" >> "$dir/followers.pids"
+    done < <(kube get pods -l app.kubernetes.io/component=backend -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.uid} {range .status.containerStatuses[?(@.name=="'"$c"'")]}{.restartCount} {.state.running.startedAt}{end}{"\n"}{end}' 2>/dev/null || true)
+  done
 }
 
 # fts_kept_logs prints each kept file's bytes, lines and the times of its first

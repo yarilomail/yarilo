@@ -21,7 +21,7 @@ spec:
     name: yarilo-mail-nfs
   nfs:
     server: 10.50.80.16
-    path: /rpool/nfs-share/yarilo-stand/mail
+    path: /rpool/nfs-share/vhosts/mail
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim

@@ -72,6 +72,36 @@ wait`)
 	}
 }
 
+// SURV_FOLLOW names the containers to follow, each with its own files, which
+// the yarilo-fts readers do not take for theirs.
+func TestTheFollowerTakesTheNamedContainers(t *testing.T) {
+	funcs := `kube() { kubectl -n "$NS" "$@"; }` + "\n" + scriptFuncs(t, "survival-lib.sh", "fts_follow_scan")
+	for _, tc := range []struct{ name, follow, want string }{
+		{"by default", "", "fts-p-aaaaaaaa-0.log"},
+		{"three", "yarilo-imap yarilo-lmtp yarilo-fts", "fts-p-aaaaaaaa-0.log imap-p-aaaaaaaa-0.log lmtp-p-aaaaaaaa-0.log"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin, pods := fakePods(t)
+			dir := t.TempDir()
+			write(t, pods, "p aaaaaaaa-1 0 2027-01-02T17:20:00Z\n")
+			runFuncs(t, funcs, `PATH='`+bin+`':$PATH NS=stand SURV_FOLLOW='`+tc.follow+`'
+fts_follow_scan '`+dir+`'
+wait`)
+			got, _ := filepath.Glob(filepath.Join(dir, "*.log"))
+			for i, f := range got {
+				got[i] = filepath.Base(f)
+				c, _, _ := strings.Cut(got[i], "-")
+				if args := read(t, f); !strings.Contains(args, "-c yarilo-"+c+" ") {
+					t.Errorf("%s holds the log of %q", got[i], args)
+				}
+			}
+			if g := strings.Join(got, " "); g != tc.want {
+				t.Errorf("followed %q, want %q", g, tc.want)
+			}
+		})
+	}
+}
+
 // A line the session follower kept and the scenario's own capture also holds
 // is counted once by every reader (#3116).
 func TestTheReadersCountALineInTwoLogsOnce(t *testing.T) {

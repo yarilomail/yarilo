@@ -198,6 +198,13 @@ func scanUser(home string, api func(...string) ([]byte, error)) ([]folder, []str
 	if err != nil {
 		bad = append(bad, user+": "+err.Error())
 	}
+	gone, err := deletedFolders(home, format, list.Folders)
+	if err != nil {
+		bad = append(bad, user+": "+err.Error())
+	}
+	for _, g := range gone {
+		bad = append(bad, user+": "+g)
+	}
 	for _, l := range left {
 		bad = append(bad, user+": left on the disk: "+l)
 	}
@@ -228,6 +235,59 @@ func mailFiles(home, format string) (files, left []string, err error) {
 		return nil
 	})
 	return files, left, err
+}
+
+// deletedFolders names what a folder leaves behind: its line in the folder
+// record, and with dbox its index directory.
+func deletedFolders(home, format string, listed []string) ([]string, error) {
+	var bad []string
+	recorded, store, index := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	err := filepath.WalkDir(home, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Name() == "yarilo.folders" {
+			return readRecord(p, recorded)
+		}
+		if d.IsDir() && d.Name() == "dbox-Mails" {
+			rel := strings.TrimPrefix(filepath.Dir(p), home+"/")
+			if name, ok := strings.CutPrefix(rel, format+"/mailboxes/"); ok {
+				store[name] = true
+			} else if _, name, ok := strings.Cut("/"+rel, "/index/mailboxes/"); ok {
+				index[name] = true
+			}
+		}
+		return nil
+	})
+	for name := range recorded {
+		if !slices.Contains(listed, name) {
+			bad = append(bad, "folder "+name+" is in yarilo.folders, not in the folder list")
+		}
+	}
+	for name := range index {
+		if !store[name] {
+			bad = append(bad, "folder "+name+" has an index directory and none in the store")
+		}
+	}
+	return bad, err
+}
+
+// readRecord replays a folder record: "+ <validity> <created> <name>" adds a
+// folder, "- <name>" takes it away.
+func readRecord(path string, into map[string]bool) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	for line := range strings.Lines(string(b)) {
+		line = strings.TrimSuffix(line, "\n")
+		if name, ok := strings.CutPrefix(line, "- "); ok {
+			delete(into, name)
+		} else if f := strings.SplitN(line, " ", 4); len(f) == 4 && f[0] == "+" {
+			into[f[3]] = true
+		}
+	}
+	return nil
 }
 
 func base(name string) string {
