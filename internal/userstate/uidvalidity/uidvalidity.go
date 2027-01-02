@@ -7,12 +7,12 @@
 // client feels directly: cached UIDs from the old folder stay valid-looking for
 // the new one (#1614).
 //
-// The scheme is the other implementation's, read off a store it wrote: a
-// counter file that only rises, and a zero-length marker whose name carries the
-// value it claims. The marker is created with O_EXCL, so two processes racing
-// for one number produce one winner and one retry. No history is kept: this
-// answers "never again", not "what was it before" -- that is the record's job
-// (#1611), and the two compose.
+// A counter file only rises, and an empty file beside it carries the value it
+// claims in its name. It is created with O_EXCL, so two processes racing for
+// one number produce one winner and one retry. Under the lock only the file of
+// the highest value is kept (#3146). The reference has one file too, which it
+// renames to the next value. No history is kept: that is the record's job
+// (#1611).
 package uidvalidity
 
 import (
@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -71,6 +72,15 @@ func (a *Allocator) Next(floor uint32) (uint32, error) {
 		if err != nil {
 			return err
 		}
+		claims, err := a.claims()
+		if err != nil {
+			return err
+		}
+		// Always the higher of the two: a counter that is too low would give
+		// out a value whose file is deleted (#3146).
+		for _, v := range claims {
+			current = max(current, v)
+		}
 		// Zero takes the clock before the counter is compared: a caller with no
 		// stamp of its own gets a readable value, not 1 (#2083).
 		candidate := floor
@@ -90,6 +100,7 @@ func (a *Allocator) Next(floor uint32) (uint32, error) {
 					return err
 				}
 				out = candidate
+				a.dropBelow(candidate, claims)
 				return nil
 			}
 			// Somebody else holds this number. Theirs, then; take the next.
@@ -118,10 +129,45 @@ func (a *Allocator) claim(v uint32) (bool, error) {
 	return true, f.Close()
 }
 
-// read returns the highest value issued so far, or zero when nothing has been.
-// An unreadable or unparseable file reads as zero rather than failing: the
-// marker files are what actually prevent a repeat, and a value below one
-// already claimed loses to them on the next line.
+// claims returns the values that have a file here, by file name. A store of the
+// other implementation has one under its own name.
+func (a *Allocator) claims() (map[string]uint32, error) {
+	entries, err := os.ReadDir(a.dir)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, fmt.Errorf("uidvalidity: read claims: %w", err)
+	}
+	out := map[string]uint32{}
+	for _, e := range entries {
+		hex, ok := strings.CutPrefix(e.Name(), FileName+".")
+		if !ok {
+			hex, ok = strings.CutPrefix(e.Name(), LegacyFileName+".")
+		}
+		if !ok || len(hex) != 8 {
+			continue
+		}
+		if v, err := strconv.ParseUint(hex, 16, 32); err == nil {
+			out[e.Name()] = uint32(v)
+		}
+	}
+	return out, nil
+}
+
+// dropBelow deletes the files of lower values. Without a lock they all stay:
+// an allocator that read before the delete could claim one of them again.
+func (a *Allocator) dropBelow(v uint32, claims map[string]uint32) {
+	if a.locker == nil || locks.Check() != nil {
+		return
+	}
+	for name, c := range claims {
+		if c < v {
+			// One that stays goes with the next value.
+			_ = os.Remove(filepath.Join(a.dir, name))
+		}
+	}
+}
+
+// read returns what the counter says, or zero when there is none or it cannot
+// be parsed: the files of the claims then say where to go on.
 func (a *Allocator) read() (uint32, error) {
 	path := filepath.Join(a.dir, FileName)
 	body, err := os.ReadFile(path)
