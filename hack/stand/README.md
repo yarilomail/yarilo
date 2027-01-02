@@ -406,7 +406,7 @@ comparison. Keep the logs with
 on debug the kubelet rotates them away.
 
 `nfs-holders.sh <seconds> <out-file>`, run beside a scenario, names the pod and
-container that hold each `.nfsXXXX` file.
+container that hold each `.nfsXXXX` file, among all pods that mount the volume.
 
 Both backends run on one node, so the volume is mounted with `nosharecache`:
 without it they are one NFS client and nothing stale can show. accept.sh stops

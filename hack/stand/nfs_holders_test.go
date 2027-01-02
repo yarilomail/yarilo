@@ -20,8 +20,10 @@ esac
 `
 	const kubectl = `#!/usr/bin/env bash
 case " $* " in
-  *" get pods "*) echo yarilo-backend-0 ;;
-  *" get pod "*) echo "yarilo-imap yarilo-fts" ;;
+  *" get pods "*) printf '%s\n' "$PODS" ;;
+  *" get pod yarilo-api "*) echo yarilo-backend-api ;;
+  *" get pod yarilo-backend-0 "*) echo "yarilo-imap yarilo-fts" ;;
+  *" get pod "*) echo not-asked-for ;;
   *" exec "*)
     while [ "$1" != -c ]; do shift; done
     export CTR=$2; shift 3
@@ -29,13 +31,16 @@ case " $* " in
     exec "$@" ;;
 esac
 `
+	const pods = "yarilo-backend-0  yarilo-mail yarilo-mail-nfs \nyarilo-director-0 \nyarilo-api yarilo-mail-nfs"
 	for _, tc := range []struct {
-		name, broken string
-		code         int
-		want         string
+		name, pods, broken string
+		code               int
+		want               string
+		holders            int
 	}{
-		{"both watched", "", 0, "2 containers, 1 times one held"},
-		{"one not watched", "yarilo-fts", 2, "yarilo-backend-0.yarilo-fts was not watched to the end: container is gone"},
+		{"every pod with the mount", pods, "", 0, "watched yarilo-backend-0.yarilo-imap yarilo-backend-0.yarilo-fts yarilo-api.yarilo-backend-api\nnfs-holders: 3 containers, 1 times one held", 1},
+		{"one not watched", pods, "yarilo-fts", 2, "yarilo-backend-0.yarilo-fts was not watched to the end: container is gone", 1},
+		{"no pod with the mount", "yarilo-director-0  yarilo-mail", "", 2, "no running pod mounts yarilo-mail-nfs", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bin := t.TempDir()
@@ -46,10 +51,13 @@ esac
 			}
 			out := filepath.Join(bin, "holders.txt")
 			cmd := exec.CommandContext(t.Context(), "bash", "nfs-holders.sh", "1", out)
-			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "BROKEN="+tc.broken, "NFS_HOLDERS_EVERY=0.1")
+			cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "BROKEN="+tc.broken, "PODS="+tc.pods, "NFS_HOLDERS_EVERY=0.1")
 			b, _ := cmd.CombinedOutput()
 			if got := cmd.ProcessState.ExitCode(); got != tc.code || !strings.Contains(string(b), tc.want) {
 				t.Errorf("exit %d, want %d with %q:\n%s", got, tc.code, tc.want, b)
+			}
+			if tc.holders == 0 {
+				return
 			}
 			lines := strings.Split(strings.TrimSpace(read(t, out)), "\n")
 			if len(lines) != 1 || !strings.HasSuffix(strings.TrimSpace(lines[0]), "Z yarilo-backend-0 yarilo-imap /var/mail/nfs/d.test/u1@d.test/index/.nfs000a") {
