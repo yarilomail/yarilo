@@ -164,7 +164,11 @@ func scanUser(home string, api func(...string) ([]byte, error)) ([]folder, []str
 			format = name
 		}
 	}
-	var list struct{ Folders []string }
+	// A folder that is listed but not made yet has no index to read.
+	var list struct {
+		Folders    []string
+		NotCreated []string `json:"not_created"`
+	}
 	b, err := api("folder", "list", user)
 	if err == nil {
 		err = json.Unmarshal(b, &list)
@@ -175,6 +179,9 @@ func scanUser(home string, api func(...string) ([]byte, error)) ([]folder, []str
 	var fs []folder
 	var bad []string
 	for _, name := range list.Folders {
+		if slices.Contains(list.NotCreated, name) {
+			continue
+		}
 		f := folder{}
 		b, err := api("index", "dump", user, name)
 		if err == nil {

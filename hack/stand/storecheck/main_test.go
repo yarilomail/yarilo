@@ -28,7 +28,10 @@ func account(t *testing.T, format string, files []string, dump string) (string, 
 	}
 	return dir, func(args ...string) ([]byte, error) {
 		if args[0] == "folder" {
-			return []byte(`{"folders":["INBOX"]}`), nil
+			return []byte(`{"folders":["INBOX","Sent"],"not_created":["Sent"]}`), nil
+		}
+		if args[len(args)-1] == "Sent" {
+			return nil, fmt.Errorf("folder not found")
 		}
 		if dump == "" {
 			return nil, fmt.Errorf("refused")
