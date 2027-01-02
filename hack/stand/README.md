@@ -583,6 +583,20 @@ directors' answers. Besides the reasons above, the run fails (`faults.txt`) on:
 Commands a live server refused and sessions the client left because its own
 message count did not match are printed and do not fail the run.
 
+### The store against its index
+
+`store-check.sh`, after a run has ended and while nothing writes the accounts:
+the index of each backend against the message files, the two backends against
+each other, and every message read whole by IMAP. A deleted folder that is
+still in `yarilo-trash`, because another process holds a file of it open, is
+counted on the last line of the scan and is no fault.
+
+```
+CGO_ENABLED=0 GOOS=linux go build -o ~/bin/storecheck ./hack/stand/storecheck
+STORE_CHECK_DIRS="/var/mail/nfs/d00005.test" \
+  bash hack/stand/store-check.sh ~/windows/<name>
+```
+
 ### yarilo-fts logs of a whole session
 
 ```
