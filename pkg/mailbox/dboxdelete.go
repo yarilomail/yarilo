@@ -1,17 +1,20 @@
 package mailbox
 
 import (
+	"cmp"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 )
 
 // RemoveDboxFolder deletes the folder whose directory is dir in a store that
-// nests a child folder's directory inside its parent's (sdbox, mdbox): a
-// folder with children keeps its directory, without the marker that made it
-// selectable, so the children stay where they are and the name lists as
-// \Noselect (RFC 3501 6.3.4, #2929). A folder without children goes whole,
-// and so does each parent above it left with nothing in it.
+// nests a child's directory inside its parent's: what is the folder's own goes
+// through the trash beside root, its children stay and the name lists as
+// \Noselect (RFC 3501 6.3.4, #2929), and a directory left empty goes.
 func RemoveDboxFolder(root, dir string, isMarkerDir func(name string) bool) error {
+	trashRoot := filepath.Dir(filepath.Clean(root))
+	defer EmptyTrash(trashRoot)
 	entries, err := os.ReadDir(dir)
 	if os.IsNotExist(err) {
 		return nil
@@ -19,25 +22,37 @@ func RemoveDboxFolder(root, dir string, isMarkerDir func(name string) bool) erro
 	if err != nil {
 		return err
 	}
-	child := func(e os.DirEntry) bool {
-		return e.IsDir() && !isMarkerDir(e.Name()) && e.Name() != FTSIndexDir
-	}
-	if !slicesContainsFunc(entries, child) {
-		if err := os.RemoveAll(dir); err != nil {
-			return err
-		}
-		pruneEmptyParents(root, filepath.Dir(dir))
-		return nil
-	}
+	// The marker first: without it the name is no folder, whatever follows.
+	slices.SortStableFunc(entries, func(a, b os.DirEntry) int {
+		return cmp.Compare(rank(isMarkerDir(a.Name())), rank(isMarkerDir(b.Name())))
+	})
+	gone := false
 	for _, e := range entries {
-		if child(e) {
+		if e.IsDir() && !isMarkerDir(e.Name()) && e.Name() != FTSIndexDir {
 			continue
 		}
-		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+		err := MoveToTrash(trashRoot, filepath.Join(dir, e.Name()))
+		switch {
+		case err == nil:
+			gone = gone || isMarkerDir(e.Name())
+		case gone:
+			slog.Warn("mailbox: left beside a deleted folder", "dir", dir, "entry", e.Name(), "err", err)
+		default:
 			return err
 		}
 	}
+	pruneEmptyParents(root, dir)
 	return nil
+}
+
+// IsDboxMarkerDir reports the directory that makes a dbox folder selectable.
+func IsDboxMarkerDir(name string) bool { return name == dboxMailsSubdir }
+
+func rank(first bool) int {
+	if first {
+		return 0
+	}
+	return 1
 }
 
 // pruneEmptyParents removes dir and each directory above it, up to root and
@@ -55,15 +70,6 @@ func pruneEmptyParents(root, dir string) {
 			return
 		}
 	}
-}
-
-func slicesContainsFunc(entries []os.DirEntry, f func(os.DirEntry) bool) bool {
-	for _, e := range entries {
-		if f(e) {
-			return true
-		}
-	}
-	return false
 }
 
 // HierarchySeparated is a store that says which separator its folder names

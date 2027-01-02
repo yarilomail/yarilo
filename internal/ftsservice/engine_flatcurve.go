@@ -11,15 +11,12 @@ import (
 	"github.com/yarilomail/yarilo/v2/pkg/fts"
 )
 
-func newFlatcurveEngine(cfg config.FTSConfig) (fts.Engine, error) {
-	// Validation refused an unknown value at startup, so the fallback here is
-	// the unset case, not a silent repair of a typo.
-	storageType, _ := config.NormalizeFTSStorageType(cfg.StorageType)
+func newFlatcurveEngine(cfg config.FTSConfig, onNFS func(dir string) bool) (fts.Engine, error) {
 	// fts_index_root names the store; the engine is handed one and never
 	// learns which medium it is (#1053). An unknown driver is refused here,
 	// where the engine is built, rather than surfacing later as an index
 	// written into a directory named after the driver.
-	store, err := ftsstore.New(cfg.IndexRoot, flatcurve.Layout(), storageType)
+	store, err := ftsstore.New(cfg.IndexRoot, flatcurve.Layout(), onNFS)
 	if err != nil {
 		return nil, err
 	}

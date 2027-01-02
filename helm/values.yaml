@@ -12,7 +12,7 @@ hostname: ""
 ## the binary compares it against what it needs and says which settings it will
 ## be defaulting silently. The chart version cannot do this job: it does not
 ## move on develop (#1528).
-config_schema_version: 58
+config_schema_version: 59
 
 ## Size limit of the /tmp emptyDir in every pod; empty: none. Past it kubelet
 ## evicts the pod. storage.mail_temp_dir lives there, with its
@@ -286,6 +286,10 @@ backend_register:
     - managesieve
 
 storage:
+  ## Paths that sit on NFS, as absolute path prefixes: files under them are
+  ## also written by other servers, through a cache of their own. A prefix
+  ## matches whole path segments. Empty: nothing is on NFS.
+  nfs_paths: []
   ## How a write to a shared file excludes another writer: flock (default),
   ## fcntl for NFS with NLM, or dotlock where the lock daemon is not trusted.
   storage_lock_method: flock
@@ -483,7 +487,7 @@ storage:
   ##                                      # base64 alphabet [A-Za-z0-9+,], and not "." "/" or "&". Startup fails
   ##                                      # on anything else rather than accepting a value that would make folder
   ##                                      # names unreadable on disk. "^" and "%" are good choices.
-  ## mailbox_list_reserved_segments: ["cur", "new", "tmp", "dbox-Mails", "fts-flatcurve"]
+  ## mailbox_list_reserved_segments: ["cur", "new", "tmp", "dbox-Mails", "fts-flatcurve", "yarilo-trash"]
   ##                                      # names a single hierarchy segment may not equal, because the storage
   ##                                      # layout owns the directory. Only the names the layout in use actually
   ##                                      # owns are enforced: maildir++ gives every folder a leading "." so a
@@ -3723,18 +3727,6 @@ fts:
   ## and leaves the old fts-flatcurve directories occupying space until they
   ## are removed by hand. Set fts_index_root: "" to keep the old placement.
   fts_index_root: "posix:prefix=%h/fts/"
-  ## What the index shards sit on: "local" or "nfs". Declared, not detected -
-  ## an approach that changes with the filesystem has to be a setting.
-  ## It decides where a durability call is real: on a local filesystem the
-  ## shard directory is fsynced after a compaction so the rename and the
-  ## removals survive a crash, while NFS commits metadata operations before
-  ## the reply by protocol and has no commit-a-directory call at all, so the
-  ## same fsync is a no-op and is skipped. Unset means "local", the value
-  ## that does the extra work - mis-declaring costs a wasted syscall one way
-  ## and a rebuilt index after a crash the other. Every k8s backend runs on
-  ## the tag's RWX NFS PV and should say so; standalone on a local PV should
-  ## not. NOTE: an NFS export must be `sync` either way (https://doc.yarilomail.org/latest/installation/deployment.html).
-  fts_storage_type: "local"
   ## Mailboxes autoindexing skips: special-use flags written with their
   ## backslash, or names with * and ? wildcards. Empty excludes nothing.
   ##

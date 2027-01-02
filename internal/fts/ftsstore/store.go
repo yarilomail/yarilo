@@ -35,14 +35,12 @@ func DriverOf(root string) (driver, rest string) {
 // refused here rather than treated as a path: a name with nothing behind it
 // would silently write the index to a directory called after the driver.
 //
-// storageType is what the operator declared the medium to be
-// (fts_storage_type); it means something to posix and is ignored by a driver it
-// does not describe.
-func New(root string, layout fts.Layout, storageType string) (fts.IndexStore, error) {
+// onNFS says whether an index directory is under storage.nfs_paths.
+func New(root string, layout fts.Layout, onNFS func(dir string) bool) (fts.IndexStore, error) {
 	driver, _ := DriverOf(root)
 	switch driver {
 	case "posix":
-		return NewPosix(layout, storageType), nil
+		return NewPosix(layout, onNFS), nil
 	default:
 		return nil, fmt.Errorf("fts/store: unknown storage driver %q in fts_index_root (only posix exists)", driver)
 	}

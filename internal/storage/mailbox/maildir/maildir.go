@@ -1085,6 +1085,12 @@ func (u *userMailbox) createOnDisk(folder string) error {
 	}
 	return u.withMailboxLockSite(folder, lockSiteCreate, func() error {
 		base := u.folderPath(folder)
+		// A uid list an interrupted delete left is not this folder's (#3152).
+		if _, err := statPath(base); errors.Is(err, os.ErrNotExist) && folder != "INBOX" {
+			if err := u.trashControlDir(folder); err != nil {
+				return fmt.Errorf("maildir/create: %w", err)
+			}
+		}
 		for _, sub := range []string{"cur", "new", "tmp"} {
 			if err := os.MkdirAll(filepath.Join(base, sub), 0o700); err != nil {
 				return fmt.Errorf("maildir/create: %w", err)
@@ -1116,7 +1122,31 @@ func (u *userMailbox) deleteOnDiskHeld(folder string) error {
 	if err := mailbox.GuardDestructivePath(u.mailPath, path, u.inboxPath); err != nil {
 		return err
 	}
-	return os.RemoveAll(path)
+	// Ours too would be kept as a silly-renamed file on NFS (#3152).
+	u.folderCacheFor(folder).invalidateUIDs("deleted")
+	// The lock must still be ours before the write shows (#2835).
+	if err := locks.Check(); err != nil {
+		return err
+	}
+	defer mailbox.EmptyTrash(u.mailPath)
+	if err := mailbox.MoveToTrash(u.mailPath, path); err != nil {
+		return err
+	}
+	if err := u.trashControlDir(folder); err != nil {
+		slog.Warn("maildir: control directory left after delete", "folder", folder, "err", err)
+	}
+	return nil
+}
+
+// trashControlDir deletes the folder's control directory where it is apart
+// from the mail.
+func (u *userMailbox) trashControlDir(folder string) error {
+	ctl := u.controlFolderPath(folder)
+	if u.controlDir == "" || ctl == u.folderPath(folder) {
+		return nil
+	}
+	defer mailbox.EmptyTrash(u.controlDir)
+	return mailbox.MoveToTrash(u.controlDir, ctl)
 }
 
 // DeleteSection runs fn under the holds a save takes on folder, the list

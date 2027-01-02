@@ -9,10 +9,10 @@ import (
 
 // BuildEngine resolves the configured fts_engine; a missing or unknown
 // name fails startup.
-func BuildEngine(cfg config.FTSConfig) (fts.Engine, error) {
+func BuildEngine(cfg config.FTSConfig, onNFS func(dir string) bool) (fts.Engine, error) {
 	switch cfg.Engine {
 	case "flatcurve":
-		return newFlatcurveEngine(cfg)
+		return newFlatcurveEngine(cfg, onNFS)
 	case "bleve":
 		return nil, fmt.Errorf("ftsservice: engine %q arrives with its own stream", cfg.Engine)
 	case "":

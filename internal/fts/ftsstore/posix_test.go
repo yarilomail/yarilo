@@ -3,29 +3,29 @@ package ftsstore
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/yarilomail/yarilo/v2/pkg/fts"
 )
 
-// The declared storage type is what decides whether the durability call is
-// issued -- not a comment, and not a guess about the mount. Both directions
-// pinned: dropping the gate makes the nfs row fail, hard-coding the skip makes
-// the local rows fail. Moved here from the engine with #1053: whether fsyncing
-// a directory means anything is a property of the medium.
-func TestStorageTypeDecidesDirSync(t *testing.T) {
+// Whether the directory fsync is issued follows the index directory: one under
+// storage.nfs_paths skips it, any other pays for it.
+func TestNFSPathDecidesDirSync(t *testing.T) {
+	onNFS := func(dir string) bool { return strings.HasPrefix(dir, "/nfs/") }
 	cases := []struct {
-		storageType string
-		want        bool
+		name  string
+		onNFS func(string) bool
+		dir   string
+		want  bool
 	}{
-		{"", true},      // unset = local = do the extra work
-		{"local", true}, // fsync is what makes the rename survive a crash
-		{"nfs", false},  // metadata already committed by protocol; no-op
-		{"NFS", false},  // the declared value is a name, not a byte sequence
+		{"no paths declared", nil, "/nfs/u1/fts", true},
+		{"index on a local disk", onNFS, "/local/u1/fts", true},
+		{"index on nfs", onNFS, "/nfs/u1/fts", false},
 	}
 	for _, c := range cases {
-		if got := NewPosix(fts.Layout{}, c.storageType).dirSyncUseful(); got != c.want {
-			t.Errorf("storage type %q: dirSyncUseful() = %v, want %v", c.storageType, got, c.want)
+		if got := NewPosix(fts.Layout{}, c.onNFS).dirSyncUseful(c.dir); got != c.want {
+			t.Errorf("%s: dirSyncUseful(%q) = %v, want %v", c.name, c.dir, got, c.want)
 		}
 	}
 }
@@ -33,11 +33,11 @@ func TestStorageTypeDecidesDirSync(t *testing.T) {
 // Sync must still answer for a directory that cannot be opened on a medium
 // where the call is skipped: the skip is the answer, not a deferred failure.
 func TestSyncOnNFSDoesNotTouchTheDirectory(t *testing.T) {
-	p := NewPosix(fts.Layout{}, StorageTypeNFS)
+	p := NewPosix(fts.Layout{}, func(string) bool { return true })
 	if err := p.Sync(filepath.Join(t.TempDir(), "absent")); err != nil {
 		t.Errorf("Sync on nfs = %v, want nil", err)
 	}
-	local := NewPosix(fts.Layout{}, "local")
+	local := NewPosix(fts.Layout{}, nil)
 	if err := local.Sync(filepath.Join(t.TempDir(), "absent")); err == nil {
 		t.Error("Sync on local reported success for a directory that does not exist")
 	}
@@ -69,7 +69,7 @@ func TestDriverSelection(t *testing.T) {
 				t.Errorf("DriverOf(%q) = (%q, %q), want (%q, %q)",
 					tc.root, driver, rest, tc.wantDriver, tc.wantRest)
 			}
-			store, err := New(tc.root, fts.Layout{}, "")
+			store, err := New(tc.root, fts.Layout{}, nil)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatalf("unknown driver %q built a store instead of refusing", driver)
@@ -109,7 +109,7 @@ func TestPrepareAdoptsALegacyLocation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	p := NewPosix(layout, "local")
+	p := NewPosix(layout, nil)
 	dir, err := p.Prepare(user)
 	if err != nil {
 		t.Fatalf("Prepare: %v", err)
@@ -136,7 +136,7 @@ func TestPrepareCreatesNothing(t *testing.T) {
 		Dir: func(root string, _ fts.UserRef) string {
 			return filepath.Join(root, "idx")
 		},
-	}, "local")
+	}, nil)
 	dir, err := p.Prepare(fts.UserRef{IndexRoot: root})
 	if err != nil {
 		t.Fatalf("Prepare: %v", err)

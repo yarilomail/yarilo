@@ -75,6 +75,28 @@ func TestTheScanComparesTheIndexWithTheFiles(t *testing.T) {
 	}
 }
 
+// A deleted folder whose file is still open stays in the trash of the store or
+// of the index: counted, no fault, and none of its files is a message (#3152).
+func TestTheScanCountsTheTrash(t *testing.T) {
+	sdbox := `{"uid_validity":7,"next_uid":2,"records":[{"uid":1,"filename":"1","vsize":1}]}`
+	kept := []string{"sdbox/mailboxes/INBOX/dbox-Mails/u.1", "index/mailboxes/INBOX/dbox-Mails/yarilo.index"}
+	for want, trash := range map[int][]string{
+		0: nil,
+		1: {"index/yarilo-trash/0a/.nfs000a"},
+		2: {"sdbox/yarilo-trash/0a/mailboxes/Old/dbox-Mails/u.1", "index/yarilo-trash/0b/index/mailboxes/Old/dbox-Mails/yarilo.index"},
+	} {
+		dir, api := account(t, "sdbox", append(slices.Clone(kept), trash...), sdbox)
+		var b strings.Builder
+		n, err := scan([]string{dir}, api, &b)
+		if err != nil || n != 0 {
+			t.Errorf("%d trashed: %d faults, err %v:\n%s", want, n, err, b.String())
+		}
+		if w := fmt.Sprintf("%d deleted folders in the trash", want); !strings.Contains(b.String(), w) {
+			t.Errorf("no %q in\n%s", w, b.String())
+		}
+	}
+}
+
 // A folder deleted while its index was open elsewhere kept its record and its
 // index directory on NFS, and no client-side check saw it (#3152).
 func TestTheScanFindsWhatADeletedFolderLeft(t *testing.T) {

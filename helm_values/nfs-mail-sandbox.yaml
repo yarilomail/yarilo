@@ -1,6 +1,6 @@
 # The NFS volume of values-sandbox-nfs.yaml, until 2027-01-09. By hand:
 #   kubectl apply -f helm_values/nfs-mail-sandbox.yaml
-# The directory is made by hack/stand/nfs-probe.sh. Retain: deleting the claim
+# The directory has to be there first. Retain: deleting the claim
 # leaves the mail on the server.
 #
 # nosharecache: both backends run on one node, and without it the kernel gives

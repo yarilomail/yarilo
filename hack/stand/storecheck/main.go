@@ -5,17 +5,21 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
 )
 
 const usage = `storecheck scan <domain-dir>...               in a backend: one JSON line for each folder, and the faults
@@ -122,18 +126,20 @@ func scan(dirs []string, api func(...string) ([]byte, error), out io.Writer) (in
 		homes = append(homes, h...)
 	}
 	var (
-		mu    sync.Mutex
-		all   []folder
-		bad   []string
-		queue = make(chan string)
-		wg    sync.WaitGroup
+		mu  sync.Mutex
+		all []folder
+		bad []string
+		// trashed is no fault: a deleted folder whose file is still open (#3152).
+		trashed int
+		queue   = make(chan string)
+		wg      sync.WaitGroup
 	)
 	for range 4 {
 		wg.Go(func() {
 			for home := range queue {
-				fs, faults := scanUser(home, api)
+				fs, faults, held := scanUser(home, api)
 				mu.Lock()
-				all, bad = append(all, fs...), append(bad, faults...)
+				all, bad, trashed = append(all, fs...), append(bad, faults...), trashed+held
 				mu.Unlock()
 			}
 		})
@@ -151,12 +157,12 @@ func scan(dirs []string, api func(...string) ([]byte, error), out io.Writer) (in
 			return 0, err
 		}
 	}
-	return report(out, bad, fmt.Sprintf("scanned %d accounts, %d folders, %d records", len(homes), len(all), records(all)))
+	return report(out, bad, fmt.Sprintf("scanned %d accounts, %d folders, %d records, %d deleted folders in the trash", len(homes), len(all), records(all), trashed))
 }
 
 func (f folder) key() string { return f.User + " " + f.Name }
 
-func scanUser(home string, api func(...string) ([]byte, error)) ([]folder, []string) {
+func scanUser(home string, api func(...string) ([]byte, error)) ([]folder, []string, int) {
 	user := filepath.Base(home)
 	format := ""
 	for dir, name := range map[string]string{"Maildir": "maildir", "mdbox": "mdbox", "sdbox": "sdbox"} {
@@ -174,7 +180,7 @@ func scanUser(home string, api func(...string) ([]byte, error)) ([]folder, []str
 		err = json.Unmarshal(b, &list)
 	}
 	if err != nil {
-		return nil, []string{user + ": " + err.Error()}
+		return nil, []string{user + ": " + err.Error()}, 0
 	}
 	var fs []folder
 	var bad []string
@@ -194,7 +200,7 @@ func scanUser(home string, api func(...string) ([]byte, error)) ([]folder, []str
 		f.User, f.Name, f.Format = user, name, format
 		fs = append(fs, f)
 	}
-	files, left, err := mailFiles(home, format)
+	files, left, trashed, err := mailFiles(home, format)
 	if err != nil {
 		bad = append(bad, user+": "+err.Error())
 	}
@@ -208,15 +214,20 @@ func scanUser(home string, api func(...string) ([]byte, error)) ([]folder, []str
 	for _, l := range left {
 		bad = append(bad, user+": left on the disk: "+l)
 	}
-	return fs, append(bad, againstFiles(user, format, fs, files)...)
+	return fs, append(bad, againstFiles(user, format, fs, files)...), trashed
 }
 
 // mailFiles lists the message files of a home as the index names them, and
 // the .nfs files. mdbox keeps many messages in a file: only the read checks it.
-func mailFiles(home, format string) (files, left []string, err error) {
+func mailFiles(home, format string) (files, left []string, trashed int, err error) {
 	err = filepath.WalkDir(home, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		if d.IsDir() && d.Name() == mailbox.TrashDir {
+			entries, err := os.ReadDir(p)
+			trashed += len(entries)
+			return cmp.Or(err, fs.SkipDir)
 		}
 		if strings.HasPrefix(d.Name(), ".nfs") {
 			left = append(left, strings.TrimPrefix(p, home+"/"))
@@ -234,7 +245,7 @@ func mailFiles(home, format string) (files, left []string, err error) {
 		}
 		return nil
 	})
-	return files, left, err
+	return files, left, trashed, err
 }
 
 // deletedFolders names what a folder leaves behind: its line in the folder
@@ -245,6 +256,9 @@ func deletedFolders(home, format string, listed []string) ([]string, error) {
 	err := filepath.WalkDir(home, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		if d.IsDir() && d.Name() == mailbox.TrashDir {
+			return fs.SkipDir
 		}
 		if d.Name() == "yarilo.folders" {
 			return readRecord(p, recorded)

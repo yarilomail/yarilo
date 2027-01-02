@@ -98,6 +98,18 @@ type EmptyFolderDeleter interface {
 	DeleteFolderIfEmpty(folderID uint64, folder string, removeStore func() error) error
 }
 
+// AfterStoreDeleter is an index that reads what it needs of a folder, has the
+// store delete it, and then forgets it; a failed removeStore changes nothing.
+type AfterStoreDeleter interface {
+	DeleteFolderAfter(folder string, removeStore func() error) error
+}
+
+// DeletedClearer is an index that removes what an interrupted delete left of a
+// folder exists says the store does not have.
+type DeletedClearer interface {
+	ClearDeleted(folder string, exists func() (bool, error)) error
+}
+
 // ErrFolderNotEmpty is a folder that held messages when its delete looked.
 var ErrFolderNotEmpty = errors.New("mailbox: folder is not empty")
 

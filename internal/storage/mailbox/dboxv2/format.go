@@ -5,7 +5,6 @@
 // On-disk layout:
 //
 //	<home>/sdbox/
-//	  control/yarilo-uidvalidity      ← per-user uidvalidity counter
 //	  mailboxes/<folder>/dbox-Mails/
 //	    u.<UID>                        ← one file per message (decimal UID)
 //	    yarilo.index*                 ← per-folder fileindex

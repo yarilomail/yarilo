@@ -1680,19 +1680,6 @@ type FTSConfig struct {
 	// AuthMasterAddr is the yarilo-auth master listener for userdb lookups
 	// (storage identity of the user being indexed). Empty = resolver defaults.
 	AuthMasterAddr string `koanf:"fts_auth_master_addr"`
-	// StorageType declares what the index shards sit on: "local" (default) or
-	// "nfs". Not detected -- declared, as the reference declares mail_nfs_index
-	// rather than probing: an approach that changes with the filesystem must be
-	// a setting, not an inference, and not a comment (#1176).
-	//
-	// It decides where a durability call is real. Directory entries are the
-	// case in hand: a local filesystem needs the fsync after a compaction's
-	// rename and removals, while NFS commits metadata operations before the
-	// reply by protocol and offers no commit-a-directory call at all, so the
-	// same fsync is a no-op there. Wrong either way costs little (a wasted
-	// syscall, or a rebuild through Rescan after a crash), which is why the
-	// default is the one that does MORE work.
-	StorageType string `koanf:"fts_storage_type"`
 	// MaxConns is how many connections a session process keeps to yarilo-fts.
 	// One connection serialises request/response pairs, so this is what decides
 	// how many lookups actually run at once - a search fan-out over several
@@ -3258,6 +3245,10 @@ type StorageConfig struct {
 	// segment is escaped and stored rather than refused.
 	MailboxListStorageEscapeChar string `koanf:"mailbox_list_storage_escape_char"`
 
+	// NFSPaths are path prefixes whose files other servers write through a
+	// cache of their own; what is under none of them pays nothing (#3153).
+	NFSPaths []string `koanf:"nfs_paths"`
+
 	// MailboxListReservedSegments are names a single hierarchy segment may not
 	// equal, because the storage layout owns the directory: cur, new, tmp,
 	// dbox-Mails and fts-flatcurve. A folder called "cur" corrupts the mailbox
@@ -3463,7 +3454,8 @@ func Defaults() *Config {
 			// The layout's own directories. A sandbox count over 996 maildir
 			// and 2338 dbox folders found no user folder colliding with one,
 			// so the default costs nothing there.
-			MailboxListReservedSegments: []string{"cur", "new", "tmp", "dbox-Mails", "fts-flatcurve"},
+			MailboxListReservedSegments: []string{"cur", "new", "tmp", "dbox-Mails", "fts-flatcurve", "yarilo-trash"},
+			NFSPaths:                    []string{},
 			MailCrypt: MailCryptConfig{
 				Write:               "off",
 				PublicKey:           "/etc/yarilo/mail-crypt/public",
@@ -4061,9 +4053,8 @@ func (cfg *Config) validate() error {
 	if err := ValidatePathTemplates(&cfg.Storage); err != nil {
 		return err
 	}
-	if _, ok := NormalizeFTSStorageType(cfg.FTS.StorageType); !ok {
-		return fmt.Errorf("config: fts_storage_type %q is not a storage type; valid values are local and nfs",
-			cfg.FTS.StorageType)
+	if err := validateNFSPaths(cfg.Storage.NFSPaths); err != nil {
+		return err
 	}
 	if name := cfg.ACL.SharedDict; name != "" {
 		if _, ok := cfg.Dicts[name]; !ok {
@@ -4757,29 +4748,6 @@ func containsOwnerLocationVar(loc string) bool {
 	return false
 }
 
-// FTS storage types. The vocabulary is closed: an unknown value fails
-// startup rather than falling back, so a typo cannot silently pick a
-// durability policy (the list-mode precedent).
-const (
-	FTSStorageLocal = "local"
-	FTSStorageNFS   = "nfs"
-)
-
-// NormalizeFTSStorageType resolves the operator's fts_storage_type. Unset
-// means local: of the two, it is the one that performs the extra durability
-// work, so an unconfigured deployment is the safe one.
-func NormalizeFTSStorageType(raw string) (string, bool) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "":
-		return FTSStorageLocal, true
-	case FTSStorageLocal:
-		return FTSStorageLocal, true
-	case FTSStorageNFS:
-		return FTSStorageNFS, true
-	}
-	return "", false
-}
-
 // ValidatePathTemplates refuses a path template nothing can expand.
 //
 // The alternative is what we had: an unknown sequence passed through verbatim,
@@ -4906,7 +4874,7 @@ func (cfg *Config) SubmissionHostname() string {
 // rendered at. Raised in the same commit that starts reading a key the chart
 // did not render before, together with the entry in schemaAdditions below and
 // the bump in values.yaml.
-const minConfigSchema = 58
+const minConfigSchema = 59
 
 // schemaAdditions names what each schema version started rendering, so a
 // warning can say which settings are being defaulted rather than only that a
@@ -4934,6 +4902,7 @@ var schemaAdditions = map[int][]string{
 		"backend_register.dial_timeout_ms", "backend_register.backoff_reset_intervals", "backend_register.leave_flush_ms"},
 	57: {"fts.fts_index_write_idle_ms"},
 	58: {"director_service.join_ready_wait"},
+	59: {"storage.nfs_paths"},
 	2:  {"mailboxes", "lda_mailbox_autocreate", "lda_mailbox_autosubscribe"},
 	3:  {"quota_full_tempfail"},
 	4:  {"quota_status_success", "quota_status_toolarge", "quota_status_overquota"},
