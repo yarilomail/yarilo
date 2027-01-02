@@ -2,6 +2,7 @@ package maildir
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/yarilomail/yarilo/v2/pkg/mailbox"
@@ -39,5 +40,32 @@ func TestDeleteLetsGoOfTheUIDList(t *testing.T) {
 			t.Errorf("control apart=%v: the control directory stayed: %v", apart, err)
 		}
 		_ = box.Close()
+	}
+}
+
+// A uid list an interrupted delete left in the control directory is not the
+// list of a folder made under the name again.
+func TestCreateDropsAListADeleteLeft(t *testing.T) {
+	info := &mailbox.UserInfo{Username: "u@example.com", Home: t.TempDir(), ControlDir: t.TempDir(), Driver: "maildir"}
+	box := New().OpenUser(info).(*userMailbox)
+	defer box.Close() //nolint:errcheck
+	if err := box.Init(); err != nil {
+		t.Fatal(err)
+	}
+	left := filepath.Join(box.controlFolderPath("Work"), "left")
+	if err := os.MkdirAll(left, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []bool{false, true} {
+		if err := box.Create("Work"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(left); (err == nil) != want {
+			t.Errorf("what was in the control directory is there: %v, want %v", err == nil, want)
+		}
+		// Now the folder is there, and a second CREATE keeps what it has.
+		if err := os.MkdirAll(left, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

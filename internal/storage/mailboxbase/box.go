@@ -354,6 +354,9 @@ func (b *Box) RemoveMessage(folder string, m *mailbox.MessageMeta) error {
 
 // Create makes a folder in the store; CreateFolder writes its index.
 func (b *Box) Create(name string) error {
+	if err := b.ClearDeleted(name); err != nil {
+		return err
+	}
 	return b.store.Create(name)
 }
 

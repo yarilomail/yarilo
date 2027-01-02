@@ -2,6 +2,7 @@ package mailbox
 
 import (
 	"cmp"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -25,11 +26,18 @@ func RemoveDboxFolder(root, dir string, isMarkerDir func(name string) bool) erro
 	slices.SortStableFunc(entries, func(a, b os.DirEntry) int {
 		return cmp.Compare(rank(isMarkerDir(a.Name())), rank(isMarkerDir(b.Name())))
 	})
+	gone := false
 	for _, e := range entries {
 		if e.IsDir() && !isMarkerDir(e.Name()) && e.Name() != FTSIndexDir {
 			continue
 		}
-		if err := MoveToTrash(trashRoot, filepath.Join(dir, e.Name())); err != nil {
+		err := MoveToTrash(trashRoot, filepath.Join(dir, e.Name()))
+		switch {
+		case err == nil:
+			gone = gone || isMarkerDir(e.Name())
+		case gone:
+			slog.Warn("mailbox: left beside a deleted folder", "dir", dir, "entry", e.Name(), "err", err)
+		default:
 			return err
 		}
 	}

@@ -2,6 +2,7 @@ package mailboxbase_test
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/yarilomail/yarilo/v2/internal/mailboxcreate"
 	"github.com/yarilomail/yarilo/v2/internal/storage/index/file"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/dboxv2"
 	"github.com/yarilomail/yarilo/v2/internal/storage/mailbox/maildir"
@@ -175,38 +177,210 @@ func TestDeleteWithAFileStillOpenElsewhere(t *testing.T) {
 	}
 }
 
-// A crash after any step, and the account opened anew: a deleted folder's old
-// identity never comes back, and the delete can be made again.
-func TestDeleteStoppedAfterEachStep(t *testing.T) {
-	crash := errors.New("crash")
-	for _, step := range []string{"record", "index", "record by name", "index by name"} {
-		how := "empty"
-		at, byName := strings.CutSuffix(step, " by name")
-		if byName {
-			how = "by name"
+// contents is every file of the account but locks, with what is in it.
+func (a *account) contents(t *testing.T) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for _, p := range a.files("") {
+		if strings.HasSuffix(p, ".lock") {
+			continue
 		}
-		t.Run(step, func(t *testing.T) {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[p] = string(b)
+	}
+	return out
+}
+
+// copies counts the records the GUID store has of guid.
+func (a *account) copies(t *testing.T, guid [16]byte) int {
+	t.Helper()
+	idx := file.New().OpenUser(a.info)
+	defer idx.Close() //nolint:errcheck
+	recs, err := idx.(interface {
+		GUIDCopies([][16]byte) ([]mailbox.GUIDRecord, error)
+	}).GUIDCopies([][16]byte{guid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(recs)
+}
+
+// A delete that does not answer OK leaves the folder as it was, byte for byte:
+// each rename it makes fails in its turn, and nothing repeats the delete.
+func TestAFailedDeleteChangesNothing(t *testing.T) {
+	guid := [16]byte{7}
+	for how, remove := range del {
+		t.Run(how, func(t *testing.T) {
+			eachAccount(t, func(t *testing.T, a *account) {
+				refused := 0
+				for n := 1; ; n++ {
+					box, store := a.open(t)
+					name := fmt.Sprintf("Work%d", n)
+					f := makeFolder(t, box, name)
+					if how == "by name" {
+						idx := file.New().OpenUser(a.info)
+						g, err := idx.OpenFolder(name, 0)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if err := idx.AppendMessage(g.ID, &mailbox.MessageMeta{UID: 1, GUID: guid}); err != nil {
+							t.Fatal(err)
+						}
+						_ = idx.Close()
+					}
+					before, copies := a.contents(t), a.copies(t, guid)
+					calls := 0
+					restore := mailbox.SetRenameTreeForTest(func(from, to string) error {
+						if calls++; calls == n {
+							return &os.PathError{Op: "rename", Path: from, Err: syscall.EIO}
+						}
+						return os.Rename(from, to)
+					})
+					err := remove(box, f, name)
+					restore()
+					there, _ := store.FolderExists(name)
+					if err == nil {
+						if there || a.record(t, name) != "-" || a.copies(t, guid) != 0 {
+							t.Errorf("rename %d: OK, yet there=%v record %q copies %d", n, there, a.record(t, name), a.copies(t, guid))
+						}
+						if calls < n {
+							break
+						}
+						continue
+					}
+					refused++
+					if !there {
+						t.Errorf("rename %d: the delete failed and the folder is gone", n)
+					}
+					after := a.contents(t)
+					for p, was := range before {
+						if got, ok := after[p]; !ok || got != was {
+							t.Errorf("rename %d: %s changed (there: %v)", n, p, ok)
+						}
+					}
+					if got := a.copies(t, guid); got != copies {
+						t.Errorf("rename %d: %d copies in the GUID store, %d before", n, got, copies)
+					}
+					box, _ = a.open(t)
+					again, err := box.Folder(name, 0)
+					if err != nil || again.UIDValidity != f.UIDValidity || again.GUID != f.GUID {
+						t.Errorf("rename %d: the folder opens as %+v, %v", n, again, err)
+					}
+					if err := box.Delete(name); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if refused == 0 {
+					t.Error("no rename made the delete fail: the row proves nothing")
+				}
+			})
+		})
+	}
+}
+
+// A crash once the store has let the folder go, and the account opened anew:
+// the folder does not come back, and one made, or renamed to, under its name
+// takes nothing of it.
+func TestADeleteStoppedByACrash(t *testing.T) {
+	guid := [16]byte{7}
+	again := map[string]func(t *testing.T, box *mailboxbase.Box) *mailbox.Folder{
+		"created":             func(t *testing.T, box *mailboxbase.Box) *mailbox.Folder { return makeFolder(t, box, "Work") },
+		"cleared and created": func(t *testing.T, box *mailboxbase.Box) *mailbox.Folder { return makeFolder(t, box, "Work") },
+		"configured": func(t *testing.T, box *mailboxbase.Box) *mailbox.Folder {
+			mailboxcreate.Ensure(mailboxcreate.Target{Store: box.Store(), Box: box},
+				map[string]mailbox.AutoMailbox{"Work": {Auto: mailbox.AutoCreate}}, nil)
+			f, err := box.Folder("Work", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return f
+		},
+		"renamed to": func(t *testing.T, box *mailboxbase.Box) *mailbox.Folder {
+			other := makeFolder(t, box, "Other")
+			if err := box.Rename("Other", "Work"); err != nil {
+				t.Fatal(err)
+			}
+			f, err := box.Folder("Work", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if f.GUID != other.GUID {
+				t.Error("the renamed folder took the index of the deleted one")
+			}
+			return f
+		},
+	}
+	for _, step := range []string{"store", "record"} {
+		for how, make := range again {
+			t.Run(step+"/"+how, func(t *testing.T) {
+				eachAccount(t, func(t *testing.T, a *account) {
+					box, _ := a.open(t)
+					first := makeFolder(t, box, "Work")
+					idx := file.New().OpenUser(a.info)
+					g, err := idx.OpenFolder("Work", 0)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := idx.AppendMessage(g.ID, &mailbox.MessageMeta{UID: 1, GUID: guid}); err != nil {
+						t.Fatal(err)
+					}
+					_ = idx.Close()
+					restore := file.StopDeleteAfterForTest(step, errors.New("crash"))
+					err = box.Delete("Work")
+					restore()
+					if err != nil {
+						t.Fatal(err)
+					}
+					box, store := a.open(t)
+					if ok, _ := store.FolderExists("Work"); ok {
+						t.Fatal("the folder came back")
+					}
+					if how == "cleared and created" {
+						if err := box.ClearDeleted("Work"); err != nil || a.record(t, "Work") != "-" {
+							t.Errorf("cleared: %v, record %q", err, a.record(t, "Work"))
+						}
+					}
+					f := make(t, box)
+					if f.UIDValidity == first.UIDValidity || f.GUID == first.GUID || f.Messages != 0 {
+						t.Errorf("the new folder is %+v, the deleted one was %+v", f, first)
+					}
+					if got := a.record(t, "Work"); got != "+" {
+						t.Errorf("the record's last line for the new folder is %q", got)
+					}
+				})
+			})
+		}
+	}
+}
+
+// Clearing what a delete left never touches a folder that is there, nor one
+// another session makes between the first look and the hold.
+func TestClearDeletedLeavesALivingFolder(t *testing.T) {
+	for name, answers := range map[string][]bool{
+		"there":          {true},
+		"made meanwhile": {false, true, true},
+	} {
+		t.Run(name, func(t *testing.T) {
 			eachAccount(t, func(t *testing.T, a *account) {
 				box, _ := a.open(t)
-				first := makeFolder(t, box, "Work")
-				restore := file.StopDeleteAfterForTest(at, crash)
-				defer func() { restore() }()
-				if err := del[how](box, first, "Work"); !errors.Is(err, crash) {
-					t.Fatalf("delete = %v, want the crash", err)
+				f := makeFolder(t, box, "Work")
+				idx := file.New().OpenUser(a.info)
+				asked := 0
+				err := idx.(mailbox.DeletedClearer).ClearDeleted("Work", func() (bool, error) {
+					asked++
+					return answers[min(asked, len(answers))-1], nil
+				})
+				_ = idx.Close()
+				if err != nil || asked != len(answers) {
+					t.Errorf("err %v, the store was asked %d times, want %d", err, asked, len(answers))
 				}
-				restore()
-				box, store := a.open(t)
-				if ok, _ := store.FolderExists("Work"); ok {
-					f, err := box.Folder("Work", 0)
-					if err != nil {
-						t.Fatalf("the folder the crash left does not open: %v", err)
-					}
-					if err := box.DeleteEmpty(f, "Work"); err != nil {
-						t.Fatalf("the delete made again: %v", err)
-					}
-				}
-				if got := makeFolder(t, box, "Work"); got.UIDValidity == first.UIDValidity {
-					t.Errorf("made again with the old UIDVALIDITY %d", first.UIDValidity)
+				box, _ = a.open(t)
+				got, err := box.Folder("Work", 0)
+				if err != nil || got.GUID != f.GUID || a.record(t, "Work") != "+" {
+					t.Errorf("after the clear: %+v, %v, record %q", got, err, a.record(t, "Work"))
 				}
 			})
 		})

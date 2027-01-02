@@ -113,3 +113,34 @@ func TestRemoveDboxFolderLeavesNoTrash(t *testing.T) {
 		})
 	}
 }
+
+// The marker decides: refused, the delete fails and everything stays; gone, the
+// folder is deleted whatever happens to what lay beside it.
+func TestRemoveDboxFolderWhenARenameFails(t *testing.T) {
+	for _, c := range []struct {
+		fails   string
+		wantErr bool
+		want    int
+	}{{"dbox-Mails", true, 2}, {"note", false, 1}} {
+		t.Run(c.fails, func(t *testing.T) {
+			home := t.TempDir()
+			dir := filepath.Join(home, "mailboxes", "A")
+			mkfile(t, filepath.Join(dir, "dbox-Mails", "u.1"))
+			mkfile(t, filepath.Join(dir, "note"))
+			defer SetRenameTreeForTest(func(from, to string) error {
+				if filepath.Base(from) == c.fails {
+					return &os.PathError{Op: "rename", Path: from, Err: syscall.EIO}
+				}
+				return os.Rename(from, to)
+			})()
+			err := RemoveDboxFolder(filepath.Dir(dir), dir, IsDboxMarkerDir)
+			if (err != nil) != c.wantErr {
+				t.Errorf("err = %v, want one: %v", err, c.wantErr)
+			}
+			left, _ := os.ReadDir(dir)
+			if len(left) != c.want {
+				t.Errorf("%d entries left, want %d", len(left), c.want)
+			}
+		})
+	}
+}

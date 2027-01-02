@@ -27,6 +27,17 @@ func SetRemoveTreeForTest(f func(string) error) func() {
 	return func() { removeTree = old }
 }
 
+// renameTree is os.Rename. Test seam.
+var renameTree = os.Rename
+
+// SetRenameTreeForTest replaces the rename into the trash; the returned
+// function puts it back. Tests only.
+func SetRenameTreeForTest(f func(from, to string) error) func() {
+	old := renameTree
+	renameTree = f
+	return func() { renameTree = old }
+}
+
 // MoveToTrash renames path into root's trash; the rename is the delete. A
 // path that is not there is no error.
 func MoveToTrash(root, path string) error {
@@ -39,7 +50,7 @@ func MoveToTrash(root, path string) error {
 	}
 	var id [16]byte
 	_, _ = rand.Read(id[:])
-	err := os.Rename(path, filepath.Join(trash, hex.EncodeToString(id[:])))
+	err := renameTree(path, filepath.Join(trash, hex.EncodeToString(id[:])))
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return nil

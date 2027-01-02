@@ -565,6 +565,12 @@ func (h *userHandle) RenameFolder(oldName, newName string) error {
 func (h *userHandle) DeleteFolder(folder string) error {
 	return h.ui.DeleteFolder(folder)
 }
+func (h *userHandle) DeleteFolderAfter(folder string, removeStore func() error) error {
+	return h.ui.DeleteFolderAfter(folder, removeStore)
+}
+func (h *userHandle) ClearDeleted(folder string, exists func() (bool, error)) error {
+	return h.ui.ClearDeleted(folder, exists)
+}
 func (h *userHandle) DeleteFolderIfEmpty(folderID uint64, folder string, removeStore func() error) error {
 	return h.ui.DeleteFolderIfEmpty(folderID, folder, removeStore)
 }
@@ -1121,71 +1127,134 @@ func (u *userIndex) folderTreeDir(dir string) string {
 	return dir
 }
 
-// DeleteFolder removes the folder's identity, its copies in the GUID store and
-// its index directory, in that order, before the store goes. Idempotent.
+// DeleteFolder removes what the index keeps of a folder the store no longer
+// has. Idempotent.
 func (u *userIndex) DeleteFolder(folder string) error {
-	return u.withTwoFolderLocks(folder, folder, func() error {
-		// The lock must still be ours before the write shows (#2835).
-		if err := locks.Check(); err != nil {
+	return u.forgetFolder(folder, u.guidOf(folder))
+}
+
+// DeleteFolderAfter deletes the folder in the store and then here. Nothing of
+// it changes before removeStore has answered, and once the store says it is
+// gone it is: what stays here is logged, and goes when the name is made again
+// (#3152).
+func (u *userIndex) DeleteFolderAfter(folder string, removeStore func() error) error {
+	// Read first: the index may sit in the directory the store removes.
+	guid := u.guidOf(folder)
+	if err := removeStore(); err != nil {
+		return err
+	}
+	err := deleteStep("store")
+	if err == nil {
+		err = u.forgetFolder(folder, guid)
+	}
+	if err != nil {
+		slog.Warn("fileindex: folder index left after delete", "user", u.username, "folder", folder, "err", err)
+	}
+	return nil
+}
+
+// ClearDeleted removes what an interrupted delete left of a folder the store
+// does not have, so one made under its name starts new (RFC 3501 §6.3.4).
+// exists is asked again under each hold, which a folder made meanwhile takes
+// only after its directory is there.
+func (u *userIndex) ClearDeleted(folder string, exists func() (bool, error)) error {
+	if there, err := exists(); there || err != nil {
+		return err
+	}
+	if fileExists(indexPathFor(u.indexDir(folder))) {
+		if err := u.clearDeletedIndex(folder, exists); err != nil {
 			return err
 		}
-		// The folder's identity, read while the index is still there: the
-		// store is keyed by it and the directory is about to go.
-		var guid [16]byte
-		u.mu.Lock()
-		for _, fs := range u.open {
-			if fs.folder == folder {
-				guid = fs.hdr.MailboxGUID
-				break
-			}
-		}
-		u.mu.Unlock()
-		dir := u.folderTreeDir(u.indexDir(folder))
-		if guid == ([16]byte{}) {
-			// Not open here: read the identity off the file rather than leave
-			// the folder's copies in the store for ever.
-			if f, _, ferr := mailindex.OpenLazy(indexPathFor(u.indexDir(folder))); ferr == nil {
-				if ext := findExt(f.Extensions, extNameDboxHdr); ext != nil {
-					if hdr, herr := decodeDboxHdr(ext.HdrData); herr == nil {
-						guid = hdr.MailboxGUID
-					}
-				}
-			}
-		}
-		u.mu.Lock()
-		for id, fs := range u.open {
-			if fs.folder == folder {
-				u.markGoneLocked(id, fs)
-			}
-		}
-		if u.byDir != nil {
-			delete(u.byDir, u.indexDir(folder))
-		}
-		u.mu.Unlock()
-		// The copies go with the folder: a search over the account must not
-		// answer with a copy in a folder that no longer exists.
-		u.trackDeletedFolder(folder, guid)
-		// RFC 3501 §6.3.4: one made again under this name must look new, so
-		// the identity goes first and whatever the removal says (#3152).
-		if u.folders != nil {
-			if err := u.folders.Remove(folder); err != nil {
-				slog.Warn("fileindex: folder identity not removed with the folder",
-					"user", u.username, "folder", folder, "err", err)
-			}
-		}
-		if err := deleteStep("record"); err != nil {
-			return err
-		}
-		if vd := u.folderVolatileDir(folder); vd != "" {
-			if err := os.RemoveAll(u.folderTreeDir(vd)); err != nil {
-				slog.Warn("fileindex: volatile directory left after delete", "user", u.username, "dir", vd, "err", err)
-			}
-		}
-		if err := u.trashIndexDir(dir); err != nil {
-			return fmt.Errorf("fileindex/delete %s: %w", dir, err)
-		}
-		return deleteStep("index")
+	}
+	if u.folders == nil {
+		return nil
+	}
+	return u.folders.RemoveIf(folder, func() (bool, error) {
+		there, err := exists()
+		return !there, err
 	})
+}
+
+func (u *userIndex) clearDeletedIndex(folder string, exists func() (bool, error)) error {
+	drop := func() error {
+		if there, err := exists(); there || err != nil {
+			return err
+		}
+		slog.Info("fileindex: index of a deleted folder removed before its name is used again", "user", u.username, "folder", folder)
+		return u.DeleteFolder(folder)
+	}
+	f, err := u.OpenFolder(folder, 0, "")
+	if err != nil {
+		// Unreadable, so nobody can hold it to write: it goes as it is.
+		return drop()
+	}
+	err = u.withFolderSite(f.ID, lockSiteDeleteFolder, func(*folderState) error { return drop() })
+	if errors.Is(err, mailbox.ErrFolderGone) {
+		return nil
+	}
+	return err
+}
+
+// guidOf is the folder's identity in the GUID store, zero when unknown.
+func (u *userIndex) guidOf(folder string) [16]byte {
+	u.mu.Lock()
+	for _, fs := range u.open {
+		if fs.folder == folder {
+			guid := fs.hdr.MailboxGUID
+			u.mu.Unlock()
+			return guid
+		}
+	}
+	u.mu.Unlock()
+	if f, _, err := mailindex.OpenLazy(indexPathFor(u.indexDir(folder))); err == nil {
+		if ext := findExt(f.Extensions, extNameDboxHdr); ext != nil {
+			if hdr, err := decodeDboxHdr(ext.HdrData); err == nil {
+				return hdr.MailboxGUID
+			}
+		}
+	}
+	return [16]byte{}
+}
+
+// forgetFolder removes the folder's open states, its copies in the GUID store,
+// its identity and its index directory.
+func (u *userIndex) forgetFolder(folder string, guid [16]byte) error {
+	// The lock must still be ours before the write shows (#2835).
+	if err := locks.Check(); err != nil {
+		return err
+	}
+	u.mu.Lock()
+	for id, fs := range u.open {
+		if fs.folder == folder {
+			u.markGoneLocked(id, fs)
+		}
+	}
+	if u.byDir != nil {
+		delete(u.byDir, u.indexDir(folder))
+	}
+	u.mu.Unlock()
+	// A search over the account must not answer with a copy in a folder that
+	// no longer exists.
+	u.trackDeletedFolder(folder, guid)
+	if u.folders != nil {
+		if err := u.folders.Remove(folder); err != nil {
+			slog.Warn("fileindex: folder identity not removed with the folder",
+				"user", u.username, "folder", folder, "err", err)
+		}
+	}
+	if err := deleteStep("record"); err != nil {
+		return err
+	}
+	if vd := u.folderVolatileDir(folder); vd != "" {
+		if err := os.RemoveAll(u.folderTreeDir(vd)); err != nil {
+			slog.Warn("fileindex: volatile directory left after delete", "user", u.username, "dir", vd, "err", err)
+		}
+	}
+	dir := u.folderTreeDir(u.indexDir(folder))
+	if err := u.trashIndexDir(dir); err != nil {
+		return fmt.Errorf("fileindex/delete %s: %w", dir, err)
+	}
+	return nil
 }
 
 // trashIndexDir deletes a folder's index tree; the index of a folder nested
@@ -1218,12 +1287,7 @@ func (u *userIndex) DeleteFolderIfEmpty(folderID uint64, folder string, removeSt
 		if p := deleteHeldPause.Load(); p != nil {
 			(*p)(folder)
 		}
-		// The store last: a crash before it leaves an empty folder with a new
-		// identity, never a deleted one whose old identity comes back (#3152).
-		if err := u.DeleteFolder(folder); err != nil {
-			return err
-		}
-		return removeStore()
+		return u.DeleteFolderAfter(folder, removeStore)
 	})
 }
 
@@ -1483,8 +1547,8 @@ func (h *userHandle) BumpCacheGeneration(folderID uint64) (uint32, error) {
 // as on the index, because callers hold the handle.
 func (h *userHandle) AdoptForeignNames() error { return h.ui.AdoptForeignNames() }
 
-// StopDeleteAfterForTest makes a folder's delete stop after step ("record" or
-// "index"), as a crash there would; the returned function ends it. Tests only.
+// StopDeleteAfterForTest makes a folder's delete stop after step ("store" or
+// "record"), as a crash there would; the returned function ends it. Tests only.
 func StopDeleteAfterForTest(step string, err error) func() {
 	old := deleteStep
 	deleteStep = func(s string) error {

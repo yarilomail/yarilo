@@ -109,13 +109,21 @@ func (s *Store) UIDValidity(folder string) (uint32, bool, error) {
 // requires a folder created again under the same name to get a new
 // UIDVALIDITY, and an entry surviving the delete would hand back the old one.
 func (s *Store) Remove(folder string) error {
+	return s.RemoveIf(folder, func() (bool, error) { return true, nil })
+}
+
+// RemoveIf is Remove while ok, asked under the record's lock, answers true.
+func (s *Store) RemoveIf(folder string, ok func() (bool, error)) error {
 	return s.withLock(func() error {
 		st, err := s.load()
 		if err != nil {
 			return err
 		}
-		if _, ok := st.uidValidity[folder]; !ok {
+		if _, known := st.uidValidity[folder]; !known {
 			return nil
+		}
+		if yes, err := ok(); !yes || err != nil {
+			return err
 		}
 		defer func() { s.foldIfLong(st) }()
 		return s.append("- " + folder)

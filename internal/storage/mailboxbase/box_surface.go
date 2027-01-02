@@ -101,17 +101,11 @@ func (b *Box) CreateFolder(name string, uidValidity uint32) {
 	}
 }
 
-// Delete removes the folder's index state and then the folder, under the
-// store's hold; a store without one goes first, and an index left behind is
-// logged, not returned.
+// Delete removes the folder and then its index state: the folder is gone once
+// the store says so, and an index left behind is logged, not returned.
 func (b *Box) Delete(name string) error {
-	if sec, ok := mailbox.Driver(b.store).(mailbox.DeleteSectioner); ok {
-		return sec.DeleteSection(name, func(remove func() error) error {
-			if err := b.index.DeleteFolder(name); err != nil {
-				return err
-			}
-			return remove()
-		})
+	if d, ok := b.index.(mailbox.AfterStoreDeleter); ok {
+		return d.DeleteFolderAfter(name, func() error { return b.store.Delete(name) })
 	}
 	if err := b.store.Delete(name); err != nil {
 		return err
@@ -120,6 +114,16 @@ func (b *Box) Delete(name string) error {
 		slog.Warn("mailbox: folder index left after delete", "user", b.store.Username(), "folder", name, "err", err)
 	}
 	return nil
+}
+
+// ClearDeleted removes what an interrupted delete left in the index of a folder
+// the store does not have, before its name is used again (#3152).
+func (b *Box) ClearDeleted(name string) error {
+	c, ok := b.index.(mailbox.DeletedClearer)
+	if !ok {
+		return nil
+	}
+	return c.ClearDeleted(name, func() (bool, error) { return b.store.FolderExists(name) })
 }
 
 // DeleteEmpty removes the folder only while it holds no message: the store's
@@ -144,6 +148,9 @@ func (b *Box) DeleteEmpty(f *mailbox.Folder, name string) error {
 // rename already moved in a store that nests it is where it goes on disk; its
 // index still is not, and goes now (#2929).
 func (b *Box) Rename(oldName, newName string) error {
+	if err := b.ClearDeleted(newName); err != nil {
+		return err
+	}
 	if err := b.store.Rename(oldName, newName); err != nil && !b.movedWithParent(oldName, newName) {
 		return err
 	}
